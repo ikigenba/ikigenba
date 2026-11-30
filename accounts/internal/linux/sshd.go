@@ -22,7 +22,8 @@ ClientAliveInterval 300
 ClientAliveCountMax 2
 AllowGroups shell
 UsePAM yes
-AllowTcpForwarding no
+AllowTcpForwarding local
+PermitOpen 127.0.0.1:* localhost:* [::1]:*
 AllowStreamLocalForwarding no
 AllowAgentForwarding no
 X11Forwarding no

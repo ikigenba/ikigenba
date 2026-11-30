@@ -37,7 +37,8 @@ ClientAliveInterval 300
 ClientAliveCountMax 2
 AllowGroups shell
 UsePAM yes
-AllowTcpForwarding no
+AllowTcpForwarding local
+PermitOpen 127.0.0.1:* localhost:* [::1]:*
 AllowStreamLocalForwarding no
 AllowAgentForwarding no
 X11Forwarding no
@@ -134,7 +135,7 @@ func TestApplyVolumeAndSSHSetup(t *testing.T) {
 		return linux.Result{}, false
 	}
 	state := protocol.DesiredState{DataVolume: "vol-12345678"}
-	// R-C7F9-SJWL R-C8N6-6BNA R-0RPX-5CWH R-CB2Y-XV4O R-CCAV-BMVD R-CDIR-PEM2 R-YU0J-J9RB R-7VK6-UCMU R-CH6G-UPU5 R-CIED-8HKU
+	// R-C7F9-SJWL R-C8N6-6BNA R-0RPX-5CWH R-CB2Y-XV4O R-CCAV-BMVD R-CDIR-PEM2 R-YU0J-J9RB R-7VK6-UCMU R-POQ4-AB67 R-CIED-8HKU
 	f.apply(state)
 	want := []string{
 		rootProbe, "blockdev --getsize64 " + rootDisk, "growpart " + rootDisk + " 1", "xfs_growfs -d " + f.root,
