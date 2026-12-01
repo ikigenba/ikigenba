@@ -159,14 +159,14 @@ func (h *Host) ensureClaudeKey(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if !pinnedClaudeKey(listing.Stdout) {
+	if !pinnedSigningKey(listing.Stdout, ClaudeKeyFingerprint) {
 		return ErrClaudeKey
 	}
 	_, err = h.run(ctx, "rpmkeys", "--import", keyPath)
 	return err
 }
 
-func pinnedClaudeKey(listing []byte) bool {
+func pinnedSigningKey(listing []byte, fingerprint string) bool {
 	// Exec caps stdout at MaxCapture. A full capture may omit a second key.
 	if len(listing) >= MaxCapture {
 		return false
@@ -182,19 +182,23 @@ func pinnedClaudeKey(listing []byte) bool {
 		if seenPrimary && !seenFingerprint && bytes.HasPrefix(line, []byte("fpr:")) {
 			seenFingerprint = true
 			fields := bytes.SplitN(line, []byte{':'}, 11)
-			pinned = len(fields) >= 10 && string(fields[9]) == ClaudeKeyFingerprint
+			pinned = len(fields) >= 10 && string(fields[9]) == fingerprint
 		}
 	}
 	return pinned
 }
 
-func (h *Host) downloadClaudeKey(ctx context.Context) (err error) {
+func (h *Host) downloadClaudeKey(ctx context.Context) error {
+	return h.downloadSigningKey(ctx, ClaudeKeyURL, ClaudeKeyFile)
+}
+
+func (h *Host) downloadSigningKey(ctx context.Context, url, path string) (err error) {
 	if h.env.Fetch == nil {
 		return errors.New(claudeFetchUnavailable)
 	}
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()
-	body, err := h.env.Fetch(ctx, ClaudeKeyURL)
+	body, err := h.env.Fetch(ctx, url)
 	if err != nil {
 		if body != nil {
 			_ = body.Close()
@@ -206,14 +210,20 @@ func (h *Host) downloadClaudeKey(ctx context.Context) (err error) {
 			err = closeErr
 		}
 	}()
-	return h.writeStream(ClaudeKeyFile, 0o600, func(dst *os.File) (bool, error) {
+	return h.writeStream(path, 0o600, func(dst *os.File) (bool, error) {
 		var buffer [32 << 10]byte
-		n, readErr := io.CopyBuffer(struct{ io.Writer }{dst}, io.LimitReader(body, MaxKeyBytes+1), buffer[:])
-		switch {
-		case n > MaxKeyBytes:
-			return false, machine.ErrTooLarge
-		case readErr != nil:
+		n, readErr := io.CopyBuffer(struct{ io.Writer }{dst}, io.LimitReader(body, MaxKeyBytes), buffer[:])
+		if readErr != nil {
 			return false, readErr
+		}
+		if n == MaxKeyBytes {
+			next, err := io.ReadFull(body, buffer[:1])
+			if next != 0 {
+				return false, machine.ErrTooLarge
+			}
+			if err != io.EOF {
+				return false, err
+			}
 		}
 		return true, nil
 	})
@@ -281,7 +291,11 @@ func (h *Host) claudeStampText() string {
 }
 
 func (h *Host) claudeUpgradeDue() bool {
-	stamp, ok := strings.CutSuffix(h.claudeStampText(), "\n")
+	return stampUpgradeDue(h.claudeStampText(), h.env.Now, ClaudeUpgradeInterval)
+}
+
+func stampUpgradeDue(text string, clock func() time.Time, interval time.Duration) bool {
+	stamp, ok := strings.CutSuffix(text, "\n")
 	if !ok {
 		return true
 	}
@@ -303,6 +317,6 @@ func (h *Host) claudeUpgradeDue() bool {
 		return true
 	}
 	previous, err := time.Parse(time.RFC3339, stamp)
-	now := h.env.Now()
-	return err != nil || now.Before(previous) || !now.Before(previous.Add(ClaudeUpgradeInterval))
+	now := clock()
+	return err != nil || now.Before(previous) || !now.Before(previous.Add(interval))
 }

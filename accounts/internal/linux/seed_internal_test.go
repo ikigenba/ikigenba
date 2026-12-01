@@ -39,7 +39,7 @@ func (f guardedSeedFile) Read(p []byte) (int, error) {
 }
 
 func TestSeedFilesReadDuringTee(t *testing.T) {
-	// R-GPUP-K1R8
+	// R-3ZE0-WG39
 	const folder = "/srv/citron"
 	const file = "sample"
 	const content = "seed bytes\n"

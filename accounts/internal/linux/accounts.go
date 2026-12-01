@@ -212,10 +212,8 @@ func (h *Host) secure(ctx context.Context, path string) error {
 	if err != nil {
 		return hostError(path, err)
 	}
-	if !ownerIs(info, 0, 0) {
-		if _, err := h.run(ctx, "chown", "--no-dereference", "root:root", h.path(path)); err != nil {
-			return err
-		}
+	if err := h.chownRoot(ctx, path, info); err != nil {
+		return err
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		return nil
@@ -225,6 +223,14 @@ func (h *Host) secure(ctx context.Context, path string) error {
 		mask = 0o077
 	}
 	return h.mode(path, (info.Mode()&permissionBits)&^mask)
+}
+
+func (h *Host) chownRoot(ctx context.Context, path string, info fs.FileInfo) error {
+	if ownerIs(info, 0, 0) {
+		return nil
+	}
+	_, err := h.run(ctx, "chown", "--no-dereference", "root:root", h.path(path))
+	return err
 }
 
 func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, skippedUsers map[string]bool) error {

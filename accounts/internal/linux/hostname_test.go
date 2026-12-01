@@ -66,7 +66,7 @@ func TestApplyRejectsMalformedHostnameAfterLocks(t *testing.T) {
 	})
 }
 
-// R-ZNYZ-W7LR R-ZQES-NR35.
+// R-G8S4-79DI R-ZQES-NR35.
 func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "", 0o644)
@@ -164,7 +164,7 @@ func TestMissingDomainLeavesHostnameAlone(t *testing.T) {
 	checkNoHostnameCommand(t, f.commands)
 }
 
-// R-GB7W-YSUW.
+// R-3KR8-B76X.
 func TestApplyHostnameFailuresStopAndRetry(t *testing.T) {
 	t.Run("cannot write config", func(t *testing.T) {
 		f := newHardeningFixture(t)

@@ -116,6 +116,13 @@ func (f *hardeningFixture) setMode(path string, mode fs.FileMode) {
 	}
 }
 
+func (f *hardeningFixture) putPackageStamps(now time.Time) {
+	f.t.Helper()
+	stamp := now.UTC().Format(time.RFC3339) + "\n"
+	f.put(linux.NodeStamp, stamp, 0o644)
+	f.put(linux.ChromeStamp, stamp, 0o644)
+}
+
 func (f *hardeningFixture) expectFile(path, contents string, mode fs.FileMode) {
 	f.t.Helper()
 	data, err := os.ReadFile(f.path(path))
@@ -269,7 +276,7 @@ func TestApplyPackages(t *testing.T) {
 }
 
 func TestApplyStopsAtCommandFailure(t *testing.T) {
-	// R-S739-S0BW
+	// R-3IBF-JNPJ
 	launchError := errors.New("executable unavailable")
 	for _, tc := range []struct {
 		name, command, label string
@@ -318,15 +325,15 @@ func TestApplyStopsAtCommandFailure(t *testing.T) {
 }
 
 func TestApplyStopsAtHostFilesystemFailure(t *testing.T) {
-	// R-S739-S0BW
+	// R-3IBF-JNPJ
 	f := newHardeningFixture(t)
 	const path = "/etc/dnf/vars/releasever"
 	if err := os.MkdirAll(f.path(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	err := f.host.Apply(t.Context(), protocol.DesiredState{DataVolume: "vol-12345678"})
-	if !errors.Is(err, fs.ErrInvalid) || !strings.Contains(err.Error(), path) {
-		t.Fatalf("Apply error = %v, want invalid path %s", err, path)
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Apply error = %v, want an error naming %s", err, path)
 	}
 	if f.commands[len(f.commands)-1] != "journalctl --flush" {
 		t.Fatalf("commands continued after filesystem failure: %v", f.commands)

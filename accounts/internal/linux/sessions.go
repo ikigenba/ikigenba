@@ -191,7 +191,7 @@ func (h *Host) slices(ctx context.Context, s protocol.DesiredState) error {
 	if err := h.installSession(); err != nil {
 		return err
 	}
-	if err := h.linkDaemon(MCPHelper); err != nil {
+	if err := h.replaceLink(MCPHelper, DaemonPath); err != nil {
 		return err
 	}
 	return h.secure(ctx, MCPHelper)
@@ -204,12 +204,12 @@ func (h *Host) installSession() error {
 	if err := h.installPAM(sharedPAMPath); err != nil {
 		return err
 	}
-	return h.linkDaemon(SessionHelper)
+	return h.replaceLink(SessionHelper, DaemonPath)
 }
 
-func (h *Host) linkDaemon(helper string) error {
+func (h *Host) replaceLink(helper, target string) error {
 	path := h.path(helper)
-	if target, err := os.Readlink(path); err == nil && target == DaemonPath {
+	if current, err := os.Readlink(path); err == nil && current == target {
 		return nil
 	}
 	if err := h.mkdir(filepath.Dir(helper)); err != nil {
@@ -227,7 +227,7 @@ func (h *Host) linkDaemon(helper string) error {
 	if err := os.Remove(tmp); err != nil {
 		return hostError(helper, err)
 	}
-	if err := os.Symlink(DaemonPath, tmp); err != nil {
+	if err := os.Symlink(target, tmp); err != nil {
 		return hostError(helper, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {

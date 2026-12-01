@@ -181,7 +181,7 @@ func (b *endlessBytes) Read(p []byte) (int, error) {
 }
 
 func TestInstallDaemon(t *testing.T) {
-	// R-D5KG-I4O1 R-GNEW-SI9U
+	// R-D5KG-I4O1 R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	const staging = "/usr/local/bin/.accountsd.new"
 	const body = "\x7fELFhost replacement"
@@ -212,7 +212,7 @@ func TestInstallDaemon(t *testing.T) {
 }
 
 func TestInspectHost(t *testing.T) {
-	// R-5DW4-003H R-D0OU-Z1P9 R-D1WR-CTFY R-D34N-QL6N R-D4CK-4CXC R-GNEW-SI9U
+	// R-5DW4-003H R-D0OU-Z1P9 R-D1WR-CTFY R-D34N-QL6N R-D4CK-4CXC R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	const cgroups = "/sys/fs/cgroup/acct.slice/"
 	for path, text := range map[string]string{
@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM
+	// R-ZWIA-KLSM R-G8S4-79DI
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -524,7 +524,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-ZNYZ-W7LR R-GNEW-SI9U
+	// R-ZWIA-KLSM R-G8S4-79DI R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	const unitDir = "/etc/systemd/system/"
 	const folder = "/srv/citron"
@@ -533,7 +533,11 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	const retiredKeys = linux.KeysDir + "/retired"
 	const staleSlice = unitDir + "acct-pear-retired.slice"
 	const sharedPAMPath = "/etc/pam.d/password-auth"
+	const nodeRepo = "/etc/yum.repos.d/nodesource-nodejs.repo"
+	const chromeRepo = "/etc/yum.repos.d/google-chrome.repo"
+	const chromeDefaults = "/etc/default/google-chrome"
 	seedApplySudoers(f)
+	f.putPackageStamps(f.env.Now())
 	for _, path := range []string{
 		"/etc/untouched", "/usr/local/bin/other", "/etc/systemd/system/unrelated.service",
 		folder + "/.git/config", folder + "/project", home + "/private", "/srv/unlisted/project", "/home/unlisted/private", retiredKeys, staleSlice,
@@ -571,7 +575,8 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	secureFirst := []string{linux.DaemonPath, linux.SessionHelper, linux.HostKeyDir, dataPrivateKey, dataPublicKey, linux.KeysDir}
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
 		[]string{"/var/log/journal", linux.SkelDir, "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
-			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn}, claudeFilePaths())
+			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
+			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)
 
 	dataDevice := f.path("/dev/nvme1n1")
@@ -615,6 +620,10 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		want = append(want, []string{"chown", "--no-dereference", "root:root", stagedStampPath(f, commands[found])})
 	}
 	want = append(want, strings.Fields(claudeUpgrade))
+	want = append(want, []string{"rpm", "-q", "gpg-pubkey-3af28a14"}, []string{"rpm", "-q", "nodejs"})
+	want = appendSecureCommands(f, want, after, nodeRepo, linux.NodeStamp, chromeDefaults)
+	want = append(want, []string{"rpm", "-q", "gpg-pubkey-d38b4796"}, []string{"rpm", "-q", "google-chrome-stable"})
+	want = appendSecureCommands(f, want, after, chromeRepo, linux.ChromiumPath, linux.ChromeStamp)
 	expectApplyCommands(t, commands, want...)
 }
 

@@ -189,6 +189,8 @@ type Host struct {
 	backups           []string
 	claudeFailed      bool
 	claudeFailAt      time.Time
+	nodeFailure       packageFailure
+	browserFailure    packageFailure
 	appliedRestore    atomic.Pointer[string]
 	resticInstall     installAttempt
 	litestreamInstall installAttempt
@@ -299,6 +301,8 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 		return err
 	}
 	h.applyClaude(ctx)
+	h.applyPackage(ctx, packageNode, &h.nodeFailure)
+	h.applyPackage(ctx, packageBrowser, &h.browserFailure)
 	return clone.failed
 }
 

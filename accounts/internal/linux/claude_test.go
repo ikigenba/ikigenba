@@ -288,8 +288,9 @@ func TestGetKeepsHTTPSOnRedirect(t *testing.T) {
 
 type claudeFixture struct {
 	*hardeningFixture
-	stderr bytes.Buffer
-	now    time.Time
+	stderr       bytes.Buffer
+	now          time.Time
+	packageStamp time.Time
 }
 
 func newClaudeFixture(t *testing.T) *claudeFixture {
@@ -301,6 +302,8 @@ func newClaudeFixture(t *testing.T) *claudeFixture {
 		t.Fatalf("unexpected fetch of %s", url)
 		return nil, nil
 	}
+	f.putPackageStamps(f.now)
+	f.packageStamp = f.now
 	f.host = linux.New(f.env)
 	return f
 }
@@ -309,6 +312,10 @@ func (f *claudeFixture) cycle() {
 	f.t.Helper()
 	f.commands = nil
 	f.stderr.Reset()
+	if !f.packageStamp.Equal(f.now) {
+		f.putPackageStamps(f.now)
+		f.packageStamp = f.now
+	}
 	f.apply(protocol.DesiredState{DataVolume: "vol-12345678"})
 }
 
@@ -335,6 +342,14 @@ func (f *claudeFixture) expectPackageCalls(want ...string) {
 	}
 	if !slices.Equal(got, want) {
 		f.t.Fatalf("Claude Code package commands = %v, want %v", got, want)
+	}
+}
+
+func (f *claudeFixture) expectClaudeStoppedAt(command string) {
+	f.t.Helper()
+	nextPart := slices.Index(f.commands, "rpm -q gpg-pubkey-3af28a14")
+	if command == "" || nextPart <= 0 || f.commands[nextPart-1] != command {
+		f.t.Fatalf("expected Claude Code commands to end at %q: %v", command, f.commands)
 	}
 }
 
@@ -439,7 +454,7 @@ type failingKeyReader struct{ err error }
 func (r failingKeyReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestApplyClaudeDownloadsKey(t *testing.T) {
-	// R-FKNN-X12D R-XCZJ-4P9H R-GNEW-SI9U R-SSM0-A1YK R-R5AD-X4CD
+	// R-FKNN-X12D R-39S4-V9IO R-3ENQ-ECHG R-SSM0-A1YK R-R5AD-X4CD
 	const pinnedListing = "pub:fixture\nfpr:::::::::" + linux.ClaudeKeyFingerprint + ":\nsub:fixture\nfpr:::::::::SUBKEY:\n"
 	for _, tc := range []struct {
 		name, listing string
@@ -547,9 +562,7 @@ func TestApplyClaudeStopsWhenKeyCommandFails(t *testing.T) {
 			f.host = linux.New(f.env)
 			f.cycle()
 			f.expectDiag(&linux.CommandError{Label: stage, Result: fail})
-			if last == "" || f.commands[len(f.commands)-1] != last {
-				t.Fatalf("commands continued past failing %s: %v", stage, f.commands)
-			}
+			f.expectClaudeStoppedAt(last)
 			f.expectPackageCalls(claudeKeyProbe)
 			f.expectAbsent(claudeRepoPath)
 			f.expectAbsent(linux.ClaudeKeyFile)
@@ -647,7 +660,7 @@ func TestApplyClaudeFailureIsNonfatalAndPaced(t *testing.T) {
 }
 
 func TestApplyClaudeReportsOtherFailures(t *testing.T) {
-	// R-R7Q6-ONTR R-XCZJ-4P9H
+	// R-R7Q6-ONTR R-39S4-V9IO
 	f := newClaudeFixture(t)
 	cmdErr := errors.New("cannot execute\r\ncommand")
 	execute := f.env.Execute
@@ -696,9 +709,7 @@ func TestApplyClaudeUpgradePersistsAcrossRestart(t *testing.T) {
 	f.cycle()
 	f.expectDiag(&linux.CommandError{Label: "dnf upgrade", Result: linux.Result{ExitCode: 1}})
 	f.expectPackageCalls(claudeKeyProbe, claudePackageProbe, claudeUpgrade)
-	if last := f.commands[len(f.commands)-1]; last != claudeUpgrade {
-		t.Fatalf("ran %q after dnf upgrade failed", last)
-	}
+	f.expectClaudeStoppedAt(claudeUpgrade)
 	f.expectFile(linux.ClaudeStamp, "2026-11-24T12:00:00Z\n", 0o644)
 	f.host = linux.New(f.env)
 	f.now = f.now.Add(linux.ClaudeUpgradeInterval - time.Second)
@@ -734,6 +745,9 @@ func TestApplyClaudePreparesStampOwnershipBeforeFailedUpgrade(t *testing.T) {
 	var staged string
 	var inode fs.FileInfo
 	f.observe = func(c linux.Command) {
+		if slices.Contains(f.commands, "rpm -q gpg-pubkey-3af28a14") {
+			return
+		}
 		if path := stagedStampPath(f.hardeningFixture, c); path != "" {
 			if staged != "" {
 				t.Fatal("staged ownership more than once")
@@ -762,9 +776,7 @@ func TestApplyClaudePreparesStampOwnershipBeforeFailedUpgrade(t *testing.T) {
 	}
 	f.cycle()
 	f.expectDiag(&linux.CommandError{Label: "dnf upgrade", Result: linux.Result{ExitCode: 1}})
-	if f.commands[len(f.commands)-1] != claudeUpgrade {
-		t.Fatalf("commands ran after failed dnf: %v", f.commands)
-	}
+	f.expectClaudeStoppedAt(claudeUpgrade)
 	f.expectFile(linux.ClaudeStamp, "2026-11-24T12:00:01Z\n", 0o644)
 	owner := snapshotHost(t, f.root)[linux.ClaudeStamp]
 	if (owner.uid != 0 || owner.gid != 0) && staged == "" {
