@@ -350,10 +350,16 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 			return err
 		}
 		if populate {
-			if err := h.populateHome(ctx, u, home); err != nil {
+			wroteAgents, err := h.populateHome(ctx, u, home)
+			if err != nil {
 				return err
 			}
 			h.homeCommits[u.UID] = clone.commit
+			if wroteAgents {
+				if err := h.linkGeminiAgents(ctx, u.Name, home); err != nil {
+					return err
+				}
+			}
 		}
 	} else if !local.inShell || !local.groupOfAccount {
 		if _, err := h.run(ctx, "usermod", "--append", "--groups", groups, u.Name); err != nil {
