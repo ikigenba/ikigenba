@@ -429,6 +429,12 @@ The team template release (`D15-machine`'s The team template clone) adds one mig
 7. With the ref set to the missing branch again, `replace_host` from the volume of the throwaway host succeeds and makes no clone, since every folder and home is already there; then the ref is set back to `main`.
 8. An account and a user made before the deploy show no commit and are unchanged.
 
+The Gemini link release (`D15-machine`'s Gemini's link) adds no precondition and no migration. Its checks run on `us` after the next suite release is deployed, on a throwaway host and account as above:
+
+1. A user added to the account has `~/.gemini`, a directory of mode `0700`, and in it `AGENTS.md`, a symbolic link whose target `readlink` gives as `/home/<user>/AGENTS.md`, both owned by the user and the user's group; signed in as that user, `cat ~/.gemini/AGENTS.md` prints the home file.
+2. A user added locked gets the same.
+3. A user and a home that existed before the deploy have no `~/.gemini` made for them.
+
 No test can make the following checks, so they are made here:
 
 - an SSH session's processes sit in `acct-<account>-<user>.slice` with the slice's properties: on `host01`, `/proc/<pid>/cgroup` of a signed-in session's shell, and of a background child it started, names a cgroup at or below `/acct.slice/<AccountSlice(a)>/<PersonSlice(a, u)>/`, `a` the account and `u` the user, in every one of at least 30 sign-ins with and without a terminal, with no process of theirs left in a logind `session-<n>.scope`, so the limits of the account's and the person's slice files bound it (`D15-machine`; the PAM mechanism is unproven until here, coordinator decision Q2; the seam requirements prove only the files, the link and `Session`'s command)
