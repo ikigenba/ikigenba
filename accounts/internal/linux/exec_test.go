@@ -75,7 +75,7 @@ func TestResolveCommand(t *testing.T) {
 // Cancellation must terminate it along with the direct command, closing stdin
 // before the host can proceed to clone cleanup.
 func TestExecCloneCancellationStopsDescendants(t *testing.T) {
-	// R-WX4U-5OMG
+	// R-GJR7-N71R
 	root := t.TempDir()
 	script := filepath.Join(root, "clone.sh")
 	body := `exec 3<&0

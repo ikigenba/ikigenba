@@ -164,7 +164,7 @@ func TestMissingDomainLeavesHostnameAlone(t *testing.T) {
 	checkNoHostnameCommand(t, f.commands)
 }
 
-// R-ZSUL-FAKJ.
+// R-GB7W-YSUW.
 func TestApplyHostnameFailuresStopAndRetry(t *testing.T) {
 	t.Run("cannot write config", func(t *testing.T) {
 		f := newHardeningFixture(t)

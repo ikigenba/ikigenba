@@ -439,7 +439,7 @@ type failingKeyReader struct{ err error }
 func (r failingKeyReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestApplyClaudeDownloadsKey(t *testing.T) {
-	// R-FKNN-X12D R-XCZJ-4P9H R-XP6I-YEOF R-SSM0-A1YK R-R5AD-X4CD
+	// R-FKNN-X12D R-XCZJ-4P9H R-GNEW-SI9U R-SSM0-A1YK R-R5AD-X4CD
 	const pinnedListing = "pub:fixture\nfpr:::::::::" + linux.ClaudeKeyFingerprint + ":\nsub:fixture\nfpr:::::::::SUBKEY:\n"
 	for _, tc := range []struct {
 		name, listing string

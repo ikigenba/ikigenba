@@ -300,7 +300,7 @@ func TestApplyStopsWhenHeadQueryFails(t *testing.T) {
 }
 
 func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
-	// R-X38C-2JBX R-XSU8-3PWI
+	// R-GPUP-K1R8 R-H21P-DR66
 	f := newSeedFixture(t)
 	f.recordOnly = true
 	f.head = 1
@@ -321,7 +321,7 @@ func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
 }
 
 func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
-	// R-XSU8-3PWI R-S739-S0BW R-X6W1-7UK0
+	// R-H21P-DR66 R-S739-S0BW R-GIJB-9FB2
 	f := newSeedFixture(t)
 	f.head = 1
 	f.put(seedMarker, seedPending, 0o600)
@@ -348,7 +348,7 @@ func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
 }
 
 func TestApplySeedsAndCommitsOnce(t *testing.T) {
-	// R-29GM-HUAP R-X38C-2JBX R-X4G8-GB2M R-XSU8-3PWI
+	// R-29GM-HUAP R-GPUP-K1R8 R-GYE0-8FY3 R-H21P-DR66
 	for _, tc := range []struct {
 		name, domain, hostname string
 		retryDone              bool

@@ -242,7 +242,7 @@ func TestMemoryTemplate(t *testing.T) {
 	}
 }
 
-// R-XHV4-NS89 R-XQEF-C6F4
+// R-H0TS-ZZFH R-GZLW-M7OS
 func TestMemorySeeds(t *testing.T) {
 	const message string = machine.SeedMessage
 	if message == "" || strings.ContainsAny(message, "\r\n") {

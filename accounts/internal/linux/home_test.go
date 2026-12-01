@@ -127,8 +127,8 @@ func assertNoHomeCommand(t *testing.T, f *hardeningFixture, programs ...string) 
 }
 
 func TestApplyWritesNewHomeAsUser(t *testing.T) {
-	// R-X9BT-ZE1E R-XAJQ-D5S3 R-XBRM-QXIS
-	// R-9LE8-RK4T
+	// R-GDNP-QCCA R-GM70-EQJ5 R-GEVM-442Z
+	// R-GG3I-HVTO
 	for _, tc := range []struct {
 		name   string
 		locked bool
@@ -192,7 +192,7 @@ func TestApplyWritesNewHomeAsUser(t *testing.T) {
 }
 
 func TestApplyPreservesExistingHomeTargets(t *testing.T) {
-	// R-XBRM-QXIS R-9MM5-5BVI
+	// R-GEVM-442Z R-GHBE-VNKD
 	for _, kind := range []string{"file", "directory", "dangling link"} {
 		t.Run(kind, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -237,7 +237,7 @@ func TestApplyPreservesExistingHomeTargets(t *testing.T) {
 }
 
 func TestApplyLeavesExistingUserWithoutHomeFile(t *testing.T) {
-	// R-X9BT-ZE1E R-9MM5-5BVI
+	// R-GDNP-QCCA R-GHBE-VNKD
 	f, state := newHomeFixture(t)
 	f.put("/etc/passwd", homeCreated, 0o644)
 	f.apply(state)
@@ -249,7 +249,7 @@ func TestApplyLeavesExistingUserWithoutHomeFile(t *testing.T) {
 }
 
 func TestApplyStopsAtHomeCommandFailure(t *testing.T) {
-	// R-XBRM-QXIS R-X9BT-ZE1E
+	// R-GEVM-442Z R-GDNP-QCCA
 	for _, label := range []string{"useradd", "tee", "chmod"} {
 		t.Run(label, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -290,7 +290,7 @@ func TestApplyStopsAtHomeCommandFailure(t *testing.T) {
 }
 
 func TestApplySkipsOccupiedHomeTargetsAndSubtrees(t *testing.T) {
-	// R-X9BT-ZE1E R-9MM5-5BVI
+	// R-GDNP-QCCA R-GHBE-VNKD
 	f, state := newHomeFixture(t)
 	f.template["home/config/new"] = "new"
 	f.template["home/tail"] = "new"
@@ -327,7 +327,7 @@ func TestApplySkipsOccupiedHomeTargetsAndSubtrees(t *testing.T) {
 }
 
 func TestApplyStopsWhenHomeCannotBeReadBeforeUseradd(t *testing.T) {
-	// R-XBRM-QXIS
+	// R-GEVM-442Z
 	f, state := newHomeFixture(t)
 	f.put("/home", "not a directory", 0o600)
 	err := f.host.Apply(t.Context(), state)
@@ -339,7 +339,7 @@ func TestApplyStopsWhenHomeCannotBeReadBeforeUseradd(t *testing.T) {
 }
 
 func TestApplyStopsWhenCloneHomeTargetCannotBeRead(t *testing.T) {
-	// R-X9BT-ZE1E
+	// R-GDNP-QCCA
 	f, state := newHomeFixture(t)
 	f.observe = func(_ linux.Command) {
 		if f.commands[len(f.commands)-1] != homeUseradd(f, false) {
