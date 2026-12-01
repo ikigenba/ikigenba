@@ -24,6 +24,14 @@ const (
 	homeCreated      = homeAccountEntry + "daffy:x:20001:20001::/home/daffy:/bin/bash\n"
 )
 
+func TestGeminiHomeConstants(t *testing.T) {
+	// R-WCPJ-WY4P
+	const agents, dir, link string = linux.HomeAgentsFile, linux.GeminiDir, linux.GeminiLink
+	if agents != "AGENTS.md" || dir != ".gemini" || link != ".gemini/AGENTS.md" {
+		t.Fatalf("instructions file = %q, Gemini directory = %q, link = %q", agents, dir, link)
+	}
+}
+
 func newHomeFixture(t *testing.T) (*hardeningFixture, protocol.DesiredState) {
 	t.Helper()
 	f := newHardeningFixture(t)

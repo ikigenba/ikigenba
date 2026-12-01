@@ -11,6 +11,15 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
 
+const (
+	// HomeAgentsFile is the instructions file at the top of a user's home.
+	HomeAgentsFile = "AGENTS.md"
+	// GeminiDir is Gemini CLI's directory relative to a user's home.
+	GeminiDir = ".gemini"
+	// GeminiLink is the path to Gemini CLI's link relative to a user's home.
+	GeminiLink = GeminiDir + "/" + HomeAgentsFile
+)
+
 func (h *Host) populateHome(ctx context.Context, user protocol.User, home string) error {
 	source := templateFiles(h.path(filepath.Join(CloneDir, "home")))
 	return fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {
