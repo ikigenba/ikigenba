@@ -178,6 +178,45 @@ func scopeCount(ctx context.Context, path string) int {
 
 const cgroupPool = "/sys/fs/cgroup/" + PoolSlice
 
+func (h *Host) sliceUsers(s protocol.DesiredState, account string) (out []protocol.SliceUser) {
+	for _, user := range s.Users {
+		if user.Account != account || !reportsPressure(user) {
+			continue
+		}
+		u := pressureUser{account: account, name: user.Name}
+		state := h.pressureFor(u)
+		info := protocol.SliceUser{Name: u.name, Stuck: state.stuck, Kill: state.kill}
+		h.inspectPersonSlice(u.path(), &info)
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (h *Host) inspectPersonSlice(path string, info *protocol.SliceUser) {
+	if path == "" {
+		return
+	}
+	dir, err := h.openPressureDirectory(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	info.MemoryBytes = sliceMemory(dir, "memory.current")
+	info.SwapBytes = sliceMemory(dir, "memory.swap.current")
+	info.MemoryHigh = sliceMemory(dir, "memory.high")
+	info.MemoryMax = sliceMemory(dir, "memory.max")
+	info.FullAvg10, info.FullAvg60 = fullPressure(dir)
+}
+
+func sliceMemory(dir *os.File, name string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(pressureText(dir, name)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 func (h *Host) sliceFacts(s protocol.DesiredState, now time.Time) (out []protocol.Slice) {
 	current := make(map[string]int64)
 	elapsed := now.Sub(h.previousInspect).Microseconds()
@@ -185,7 +224,7 @@ func (h *Host) sliceFacts(s protocol.DesiredState, now time.Time) (out []protoco
 		if a.State != protocol.AccountActive {
 			continue
 		}
-		info := protocol.Slice{Account: a.Slug}
+		info := protocol.Slice{Account: a.Slug, Users: h.sliceUsers(s, a.Slug)}
 		if valid.Slug(a.Slug) != nil {
 			out = append(out, info)
 			continue

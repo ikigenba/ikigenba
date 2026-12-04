@@ -138,21 +138,45 @@ func reportSignIns(q query, h Host, entries []protocol.SignIn, now time.Time) ([
 	return out, nil
 }
 
-func reportSlices(q query, host string, entries []protocol.Slice) ([]protocol.Slice, error) {
+func reportSlices(q query, host string, entries []protocol.Slice) ([]protocol.Slice, bool, error) {
 	var out []protocol.Slice
+	var stuck bool
 	if entries != nil {
 		out = make([]protocol.Slice, 0, len(entries))
 	}
 	for _, entry := range entries {
 		var held bool
 		if err := q.row("SELECT EXISTS (SELECT 1 FROM accounts WHERE slug = ? AND host = ?)", entry.Account, host).Scan(&held); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !held {
+			continue
+		}
+		users, sliceStuck, err := reportSliceUsers(q, entry)
+		if err != nil {
+			return nil, false, err
+		}
+		entry.Users = users
+		stuck = stuck || sliceStuck
+		out = append(out, entry)
+	}
+	return out, stuck, nil
+}
+
+func reportSliceUsers(q query, entry protocol.Slice) ([]protocol.SliceUser, bool, error) {
+	var users []protocol.SliceUser
+	var stuck bool
+	for _, user := range entry.Users {
+		var held bool
+		if err := q.row("SELECT EXISTS (SELECT 1 FROM ssh_users WHERE name = ? AND account = ?)", user.Name, entry.Account).Scan(&held); err != nil {
+			return nil, false, err
 		}
 		if held {
-			out = append(out, entry)
+			users = append(users, user)
+			stuck = stuck || user.Stuck
 		}
 	}
-	return out, nil
+	return users, stuck, nil
 }
 
 func purgeUsers(q query, host string, applied int64) error {
@@ -176,9 +200,10 @@ func purgeUsers(q query, host string, applied int64) error {
 	return nil
 }
 
-func foldReport(h *Host, r protocol.Report, now time.Time) Transition {
+func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool) Transition {
 	tr := Transition{Before: Health(*h, now)}
 	h.Reported, h.ReportError, h.Attempted = cleanTime(now), r.Error != "", r.Attempted
+	h.Stuck = stuck
 	if h.ReportError {
 		tr.ApplyFailed = h.Alarm != AlarmError
 		h.Alarm = AlarmError
@@ -248,12 +273,13 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 		if err != nil {
 			return Transition{}, err
 		}
-		tr := foldReport(&h, r, now)
-		r.SignIns, err = reportSignIns(w.query, h, r.SignIns, now)
+		entries, stuck, err := reportSlices(w.query, host, r.Slices)
 		if err != nil {
 			return Transition{}, err
 		}
-		r.Slices, err = reportSlices(w.query, host, r.Slices)
+		r.Slices = entries
+		tr := foldReport(&h, r, now, stuck)
+		r.SignIns, err = reportSignIns(w.query, h, r.SignIns, now)
 		if err != nil {
 			return Transition{}, err
 		}
@@ -271,8 +297,8 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 			ON CONFLICT (host) DO UPDATE SET received = excluded.received, body = excluded.body`, host, h.Reported.Unix(), body); err != nil {
 			return Transition{}, err
 		}
-		if err := w.exec("UPDATE hosts SET reported = ?, report_error = ?, attempted = ?, applied = ?, alarm = ? WHERE name = ?",
-			h.Reported.Unix(), h.ReportError, h.Attempted, h.Applied, h.Alarm, host); err != nil {
+		if err := w.exec("UPDATE hosts SET reported = ?, report_error = ?, attempted = ?, applied = ?, alarm = ?, stuck = ? WHERE name = ?",
+			h.Reported.Unix(), h.ReportError, h.Attempted, h.Applied, h.Alarm, h.Stuck, host); err != nil {
 			return Transition{}, err
 		}
 		if err := recordTemplateCommits(w.query, host, r); err != nil {
@@ -311,16 +337,18 @@ func latestReport(q query, host string) (*Report, error) {
 // Health classifies the host's last reconciliation result at now.
 func Health(h Host, now time.Time) string {
 	last := h.Reported
-	if h.RunningSince.After(last) {
+	if !h.RunningSince.IsZero() && (last.IsZero() || h.RunningSince.After(last)) {
 		last = h.RunningSince
 	}
 	switch {
-	case h.State == HostRunning && last.Before(now.Add(-SilentAfter)):
+	case h.State == HostRunning && (last.IsZero() || last.Before(now.Add(-SilentAfter))):
 		return HealthSilent
 	case h.Reported.IsZero():
 		return HealthNone
 	case h.ReportError:
 		return HealthError
+	case h.Stuck:
+		return HealthPressure
 	case h.Applied < h.Version:
 		return HealthPending
 	default:

@@ -48,7 +48,7 @@ func CapturePageData[T any](t *testing.T, cfg Config, r *http.Request, name stri
 	return got
 }
 
-// R-MIW1-2B77 R-CS3J-6201 R-PMDG-DTSY distinguish empty slices from nil at the template input.
+// R-MIW1-2B77 R-CS3J-6201 R-PMDG-DTSY R-HU07-MJA5 distinguish empty slices from nil at the template input.
 func TestEmptyPageLists(t *testing.T) {
 	t.Setenv(services.Variable, "")
 	now := func() time.Time { return time.Date(2026, 11, 18, 14, 5, 9, 0, time.UTC) }
@@ -129,7 +129,7 @@ func TestEmptyPageLists(t *testing.T) {
 		}
 		checkHost(&ReportView{
 			Received: now().Format(time.RFC3339), ReceivedText: now().Format(SecondLayout), Wanted: h.Version,
-			FailedUnits: []string{}, Slices: []SliceRow{}, Bans: []BanRow{}, Allowlist: []string{}, BanTotal: total,
+			FailedUnits: []string{}, Slices: []SliceRow{}, Users: []MemoryRow{}, Bans: []BanRow{}, Allowlist: []string{}, BanTotal: total,
 		}, []BackupRow{})
 	}
 	if _, _, err := cfg.Store.PlaceAccount(t.Context(), "chosen-account", h.Name, identity.Caller{UserID: "caller"}); err != nil {
@@ -141,6 +141,6 @@ func TestEmptyPageLists(t *testing.T) {
 	}
 	checkHost(&ReportView{
 		Received: now().Format(time.RFC3339), ReceivedText: now().Format(SecondLayout), Wanted: record.Version,
-		FailedUnits: []string{}, Slices: []SliceRow{}, Bans: []BanRow{}, Allowlist: []string{}, BanTotal: 3,
+		FailedUnits: []string{}, Slices: []SliceRow{}, Users: []MemoryRow{}, Bans: []BanRow{}, Allowlist: []string{}, BanTotal: 3,
 	}, []BackupRow{{Account: "chosen-account", Health: store.BackupNone, Databases: []DatabaseRow{}}})
 }

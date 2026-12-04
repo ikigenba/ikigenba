@@ -97,10 +97,25 @@ func reportView(report *store.Report, wanted int64) *ReportView {
 	body := report.Body
 	booted, bootedText := optionalStamps(body.Booted, SecondLayout)
 	rows := make([]SliceRow, 0, len(body.Slices))
+	users := []MemoryRow{}
 	for _, s := range body.Slices {
 		rows = append(rows, SliceRow{Account: s.Account, CPUPercent: s.CPUPercent, MemoryBytes: s.MemoryBytes})
+		for _, u := range s.Users {
+			row := MemoryRow{
+				User: u.Name, Account: s.Account, MemoryBytes: u.MemoryBytes, SwapBytes: u.SwapBytes,
+				MemoryHigh: u.MemoryHigh, MemoryMax: u.MemoryMax, Pressure10: u.FullAvg10, Pressure60: u.FullAvg60, Stuck: u.Stuck,
+			}
+			if !u.Kill.At.IsZero() {
+				row.Killed, row.KilledText = stamps(u.Kill.At, SecondLayout)
+				row.KilledCommand, row.KilledBytes = u.Kill.Command, u.Kill.Bytes
+			}
+			users = append(users, row)
+		}
 	}
 	slices.SortFunc(rows, func(a, b SliceRow) int { return strings.Compare(a.Account, b.Account) })
+	slices.SortStableFunc(users, func(a, b MemoryRow) int {
+		return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(a.User, b.User))
+	})
 	bans := make([]BanRow, 0, len(body.Bans))
 	for _, ban := range body.Bans {
 		banned, bannedText := stamps(ban.Banned, SecondLayout)
@@ -114,7 +129,7 @@ func reportView(report *store.Report, wanted int64) *ReportView {
 		CPUPercent: body.CPUPercent, MemoryUsed: body.MemoryUsed, MemoryAvailable: body.MemoryAvailable,
 		SwapUsed: body.SwapUsed, SwapTotal: body.SwapTotal, Root: VolumeView(body.Root), Data: VolumeView(body.Data),
 		Sessions: body.Sessions, Updates: body.Updates, Reboot: body.Reboot,
-		FailedUnits: append([]string{}, body.FailedUnits...), Slices: rows,
+		FailedUnits: append([]string{}, body.FailedUnits...), Slices: rows, Users: users,
 		Bans: bans, BanTotal: body.BanTotal, Allowlist: append([]string{}, body.Allowlist...),
 	}
 }

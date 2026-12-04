@@ -323,7 +323,7 @@ func TestInspectHost(t *testing.T) {
 	state.Users = state.Users[1:]
 	got, err = host.Inspect(t.Context(), state)
 	if err != nil || got.CPUPercent != 50 || got.Updates != 2 || !got.Reboot || updates != 1 || restarts != 1 ||
-		got.Slices[1] != (protocol.Slice{Account: "zebra", CPUPercent: 50, MemoryBytes: 256}) ||
+		got.Slices[1].Account != "zebra" || got.Slices[1].CPUPercent != 50 || got.Slices[1].MemoryBytes != 256 ||
 		!reflect.DeepEqual(got.SignIns, []protocol.SignIn{{User: "whit", At: time.Unix(9, 0).UTC()}}) {
 		t.Fatalf("second Inspect = %+v, %v, dnf counts %d %d", got, err, updates, restarts)
 	}
@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM R-G8S4-79DI
+	// R-ZWIA-KLSM R-I677-G8P3
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -524,7 +524,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-G8S4-79DI R-3ENQ-ECHG
+	// R-ZWIA-KLSM R-I677-G8P3 R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	const unitDir = "/etc/systemd/system/"
 	const folder = "/srv/citron"
@@ -576,7 +576,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
 		[]string{"/var/log/journal", linux.SkelDir, "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
 			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
-			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath}, claudeFilePaths())
+			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)
 
 	dataDevice := f.path("/dev/nvme1n1")
@@ -605,6 +605,8 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	secureLater := slices.Concat(hardeningPaths(), volumeFiles, []string{dataPrivateKey, dataPublicKey, sharedPAMPath, hostnameDropIn})
 	slices.Sort(secureLater)
 	want = appendSecureCommands(f, want, after, slices.Concat(secureFirst, secureLater)...)
+	want = append(want, []string{"systemctl", "daemon-reload"},
+		[]string{"systemctl", "is-enabled", linux.ZramUnit}, []string{"systemctl", "restart", linux.ZramUnit})
 	want = appendSecureCommands(f, want, after, claudeDirectories...)
 	want = appendSecureCommands(f, want, after, claudeFilePaths()...)
 	want = append(want, strings.Fields(claudeKeyProbe))

@@ -281,3 +281,38 @@ func TestTemplateMigrationUpgradesPreviousRecords(t *testing.T) {
 	eq(t, value(t, result(s.Account(ctx, a.Slug))).Template, commit)
 	eq(t, value(t, result(s.User(ctx, a.Slug, u.Name))).Template, commit)
 }
+
+// R-HP4M-3GBD
+func TestMemoryPressureMigrationUpgradesPreviousHosts(t *testing.T) {
+	migrations := accounts.Migrations()
+	entries := value(t, result(fs.ReadDir(migrations, ".")))
+	earlier := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.Name() < "0010_memory_pressure.sql" {
+			earlier[entry.Name()] = &fstest.MapFile{Data: value(t, result(fs.ReadFile(migrations, entry.Name())))}
+		}
+	}
+	path := filepath.Join(t.TempDir(), "record.db")
+	cfg := store.Config{Now: func() time.Time { return baseTime }, Rand: new(counterRandom)}
+	d, s := open(t, path, earlier, cfg)
+	host, op := create(t, s)
+	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
+	a, _ := place(t, s, "acme", host.Name)
+	u := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+	checkErr(t, d.Close(), nil)
+
+	d, s = open(t, path, migrations, cfg)
+	host = value(t, result(s.Host(ctx, host.Name)))
+	eq(t, host.Stuck, false)
+	eq(t, store.Health(host, baseTime), store.HealthNone)
+	eq(t, store.Health(host, baseTime.Add(store.SilentAfter+time.Second)), store.HealthSilent)
+	value(t, result(s.RecordReport(ctx, host.Name, protocol.Report{
+		Applied: host.Version, Slices: []protocol.Slice{{Account: a.Slug, Users: []protocol.SliceUser{{Name: u.Name, Stuck: true}}}},
+	}, baseTime)))
+	checkErr(t, d.Close(), nil)
+
+	_, s = open(t, path, migrations, cfg)
+	host = value(t, result(s.Host(ctx, host.Name)))
+	eq(t, host.Stuck, true)
+	eq(t, store.Health(host, baseTime), store.HealthPressure)
+}

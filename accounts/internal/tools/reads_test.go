@@ -212,6 +212,25 @@ func TestReadAnswers(t *testing.T) {
 	if listed := answer[tools.HostList](t, f.call(tools.ToolHosts, tools.HostsArgs{})); !slices.Equal(listed.Hosts, []tools.Host{wantList}) {
 		t.Fatalf("host list after clearing record reason %+v, want %+v", listed, wantList)
 	}
+	body.Slices = []protocol.Slice{{Account: acme.Slug, CPUPercent: 3.7, MemoryBytes: 810, Users: []protocol.SliceUser{
+		{Name: "daffy", MemoryBytes: 810, SwapBytes: 120, MemoryHigh: 800, MemoryMax: 900, FullAvg10: 85.4, FullAvg60: 65.1,
+			Stuck: true, Kill: protocol.Kill{At: signIn, Command: "chosen-process", Bytes: 740}},
+	}}}
+	if _, err := f.st.RecordReport(ctx, h.Name, body, f.now); err != nil {
+		t.Fatal(err)
+	}
+	pressured := readHost(t, f, h.Name)
+	if pressured.Health != store.HealthPressure {
+		t.Fatalf("host health %q, want %q", pressured.Health, store.HealthPressure)
+	}
+	var pressureReport protocol.Report
+	if err := json.Unmarshal(pressured.Report, &pressureReport); err != nil || !reflect.DeepEqual(pressureReport, body) {
+		t.Fatalf("pressure report %+v, want %+v (%v)", pressureReport, body, err)
+	}
+	wantList.Health = store.HealthPressure
+	if listed := answer[tools.HostList](t, f.call(tools.ToolHosts, tools.HostsArgs{})); !slices.Equal(listed.Hosts, []tools.Host{wantList}) {
+		t.Fatalf("host list with memory pressure %+v, want %+v", listed, wantList)
+	}
 
 	a := readAccount(t, f, acme.Slug)
 	if a.Reason != "record conflict" || a.State != store.AccountFailed || a.Account != acme.Slug || a.Host != h.Name ||

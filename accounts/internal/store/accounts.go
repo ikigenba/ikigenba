@@ -83,17 +83,19 @@ type accountOp struct {
 // PlaceAccount adds a business to one host and starts its placement.
 func (s *Store) PlaceAccount(ctx context.Context, slug, host string, c identity.Caller) (Account, Operation, error) {
 	out, err := write(ctx, s, allGiven(slug, host) && validCaller(c), func(w *writing) (accountOp, error) {
-		h, err := getHost(w.query, host)
-		if err != nil {
+		var state string
+		var accounts int
+		if err := w.row(`SELECT state, (SELECT count(*) FROM accounts WHERE host = hosts.name)
+			FROM hosts WHERE name = ?`, host).Scan(&state, &accounts); err != nil {
 			return accountOp{}, err
 		}
-		if h.State == HostDeleting || h.State == HostDeleted {
+		if state == HostDeleting || state == HostDeleted {
 			return accountOp{}, ErrHostGone
 		}
 		if err := claimName(w.query, slug); err != nil {
 			return accountOp{}, err
 		}
-		if h.Accounts >= valid.MaxAccountsPerHost {
+		if accounts >= valid.MaxAccountsPerHost {
 			return accountOp{}, ErrHostFull
 		}
 		var deleting bool

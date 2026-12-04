@@ -7,24 +7,26 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// R-TUOF-MNIY, R-V5Q2-9M2C, R-TYC4-RYR1, R-U4FM-OTGI.
+// R-TUOF-MNIY, R-H99X-4FOC, R-TYC4-RYR1, R-U4FM-OTGI.
 func TestConstantsAndSignatures(t *testing.T) {
 	wantStrings := []string{"/accountsd", "/accountsd/v1/state", "/accountsd/v1/report", "after", "digest", "application/json", "application/octet-stream", "sha256:", "active", "removed", "active", "locked", "deleted"}
 	gotStrings := []string{BinaryPath, StatePath, ReportPath, QueryAfter, QueryDigest, ContentJSON, ContentBinary, DigestPrefix, AccountActive, AccountRemoved, UserActive, UserLocked, UserDeleted}
 	if !reflect.DeepEqual(gotStrings, wantStrings) {
 		t.Fatalf("wire strings = %q, want %q", gotStrings, wantStrings)
 	}
-	gotInts := []int{Version, MaxStateBytes, MaxReportBytes, MaxBinaryBytes, MaxErrorBytes, MaxFailedUnits, MaxSlices, MaxSignIns, DigestBuffer}
-	wantInts := []int{1, 2 << 20, 320 << 10, 64 << 20, 4096, 100, 50, 200, 32 << 10}
-	if !reflect.DeepEqual(gotInts, wantInts) || LongPoll != 45*time.Second {
-		t.Fatalf("wire limits = %v, poll = %v", gotInts, LongPoll)
+	gotInts := []int{Version, MaxStateBytes, MaxReportBytes, MaxBinaryBytes, MaxErrorBytes, MaxFailedUnits, MaxSlices, MaxSliceUsers, MaxSignIns, DigestBuffer}
+	wantInts := []int{1, 2 << 20, 384 << 10, 64 << 20, 4096, 100, 50, 200, 200, 32 << 10}
+	const poll time.Duration = LongPoll
+	if !reflect.DeepEqual(gotInts, wantInts) || poll != 45*time.Second {
+		t.Fatalf("wire limits = %v, poll = %v", gotInts, poll)
 	}
-	_ = [9]uint64{Version, MaxStateBytes, MaxReportBytes, MaxBinaryBytes, MaxErrorBytes, MaxFailedUnits, MaxSlices, MaxSignIns, DigestBuffer}
+	_ = [10]uint64{Version, MaxStateBytes, MaxReportBytes, MaxBinaryBytes, MaxErrorBytes, MaxFailedUnits, MaxSlices, MaxSliceUsers, MaxSignIns, DigestBuffer}
 	if reflect.TypeOf(LongPoll) != reflect.TypeOf(time.Duration(0)) {
 		t.Fatalf("LongPoll has type %T", LongPoll)
 	}
@@ -68,7 +70,7 @@ func TestBanLimits(t *testing.T) {
 	}
 }
 
-// R-V3A9-I2KY, R-V4I5-VUBN, R-3J0Y-UCP7, R-U0RX-JI8F, R-U37Q-B1PT, R-X5Z0-MBL9.
+// R-V3A9-I2KY, R-V4I5-VUBN, R-3J0Y-UCP7, R-U0RX-JI8F, R-HAHT-I7F1, R-X5Z0-MBL9.
 func TestWireObjects(t *testing.T) {
 	// Struct conversion checks the ordered Go fields independently of their JSON tags.
 	_ = struct {
@@ -124,6 +126,22 @@ func TestWireObjects(t *testing.T) {
 		Seeds           []Seed
 		Homes           []Home
 	}(Report{})
+	_ = struct {
+		UsedBytes   int64
+		SizeBytes   int64
+		InodesUsed  int64
+		InodesTotal int64
+	}(Disk{})
+	_ = struct {
+		Account     string
+		CPUPercent  float64
+		MemoryBytes int64
+		Users       []SliceUser
+	}(Slice{})
+	_ = struct {
+		User string
+		At   time.Time
+	}(SignIn{})
 	const emptyReportBackups = `,"backups":null,"host_backup":{"snapshot":"0001-01-01T00:00:00Z","error":"","final":{"id":"","state":"","at":"0001-01-01T00:00:00Z","code":""},"restored":{"id":"","state":"","at":"0001-01-01T00:00:00Z","code":""}},"restores":null`
 	when := time.Date(2026, 11, 17, 12, 13, 14, 0, time.UTC)
 	banned := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
@@ -131,7 +149,7 @@ func TestWireObjects(t *testing.T) {
 	account := Account{"acme", 20000, AccountActive}
 	user := User{"daffy", "acme", 20001, UserLocked, []string{}}
 	disk := Disk{1, 2, 3, 4}
-	slice := Slice{"acme", 6, 7}
+	slice := Slice{"acme", 6, 7, nil}
 	signIn := SignIn{"daffy", when}
 	protocol, rootGB, dataGB, sessions, updates, total := 1, 20, 50, 14, 15, 16
 	var (
@@ -146,18 +164,18 @@ func TestWireObjects(t *testing.T) {
 	}{
 		{state, `{"protocol":1,"host":"host01","version":7,"daemon":"","data_volume":"","root_gb":20,"data_gb":50,"accounts":[{"slug":"acme","gid":20000,"state":"active"}],"users":[{"name":"daffy","account":"acme","uid":20001,"state":"locked","keys":[]}],"allowlist":["192.0.2.0/24"],"unban":[],"domain":"hosts.example.com","backup":null,"template_url":"","template_ref":""}`},
 		{DesiredState{TemplateURL: "https://github.com/example/template", TemplateRef: "test-ref"}, `{"protocol":0,"host":"","version":0,"daemon":"","data_volume":"","root_gb":0,"data_gb":0,"accounts":null,"users":null,"allowlist":null,"unban":null,"domain":"","backup":null,"template_url":"https://github.com/example/template","template_ref":"test-ref"}`},
-		{report, `{"protocol":1,"attempted":7,"applied":6,"error":"failure","instance_id":"instance","type":"instance-type","ami":"image","os":"os","kernel":"kernel","booted":"2026-11-17T12:13:14Z","daemon_version":"digest","load":[1,2,3],"cpu_percent":5,"memory_used":6,"memory_available":7,"swap_used":8,"swap_total":9,"root":{"used_bytes":1,"size_bytes":2,"inodes_used":3,"inodes_total":4},"data":{"used_bytes":10,"size_bytes":11,"inodes_used":12,"inodes_total":13},"sessions":14,"updates":15,"reboot":true,"failed_units":["unit"],"slices":[{"account":"acme","cpu_percent":6,"memory_bytes":7}],"sign_ins":[{"user":"daffy","at":"2026-11-17T12:13:14Z"}],"bans":[{"address":"192.0.2.77","banned":"2026-11-18T12:00:00Z","expires":"2026-11-18T12:10:00Z"}],"ban_total":16,"allowlist":["192.0.2.0/24"],"hostname":"host01.hosts.example.com"` + emptyReportBackups + `,"seeds":[{"gid":20000,"commit":"seed-commit"}],"homes":[{"uid":20001,"commit":"home-commit"}]}`},
+		{report, `{"protocol":1,"attempted":7,"applied":6,"error":"failure","instance_id":"instance","type":"instance-type","ami":"image","os":"os","kernel":"kernel","booted":"2026-11-17T12:13:14Z","daemon_version":"digest","load":[1,2,3],"cpu_percent":5,"memory_used":6,"memory_available":7,"swap_used":8,"swap_total":9,"root":{"used_bytes":1,"size_bytes":2,"inodes_used":3,"inodes_total":4},"data":{"used_bytes":10,"size_bytes":11,"inodes_used":12,"inodes_total":13},"sessions":14,"updates":15,"reboot":true,"failed_units":["unit"],"slices":[{"account":"acme","cpu_percent":6,"memory_bytes":7,"users":null}],"sign_ins":[{"user":"daffy","at":"2026-11-17T12:13:14Z"}],"bans":[{"address":"192.0.2.77","banned":"2026-11-18T12:00:00Z","expires":"2026-11-18T12:10:00Z"}],"ban_total":16,"allowlist":["192.0.2.0/24"],"hostname":"host01.hosts.example.com"` + emptyReportBackups + `,"seeds":[{"gid":20000,"commit":"seed-commit"}],"homes":[{"uid":20001,"commit":"home-commit"}]}`},
 		{DesiredState{}, `{"protocol":0,"host":"","version":0,"daemon":"","data_volume":"","root_gb":0,"data_gb":0,"accounts":null,"users":null,"allowlist":null,"unban":null,"domain":"","backup":null,"template_url":"","template_ref":""}`},
 		{account, `{"slug":"acme","gid":20000,"state":"active"}`},
 		{user, `{"name":"daffy","account":"acme","uid":20001,"state":"locked","keys":[]}`},
 		{disk, `{"used_bytes":1,"size_bytes":2,"inodes_used":3,"inodes_total":4}`},
-		{slice, `{"account":"acme","cpu_percent":6,"memory_bytes":7}`},
+		{slice, `{"account":"acme","cpu_percent":6,"memory_bytes":7,"users":null}`},
 		{signIn, `{"user":"daffy","at":"2026-11-17T12:13:14Z"}`},
 		{ban, `{"address":"192.0.2.77","banned":"2026-11-18T12:00:00Z","expires":"2026-11-18T12:10:00Z"}`},
 		{Report{}, `{"protocol":0,"attempted":0,"applied":0,"error":"","instance_id":"","type":"","ami":"","os":"","kernel":"","booted":"0001-01-01T00:00:00Z","daemon_version":"","load":[0,0,0],"cpu_percent":0,"memory_used":0,"memory_available":0,"swap_used":0,"swap_total":0,"root":{"used_bytes":0,"size_bytes":0,"inodes_used":0,"inodes_total":0},"data":{"used_bytes":0,"size_bytes":0,"inodes_used":0,"inodes_total":0},"sessions":0,"updates":0,"reboot":false,"failed_units":null,"slices":null,"sign_ins":null,"bans":null,"ban_total":0,"allowlist":null,"hostname":""` + emptyReportBackups + `,"seeds":null,"homes":null}`},
 		{Account{}, `{"slug":"","gid":0,"state":""}`},
 		{User{}, `{"name":"","account":"","uid":0,"state":"","keys":null}`},
-		{Slice{}, `{"account":"","cpu_percent":0,"memory_bytes":0}`},
+		{Slice{}, `{"account":"","cpu_percent":0,"memory_bytes":0,"users":null}`},
 		{SignIn{}, `{"user":"","at":"0001-01-01T00:00:00Z"}`},
 		{Ban{}, `{"address":"","banned":"0001-01-01T00:00:00Z","expires":"0001-01-01T00:00:00Z"}`},
 		{Seed{}, `{"gid":0,"commit":""}`},
@@ -167,6 +185,43 @@ func TestWireObjects(t *testing.T) {
 		if err != nil || string(got) != tt.json {
 			t.Fatalf("marshal %T: %s, %v; want %s", tt.value, got, err, tt.json)
 		}
+	}
+}
+
+// R-HBPP-VZ5Q, R-3J0Y-UCP7.
+func TestSliceUserWireObjects(t *testing.T) {
+	_ = struct {
+		Name        string
+		MemoryBytes int64
+		SwapBytes   int64
+		MemoryHigh  int64
+		MemoryMax   int64
+		FullAvg10   float64
+		FullAvg60   float64
+		Stuck       bool
+		Kill        Kill
+	}(SliceUser{})
+	_ = struct {
+		At      time.Time
+		Command string
+		Bytes   int64
+	}(Kill{})
+	kill := Kill{time.Date(2026, 11, 18, 12, 13, 14, 0, time.UTC), "agent", 123}
+	user := SliceUser{"alice", 12, 34, 56, 78, 1.25, 2.5, true, kill}
+	const want = `{"name":"alice","memory_bytes":12,"swap_bytes":34,"memory_high":56,"memory_max":78,"full_avg10":1.25,"full_avg60":2.5,"stuck":true,"kill":{"at":"2026-11-18T12:13:14Z","command":"agent","bytes":123}}`
+	raw, err := json.Marshal(user)
+	if err != nil || string(raw) != want {
+		t.Fatalf("marshal SliceUser = %s, %v, want %s", raw, err, want)
+	}
+	const wantZero = `{"name":"","memory_bytes":0,"swap_bytes":0,"memory_high":0,"memory_max":0,"full_avg10":0,"full_avg60":0,"stuck":false,"kill":{"at":"0001-01-01T00:00:00Z","command":"","bytes":0}}`
+	raw, err = json.Marshal(SliceUser{})
+	if err != nil || string(raw) != wantZero {
+		t.Fatalf("marshal zero SliceUser = %s, %v, want %s", raw, err, wantZero)
+	}
+	report, err := DecodeReport(strings.NewReader(`{"protocol":1,"slices":[{"account":"acme","users":[` + want + `]}]}`))
+	wantReport := Report{Protocol: Version, Slices: []Slice{{Account: "acme", Users: []SliceUser{user}}}}
+	if err != nil || !reflect.DeepEqual(report, wantReport) {
+		t.Fatalf("decode slice user = %+v, %v, want %+v", report.Slices, err, wantReport.Slices)
 	}
 }
 
@@ -260,6 +315,7 @@ func TestDecodeReport(t *testing.T) {
 		{json: `{"protocol":1} null`, err: ErrMalformed},
 		{json: `{"protocol":1,"booted":"yesterday"}`, err: ErrMalformed},
 		{json: `{"protocol":1,"sign_ins":[{"at":"yesterday"}]}`, err: ErrMalformed},
+		{json: `{"protocol":1,"slices":[{"users":[{"kill":{"at":"yesterday"}}]}]}`, err: ErrMalformed},
 		{json: `{"protocol":1,"bans":[{"expires":"yesterday"}]}`, err: ErrMalformed},
 		{json: `{"protocol":1,"host_backup":{"final":{"at":"yesterday"}}}`, err: ErrMalformed},
 		{json: `{"protocol":1,"backups":[{"account":"beta"},{"account":"acme"}],"restores":[{"id":"done","copy":"restored/example.txt","COPY":null}]}`, want: Report{Protocol: 1, Backups: []AccountBackup{{Account: "acme"}, {Account: "beta"}}, Restores: []RestoreResult{{ID: "done"}}}},
@@ -279,7 +335,20 @@ func TestDecodeReport(t *testing.T) {
 	}
 }
 
-// R-3K8V-84FW.
+// R-HGLB-F24I.
+func TestDecodeReportWithoutSliceUsers(t *testing.T) {
+	raw := `{"protocol":1,"attempted":3,"applied":3,"slices":[{"account":"acme","cpu_percent":1.5,"memory_bytes":1024}]}`
+	report, err := DecodeReport(strings.NewReader(raw))
+	if err != nil || report.Applied != 3 || report.Attempted != 3 || len(report.Slices) != 1 {
+		t.Fatalf("decode previous report = %+v, %v", report, err)
+	}
+	slice := report.Slices[0]
+	if slice.Account != "acme" || slice.CPUPercent != 1.5 || slice.MemoryBytes != 1024 || len(slice.Users) != 0 {
+		t.Errorf("decode previous slice = %+v", slice)
+	}
+}
+
+// R-HCXM-9QWF.
 func TestBounded(t *testing.T) {
 	base := Report{
 		Protocol: Version, Attempted: 7, Applied: 6,
@@ -365,6 +434,72 @@ func TestBounded(t *testing.T) {
 	prefix := strings.Repeat("a", 253)
 	if got := (Report{OS: prefix + "é"}).Bounded().OS; got != prefix {
 		t.Errorf("bounded OS = %q, want %q", got, prefix)
+	}
+}
+
+// R-HCXM-9QWF, R-HE5I-NIN4.
+func TestBoundedSliceUsers(t *testing.T) {
+	kill := Kill{time.Date(2026, 11, 18, 12, 13, 14, 0, time.UTC), "", 123}
+	acmeUser := SliceUser{"", 12, 34, 56, 78, 1.25, 2.5, true, kill}
+	betaUser := SliceUser{"", 21, 43, 65, 87, 2.5, 1.25, false, kill}
+	acme := Slice{Account: "acme", CPUPercent: 7.5, MemoryBytes: 1000}
+	beta := Slice{Account: "beta", CPUPercent: 2.5, MemoryBytes: 2000}
+	for i := 149; i >= 0; i-- {
+		acmeUser.Name = fmt.Sprintf("name%03d", i)
+		acme.Users = append(acme.Users, acmeUser)
+		betaUser.Name = fmt.Sprintf("name%03d", i)
+		betaUser.Kill.Bytes = int64(i)
+		if i == 50 {
+			betaUser.Name = "name049"
+		}
+		beta.Users = append(beta.Users, betaUser)
+	}
+	acme.Users[149].Name = "bob"
+	acme.Users[149].Kill.Command = strings.Repeat("a", 20)
+	acme.Users[148].Name = "alice"
+	acme.Users[148].Kill.Command = strings.Repeat("a", 70)
+	acme.Users[147].Kill.Command = strings.Repeat("<", 20)
+	acme.Users[146].Kill.Command = strings.Repeat("a", 61) + "é"
+
+	last := Slice{Account: "zulu", Users: []SliceUser{{Name: "user"}}}
+	original := Report{Slices: []Slice{last, beta, acme}}
+	before, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := original.Bounded()
+	wantAcme, wantBeta, wantLast := acme, beta, last
+	wantAcme.Users = []SliceUser{acme.Users[148], acme.Users[149]}
+	for i := 147; i >= 0; i-- {
+		wantAcme.Users = append(wantAcme.Users, acme.Users[i])
+	}
+	wantAcme.Users[0].Kill.Command = strings.Repeat("a", 62)
+	wantAcme.Users[2].Kill.Command = strings.Repeat("<", 10)
+	wantAcme.Users[3].Kill.Command = strings.Repeat("a", 61)
+	wantBeta.Users = []SliceUser{}
+	for i := 149; i > 100; i-- {
+		wantBeta.Users = append(wantBeta.Users, beta.Users[i])
+	}
+	// The two users named name049 straddle the cap. Their order comes from the input.
+	wantBeta.Users = append(wantBeta.Users, beta.Users[99])
+	wantLast.Users = nil
+	want := []Slice{wantAcme, wantBeta, wantLast}
+	if len(got.Slices) != len(want) {
+		t.Fatalf("bounded slices = %d, want %d", len(got.Slices), len(want))
+	}
+	for i, expected := range want {
+		actual := got.Slices[i]
+		if !slices.Equal(actual.Users, expected.Users) {
+			t.Errorf("%s users = %+v, want %+v", expected.Account, actual.Users, expected.Users)
+		}
+		actual.Users, expected.Users = nil, nil
+		if !reflect.DeepEqual(actual, expected) {
+			t.Errorf("bounded slice = %+v, want %+v", actual, expected)
+		}
+	}
+	after, err := json.Marshal(original)
+	if err != nil || string(after) != string(before) {
+		t.Error("Bounded mutated the receiver's slices or users")
 	}
 }
 

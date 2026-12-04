@@ -220,7 +220,7 @@ func TestErrorClasses(t *testing.T) {
 	}
 }
 
-// R-0K9R-765T R-GZ4I-34VZ R-H2S7-8G42 R-6VI4-NAW9 R-4NAU-0FP9 R-4M2X-MNYK R-5814-IJB2 R-5990-WB1R
+// R-0K9R-765T R-HJ14-6LLW R-H2S7-8G42 R-6VI4-NAW9 R-4NAU-0FP9 R-4M2X-MNYK R-5814-IJB2 R-5990-WB1R
 func TestPublishedValues(t *testing.T) {
 	eq(t, []string{store.OnDeleteKeep, store.OnDeleteDelete, store.VolumeKept, store.VolumeDeleting, store.VolumeDeleted},
 		[]string{"keep", "delete", "kept", "deleting", "deleted"})
@@ -230,8 +230,8 @@ func TestPublishedValues(t *testing.T) {
 		[]string{"provisioning", "running", "stopping", "stopped", "starting", "resizing", "deleting", "failed", "deleted", "closing", "opening", "replacing", "restoring"})
 	eq(t, []string{store.AccountPending, store.AccountActive, store.AccountFailed, store.AccountRemoving, store.UserActive,
 		store.UserLocked, store.UserRemoving}, []string{"pending", "active", "failed", "removing", "active", "locked", "removing"})
-	eq(t, []string{store.HealthSync, store.HealthPending, store.HealthError, store.HealthSilent, store.HealthNone, store.AlarmNone,
-		store.AlarmSilent, store.AlarmError}, []string{"sync", "pending", "error", "silent", "none", "", "silent", "error"})
+	eq(t, []string{store.HealthSync, store.HealthPending, store.HealthPressure, store.HealthError, store.HealthSilent, store.HealthNone,
+		store.AlarmNone, store.AlarmSilent, store.AlarmError}, []string{"sync", "pending", "pressure", "error", "silent", "none", "", "silent", "error"})
 	eq(t, []string{store.OpRunning, store.OpFailed, store.OpDone, store.OpCancelled, store.OpCreate, store.OpStop, store.OpStart,
 		store.OpResize, store.OpDelete, store.OpPlace, store.OpUnplace, store.OpClose, store.OpOpen, store.OpReplace, store.OpRestore},
 		[]string{"running", "failed", "done", "cancelled", "create", "stop", "start", "resize", "delete", "place", "unplace", "close", "open", "replace", "restore"})

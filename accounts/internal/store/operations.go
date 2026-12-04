@@ -309,7 +309,8 @@ func FinishWithRemoved(ctx context.Context, s *Store, opID string, u Update) ([]
 		case OpUnplace:
 			return purgeAccount(w.query, op.Account, stamp)
 		}
-		h, err := getHost(w.query, op.Host)
+		// Finishing an operation only uses the host's operational fields.
+		h, err := scanHost(w.query, w.row(hostSelectFields+", 0 FROM hosts WHERE name = ?", op.Host))
 		if err != nil {
 			return err
 		}

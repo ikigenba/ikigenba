@@ -16,7 +16,7 @@ const hostFields = `name, seq, state, reason, instance_type, root_gb, data_gb, i
 	allocation_id, association_id, eip, az, version, applied, attempted, report_error, alarm, running_since,
 	reported, operation, created, created_by`
 
-const hostSelect = `SELECT ` + hostFields +
+const hostSelectFields = `SELECT ` + hostFields +
 	`, (SELECT count(*) FROM accounts WHERE host = hosts.name),
 	coalesce((SELECT host_records.record_change FROM host_records WHERE host_records.host_name = hosts.name), ''),
 	coalesce((SELECT host_records.record_reason FROM host_records WHERE host_records.host_name = hosts.name), ''),
@@ -27,15 +27,16 @@ const hostSelect = `SELECT ` + hostFields +
 	), '') ELSE '' END,
 	coalesce((SELECT closed FROM host_closes WHERE host_seq = hosts.seq), -62135596800),
 	coalesce((SELECT r.mode FROM replacements r JOIN backup_operations b ON b.id = r.operation_id
-		WHERE b.id = hosts.operation AND b.host_seq = hosts.seq AND b.status IN ('running', 'failed')), '')
-	FROM hosts`
+		WHERE b.id = hosts.operation AND b.host_seq = hosts.seq AND b.status IN ('running', 'failed')), '')`
+
+const hostSelect = hostSelectFields + `, stuck FROM hosts`
 
 func scanHost(q query, r scanner) (h Host, err error) {
 	if err := r.Scan(&h.Name, &h.Seq, &h.State, &h.Reason, &h.Type, &h.RootGB, &h.DataGB,
 		&h.InstanceID, &h.RootVolume, &h.DataVolume, &h.AllocationID, &h.AssociationID, &h.EIP, &h.AZ,
 		&h.Version, &h.Applied, &h.Attempted, &h.ReportError, &h.Alarm, storedTime{&h.RunningSince},
 		storedTime{&h.Reported}, &h.Operation, storedTime{&h.Created}, &h.CreatedBy, &h.Accounts, &h.Change, &h.RecordReason,
-		&h.OnDelete, storedTime{&h.Closed}, &h.Replace); err != nil {
+		&h.OnDelete, storedTime{&h.Closed}, &h.Replace, &h.Stuck); err != nil {
 		return Host{}, err
 	}
 	h.Allowlist, err = allowlist(q, h.Name)

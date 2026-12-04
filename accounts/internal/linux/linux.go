@@ -189,6 +189,7 @@ type Host struct {
 	backups           []string
 	claudeFailed      bool
 	claudeFailAt      time.Time
+	zramFailure       packageFailure
 	nodeFailure       packageFailure
 	browserFailure    packageFailure
 	appliedRestore    atomic.Pointer[string]
@@ -199,6 +200,8 @@ type Host struct {
 	backupLegacyOnce  sync.Once
 	backupLegacyGIDs  map[string]int64
 	lockedBackupRepos map[string]error
+	pressureMu        sync.RWMutex
+	pressure          map[pressureUser]pressureState
 
 	previousCPU     cpuTimes
 	previousSlices  map[string]int64
@@ -214,6 +217,9 @@ type Host struct {
 
 // New builds a host using the injected environment.
 func New(env Env) *Host {
+	if env.Stderr != nil {
+		env.Stderr = &diagnosticWriter{out: env.Stderr}
+	}
 	return &Host{
 		env: env, written: make(map[string]struct{}), signIns: make(map[string]time.Time),
 		seedCommits: make(map[int64]string), homeCommits: make(map[int64]string),
@@ -222,6 +228,7 @@ func New(env Env) *Host {
 
 // Apply brings the host to the desired state in fail-fast order.
 func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr error) {
+	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
 	defer func() {
 		if err := h.removeClone(); applyErr == nil {
 			applyErr = err
@@ -299,6 +306,11 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	}
 	if err := h.isolation(ctx, s, clone.skippedUsers); err != nil {
 		return err
+	}
+	if !zramPaced {
+		if err := h.applyZram(ctx); err != nil {
+			return err
+		}
 	}
 	h.applyClaude(ctx)
 	h.applyPackage(ctx, packageNode, &h.nodeFailure)

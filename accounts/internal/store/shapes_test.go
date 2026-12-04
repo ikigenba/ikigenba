@@ -12,7 +12,7 @@ import (
 // These assignments use the public values as unnamed structs, so field order
 // and field types have to agree for the tests to compile.
 
-// R-4JN4-V4H6
+// R-HHT7-STV7
 var _ struct {
 	Name                                                                     string
 	Seq                                                                      int64
@@ -20,7 +20,7 @@ var _ struct {
 	RootGB, DataGB                                                           int
 	InstanceID, RootVolume, DataVolume, AllocationID, AssociationID, EIP, AZ string
 	Version, Applied, Attempted                                              int64
-	ReportError                                                              bool
+	ReportError, Stuck                                                       bool
 	Alarm                                                                    string
 	RunningSince, Reported                                                   time.Time
 	Operation                                                                string
@@ -179,9 +179,10 @@ const (
 	_ namedString = store.UserLocked
 	_ namedString = store.UserRemoving
 
-	// R-GZ4I-34VZ
+	// R-HJ14-6LLW
 	_ namedString = store.HealthSync
 	_ namedString = store.HealthPending
+	_ namedString = store.HealthPressure
 	_ namedString = store.HealthError
 	_ namedString = store.HealthSilent
 	_ namedString = store.HealthNone

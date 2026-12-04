@@ -9,7 +9,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/cli"
 )
 
-// R-7QD1-Z5PQ R-C7K6-723O R-VRO9-5HEU
+// R-7QD1-Z5PQ R-C7K6-723O R-HQCI-H822
 func TestEmbeddedResources(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -20,7 +20,7 @@ func TestEmbeddedResources(t *testing.T) {
 		{"etc", accounts.Etc, []string{"manifest.toml", "nginx.conf"}},
 		{"migrations", accounts.Migrations, []string{
 			"0001_accounts.sql", "0002_hosts.sql", "0003_bans.sql", "0004_invites.sql",
-			"0005_host_records.sql", "0006_kept_volumes.sql", "0007_host_backups.sql", "0008_weekly_retention.sql", "0009_team_template.sql",
+			"0005_host_records.sql", "0006_kept_volumes.sql", "0007_host_backups.sql", "0008_weekly_retention.sql", "0009_team_template.sql", "0010_memory_pressure.sql",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,6 +50,17 @@ func TestEmbeddedResources(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// R-HMOT-BWTZ
+func TestEmbeddedMemoryPressureMigration(t *testing.T) {
+	data, err := fs.ReadFile(accounts.Migrations(), "0010_memory_pressure.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "ALTER TABLE hosts ADD COLUMN stuck INTEGER NOT NULL DEFAULT 0;\n"; got != want {
+		t.Fatalf("migration = %q, want %q", got, want)
 	}
 }
 

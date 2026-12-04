@@ -146,7 +146,7 @@ func newBoxScenario(t *testing.T) *boxScenario {
 		},
 		After: func(d time.Duration) <-chan time.Time {
 			switch d {
-			case daemon.StreamTick, daemon.BackupTick:
+			case daemon.StreamTick, daemon.BackupTick, daemon.PressureTick:
 				return nil
 			case daemon.BoxTimeout:
 				timer := make(chan time.Time, 1)

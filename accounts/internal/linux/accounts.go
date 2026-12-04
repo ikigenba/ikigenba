@@ -239,6 +239,11 @@ func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, skippedUs
 			return err
 		}
 	}
+	for _, path := range []string{ZramScript, unitDirectory + ZramUnit} {
+		if err := h.secure(ctx, path); err != nil {
+			return err
+		}
+	}
 	for _, path := range slices.Sorted(maps.Keys(h.written)) {
 		if err := h.secure(ctx, path); err != nil {
 			return err

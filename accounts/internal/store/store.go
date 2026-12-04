@@ -31,7 +31,7 @@ type Host struct {
 	RootGB, DataGB                                                           int
 	InstanceID, RootVolume, DataVolume, AllocationID, AssociationID, EIP, AZ string
 	Version, Applied, Attempted                                              int64
-	ReportError                                                              bool
+	ReportError, Stuck                                                       bool
 	Alarm                                                                    string
 	RunningSince, Reported                                                   time.Time
 	Operation                                                                string
@@ -168,14 +168,15 @@ const (
 
 // Health and alarm values.
 const (
-	HealthSync    = "sync"
-	HealthPending = "pending"
-	HealthError   = "error"
-	HealthSilent  = "silent"
-	HealthNone    = "none"
-	AlarmNone     = ""
-	AlarmSilent   = "silent"
-	AlarmError    = "error"
+	HealthSync     = "sync"
+	HealthPending  = "pending"
+	HealthPressure = "pressure"
+	HealthError    = "error"
+	HealthSilent   = "silent"
+	HealthNone     = "none"
+	AlarmNone      = ""
+	AlarmSilent    = "silent"
+	AlarmError     = "error"
 )
 
 // Operation statuses and kinds.

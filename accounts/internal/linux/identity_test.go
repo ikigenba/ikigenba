@@ -631,7 +631,7 @@ func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
 }
 
 func TestApplySlicesAndPAM(t *testing.T) {
-	// R-CJM9-M9BJ R-U9X8-WR7R R-BU0D-L2QY
+	// R-HXNW-RUI8 R-U9X8-WR7R R-BU0D-L2QY
 	f := newHardeningFixture(t)
 	const unitDir = "/etc/systemd/system/"
 	const pamFile = "/etc/pam.d/sshd"
@@ -665,9 +665,9 @@ func TestApplySlicesAndPAM(t *testing.T) {
 	}}
 	f.apply(active)
 	f.expectFile(unitDir+linux.PoolSlice, "[Slice]\nCPUWeight=50\n", 0o644)
-	f.expectFile(unitDir+linux.AccountSlice("cit-ron"), "[Slice]\nCPUWeight=100\nMemoryHigh=1.5G\nMemoryMax=2G\nTasksMax=512\n", 0o644)
+	f.expectFile(unitDir+linux.AccountSlice("cit-ron"), "[Slice]\nCPUWeight=100\nMemoryHigh=2147483648\nMemoryMax=3221225472\nMemorySwapMax=1073741824\nTasksMax=512\n", 0o644)
 	person := linux.PersonSlice("cit-ron", "alice")
-	f.expectFile(unitDir+person, "[Slice]\nMemoryHigh=600M\nMemoryMax=1G\nTasksMax=256\n", 0o644)
+	f.expectFile(unitDir+person, "[Slice]\nMemoryHigh=1073741824\nMemoryMax=1610612736\nMemorySwapMax=536870912\nTasksMax=256\n", 0o644)
 	f.expectFile(unitDir+linux.PersonSlice("pear", "inert"), "keep", 0o644)
 	f.expectAbsent(unitDir + linux.AccountSlice("pear"))
 	f.expectAbsent(unitDir + linux.PersonSlice("pear", "deleted"))
@@ -720,7 +720,7 @@ func TestApplyLeavesAbsentPasswordAuth(t *testing.T) {
 }
 
 func TestApplyReloadsChangedSlicesBeforePAMFailure(t *testing.T) {
-	// R-CJM9-M9BJ
+	// R-HXNW-RUI8
 	f := newHardeningFixture(t)
 	state := protocol.DesiredState{}
 	f.apply(state)

@@ -146,7 +146,7 @@ func checkBackupHostPage(t *testing.T, f *fixture, h store.Host, view pages.Host
 		checkPageStore(t, err)
 		data.Report = &pages.ReportView{
 			Received: reported.UTC().Format(time.RFC3339), ReceivedText: reported.UTC().Format(pages.SecondLayout), Wanted: record.Version,
-			FailedUnits: []string{}, Slices: []pages.SliceRow{}, Bans: []pages.BanRow{}, Allowlist: []string{},
+			FailedUnits: []string{}, Slices: []pages.SliceRow{}, Users: []pages.MemoryRow{}, Bans: []pages.BanRow{}, Allowlist: []string{},
 		}
 	}
 	same(t, answer(f, "GET", target, "viewer"), expected(f, "GET", target, "host", 200, data))

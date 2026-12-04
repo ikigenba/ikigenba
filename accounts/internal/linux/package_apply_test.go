@@ -186,7 +186,7 @@ func (f *packageFixture) expectWork(p packageSpec, want ...string) {
 }
 
 func TestApplyMachinePackagePlan(t *testing.T) {
-	// R-FU5B-M0H6 R-3B01-919D R-G2OM-AEO1 R-G8S4-79DI
+	// R-FU5B-M0H6 R-3B01-919D R-G2OM-AEO1
 	f := newPackageFixture(t)
 	node, browser := clientPackages[0], clientPackages[1]
 	for _, p := range clientPackages {
@@ -379,7 +379,7 @@ func TestPackageStampEligibility(t *testing.T) {
 }
 
 func TestApplyPackageValidationRunsFirst(t *testing.T) {
-	// R-G8S4-79DI
+	// R-I677-G8P3
 	f := newPackageFixture(t)
 	f.put("/etc/group", "shell:x:990:alice\n", 0o644)
 	f.put("/etc/passwd", "alice:x:24001:24001::/home/alice:/bin/bash\n", 0o644)

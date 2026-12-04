@@ -636,7 +636,7 @@ func TestApplyClaudeFailureIsNonfatalAndPaced(t *testing.T) {
 	f.expectDiag(&linux.CommandError{Label: "dnf install", Result: outcome})
 	f.expectPackageCalls(claudeKeyProbe, claudePackageProbe, claudeInstall)
 	f.expectFile(linux.KeysDir+"/"+name, key+"\n", 0o644)
-	f.expectFile("/etc/systemd/system/"+linux.PersonSlice("citron", name), "[Slice]\nMemoryHigh=600M\nMemoryMax=1G\nTasksMax=256\n", 0o644)
+	f.expectFile("/etc/systemd/system/"+linux.PersonSlice("citron", name), "[Slice]\nMemoryHigh=1073741824\nMemoryMax=1610612736\nMemorySwapMax=536870912\nTasksMax=256\n", 0o644)
 	if !slices.Contains(f.commands, "useradd --uid 21001 --gid alice --groups shell,citron --create-home --home-dir "+f.path("/home/alice")+" --skel "+f.path(linux.SkelDir)+" --key HOME_MODE=0700 --shell /bin/bash alice") {
 		t.Fatal("user was not applied before the failed install")
 	}

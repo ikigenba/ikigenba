@@ -14,7 +14,7 @@ import (
 )
 
 func TestMemoryCloseFinals(t *testing.T) {
-	// R-8T53-JW66 R-7SBD-GFUL
+	// R-8T53-JW66 R-IH6A-W6DC
 	s := backupState()
 	now := fixtureTime
 	var accountPuts int
@@ -154,7 +154,7 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-47XB-KUA4 R-7SBD-GFUL
+	// R-Z3RQ-LFOV R-47XB-KUA4 R-IH6A-W6DC
 	s := backupState()
 	s.Accounts = nil
 	now := fixtureTime
@@ -257,7 +257,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-7R3H-2O3W R-YQCU-DYJ8 R-7SBD-GFUL
+	// R-7R3H-2O3W R-YQCU-DYJ8 R-IH6A-W6DC
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})

@@ -218,7 +218,7 @@ func TestDecodePreviousBackupWire(t *testing.T) {
 	}
 }
 
-// R-CS97-9JF3, R-3K8V-84FW.
+// R-CS97-9JF3, R-HCXM-9QWF.
 func TestBoundedBackups(t *testing.T) {
 	longEscaped := strings.Repeat("<", 50)
 	longMultibyte := strings.Repeat("a", 253) + "é"
@@ -315,7 +315,7 @@ func TestBoundedBackups(t *testing.T) {
 	}
 }
 
-// R-VBTK-6GRT.
+// R-HFDF-1ADT.
 func TestReportBudget(t *testing.T) {
 	n := int64(math.MaxInt64)
 	f := -1.2345678901234567e-06
@@ -339,7 +339,11 @@ func TestReportBudget(t *testing.T) {
 		report.FailedUnits = append(report.FailedUnits, strings.Repeat("\\", 250)+".swap")
 	}
 	for range 60 {
-		report.Slices = append(report.Slices, Slice{name, f, n})
+		slice := Slice{Account: name, CPUPercent: f, MemoryBytes: n}
+		for range 5 {
+			slice.Users = append(slice.Users, SliceUser{name, n, n, n, n, f, f, false, Kill{when, longError, n}})
+		}
+		report.Slices = append(report.Slices, slice)
 		report.Allowlist = append(report.Allowlist, strings.Repeat("a", 43))
 	}
 	for range 250 {

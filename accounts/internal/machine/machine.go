@@ -18,6 +18,7 @@ type Machine interface {
 	InstallDaemon(ctx context.Context, body io.Reader, digest string) error
 	Stream(ctx context.Context, s protocol.DesiredState) error
 	Backup(ctx context.Context, s protocol.DesiredState) error
+	Relieve(ctx context.Context, s protocol.DesiredState) error
 }
 
 // SeedMessage is the first commit's message in a new account folder.

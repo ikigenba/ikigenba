@@ -181,7 +181,7 @@ func TestPageNamesAndTimeLayouts(t *testing.T) {
 	}
 }
 
-// R-2QRO-TAYI R-CDGQ-KT3P R-CEOM-YKUE R-WM5Q-PQY7 R-WNDN-3IOW R-CH4F-Q4BS R-CICC-3W2H R-CM01-97AK R-WII1-KFQ4 R-CVUA-IWJR
+// R-2QRO-TAYI R-CDGQ-KT3P R-CEOM-YKUE R-WM5Q-PQY7 R-WNDN-3IOW R-CH4F-Q4BS R-CICC-3W2H R-CM01-97AK R-WII1-KFQ4 R-HRKE-UZSR R-HSSB-8RJG
 func TestPageDataShapes(t *testing.T) {
 	t.Helper()
 	_ = struct {
@@ -280,13 +280,29 @@ func TestPageDataShapes(t *testing.T) {
 		Reboot                                                                                                 bool
 		FailedUnits                                                                                            []string
 		Slices                                                                                                 []pages.SliceRow
+		Users                                                                                                  []pages.MemoryRow
 		Bans                                                                                                   []pages.BanRow
 		BanTotal                                                                                               int
 		Allowlist                                                                                              []string
 	}(pages.ReportView{})
+	_ = struct{ UsedBytes, SizeBytes, InodesUsed, InodesTotal int64 }(pages.VolumeView{})
+	_ = struct {
+		Account     string
+		CPUPercent  float64
+		MemoryBytes int64
+	}(pages.SliceRow{})
+	_ = struct{ Address, Banned, BannedText, Expires, ExpiresText string }(pages.BanRow{})
+	_ = struct {
+		User, Account                                 string
+		MemoryBytes, SwapBytes, MemoryHigh, MemoryMax int64
+		Pressure10, Pressure60                        float64
+		Stuck                                         bool
+		Killed, KilledText, KilledCommand             string
+		KilledBytes                                   int64
+	}(pages.MemoryRow{})
 }
 
-// R-A8L8-1TI4 R-A9T4-FL8T R-ATBI-JX3X R-CY71-2WPI R-WPTF-V26A R-CVUA-IWJR R-AICF-3ZFO R-AJKB-HR6D R-AM04-9ANR R-7E62-5GAS R-7FDY-J81H
+// R-A8L8-1TI4 R-A9T4-FL8T R-ATBI-JX3X R-CY71-2WPI R-WPTF-V26A R-HV84-0B0U R-AICF-3ZFO R-AJKB-HR6D R-AM04-9ANR R-7E62-5GAS R-7FDY-J81H
 func TestTemplateSet(t *testing.T) {
 	t.Chdir(t.TempDir())
 	independent, err := page.Templates().ParseFS(accounts.Assets(), "*.html")
@@ -329,7 +345,18 @@ func TestTemplateSet(t *testing.T) {
 	check("landing", pages.LandingData{Banner: b, Configured: true, Hosts: []pages.HostRow{}, KeptVolumes: []pages.KeptVolumeRow{}, Accounts: []pages.AccountRow{}, Users: []pages.UserRow{}})
 	reports := hostTemplateReports()
 	states := []string{store.HostProvisioning, store.HostRunning, store.HostStopping, store.HostStopped, store.HostStarting, store.HostResizing, store.HostDeleting, store.HostClosing, store.HostOpening, store.HostReplacing, store.HostRestoring, store.HostFailed}
-	healths := []string{store.HealthSync, store.HealthPending, store.HealthError, store.HealthSilent, store.HealthNone}
+	healths := []string{store.HealthSync, store.HealthPending, store.HealthError, store.HealthPressure, store.HealthSilent, store.HealthNone}
+	users := []pages.MemoryRow{
+		{User: "chosen-user", Account: "chosen-slice", MemoryBytes: 19, SwapBytes: 20, Pressure10: 12.1, Pressure60: 7.3},
+		{User: "chosen-stuck-user", Account: "chosen-slice", MemoryBytes: 21, SwapBytes: 22, MemoryHigh: 23, MemoryMax: 24,
+			Pressure10: 77.1, Pressure60: 63.9, Stuck: true, Killed: "2026-11-17T14:05:09Z", KilledText: "2026-11-17 14:05:09 UTC",
+			KilledCommand: "chosen-process", KilledBytes: 25},
+	}
+	for _, health := range healths {
+		for _, rows := range [][]pages.MemoryRow{{}, users} {
+			check("host", pages.HostData{Host: pages.HostView{State: store.HostRunning, Health: health}, Report: &pages.ReportView{Users: rows}})
+		}
+	}
 	for _, full := range []bool{false, true} {
 		var dnsName, eip, reason, stamp, visible, instance, volume string
 		var rows []pages.ToolRow
@@ -412,7 +439,7 @@ func hostTemplateReports() []*pages.ReportView {
 	const hostname = "reported-host.work.test"
 	empty := pages.ReportView{stamp, visible, hostname, "chosen-instance", "chosen-type", "chosen-ami", "chosen-os", "chosen-kernel",
 		"chosen-daemon", stamp, visible, 2, 3, "chosen-reason", 1, 2, 3, 4, 10, 11, 12, 13, pages.VolumeView{1, 2, 3, 4},
-		pages.VolumeView{5, 6, 7, 8}, 15, 16, true, []string{}, []pages.SliceRow{}, []pages.BanRow{}, 0, []string{}}
+		pages.VolumeView{5, 6, 7, 8}, 15, 16, true, []string{}, []pages.SliceRow{}, []pages.MemoryRow{}, []pages.BanRow{}, 0, []string{}}
 	withoutHostname := empty
 	withoutHostname.Hostname = ""
 	positiveBanTotal := empty

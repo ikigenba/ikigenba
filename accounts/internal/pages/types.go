@@ -160,6 +160,7 @@ type ReportView struct {
 	Reboot                                                                                                 bool
 	FailedUnits                                                                                            []string
 	Slices                                                                                                 []SliceRow
+	Users                                                                                                  []MemoryRow
 	Bans                                                                                                   []BanRow
 	BanTotal                                                                                               int
 	Allowlist                                                                                              []string
@@ -173,6 +174,16 @@ type SliceRow struct {
 	Account     string
 	CPUPercent  float64
 	MemoryBytes int64
+}
+
+// MemoryRow describes one user's memory use and last pressure kill.
+type MemoryRow struct {
+	User, Account                                 string
+	MemoryBytes, SwapBytes, MemoryHigh, MemoryMax int64
+	Pressure10, Pressure60                        float64
+	Stuck                                         bool
+	Killed, KilledText, KilledCommand             string
+	KilledBytes                                   int64
 }
 
 // BanRow describes a reported SSH ban and its times.

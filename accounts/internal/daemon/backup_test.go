@@ -309,6 +309,8 @@ func TestRunStartsBackupWorkersWithoutBoxAfterFirstApplyFails(t *testing.T) {
 			return stream.timer()
 		case daemon.BackupTick:
 			return backup.timer()
+		case daemon.PressureTick:
+			return nil
 		default:
 			t.Errorf("unexpected timer %v", interval)
 			return nil
@@ -340,8 +342,10 @@ func TestBackupWorkersDoNotStartWithoutAnApply(t *testing.T) {
 				passes.Add(1)
 				return nil
 			}
-			s.cfg.After = func(time.Duration) <-chan time.Time {
-				timers.Add(1)
+			s.cfg.After = func(d time.Duration) <-chan time.Time {
+				if d != daemon.PressureTick {
+					timers.Add(1)
+				}
 				return nil
 			}
 			s.cfg.Machine = machineProbe{
@@ -388,7 +392,10 @@ func TestRunCancelsAndDrainsBothBackupPasses(t *testing.T) {
 func testRunCancelsAndDrainsBothBackupPasses(t *testing.T, reason, last string) {
 	s := newBoxScenario(t)
 	ticks := make(chan chan time.Time, 4)
-	s.cfg.After = func(time.Duration) <-chan time.Time {
+	s.cfg.After = func(d time.Duration) <-chan time.Time {
+		if d == daemon.PressureTick {
+			return nil
+		}
 		tick := make(chan time.Time, 1)
 		ticks <- tick
 		return tick

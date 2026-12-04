@@ -38,13 +38,14 @@ const (
 const (
 	Version        = 1
 	MaxStateBytes  = 2 << 20
-	MaxReportBytes = 320 << 10
+	MaxReportBytes = 384 << 10
 	MaxBinaryBytes = 64 << 20
 	MaxBoxRequest  = 64 << 10
 	MaxBoxAnswer   = 1 << 20
 	MaxErrorBytes  = 4096
 	MaxFailedUnits = 100
 	MaxSlices      = 50
+	MaxSliceUsers  = 200
 	MaxSignIns     = 200
 	MaxBans        = 200
 	MaxAllowlist   = 50
@@ -152,9 +153,30 @@ type Disk struct {
 
 // Slice reports resource usage for an account.
 type Slice struct {
-	Account     string  `json:"account"`
-	CPUPercent  float64 `json:"cpu_percent"`
+	Account     string      `json:"account"`
+	CPUPercent  float64     `json:"cpu_percent"`
+	MemoryBytes int64       `json:"memory_bytes"`
+	Users       []SliceUser `json:"users"`
+}
+
+// SliceUser reports memory usage and pressure for a user in an account slice.
+type SliceUser struct {
+	Name        string  `json:"name"`
 	MemoryBytes int64   `json:"memory_bytes"`
+	SwapBytes   int64   `json:"swap_bytes"`
+	MemoryHigh  int64   `json:"memory_high"`
+	MemoryMax   int64   `json:"memory_max"`
+	FullAvg10   float64 `json:"full_avg10"`
+	FullAvg60   float64 `json:"full_avg60"`
+	Stuck       bool    `json:"stuck"`
+	Kill        Kill    `json:"kill"`
+}
+
+// Kill records the latest process termination attributed to a user.
+type Kill struct {
+	At      time.Time `json:"at"`
+	Command string    `json:"command"`
+	Bytes   int64     `json:"bytes"`
 }
 
 // SignIn records the most recent sign-in for a user.
@@ -300,6 +322,7 @@ func decodeObject(raw []byte, dst reflect.Value) error {
 func (r Report) Bounded() Report {
 	r.FailedUnits = smallest(r.FailedUnits, MaxFailedUnits, cmp.Compare[string])
 	r.Slices = smallest(r.Slices, MaxSlices, func(a, b Slice) int { return cmp.Compare(a.Account, b.Account) })
+	r.boundSliceUsers()
 	r.SignIns = smallest(r.SignIns, MaxSignIns, func(a, b SignIn) int { return cmp.Compare(a.User, b.User) })
 	r.BanTotal = max(r.BanTotal, len(r.Bans))
 	r.Bans = smallest(r.Bans, MaxBans, func(a, b Ban) int {
@@ -324,6 +347,19 @@ func (r Report) Bounded() Report {
 	r.Seeds = boundTemplateEntries(r.Seeds, MaxSeeds, func(seed Seed) (int64, string) { return seed.GID, seed.Commit })
 	r.Homes = boundTemplateEntries(r.Homes, MaxHomes, func(home Home) (int64, string) { return home.UID, home.Commit })
 	return r
+}
+
+func (r *Report) boundSliceUsers() {
+	remaining := MaxSliceUsers
+	for i := range r.Slices {
+		slice := &r.Slices[i]
+		slice.Users = smallest(slice.Users, remaining, func(a, b SliceUser) int { return cmp.Compare(a.Name, b.Name) })
+		for j := range slice.Users {
+			kill := &slice.Users[j].Kill
+			kill.Command = jsonStringPrefix(kill.Command, 64)
+		}
+		remaining -= len(slice.Users)
+	}
 }
 
 // smallest retains only the first limit entries of a stable sort.

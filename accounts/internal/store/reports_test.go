@@ -154,7 +154,61 @@ func closed(t *testing.T, ch <-chan struct{}, want bool) {
 	}
 }
 
-// R-H57Z-ZZLG R-J3Y6-6OLQ R-J562-KGCF R-J1ID-F54C
+// R-HLGW-Y53A R-HK90-KDCL
+func TestRecordReportMemoryPressure(t *testing.T) {
+	_, s, now := fixture(t)
+	*now = now.UTC().Truncate(time.Second)
+	host, provision := create(t, s)
+	otherHost, _ := create(t, s)
+	account, _ := place(t, s, "acme", host.Name)
+	otherAccount, _ := place(t, s, "local-other", host.Name)
+	remoteAccount, _ := place(t, s, "remote", otherHost.Name)
+	for _, user := range []struct{ account, name string }{
+		{account.Slug, "alice"}, {account.Slug, "bob"}, {otherAccount.Slug, "charlie"}, {remoteAccount.Slug, "dana"},
+	} {
+		value(t, result(s.AddUser(ctx, user.account, user.name, firstKey, caller)))
+	}
+	checkErr(t, s.Finish(ctx, provision.ID, store.Update{}), nil)
+	eq(t, value(t, result(s.Host(ctx, host.Name))).Stuck, false)
+	users := []protocol.SliceUser{
+		{Name: "bob", MemoryBytes: 111},
+		{Name: "charlie", Stuck: true},
+		{Name: "unknown", Stuck: true},
+		{Name: "alice", SwapBytes: 256, MemoryHigh: 512, FullAvg10: 75},
+	}
+	report := protocol.Report{Slices: []protocol.Slice{
+		{Account: remoteAccount.Slug, Users: []protocol.SliceUser{{Name: "dana", Stuck: true}}},
+		{Account: otherAccount.Slug, Users: []protocol.SliceUser{{Name: "alice", Stuck: true}}},
+		{Account: account.Slug, Users: users},
+	}}
+	tr := value(t, result(s.RecordReport(ctx, host.Name, report, *now)))
+	eq(t, tr, store.Transition{Before: store.HealthNone, After: store.HealthPending})
+	eq(t, value(t, result(s.Host(ctx, host.Name))).Stuck, false)
+	kept := value(t, result(s.Report(ctx, host.Name)))
+	eq(t, kept.Body.Slices, []protocol.Slice{{Account: otherAccount.Slug}, {Account: account.Slug, Users: []protocol.SliceUser{users[0], users[3]}}})
+
+	users[3].Stuck = true
+	users[3].Kill = protocol.Kill{At: *now, Bytes: 300, Command: "memory-test"}
+	tr = value(t, result(s.RecordReport(ctx, host.Name, report, *now)))
+	eq(t, tr, store.Transition{Before: store.HealthPending, After: store.HealthPressure})
+	kept = value(t, result(s.Report(ctx, host.Name)))
+	eq(t, kept.Body.Slices[1].Users, []protocol.SliceUser{users[0], users[3]})
+	host = value(t, result(s.Host(ctx, host.Name)))
+	eq(t, host.Stuck, true)
+	eq(t, host.Alarm, store.AlarmNone)
+	eq(t, store.Health(host, now.Add(store.SilentAfter)), store.HealthPressure)
+	eq(t, store.Health(host, now.Add(store.SilentAfter+time.Nanosecond)), store.HealthSilent)
+
+	report.Error = "apply failed"
+	tr = value(t, result(s.RecordReport(ctx, host.Name, report, *now)))
+	eq(t, tr, store.Transition{Before: store.HealthPressure, After: store.HealthError, ApplyFailed: true})
+	eq(t, value(t, result(s.Host(ctx, host.Name))).Stuck, true)
+	tr = value(t, result(s.RecordReport(ctx, host.Name, protocol.Report{Applied: host.Version}, *now)))
+	eq(t, tr, store.Transition{Before: store.HealthError, After: store.HealthSync, Synced: true, Applied: host.Version})
+	eq(t, value(t, result(s.Host(ctx, host.Name))).Stuck, false)
+}
+
+// R-H57Z-ZZLG R-HK90-KDCL R-J562-KGCF R-J1ID-F54C
 func TestHealthAndSilentSweep(t *testing.T) {
 	_, s, now := fixture(t)
 	stamp := now.UTC().Truncate(time.Second)
@@ -174,6 +228,14 @@ func TestHealthAndSilentSweep(t *testing.T) {
 	eq(t, store.Health(h, now.Add(4*time.Minute)), store.HealthNone)
 	eq(t, store.Health(h, now.Add(5*time.Minute)), store.HealthNone)
 	eq(t, store.Health(h, now.Add(6*time.Minute)), store.HealthSilent)
+	withoutReport := h
+	withoutReport.ReportError, withoutReport.Stuck = true, true
+	eq(t, store.Health(withoutReport, stamp), store.HealthNone)
+	restarted := h
+	restarted.Reported = stamp.Add(-store.SilentAfter - time.Second)
+	restarted.Applied = restarted.Version
+	restarted.Alarm = store.AlarmSilent
+	eq(t, store.Health(restarted, stamp), store.HealthSync)
 	k = value(t, result(s.Host(ctx, k.Name)))
 	eq(t, store.Health(k, now.Add(24*time.Hour)), store.HealthSync)
 	i = value(t, result(s.Host(ctx, i.Name)))

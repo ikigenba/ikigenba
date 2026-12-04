@@ -728,6 +728,7 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 		MemoryUsed: 101, MemoryAvailable: 102, SwapUsed: 103, SwapTotal: 104, Root: pages.VolumeView{UsedBytes: 201, SizeBytes: 202, InodesUsed: 203, InodesTotal: 204},
 		Data: pages.VolumeView{UsedBytes: 301, SizeBytes: 302, InodesUsed: 303, InodesTotal: 304}, Sessions: 5, Updates: 6, Reboot: true,
 		FailedUnits: []string{"chosen-z.service", "chosen-a.service"}, Slices: []pages.SliceRow{{Account: "alpha", CPUPercent: 8.7, MemoryBytes: 420}, {Account: "zulu", CPUPercent: 9.8, MemoryBytes: 410}},
+		Users: []pages.MemoryRow{},
 		Bans: []pages.BanRow{
 			{Address: "203.0.113.9", Banned: "2026-11-17T14:05:09Z", BannedText: "2026-11-17 14:05:09 UTC", Expires: "2026-11-17T14:15:09Z", ExpiresText: "2026-11-17 14:15:09 UTC"},
 			{Address: "192.0.2.9", Banned: "2026-11-17T14:04:09Z", BannedText: "2026-11-17 14:04:09 UTC", Expires: "2026-11-17T14:14:09Z", ExpiresText: "2026-11-17 14:14:09 UTC"},
@@ -781,7 +782,7 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 	legacy := protocol.Report{Protocol: protocol.Version, Applied: report.Applied, Attempted: report.Attempted, Error: report.Error, OS: "old-os"}
 	emptyView := &pages.ReportView{
 		Received: reportView.Received, ReceivedText: reportView.ReceivedText, Applied: legacy.Applied, Wanted: recorded.Version,
-		OS: legacy.OS, Error: legacy.Error, FailedUnits: []string{}, Slices: []pages.SliceRow{}, Bans: []pages.BanRow{}, Allowlist: []string{},
+		OS: legacy.OS, Error: legacy.Error, FailedUnits: []string{}, Slices: []pages.SliceRow{}, Users: []pages.MemoryRow{}, Bans: []pages.BanRow{}, Allowlist: []string{},
 	}
 	for _, total := range []int{0, 1, 517} {
 		t.Run(fmt.Sprintf("no ban rows with total %d", total), func(t *testing.T) {
@@ -795,4 +796,69 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 			same(t, answer(f, "GET", target, "viewer"), expected(f, "GET", target, "host", 200, pages.HostData{Banner: b, Host: view, Report: &want, Backups: backups, Seeds: seeds}))
 		})
 	}
+}
+
+// R-HU07-MJA5
+func TestHostUserMemoryReport(t *testing.T) {
+	f := setup(t)
+	st, ctx := f.cfg.Store, t.Context()
+	host, _, err := st.CreateHost(ctx, hostSpec, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range []struct {
+		name  string
+		users []string
+	}{{"alpha", []string{"bob", "zoe"}}, {"zulu", []string{"alice"}}} {
+		if _, _, err := st.PlaceAccount(ctx, account.name, host.Name, caller); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range account.users {
+			if _, err := st.AddUser(ctx, account.name, name, key, caller); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	received := f.cfg.Now()
+	killed := time.Date(2026, 12, 3, 5, 0, 5, 0, time.FixedZone("test", -5*3600))
+	r := protocol.Report{Protocol: protocol.Version, Slices: []protocol.Slice{
+		{Account: "zulu", Users: []protocol.SliceUser{{Name: "alice", Kill: protocol.Kill{Command: "discarded-process", Bytes: 99}}}},
+		{Account: "alpha", Users: []protocol.SliceUser{
+			{Name: "zoe", MemoryBytes: 1001, SwapBytes: 124, MemoryHigh: 1000, MemoryMax: 2000, FullAvg10: 77.2, FullAvg60: 34.1,
+				Stuck: true, Kill: protocol.Kill{At: killed, Command: "chosen-process", Bytes: 950}},
+			{Name: "bob"},
+		}},
+	}}
+	if _, err := st.RecordReport(ctx, host.Name, r, received); err != nil {
+		t.Fatal(err)
+	}
+	host, err = st.Host(ctx, host.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "/hosts/" + host.Name
+	data := pages.HostData{
+		Banner: banner(f, target, []page.Level{pages.HostLevel(host.Name)}),
+		Host: pages.HostView{Name: host.Name, DNSName: host.Name + "." + f.cfg.Domain, State: store.HostProvisioning,
+			Health: store.HealthPressure, Type: host.Type, RootGB: host.RootGB, DataGB: host.DataGB, AccountCount: 2,
+			Created: created, CreatedText: createdSecond, Allowlist: []string{}, Reported: created, ReportedText: createdMinute},
+		Report: &pages.ReportView{Received: created, ReceivedText: createdSecond, Wanted: host.Version,
+			FailedUnits: []string{}, Slices: []pages.SliceRow{{Account: "alpha"}, {Account: "zulu"}},
+			Users: []pages.MemoryRow{
+				{User: "bob", Account: "alpha"},
+				{User: "zoe", Account: "alpha", MemoryBytes: 1001, SwapBytes: 124, MemoryHigh: 1000, MemoryMax: 2000,
+					Pressure10: 77.2, Pressure60: 34.1, Stuck: true, Killed: "2026-12-03T10:00:05Z", KilledText: "2026-12-03 10:00:05 UTC",
+					KilledCommand: "chosen-process", KilledBytes: 950},
+				{User: "alice", Account: "zulu"},
+			}, Bans: []pages.BanRow{}, Allowlist: []string{},
+		},
+		Backups: []pages.BackupRow{{Account: "alpha", Health: store.BackupNone}, {Account: "zulu", Health: store.BackupNone}},
+		Seeds:   []pages.SeedRow{{Account: "alpha"}, {Account: "zulu"}},
+		Homes:   []pages.HomeRow{{User: "alice", Account: "zulu"}, {User: "bob", Account: "alpha"}, {User: "zoe", Account: "alpha"}},
+	}
+	got := pages.CapturePageData[pages.HostData](t, f.cfg, request("GET", target, "viewer"), "host")
+	if got.Report == nil || !reflect.DeepEqual(got.Report.Users, data.Report.Users) {
+		t.Fatalf("report = %#v, want memory rows %#v", got.Report, data.Report.Users)
+	}
+	same(t, answer(f, "GET", target, "viewer"), expected(f, "GET", target, "host", 200, data))
 }

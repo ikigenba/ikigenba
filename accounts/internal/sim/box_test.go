@@ -121,7 +121,7 @@ func runSandbox(t *testing.T, cfg Config, hosts int, forward http.HandlerFunc) *
 	})
 	watch := watchTimer(t, b.watches)
 	after := func(d time.Duration) <-chan time.Time {
-		if d == daemon.BoxTimeout || d == daemon.StreamTick || d == daemon.BackupTick {
+		if d == daemon.BoxTimeout || d == daemon.StreamTick || d == daemon.BackupTick || d == daemon.PressureTick {
 			return make(chan time.Time)
 		}
 		return watch(d)

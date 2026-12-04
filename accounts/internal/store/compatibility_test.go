@@ -266,6 +266,7 @@ func TestAdditiveMigrations(t *testing.T) {
 	backupSchema := value(t, result(fs.ReadFile(migrations, "0007_host_backups.sql")))
 	weeklySchema := value(t, result(fs.ReadFile(migrations, "0008_weekly_retention.sql")))
 	templateSchema := value(t, result(fs.ReadFile(migrations, "0009_team_template.sql")))
+	pressureSchema := value(t, result(fs.ReadFile(migrations, "0010_memory_pressure.sql")))
 	for _, table := range tableNames(string(old) + string(newSchema) + string(bansSchema) + string(inviteSchema) +
 		string(hostRecordsSchema) + string(keptSchema) + string(backupSchema) + string(templateSchema)) {
 		extra.WriteString("ALTER TABLE " + table + " ADD COLUMN future_note TEXT;\n")
@@ -279,7 +280,8 @@ ALTER TABLE hosts ADD COLUMN record_reason TEXT;
 		"0003_bans.sql": {Data: bansSchema}, "0004_invites.sql": {Data: inviteSchema},
 		"0005_host_records.sql": {Data: hostRecordsSchema}, "0006_kept_volumes.sql": {Data: keptSchema},
 		"0007_host_backups.sql": {Data: backupSchema}, "0008_weekly_retention.sql": {Data: weeklySchema},
-		"0009_team_template.sql": {Data: templateSchema}, "0010_expand.sql": {Data: []byte(extra.String())}}
+		"0009_team_template.sql": {Data: templateSchema}, "0010_memory_pressure.sql": {Data: pressureSchema},
+		"0011_expand.sql": {Data: []byte(extra.String())}}
 	cfg.Rand = new(counterRandom)
 	_, withExtra := open(t, filepath.Join(t.TempDir(), "expand.db"), expanded, cfg)
 	for _, s := range []*store.Store{baseline, withoutLegacy, withExtra} {

@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"slices"
@@ -354,10 +355,16 @@ func (m *Memory) Inspect(_ context.Context, s protocol.DesiredState) (protocol.R
 	if m.disk != nil {
 		report.Seeds, report.Homes = m.disk.templateReport(s)
 	}
-	for slug := range m.accounts {
-		report.Slices = append(report.Slices, protocol.Slice{Account: slug})
+	users := make(map[string][]protocol.SliceUser, len(m.accounts))
+	for _, user := range m.users {
+		users[user.Account] = append(users[user.Account], protocol.SliceUser{Name: user.Name})
 	}
-	sort.Slice(report.Slices, func(i, j int) bool { return report.Slices[i].Account < report.Slices[j].Account })
+	for slug := range m.accounts {
+		members := users[slug]
+		slices.SortFunc(members, func(a, b protocol.SliceUser) int { return cmp.Compare(a.Name, b.Name) })
+		report.Slices = append(report.Slices, protocol.Slice{Account: slug, Users: members})
+	}
+	slices.SortFunc(report.Slices, func(a, b protocol.Slice) int { return cmp.Compare(a.Account, b.Account) })
 	selection := selectBackups(s)
 	report.Backups, report.Restores = m.backupReport(selection)
 	report.HostBackup = m.hostBackup
@@ -365,6 +372,11 @@ func (m *Memory) Inspect(_ context.Context, s protocol.DesiredState) (protocol.R
 		report.HostBackup.Final = protocol.Step{}
 	}
 	return report, nil
+}
+
+// Relieve leaves the simulated machine as it is.
+func (m *Memory) Relieve(ctx context.Context, _ protocol.DesiredState) error {
+	return ctx.Err()
 }
 
 // InstallDaemon verifies the body and records its digest on success.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/cloud"
 	"github.com/ikigenba/ikigenba/accounts/internal/cloud/memory"
+	"github.com/ikigenba/ikigenba/accounts/internal/daemon"
 	"github.com/ikigenba/ikigenba/accounts/internal/settings"
 )
 
@@ -47,6 +48,9 @@ func launchSandboxHost(t *testing.T, c *memory.Cloud, name string) cloud.Instanc
 func watchTimer(t *testing.T, watchers chan<- chan time.Time) func(time.Duration) <-chan time.Time {
 	t.Helper()
 	return func(d time.Duration) <-chan time.Time {
+		if d == daemon.PressureTick {
+			return nil
+		}
 		if d != WatchInterval {
 			t.Errorf("watch delay = %v, want %v", d, WatchInterval)
 		}

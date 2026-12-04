@@ -47,6 +47,7 @@ const (
 	DownloadTimeout = 5 * time.Minute
 	StreamTick      = 30 * time.Second
 	BackupTick      = time.Minute
+	PressureTick    = 5 * time.Second
 	UserAgent       = "accountsd"
 )
 
@@ -60,6 +61,7 @@ const (
 	DiagApply     = "state apply failed"
 	DiagReport    = "report delivery failed"
 	DiagBackup    = "backup pass failed"
+	DiagPressure  = "memory pressure pass failed"
 	invalidBase   = "expected an absolute HTTP or HTTPS URL without credentials, query or fragment"
 	missingTimer  = "daemon requires a timer"
 	missingPeer   = "box listener requires peer credentials"
@@ -103,8 +105,12 @@ func Run(ctx context.Context, cfg Config) (result error) {
 	}
 	passCtx, stopPasses := context.WithCancel(ctx)
 	var passes sync.WaitGroup
-	passes.Go(func() { r.runPasses(passCtx, StreamTick, machine.Machine.Stream) })
-	passes.Go(func() { r.runPasses(passCtx, BackupTick, machine.Machine.Backup) })
+	passes.Go(func() {
+		r.runPasses(passCtx, r.firstApply, &r.reconciled, StreamTick, DiagBackup, machine.Machine.Stream)
+	})
+	passes.Go(func() {
+		r.runPasses(passCtx, r.firstApply, &r.reconciled, BackupTick, DiagBackup, machine.Machine.Backup)
+	})
 	var stopAccept context.CancelFunc
 	var boxDone chan struct{}
 	if cfg.Box != nil {
@@ -141,7 +147,11 @@ func Run(ctx context.Context, cfg Config) (result error) {
 			continue
 		}
 		r.attempted = state.Version
-		r.latest.Store(&state)
+		if r.latest.Swap(&state) == nil {
+			passes.Go(func() {
+				r.runPasses(passCtx, nil, &r.latest, PressureTick, DiagPressure, machine.Machine.Relieve)
+			})
+		}
 		fetchBackoff = MinBackoff
 
 		var updateErr error
@@ -168,19 +178,23 @@ func Run(ctx context.Context, cfg Config) (result error) {
 	return ctx.Err()
 }
 
-func (r *reconciler) runPasses(ctx context.Context, interval time.Duration, pass func(machine.Machine, context.Context, protocol.DesiredState) error) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-r.firstApply:
+func (r *reconciler) runPasses(ctx context.Context, ready <-chan struct{}, state *atomic.Pointer[protocol.DesiredState],
+	interval time.Duration, diagnostic string, pass func(machine.Machine, context.Context, protocol.DesiredState) error,
+) {
+	if ready != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ready:
+		}
 	}
 	for ctx.Err() == nil {
 		tick := r.cfg.After(interval)
 		if ctx.Err() != nil {
 			return
 		}
-		if err := pass(r.cfg.Machine, ctx, *r.reconciled.Load()); err != nil && ctx.Err() == nil {
-			r.diagnose(DiagBackup, err)
+		if err := pass(r.cfg.Machine, ctx, *state.Load()); err != nil && ctx.Err() == nil {
+			r.diagnose(diagnostic, err)
 		}
 		select {
 		case <-ctx.Done():

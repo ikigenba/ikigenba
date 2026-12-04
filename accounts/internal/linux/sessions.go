@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 // Session helper paths and scope placement timing.
@@ -138,12 +138,15 @@ func (h *Host) waitForScope(path, suffix string) error {
 
 const (
 	poolSliceContents    = "[Slice]\nCPUWeight=50\n"
-	accountSliceContents = "[Slice]\nCPUWeight=100\nMemoryHigh=1.5G\nMemoryMax=2G\nTasksMax=512\n"
-	personSliceContents  = "[Slice]\nMemoryHigh=600M\nMemoryMax=1G\nTasksMax=256\n"
+	accountSliceContents = "[Slice]\nCPUWeight=100\nMemoryHigh=%d\nMemoryMax=%d\nMemorySwapMax=%d\nTasksMax=512\n"
+	personSliceContents  = "[Slice]\nMemoryHigh=%d\nMemoryMax=%d\nMemorySwapMax=%d\nTasksMax=%d\n"
 	sharedPAMPath        = "/etc/pam.d/password-auth"
 )
 
 func (h *Host) slices(ctx context.Context, s protocol.DesiredState) error {
+	limits := SliceLimits(h.memoryTotalForLimits())
+	accountContents := fmt.Appendf(nil, accountSliceContents, limits.AccountHigh, limits.AccountMax, limits.AccountSwap)
+	personContents := fmt.Appendf(nil, personSliceContents, limits.UserHigh, limits.UserMax, limits.UserSwap, PersonTasksMax)
 	change, err := h.write(unitDirectory+PoolSlice, []byte(poolSliceContents), 0o644)
 	if err != nil {
 		return err
@@ -153,7 +156,7 @@ func (h *Host) slices(ctx context.Context, s protocol.DesiredState) error {
 		path := unitDirectory + AccountSlice(a.Slug)
 		switch a.State {
 		case protocol.AccountActive:
-			change, err = h.write(path, []byte(accountSliceContents), 0o644)
+			change, err = h.write(path, accountContents, 0o644)
 			reload = reload || change.changed
 		case protocol.AccountRemoved:
 			var removed bool
@@ -165,14 +168,16 @@ func (h *Host) slices(ctx context.Context, s protocol.DesiredState) error {
 		}
 	}
 	for _, u := range s.Users {
-		// Deleted users need not reference a current desired account.
-		if valid.Slug(u.Account) != nil {
+		// Deleted users can refer to a former account. Their unit name still
+		// has to be a single filesystem entry in the systemd unit directory.
+		name := PersonSlice(u.Account, u.Name)
+		if filepath.Base(name) != name || strings.ContainsRune(name, 0) {
 			continue
 		}
-		path := unitDirectory + PersonSlice(u.Account, u.Name)
+		path := unitDirectory + name
 		switch u.State {
 		case protocol.UserActive, protocol.UserLocked:
-			change, err = h.write(path, []byte(personSliceContents), 0o644)
+			change, err = h.write(path, personContents, 0o644)
 			reload = reload || change.changed
 		case protocol.UserDeleted:
 			var removed bool

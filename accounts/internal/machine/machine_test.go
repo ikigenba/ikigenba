@@ -19,13 +19,14 @@ import (
 var _ machine.Machine = (*machine.Memory)(nil)
 
 func TestMachineContracts(t *testing.T) {
-	// R-XPP6-GRP2 R-7QOL-B9O2 R-Y9A9-165I
+	// R-HWG0-E2RJ R-7QOL-B9O2 R-Y9A9-165I
 	var _ machine.Machine = (interface {
 		Apply(context.Context, protocol.DesiredState) error
 		Inspect(context.Context, protocol.DesiredState) (protocol.Report, error)
 		InstallDaemon(context.Context, io.Reader, string) error
 		Stream(context.Context, protocol.DesiredState) error
 		Backup(context.Context, protocol.DesiredState) error
+		Relieve(context.Context, protocol.DesiredState) error
 	})(nil)
 	const delay = 33 * time.Second
 	ctx, cancel := context.WithCancel(t.Context())
@@ -55,6 +56,9 @@ func TestMachineContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := m.Backup(t.Context(), protocol.DesiredState{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Relieve(t.Context(), protocol.DesiredState{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.(*machine.Memory).State(); !reflect.DeepEqual(got, machine.Snapshot{
@@ -396,12 +400,15 @@ func TestMemoryInspectReportsTemplateCommits(t *testing.T) {
 }
 
 func TestMemoryInspect(t *testing.T) {
-	// R-BE5O-M23X R-7SBD-GFUL
+	// R-BE5O-M23X R-IH6A-W6DC
 	now := time.Unix(48, 1234).In(time.FixedZone("test", -3600))
 	m := backupMachine(&now, nil, nil)
 	s := protocol.DesiredState{Host: "host01", Domain: "hosts.example.com", RootGB: 20, DataGB: 30, DataVolume: "vol-00000001", Accounts: []protocol.Account{
 		{Slug: "zebra", GID: 20000, State: protocol.AccountActive},
 		{Slug: "alpaca", GID: 20001, State: protocol.AccountActive},
+	}, Users: []protocol.User{
+		{Name: "zoe", UID: 20002, Account: "zebra", State: protocol.UserActive},
+		{Name: "alice", UID: 20003, Account: "zebra", State: protocol.UserLocked},
 	}}
 	apply(t, m, s)
 	now = now.Add(time.Minute)
@@ -419,9 +426,12 @@ func TestMemoryInspect(t *testing.T) {
 	want := protocol.Report{
 		OS: machine.MemoryOS, Kernel: machine.MemoryKernel, Booted: time.Unix(48, 0).UTC(),
 		MemoryUsed: machine.MemoryUsed, MemoryAvailable: machine.MemoryAvailable,
-		Root:   protocol.Disk{UsedBytes: machine.MemoryDiskUsed, SizeBytes: 21 << 30, InodesUsed: machine.MemoryInodesUsed, InodesTotal: machine.MemoryInodesTotal},
-		Data:   protocol.Disk{UsedBytes: machine.MemoryDiskUsed, SizeBytes: 31 << 30, InodesUsed: machine.MemoryInodesUsed, InodesTotal: machine.MemoryInodesTotal},
-		Slices: []protocol.Slice{{Account: "alpaca"}, {Account: "zebra"}},
+		Root: protocol.Disk{UsedBytes: machine.MemoryDiskUsed, SizeBytes: 21 << 30, InodesUsed: machine.MemoryInodesUsed, InodesTotal: machine.MemoryInodesTotal},
+		Data: protocol.Disk{UsedBytes: machine.MemoryDiskUsed, SizeBytes: 31 << 30, InodesUsed: machine.MemoryInodesUsed, InodesTotal: machine.MemoryInodesTotal},
+		Slices: []protocol.Slice{
+			{Account: "alpaca"},
+			{Account: "zebra", Users: []protocol.SliceUser{{Name: "alice"}, {Name: "zoe"}}},
+		},
 		Bans: []protocol.Ban{
 			{Address: "192.0.2.7", Banned: time.Unix(108, 0).UTC(), Expires: time.Unix(708, 0).UTC()},
 			{Address: "192.0.2.77", Banned: time.Unix(108, 0).UTC(), Expires: time.Unix(708, 0).UTC()},
@@ -436,6 +446,7 @@ func TestMemoryInspect(t *testing.T) {
 	s.RootGB, s.DataGB = 21, 31
 	s.Accounts[0].State = protocol.AccountRemoved
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beaver", State: protocol.AccountActive})
+	s.Users = []protocol.User{{Name: "unapplied", UID: 20004, Account: "alpaca", State: protocol.UserActive}}
 	for _, volume := range []string{s.DataVolume, ""} {
 		s.DataVolume = volume
 		if volume == "" {
@@ -444,6 +455,42 @@ func TestMemoryInspect(t *testing.T) {
 		if got, err := m.Inspect(t.Context(), s); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("Inspect(%q) = %+v, %v, want %+v", volume, got, err, want)
 		}
+	}
+}
+
+// R-IOHP-6STI
+func TestMemoryRelievePreservesStateAndReports(t *testing.T) {
+	now := fixtureTime
+	m := backupMachine(&now, nil, nil)
+	s := backupState()
+	apply(t, m, s)
+	m.Ban("192.0.2.77")
+	m.AddDatabase("acme", "data/main.db", true)
+	runPass(t, m.Stream, s)
+	runPass(t, m.Backup, s)
+	wantState, wantReport := m.State(), inspect(t, m, s)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	different := protocol.DesiredState{Version: s.Version + 1, Host: "different"}
+	checkUnchanged := func() {
+		t.Helper()
+		if got := m.State(); !reflect.DeepEqual(got, wantState) {
+			t.Fatalf("State after Relieve = %+v, want %+v", got, wantState)
+		}
+		if got := inspect(t, m, s); !reflect.DeepEqual(got, wantReport) {
+			t.Fatalf("Inspect after Relieve = %+v, want %+v", got, wantReport)
+		}
+	}
+	for range 3 {
+		if err := m.Relieve(t.Context(), different); err != nil {
+			t.Fatalf("Relieve = %v", err)
+		}
+		checkUnchanged()
+		if err := m.Relieve(ctx, different); !errors.Is(err, ctx.Err()) || !reflect.DeepEqual(err, ctx.Err()) {
+			t.Fatalf("canceled Relieve = %v, want %v", err, ctx.Err())
+		}
+		checkUnchanged()
 	}
 }
 

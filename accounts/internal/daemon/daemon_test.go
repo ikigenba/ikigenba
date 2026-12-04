@@ -44,6 +44,7 @@ type machineProbe struct {
 	install func(context.Context, io.Reader, string) error
 	stream  func(context.Context, protocol.DesiredState) error
 	backup  func(context.Context, protocol.DesiredState) error
+	relieve func(context.Context, protocol.DesiredState) error
 }
 
 func (m machineProbe) Apply(ctx context.Context, s protocol.DesiredState) error {
@@ -77,6 +78,13 @@ func (m machineProbe) Stream(ctx context.Context, s protocol.DesiredState) error
 func (m machineProbe) Backup(ctx context.Context, s protocol.DesiredState) error {
 	if m.backup != nil {
 		return m.backup(ctx, s)
+	}
+	return nil
+}
+
+func (m machineProbe) Relieve(ctx context.Context, s protocol.DesiredState) error {
+	if m.relieve != nil {
+		return m.relieve(ctx, s)
 	}
 	return nil
 }
