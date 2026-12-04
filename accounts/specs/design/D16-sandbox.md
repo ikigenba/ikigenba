@@ -36,6 +36,8 @@ The memory cloud answers like AWS where accounts can tell the difference, so the
 
 **The host's name.** The sim gives a memory machine no domain of its own: the domain reaches it as a real host's does, in the desired state the daemon fetches, whose `Domain` accounts sets from the hosts domain it serves with (D13, D03), `hosts.test` in sandbox mode. The memory machine, asked to take `<host>.<domain>`, holds that name and reports it as the report's `hostname` (D15). So a simulated host's first report in sync already names it `host01.hosts.test`, the `host` tool shows that `hostname` in its `report` beside its own `dns_name`, and the host page shows both. After accounts restarts, the new loop's machine starts with no name and takes it again at its first apply, as it does the rest of the desired state.
 
+**Memory pressure** (memory pressure delivery, 2026-12-03). The simulated daemon runs the pressure worker as it runs the backup workers (D14), on the sim's timers, over the memory machine, whose `Relieve` does nothing and whose report names every user it holds under its account's slice with every figure zero, never stuck and with no kill (D15). So the sandbox shows the host page's per-user memory rows, one per user, and the hosts' health never `pressure`. It cannot show a user stuck, a kill, the scaled slice limits, the swap bound or zram: there is no memory to press, no process to kill and no unit to run, and no file of the sandbox makes one, since faking a stuck user would prove only the page's drawing, which the page tests prove with their own data (D06). Those are proved on a real host at the finish line.
+
 ## The bans file
 
 A memory machine has no sshd and no fail2ban, so nothing on it ever fails to sign in; a ban is put there by hand. A person at the sandbox writes lines to `state/sandbox-bans` in accounts' data directory; on this machine that is `~/.local/state/ikigenba/sandbox/<name>/apps/accounts/state/sandbox-bans`, `<name>` from `sandbox ls`. Each line is a host name and an address separated by spaces or TABs:
@@ -97,6 +99,7 @@ On a host, a person signed in over SSH starts `claude`, which starts `accountsd-
 | The host's name | once `host01` is in `sync`, `host` answers `dns_name` `host01.hosts.test` and a `report` whose `hostname` is `host01.hosts.test`; the host page shows the same name and the reported hostname; the memory cloud's file holds one A record at `host01.hosts.test` whose one value is the host's `eip`. |
 | Create an account | `create_account` → `pending` while the A record's change is `PENDING` (5 s) and until the host applies the version that added it → `active`. |
 | Add users | `add_user` → `pending: true` → applied after one poll wake and `ApplyDelay`. |
+| User memory | once a user is applied, the host page's report lists the user under its account with every figure 0, not stuck and no kill; the host's health is never `pressure` in the sandbox. |
 | Lock, unlock, delete | the state changes, the machine applies it; `delete_user` shows `removing` until the report applies it, then the row is gone. |
 | Stop, start | `stopping` (10 s) → `stopped`, its loop cancelled and health keeping the last report's word; `starting` (20 s boot) → `running`, a new loop, back to `sync`. |
 | Resize | `resizing` through the modification (10 s + 10 s) and, for a type change, a stop and start. |
