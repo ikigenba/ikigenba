@@ -40,7 +40,24 @@
      .FailedUnits ([]string, the failed systemd units, sorted; empty when
      none), .Slices (a slice, one per account slice the host reported,
      sorted by account slug), each with .Account (string, the slug),
-     .CPUPercent (float64) and .MemoryBytes (int64), .Bans (a slice, the
+     .CPUPercent (float64) and .MemoryBytes (int64), .Users (a slice, one
+     per user of those accounts the host reported, sorted by account slug
+     and then by name, at most 200; empty when none, as from a daemon older
+     than the field), each with .User (string, the user's name), .Account
+     (string, the user's account's slug), .MemoryBytes and .SwapBytes
+     (int64, the memory and swap the user's slice holds), .MemoryHigh and
+     .MemoryMax (int64, the limits in force on the user's slice: past
+     .MemoryHigh the user's work is slowed while memory is reclaimed, and
+     .MemoryMax is never passed; 0 when the slice has no such limit or it
+     could not be read), .Pressure10 and .Pressure60 (float64, the
+     percentage of the last 10 and 60 seconds in which all of the user's
+     work was stalled waiting for memory), .Stuck (bool, the user has been
+     stalled at 50% or more at every reading for 30 seconds), .Killed and
+     .KilledText (string, when the host last ended a process of the user
+     because the user was stuck, in the two forms of .Created; empty when
+     it has ended none since its daemon started), .KilledCommand (string,
+     that process's command name; empty when none) and .KilledBytes
+     (int64, the memory and swap that process held; 0 when none), .Bans (a slice, the
      host's current fail2ban bans as reported, newest first, at most 200;
      empty when none), each with .Address (string, the banned address,
      canonical), .Banned and .BannedText (string, when it was banned, in
@@ -115,7 +132,8 @@
      already there).
      Bytes and counts are shown as the plain integer, never a humanised
      size; load averages to two decimals and percents to one, by printf
-     here. Kinds and words for state, the delete's choice and health are
+     here; .Pressure10 and .Pressure60 to one decimal. Kinds and words for
+     state, the delete's choice and health are
      landing's host-state, host-on-delete and host-health templates.
      Hooks: title "<.Host.Name> · accounts"; h1 with text .Host.Name;
      p#headline.cluster holding the host-state span, then, when
@@ -155,6 +173,13 @@
      holding strong "Nothing heard from this host" and p (text "The host
      is running but has not reported for 5 minutes. People can still sign
      in with what it last applied.").
+     When .Host.Health is "pressure", div#pressure.alert.callout[data-kind=warn]
+     holding strong "A user is stuck for memory" and p (text "As of the
+     latest report, at least one user's work has been fully stalled
+     waiting for memory at least half of the time for 30 seconds. The
+     host ends that user's largest
+     process, then the next largest every 30 seconds while they stay
+     stuck. User memory below says who.").
      When .Host.BackupFlagged is above 0,
      div#backups-behind.alert.callout[data-kind=warn] holding strong
      "Backups are behind" and a p (text "1 account on this host is not
@@ -317,6 +342,29 @@
      read Account, CPU (%) (th.num), Memory (bytes) (th.num), with one
      tr[data-account=<.Account>] per slice holding td.slice-account
      (.Account in a code element), td.slice-cpu.num and td.slice-memory.num;
+     then h3 "User memory" and p.muted (text "Each user's memory and swap
+     against the limits of their slice, and how much of the last 10 and
+     60 seconds all of their work was stalled waiting for memory. A user
+     whose 10 s figure stays at 50% or more for 30 seconds is stuck: the
+     host ends their
+     largest process, then the next largest every 30 seconds while they
+     stay stuck. Nobody else's work is touched."), then either, when
+     .Users is empty, p#no-users.muted (text "No user memory reported."),
+     or div.table-scroll holding table#user-memory-list whose th read User,
+     Account, Memory (bytes), Swap (bytes), High (bytes), Max (bytes),
+     Stalled 10 s (%), Stalled 60 s (%) (each from Memory on th.num), Last
+     ended, with one tr[data-user=<.User>] per element of .Users, in its
+     order, holding td.memory-user (.User in a code element and, when
+     .Stuck, a space and span.badge.memory-stuck[data-kind=warn], text
+     "stuck"), td.memory-account (.Account in a code element),
+     td.memory-bytes.num, td.memory-swap.num, td.memory-high.num and
+     td.memory-max.num (each the integer; for .MemoryHigh and .MemoryMax
+     when 0, td.memory-high.num.muted and td.memory-max.num.muted with text
+     "none"), td.memory-pressure-10.num and td.memory-pressure-60.num, and
+     td.memory-killed (time[datetime=<.Killed>], text .KilledText, then
+     span.secondary-text.memory-killed-what holding .KilledCommand in a
+     code element, a space and .KilledBytes " bytes"; when .Killed is
+     empty, td.memory-killed.muted with text "none");
      then h3 "Bans" and p.muted (text "An address that fails to sign in
      too often is banned from this host for 10 minutes. An agent can lift
      a ban with the tools; the host lifts it at its next cycle."), then,
@@ -367,6 +415,10 @@
 {{end}}{{if eq .Health "silent"}}<div id="silent" class="alert callout" data-kind="warn">
 <strong>Nothing heard from this host</strong>
 <p>The host is running but has not reported for 5 minutes. People can still sign in with what it last applied.</p>
+</div>
+{{end}}{{if eq .Health "pressure"}}<div id="pressure" class="alert callout" data-kind="warn">
+<strong>A user is stuck for memory</strong>
+<p>As of the latest report, at least one user's work has been fully stalled waiting for memory at least half of the time for 30 seconds. The host ends that user's largest process, then the next largest every 30 seconds while they stay stuck. User memory below says who.</p>
 </div>
 {{end}}{{if gt .BackupFlagged 0}}<div id="backups-behind" class="alert callout" data-kind="warn">
 <strong>Backups are behind</strong>
@@ -525,6 +577,27 @@
 </table>
 </div>
 {{else}}<p id="no-slices" class="muted">No account slices reported.</p>
+{{end}}<h3 class="text-md">User memory</h3>
+<p class="muted">Each user's memory and swap against the limits of their slice, and how much of the last 10 and 60 seconds all of their work was stalled waiting for memory. A user whose 10 s figure stays at 50% or more for 30 seconds is stuck: the host ends their largest process, then the next largest every 30 seconds while they stay stuck. Nobody else's work is touched.</p>
+{{if .Users}}<div class="table-scroll">
+<table id="user-memory-list">
+<thead><tr><th>User</th><th>Account</th><th class="num">Memory (bytes)</th><th class="num">Swap (bytes)</th><th class="num">High (bytes)</th><th class="num">Max (bytes)</th><th class="num">Stalled 10 s (%)</th><th class="num">Stalled 60 s (%)</th><th>Last ended</th></tr></thead>
+<tbody>
+{{range .Users}}<tr data-user="{{.User}}">
+<td class="memory-user"><code>{{.User}}</code>{{if .Stuck}} <span class="badge memory-stuck" data-kind="warn">stuck</span>{{end}}</td>
+<td class="memory-account"><code>{{.Account}}</code></td>
+<td class="memory-bytes num">{{.MemoryBytes}}</td>
+<td class="memory-swap num">{{.SwapBytes}}</td>
+{{if .MemoryHigh}}<td class="memory-high num">{{.MemoryHigh}}</td>{{else}}<td class="memory-high num muted">none</td>{{end}}
+{{if .MemoryMax}}<td class="memory-max num">{{.MemoryMax}}</td>{{else}}<td class="memory-max num muted">none</td>{{end}}
+<td class="memory-pressure-10 num">{{printf "%.1f" .Pressure10}}</td>
+<td class="memory-pressure-60 num">{{printf "%.1f" .Pressure60}}</td>
+{{if .Killed}}<td class="memory-killed"><time datetime="{{.Killed}}">{{.KilledText}}</time><span class="secondary-text memory-killed-what"><code>{{.KilledCommand}}</code> {{.KilledBytes}} bytes</span></td>{{else}}<td class="memory-killed muted">none</td>{{end}}
+</tr>
+{{end}}</tbody>
+</table>
+</div>
+{{else}}<p id="no-users" class="muted">No user memory reported.</p>
 {{end}}<h3 class="text-md">Bans</h3>
 <p class="muted">An address that fails to sign in too often is banned from this host for 10 minutes. An agent can lift a ban with the tools; the host lifts it at its next cycle.</p>
 {{if .Bans}}<div class="table-scroll">

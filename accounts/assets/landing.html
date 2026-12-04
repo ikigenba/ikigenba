@@ -35,8 +35,10 @@
      .Health (string, from the host's latest report: "sync" the report
      applied the host's current desired state, "pending" the host has not
      yet applied a change made since, "error" the latest report says the
-     apply failed, "silent" the host is running and nothing has been heard
-     from it for 5 minutes, "none" no report has ever been received),
+     apply failed, "pressure" the latest report says a user on the host is
+     stuck waiting for memory, "silent" the host is running and nothing
+     has been heard from it for 5 minutes, "none" no report has ever been
+     received),
      .Type (string, the instance type, "t4g.medium"), .RootGB and .DataGB
      (int, the root and data volume sizes in GB), .EIP (string, the
      Elastic IP; empty until one is allocated), .AccountCount (int, how many
@@ -111,7 +113,7 @@
      "stopping", "starting", "resizing", "deleting", "closing", "opening",
      "replacing" and "restoring" info; "failed" err;
      "stopped" no kind. On delete: "keep" no kind, "delete" warn. Health: "sync" ok, "pending" info, "error" err,
-     "silent" warn, "none" no kind. Account state: "active" ok, "pending"
+     "pressure" warn, "silent" warn, "none" no kind. Account state: "active" ok, "pending"
      and "removing" info, "failed" err. User state: "active" ok, "locked" warn, "removing" info.
      Backup health: "healthy" ok, "stale" warn, "error" err, "none" no
      kind. Kept because: "deleted" no kind, "replaced" info.
@@ -153,7 +155,8 @@
      badge, and, when .Reason is not empty, span.secondary-text.host-reason
      (text .Reason), td.host-health holding
      span.status[data-status=<.Health>][data-kind=<kind>] with the health's
-     word ("in sync", "applying", "apply failed", "silent", "no report")
+     word ("in sync", "applying", "apply failed", "memory pressure",
+     "silent", "no report")
      and, when .BackupFlagged is above 0, a space and
      span.badge.host-backups[data-kind=warn] (text "backups behind"),
      td.host-type (.Type in a code element), td.host-root.num (.RootGB),
@@ -385,12 +388,13 @@
      text the word. Used by host. */}}
 {{define "backup-step"}}{{if eq . "done"}}<span class="status" data-status="done" data-kind="ok">done</span>{{else if eq . "failed"}}<span class="status" data-status="failed" data-kind="err">failed</span>{{else}}<span class="status" data-status="{{.}}" data-kind="info">pending</span>{{end}}{{end}}
 {{/* host-health: a host's health as a .status word. Data: the health
-     string, "sync", "pending", "error", "silent" or "none". Words and
-     kinds: "sync" "in sync" ok; "pending" "applying" info; "error" "apply
-     failed" err; "silent" "silent" warn; "none" "no report", no kind.
+     string, "sync", "pending", "error", "pressure", "silent" or "none".
+     Words and kinds: "sync" "in sync" ok; "pending" "applying" info;
+     "error" "apply failed" err; "pressure" "memory pressure" warn;
+     "silent" "silent" warn; "none" "no report", no kind.
      Hooks: span.status[data-status=<health>] with data-kind when it has
      one. Used by landing and host. */}}
-{{define "host-health"}}{{if eq . "sync"}}<span class="status" data-status="sync" data-kind="ok">in sync</span>{{else if eq . "pending"}}<span class="status" data-status="pending" data-kind="info">applying</span>{{else if eq . "error"}}<span class="status" data-status="error" data-kind="err">apply failed</span>{{else if eq . "silent"}}<span class="status" data-status="silent" data-kind="warn">silent</span>{{else}}<span class="status" data-status="{{.}}">no report</span>{{end}}{{end}}
+{{define "host-health"}}{{if eq . "sync"}}<span class="status" data-status="sync" data-kind="ok">in sync</span>{{else if eq . "pending"}}<span class="status" data-status="pending" data-kind="info">applying</span>{{else if eq . "error"}}<span class="status" data-status="error" data-kind="err">apply failed</span>{{else if eq . "pressure"}}<span class="status" data-status="pressure" data-kind="warn">memory pressure</span>{{else if eq . "silent"}}<span class="status" data-status="silent" data-kind="warn">silent</span>{{else}}<span class="status" data-status="{{.}}">no report</span>{{end}}{{end}}
 {{/* host-on-delete: what the delete asked of a host does with its data
      volume, as a .badge. Data: the choice string, "keep" or "delete".
      Words and kinds: "keep" "keeps data", no kind; "delete" "deletes
