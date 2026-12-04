@@ -221,6 +221,8 @@ func (h *Host) Backup(ctx context.Context, s protocol.DesiredState) (result erro
 		}))
 	}
 	if b.Restore != nil {
+		// The restore owns the disk until the state clears it, including
+		// when that state also names accounts awaiting a removal final.
 		if blocked := firstBackupError(installErr, firstBackupError(dirErr, cacheErr)); blocked != nil {
 			return firstBackupError(blocked, passErr)
 		}

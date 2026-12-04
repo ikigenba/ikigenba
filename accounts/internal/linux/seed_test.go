@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -235,7 +236,7 @@ func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
 }
 
 func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
-	// R-U989-HXXC
+	// R-M5JM-8PDR
 	for _, kind := range []string{"foreign directory", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -295,16 +296,25 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 				}
 			}
 			err = f.host.Apply(t.Context(), state)
-			if !errors.Is(err, machine.ErrFolderTaken) || !strings.Contains(err.Error(), path) ||
-				kind == "foreign directory" && !strings.Contains(err.Error(), strconv.Itoa(os.Getuid())) {
-				t.Fatalf("Apply = %v, want refusal with path and owner", err)
+			if !errors.Is(err, machine.ErrFolderTaken) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("Apply = %v, want refusal with path %s", err, path)
 			}
+			refusal := err.Error()
 			after, err := os.Lstat(f.path(path))
 			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
 				t.Fatalf("refused folder changed: %v, %v", after, err)
 			}
 			switch kind {
 			case "foreign directory":
+				owner := before.Sys().(*syscall.Stat_t)
+				ids := strings.FieldsFunc(refusal, func(r rune) bool { return r < '0' || r > '9' })
+				for _, id := range [...]uint32{owner.Uid, owner.Gid} {
+					i := slices.Index(ids, strconv.FormatUint(uint64(id), 10))
+					if i == -1 {
+						t.Fatalf("Apply = %q, want owner ID %d and group ID %d", refusal, owner.Uid, owner.Gid)
+					}
+					ids = slices.Delete(ids, i, i+1)
+				}
 				f.expectFile(path+"/AGENTS.md", protected, 0o640)
 			case "file":
 				f.expectFile(path, protected, 0o640)

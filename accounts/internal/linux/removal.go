@@ -75,6 +75,26 @@ func (h *Host) removalPending(account protocol.Account, backup *protocol.Backup)
 	return fmt.Errorf("%s: %w", account.Slug, machine.ErrRemovalPending)
 }
 
+// Identify foreign folders before a deleted user's files can be reassigned.
+func (h *Host) identifyForeignRemovedFolders(accounts []protocol.Account, work *accountApply) error {
+	for _, account := range accounts {
+		if account.State != protocol.AccountRemoved {
+			continue
+		}
+		info, owned, err := h.accountFolder(filepath.Join("/srv", account.Slug), account.GID)
+		if err != nil {
+			return err
+		}
+		if info != nil && !owned {
+			if work.foreignRemovedFolders == nil {
+				work.foreignRemovedFolders = make(map[string]bool)
+			}
+			work.foreignRemovedFolders[account.Slug] = true
+		}
+	}
+	return nil
+}
+
 func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState, work *accountApply) error {
 	for _, account := range s.Accounts {
 		if account.State == protocol.AccountRemoved {
@@ -101,6 +121,9 @@ func (h *Host) removeAccount(ctx context.Context, account protocol.Account, back
 		return err
 	}
 	if owned {
+		if work.foreignRemovedFolders[slug] {
+			return hostError(path, fs.ErrExist)
+		}
 		if pending := h.removalPending(account, backup); pending != nil {
 			work.deferError(pending)
 			return nil

@@ -298,7 +298,7 @@ func (h *Host) users(ctx context.Context, s protocol.DesiredState, work *account
 					accounts[a.Slug] = a
 				}
 			}
-			if err := h.deleteUser(ctx, u, accounts, work.refusedFolders); err != nil {
+			if err := h.deleteUser(ctx, u, accounts, work); err != nil {
 				return err
 			}
 		}
@@ -390,13 +390,13 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 	return nil
 }
 
-func (h *Host) deleteUser(ctx context.Context, u protocol.User, accounts map[string]protocol.Account, refusedFolders map[string]bool) error {
+func (h *Host) deleteUser(ctx context.Context, u protocol.User, accounts map[string]protocol.Account, work *accountApply) error {
 	uid, exists, err := h.accountUID(u.Name)
 	if err != nil {
 		return err
 	}
 	if exists {
-		if err := h.reassignFiles(ctx, uid, accounts, refusedFolders); err != nil {
+		if err := h.reassignFiles(ctx, uid, accounts, work); err != nil {
 			return err
 		}
 	}

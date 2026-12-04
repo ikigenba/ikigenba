@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/linux"
@@ -80,17 +81,16 @@ var acmeRemovalUnitChecks = [][]string{
 
 func stoppedRemovalUnit(c linux.Command) linux.Result {
 	if c.Args[1] == linux.AccountSlice("acme") {
-		return linux.Result{ExitCode: 3, Stdout: []byte("inactive\n")}
+		return linux.Result{ExitCode: 3, Stdout: []byte("active\n")}
 	}
-	return linux.Result{ExitCode: 6, Stdout: []byte("failed\n")}
+	return linux.Result{ExitCode: 4, Stdout: []byte("activating\n")}
 }
 
 func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
+	// R-LY87-Y2XL
 	for _, status := range []int{0, 3} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
-			// A credential with the same bytes as a stop state is valid.
-			f.state.Backup.Accounts[0].Credentials.SessionToken = "inactive"
 			f.put(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid+1), 0o600)
 			calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
 				if c.Name == "systemctl" {
@@ -120,6 +120,7 @@ func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
 }
 
 func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
+	// R-LY87-Y2XL
 	f, gid := newRemovalBackupFixture(t)
 	done := fmt.Sprintf("done %d\n", gid)
 	const target = linux.BackupDir + "/other-record"
@@ -145,15 +146,16 @@ func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
 	f.expectFile(target, done, 0o644)
 }
 
-func TestRemovalFinalWaitsForExactStoppedStates(t *testing.T) {
-	for _, output := range []string{"deactivating\n", "inactive", "inactive\n\n", " failed\n", ""} {
-		t.Run(fmt.Sprintf("%q", output), func(t *testing.T) {
+func TestRemovalFinalWaitsIfEitherUnitAnswersZero(t *testing.T) {
+	// R-LY87-Y2XL
+	for _, unit := range acmeRemovalUnitChecks {
+		t.Run(unit[2], func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
 			record := fmt.Sprintf("failed %d previous failure\n", gid)
 			f.put(acmeRemovalRecord, record, 0o600)
 			calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
-				if c.Name == "systemctl" && c.Args[1] == "accountsd-litestream@acme.service" {
-					return linux.Result{ExitCode: 3, Stdout: []byte(output)}, nil
+				if c.Name == "systemctl" && c.Args[1] == unit[2] {
+					return linux.Result{ExitCode: 0, Stdout: []byte("inactive\n")}, nil
 				}
 				return stoppedRemovalUnit(c), nil
 			})
@@ -183,6 +185,7 @@ func TestRemovalFinalLeavesRecordOnInitialUnitCheckFailure(t *testing.T) {
 }
 
 func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
+	// R-LY87-Y2XL
 	for _, entry := range []string{"missing", "file", "link", "other-gid"} {
 		t.Run(entry, func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -215,35 +218,64 @@ func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
 }
 
 func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
-	f, gid := newRemovalBackupFixture(t)
-	var unitChecks int
-	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
-		if c.Name == "systemctl" {
-			unitChecks++
-			if unitChecks == 4 {
-				return linux.Result{ExitCode: 0, Stdout: []byte("active\n"), Stderr: []byte("not part of the record\n")}, nil
+	// R-LY87-Y2XL
+	for _, tc := range []struct {
+		name             string
+		firstRestart     string
+		sliceProbeFailed bool
+	}{
+		{"both active", acmeRemovalUnitChecks[0][2], false},
+		{"only Litestream active", acmeRemovalUnitChecks[1][2], false},
+		{"Litestream active after slice probe launch failure", acmeRemovalUnitChecks[1][2], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, gid := newRemovalBackupFixture(t)
+			secret := f.state.Backup.Host.SessionToken
+			var unitChecks int
+			calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+				if c.Name == "systemctl" {
+					unitChecks++
+					if unitChecks == 3 && tc.sliceProbeFailed {
+						return linux.Result{}, errors.New("slice probe did not launch")
+					}
+					if unitChecks == 4 || unitChecks == 3 && c.Args[1] == tc.firstRestart {
+						return linux.Result{
+							ExitCode: 0, Stdout: []byte("failed\n" + secret),
+							Stderr: []byte("earlier detail\n" + c.Args[1] + " " + secret + "\n \t\n"),
+						}, nil
+					}
+					return stoppedRemovalUnit(c), nil
+				}
+				return linux.Result{}, nil
+			})
+			err := f.host.Backup(t.Context(), f.state)
+			var failure *linux.CommandError
+			if !errors.As(err, &failure) || failure.Label != "systemctl is-active" || failure.Result.ExitCode != 0 || failure.Err != nil {
+				t.Fatalf("unit restarted during removal final: %v", err)
 			}
-			return stoppedRemovalUnit(c), nil
-		}
-		return linux.Result{}, nil
-	})
-	err := f.host.Backup(t.Context(), f.state)
-	var failure *linux.CommandError
-	if !errors.As(err, &failure) || failure.Label != "systemctl is-active" || string(failure.Result.Stdout) != "active\n" {
-		t.Fatalf("unit restarted during removal final: %v", err)
+			if strings.Contains(err.Error(), secret) {
+				t.Fatal("unit check error exposed the host credential")
+			}
+			wantStdout := "failed\n" + machine.Redacted
+			wantStderr := "earlier detail\n" + tc.firstRestart + " " + machine.Redacted + "\n \t\n"
+			if string(failure.Result.Stdout) != wantStdout || string(failure.Result.Stderr) != wantStderr {
+				t.Fatal("unit check error did not carry the selected probe's redacted output")
+			}
+			f.expectFile(acmeRemovalRecord, fmt.Sprintf("failed %d %s: %s %s\n", gid, failure, tc.firstRestart, machine.Redacted), 0o600)
+			want := slices.Concat(acmeRemovalUnitChecks, [][]string{
+				{"cat", "config"}, {"backup", "--json", "--host", "acme", f.path("/srv/acme")},
+			}, acmeRemovalUnitChecks)
+			assertRemovalCommands(t, f, *calls, want...)
+			*calls = nil
+			f.backup()
+			assertRemovalCommands(t, f, *calls, want...)
+			f.expectFile(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid), 0o600)
+		})
 	}
-	f.expectFile(acmeRemovalRecord, fmt.Sprintf("failed %d %s\n", gid, failure), 0o600)
-	want := slices.Concat(acmeRemovalUnitChecks, [][]string{
-		{"cat", "config"}, {"backup", "--json", "--host", "acme", f.path("/srv/acme")},
-	}, acmeRemovalUnitChecks)
-	assertRemovalCommands(t, f, *calls, want...)
-	*calls = nil
-	f.backup()
-	assertRemovalCommands(t, f, *calls, want...)
-	f.expectFile(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid), 0o600)
 }
 
 func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
+	// R-LY87-Y2XL
 	f, gid := newRemovalBackupFixture(t)
 	failing := true
 	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
@@ -271,7 +303,39 @@ func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
 	f.expectFile(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid), 0o600)
 }
 
+func TestRemovalFinalStopsResticAfterInitOrBackupFailure(t *testing.T) {
+	// R-LY87-Y2XL
+	for _, verb := range []string{"init", "backup"} {
+		t.Run(verb, func(t *testing.T) {
+			f, gid := newRemovalBackupFixture(t)
+			calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+				if c.Name == "systemctl" {
+					return stoppedRemovalUnit(c), nil
+				}
+				switch c.Args[3] {
+				case verb:
+					return linux.Result{ExitCode: 1, Stderr: []byte("repository error\n")}, nil
+				case "cat":
+					return linux.Result{ExitCode: 10}, nil
+				default:
+					return linux.Result{}, nil
+				}
+			})
+			if err := f.host.Backup(t.Context(), f.state); err == nil {
+				t.Fatalf("restic %s failed without failing the pass", verb)
+			}
+			restic := [][]string{{"cat", "config"}, {"init"}}
+			if verb == "backup" {
+				restic = append(restic, []string{"backup", "--json", "--host", "acme", f.path("/srv/acme")})
+			}
+			assertRemovalCommands(t, f, *calls, slices.Concat(acmeRemovalUnitChecks, restic, acmeRemovalUnitChecks)...)
+			f.expectFile(acmeRemovalRecord, fmt.Sprintf("failed %d restic %s: exit status 1: repository error\n", gid, verb), 0o600)
+		})
+	}
+}
+
 func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
+	// R-LY87-Y2XL
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -295,8 +359,76 @@ func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
 	}
 }
 
+func TestRemovalFinalRequiresBackupConfiguration(t *testing.T) {
+	// R-LY87-Y2XL
+	f, gid := newRemovalBackupFixture(t)
+	record := fmt.Sprintf("failed %d earlier attempt\n", gid)
+	f.put(acmeRemovalRecord, record, 0o600)
+	calls := recordRemovalCommands(f, func(linux.Command) (linux.Result, error) {
+		t.Fatal("unexpected final without usable backup configuration")
+		return linux.Result{}, nil
+	})
+	f.state.Backup.Settings.EveryMinutes = 0
+	f.backup()
+	f.expectFile(acmeRemovalRecord, record, 0o600)
+	f.state.Backup = nil
+	f.backup()
+	f.expectFile(acmeRemovalRecord, record, 0o600)
+	assertRemovalCommands(t, f, *calls)
+}
+
+func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
+	// R-LY87-Y2XL
+	f, gid := newRemovalBackupFixture(t)
+	f.state.DataVolume = "vol-12345678"
+	f.state.Backup.Restore = &protocol.HostRestore{ID: "replacement"}
+	previous := fmt.Sprintf("failed %d earlier attempt\n", gid)
+	const sparePath = linux.BackupDir + "/removed/spare"
+	const spare = "done 20002\n"
+	f.put(acmeRemovalRecord, previous, 0o600)
+	f.put(sparePath, spare, 0o600)
+	var restoreCalls [][]string
+	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+		if c.Name == "systemctl" {
+			return stoppedRemovalUnit(c), nil
+		}
+		if f.state.Backup.Restore != nil {
+			restoreCalls = append(restoreCalls, c.Args)
+			return linux.Result{ExitCode: 10}, nil
+		}
+		return linux.Result{}, nil
+	})
+	withheld := f.state
+	withheld.Accounts, withheld.Users = nil, nil
+	f.prepareWholeRestore(withheld)
+	*calls = nil
+	f.backup()
+	b := f.state.Backup
+	repo := "s3:s3." + b.Region + ".amazonaws.com/" + b.Bucket + "/" + strings.TrimSuffix(b.HostPrefix, "/")
+	wantRestore := [][]string{{"-r", repo, "--insecure-no-password", "snapshots", "--json"}}
+	if !slices.EqualFunc(restoreCalls, wantRestore, slices.Equal[[]string]) || len(*calls) != 1 {
+		t.Fatalf("commands with a restore = %v, expected only %q", *calls, wantRestore)
+	}
+	if restored := f.report().HostBackup.Restored; restored.State != protocol.StepDone {
+		t.Fatalf("host restore did not run: %+v", restored)
+	}
+	f.expectFile(acmeRemovalRecord, previous, 0o600)
+	f.expectFile(sparePath, spare, 0o600)
+	f.expectFile("/srv/acme/data/app.db", walSQLite, 0o600)
+
+	f.state.Backup.Restore = nil
+	*calls = nil
+	f.backup()
+	want := slices.Concat(acmeRemovalUnitChecks, [][]string{
+		{"cat", "config"}, {"backup", "--json", "--host", "acme", f.path("/srv/acme")},
+	}, acmeRemovalUnitChecks)
+	assertRemovalCommands(t, f, *calls, want...)
+	f.expectFile(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid), 0o600)
+	f.expectFile(sparePath, spare, 0o600)
+}
+
 func TestBackupPassesPreserveRemovalRecordsAndInspectIgnoresThem(t *testing.T) {
-	// R-UK7C-XVLL
+	// R-M1VX-3E5O
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()
@@ -321,7 +453,7 @@ func TestBackupPassesPreserveRemovalRecordsAndInspectIgnoresThem(t *testing.T) {
 	absent := active
 	absent.Backup = nil
 	absent.Accounts = nil
-	for _, state := range []protocol.DesiredState{removed, absent} {
+	for _, state := range []protocol.DesiredState{active, removed, absent} {
 		f.state = state
 		for _, pass := range []func(){f.backup, f.stream} {
 			pass()

@@ -303,6 +303,9 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	if err := h.accounts(ctx, s, &work); err != nil {
 		return err
 	}
+	if err := h.identifyForeignRemovedFolders(s.Accounts, &work); err != nil {
+		return err
+	}
 	if err := h.users(ctx, s, &work); err != nil {
 		return err
 	}

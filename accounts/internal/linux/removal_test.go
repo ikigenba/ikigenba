@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/linux"
@@ -166,8 +167,11 @@ func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
 }
 
 func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
-	// R-UGJN-SKDI
+	// R-LX0B-KB6W R-M7ZF-08V5
 	f := newRemovalApplyFixture(t)
+	f.state.Users = []protocol.User{{Name: "bob", Account: "acme", UID: f.gid + 1, State: protocol.UserDeleted}}
+	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
+		f.gid, f.gid, f.gid+1, f.gid+1), 0o644)
 	paths := []string{
 		linux.BackupDir + "/acme.yml", linux.BackupDir + "/acme.env",
 		linux.BackupDir + "/meta/acme", linux.BackupDir + "/manifest/acme",
@@ -197,6 +201,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 	}
 	f.apply(f.state)
 	want := []string{
+		"userdel --remove bob",
 		f.rmCall(removalStage), f.rmCall(removalTree), f.rmCall(removalTree),
 		"userdel acme", "groupdel acme", f.gitUnset,
 	}
@@ -212,6 +217,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 }
 
 func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
+	// R-LX0B-KB6W
 	for _, kind := range []string{"file", "directory", "link"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)
@@ -261,8 +267,72 @@ func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
 	}
 }
 
+func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T) {
+	// R-LX0B-KB6W
+	f := newRemovalApplyFixture(t)
+	f.state.Accounts[0].GID = f.gid + 1
+	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid, State: protocol.UserDeleted}}
+	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
+		f.gid+1, f.gid+1, f.gid, f.gid), 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:bob\nacme:x:%d:\nbob:x:%d:\n", f.gid+1, f.gid), 0o644)
+	const notes = removalFolder + "/private/notes"
+	const elsewhere = "/srv/incoming"
+	f.put(notes, "foreign placement", 0o600)
+	f.put(elsewhere, "reassign this file", 0o600)
+	f.put(removalMail, "remove this account's mail", 0o600)
+	protected := []string{removalFolder, removalFolder + "/private", notes}
+	before := make(map[string]fs.FileInfo, len(protected))
+	for _, path := range protected {
+		before[path] = f.stat(path)
+	}
+	f.observe = func(c linux.Command) {
+		if c.Name != "chown" {
+			return
+		}
+		for _, arg := range c.Args {
+			if arg == f.path(removalFolder) || strings.HasPrefix(arg, f.path(removalFolder)+"/") {
+				t.Fatalf("chown reached a foreign removed folder: %q", c.Args)
+			}
+		}
+	}
+	f.apply(f.state)
+	f.expectSelected(func(call string) bool {
+		return strings.HasPrefix(call, "chown --no-dereference root -- ") || isAccountCleanup(call)
+	}, "chown --no-dereference root -- "+f.path(elsewhere), "userdel --remove bob", "groupdel bob",
+		"userdel acme", "groupdel acme", f.rmCall(removalMail))
+	for _, path := range protected {
+		info := f.stat(path)
+		oldStat := before[path].Sys().(*syscall.Stat_t)
+		newStat := info.Sys().(*syscall.Stat_t)
+		if !os.SameFile(before[path], info) || info.Mode() != before[path].Mode() ||
+			oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid {
+			t.Fatalf("foreign entry %s changed during Apply", path)
+		}
+	}
+	f.expectFile(notes, "foreign placement", 0o600)
+	f.expectAbsent(removalTree)
+	f.expectAbsent(removalMail)
+}
+
+func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
+	// R-LX0B-KB6W
+	f := newRemovalApplyFixture(t)
+	if err := os.Remove(f.path("/srv")); err != nil {
+		t.Fatal(err)
+	}
+	f.put("/srv", "not a directory", 0o600)
+	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid + 1, State: protocol.UserDeleted}}
+	const keys = linux.KeysDir + "/bob"
+	f.put(keys, "previous keys", 0o600)
+	err := f.host.Apply(t.Context(), f.state)
+	if !errors.Is(err, syscall.ENOTDIR) || !strings.Contains(err.Error(), removalFolder) {
+		t.Fatalf("Apply = %v, want a filesystem failure naming %s", err, removalFolder)
+	}
+	f.expectFile(keys, "previous keys", 0o600)
+}
+
 func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
-	// R-UE3V-10W4
+	// R-LX0B-KB6W R-M6RI-MH4G
 	launchErr := errors.New("could not start fake rm")
 	for _, tc := range []struct {
 		name   string
@@ -336,9 +406,9 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 }
 
 func TestApplyRemovalFinalRecord(t *testing.T) {
-	// R-UFBR-ESMT
+	// R-M0O0-PMEZ
 	for _, kind := range []string{
-		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "extra bytes", "no newline",
+		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "parent symlink", "extra bytes", "no newline",
 		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
 	} {
 		t.Run(kind, func(t *testing.T) {
@@ -364,6 +434,12 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 				f.put("/fixture/final", record, 0o600)
 				f.put(linux.BackupDir+"/removed/parent", "", 0o600)
 				if err := os.Symlink(f.path("/fixture/final"), f.path(acmeRemovalRecord)); err != nil {
+					t.Fatal(err)
+				}
+			case "parent symlink":
+				f.put("/fixture/acme", record, 0o600)
+				f.put(linux.BackupDir+"/parent", "", 0o600)
+				if err := os.Symlink(f.path("/fixture"), f.path(linux.BackupDir+"/removed")); err != nil {
 					t.Fatal(err)
 				}
 			case "extra bytes":
@@ -416,6 +492,12 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 				}
 				f.expectFile("/fixture/final", record, 0o600)
 			}
+			if kind == "parent symlink" {
+				if err := os.Remove(f.path(linux.BackupDir + "/removed")); err != nil {
+					t.Fatal(err)
+				}
+				f.expectFile("/fixture/acme", record, 0o600)
+			}
 			f.put(acmeRemovalRecord, record, 0o600)
 			f.apply(f.state)
 			f.expectAbsent(removalFolder)
@@ -426,7 +508,7 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 }
 
 func TestApplyRemovalSafeDirectories(t *testing.T) {
-	// R-U6SG-QEFY
+	// R-M33T-H5WD
 	t.Run("one lookup for all accounts", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -475,12 +557,17 @@ func TestApplyRemovalSafeDirectories(t *testing.T) {
 			case f.gitQuery:
 				return hostAnswer("/srv/acme\n"), true
 			case f.gitUnset:
-				return linux.Result{ExitCode: 7}, true
+				return linux.Result{ExitCode: 1}, true
 			default:
 				return linux.Result{}, false
 			}
 		}
-		f.applyFails(f.state, f.gitUnset, "git")
+		err := f.host.Apply(t.Context(), f.state)
+		var command *linux.CommandError
+		if !errors.As(err, &command) || command.Label != "git" || command.Result.ExitCode != 1 {
+			t.Fatalf("Apply = %v, want git unset exit status 1", err)
+		}
+		f.expectFile(removalMail, "kept after error", 0o600)
 	})
 }
 
@@ -531,7 +618,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-UQAU-UQB2
+	// R-M4BP-UXN2
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup

@@ -67,14 +67,15 @@ func (h *Host) snapshotRemoval(ctx context.Context, b *protocol.Backup, slug, pa
 
 func (h *Host) checkRemovalUnits(ctx context.Context, slug string, afterSnapshot bool) (bool, error) {
 	allStopped := true
-	var failure error
+	var probeErr, activeErr error
 	for _, unit := range removalUnits(slug) {
-		stopped, result, err := h.unitStopped(ctx, unit)
+		result, err := h.query(ctx, Command{Name: "systemctl", Args: []string{"is-active", unit}})
+		stopped := result.ExitCode != 0
 		allStopped = allStopped && stopped && err == nil
-		if afterSnapshot && !stopped && err == nil {
-			err = &CommandError{Label: "systemctl is-active", Result: result}
+		if afterSnapshot && !stopped && err == nil && activeErr == nil {
+			activeErr = backupCommandFailure("systemctl is-active", result, nil)
 		}
-		failure = firstBackupError(failure, err)
+		probeErr = firstBackupError(probeErr, err)
 	}
-	return allStopped, failure
+	return allStopped, firstBackupError(activeErr, probeErr)
 }

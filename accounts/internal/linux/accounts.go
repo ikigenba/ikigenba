@@ -20,11 +20,12 @@ import (
 const accountMode = fs.ModeSetgid | 0o770
 
 type accountApply struct {
-	clone           templateClone
-	refusedFolders  map[string]bool
-	accounts        []protocol.Account
-	safeDirectories map[string]bool
-	deferredErrors  []error
+	clone                 templateClone
+	refusedFolders        map[string]bool
+	foreignRemovedFolders map[string]bool
+	accounts              []protocol.Account
+	safeDirectories       map[string]bool
+	deferredErrors        []error
 }
 
 func (a *accountApply) deferError(err error) {
@@ -197,7 +198,7 @@ func (h *Host) visitChildren(path string, visit func(fs.DirEntry) error) error {
 	}
 }
 
-func (h *Host) reassignFiles(ctx context.Context, uid int64, accounts map[string]protocol.Account, refusedFolders map[string]bool) error {
+func (h *Host) reassignFiles(ctx context.Context, uid int64, accounts map[string]protocol.Account, work *accountApply) error {
 	owners := make(map[string]bool, len(accounts))
 	if err := h.passwd(func(user string, _, _ int64, home string) {
 		if _, found := accounts[user]; found && home == filepath.Join("/srv", user) {
@@ -208,16 +209,10 @@ func (h *Host) reassignFiles(ctx context.Context, uid int64, accounts map[string
 	}
 	return h.visitChildren("/srv", func(top fs.DirEntry) error {
 		name := top.Name()
-		if refusedFolders[name] {
+		if work.refusedFolders[name] || work.foreignRemovedFolders[name] {
 			return nil
 		}
 		base := filepath.Join("/srv", name)
-		if account := accounts[name]; account.State == protocol.AccountRemoved {
-			_, owned, err := h.accountFolder(base, account.GID)
-			if err != nil || !owned {
-				return err
-			}
-		}
 		owner := "root"
 		if top.IsDir() && owners[name] {
 			owner = name
