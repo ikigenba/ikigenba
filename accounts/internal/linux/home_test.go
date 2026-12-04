@@ -3,6 +3,7 @@ package linux_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -23,7 +24,10 @@ const (
 	homeDir          = "/home/" + homeUser
 	homeFile         = homeDir + "/" + linux.HomeAgentsFile
 	homeKeys         = linux.KeysDir + "/" + homeUser
-	homeAccountEntry = "acme:x:20000:20000::/srv/acme:/usr/sbin/nologin\n"
+)
+
+var (
+	homeAccountEntry = fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n", os.Getuid(), os.Getuid())
 	homeCreated      = homeAccountEntry + "daffy:x:20001:20001::/home/daffy:/bin/bash\n"
 )
 
@@ -39,7 +43,8 @@ func newHomeFixture(t *testing.T) (*hardeningFixture, protocol.DesiredState) {
 	t.Helper()
 	f := newHardeningFixture(t)
 	f.template["home/"+linux.HomeAgentsFile] = homeTemplateBody
-	f.put("/etc/group", "shell:x:990:\nacme:x:20000:\n", 0o644)
+	gid := fixtureFolderID(t)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:\nacme:x:%d:\n", gid), 0o644)
 	f.put("/etc/passwd", homeAccountEntry, 0o644)
 	f.put("/srv/acme/.git/config", "existing", 0o644)
 	execute := f.env.Execute
@@ -53,7 +58,7 @@ func newHomeFixture(t *testing.T) (*hardeningFixture, protocol.DesiredState) {
 	f.host = linux.New(f.env)
 	return f, protocol.DesiredState{
 		DataVolume: "vol-12345678",
-		Accounts:   []protocol.Account{{Slug: homeAccount, GID: 20000, State: protocol.AccountActive}},
+		Accounts:   []protocol.Account{{Slug: homeAccount, GID: gid, State: protocol.AccountActive}},
 		Users:      []protocol.User{{Name: homeUser, Account: homeAccount, UID: 20001, State: protocol.UserActive}},
 	}
 }

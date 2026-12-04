@@ -191,14 +191,14 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-CM22-DSSX R-0FNF-5G1G R-CQXN-WVRP R-KZ69-MFRD R-449M-FJ21 R-82VL-4Z30 R-CX15-TQH6 R-XYXQ-0KLZ R-SM70-07MK
+	// R-CM22-DSSX R-0FNF-5G1G R-KZ69-MFRD R-TULG-WP10 R-82VL-4Z30 R-XYXQ-0KLZ R-SM70-07MK
 	f := newHardeningFixture(t)
-	const groups = "willow:x:21000:\nperry:x:21001:maia\nmaia:x:21003:\nwheel:x:10:maia\n"
+	gid := fixtureFolderID(t)
+	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
 	f.put("/etc/group", groups, 0o644)
-	f.put("/etc/passwd", "perry:x:21001:21001::/srv/perry:/usr/sbin/nologin\nwillow:x:21000:21000::/srv/willow:/usr/sbin/nologin\nmaia:x:21003:21003::/home/maia:/bin/bash\n", 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("perry:x:%d:%d::/srv/perry:/usr/sbin/nologin\nwillow:x:21000:21000::/srv/willow:/usr/sbin/nologin\nmaia:x:21003:21003::/home/maia:/bin/bash\n", gid, gid), 0o644)
 	f.put("/etc/shadow", "maia:!:1:::::1:\n", 0o600)
 	f.put("/srv/willow/retained", "do not remove", 0o600)
-	f.put("/srv/citron/.git/config", "existing git configuration", 0o600)
 	f.put("/srv/perry/.git/config", "existing git configuration", 0o600)
 	f.put("/home/maia/cover", "private", 0o600)
 	f.setMode("/home/maia", 0o750)
@@ -206,7 +206,7 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 	first, second := fixtureKey("first"), fixtureKey("second")
 	state := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
 		{Slug: "citron", GID: 21002, State: protocol.AccountActive},
-		{Slug: "perry", GID: 21001, State: protocol.AccountActive},
+		{Slug: "perry", GID: gid, State: protocol.AccountActive},
 		{Slug: "willow", GID: 21000, State: protocol.AccountRemoved},
 	}, Users: []protocol.User{
 		{Name: "maia", Account: "perry", UID: 21003, State: protocol.UserActive, Keys: []string{first, second}},
@@ -264,11 +264,10 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 		"systemctl reload sshd.service",
 		"groupadd --system --gid 21002 citron",
 		"useradd --system --uid 21002 --gid citron --home-dir /srv/citron --no-create-home --shell /usr/sbin/nologin citron",
-		"chown citron:citron " + f.path("/srv/citron"),
-		"setfacl -d -m g::rwx,o::- " + f.path("/srv/citron"),
+		"chown citron:citron " + f.path("/srv/.citron.seed"),
+		"setfacl -d -m g::rwx,o::- " + f.path("/srv/.citron.seed"),
 		gitQuery,
 		"git config --file " + f.path("/etc/gitconfig") + " --add safe.directory /srv/citron",
-		"chown perry:perry " + f.path("/srv/perry"),
 		"usermod --append --groups shell,perry maia",
 		"usermod --expiredate  maia",
 		"groupadd --gid 21004 leon",
@@ -331,7 +330,8 @@ func TestApplyCreatesActiveUser(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHardeningFixture(t)
-			groups := "shell:x:990:\ncitron:x:20000:\n"
+			gid := fixtureFolderID(t)
+			groups := fmt.Sprintf("shell:x:990:\ncitron:x:%d:\n", gid)
 			var want []linux.Command
 			if tc.privateGroup {
 				groups += "alice:x:20001:\n"
@@ -339,7 +339,7 @@ func TestApplyCreatesActiveUser(t *testing.T) {
 				want = append(want, linux.Command{Name: "groupadd", Args: []string{"--gid", "20001", "alice"}})
 			}
 			f.put("/etc/group", groups, 0o644)
-			f.put("/etc/passwd", "citron:x:20000:20000::/srv/citron:/usr/sbin/nologin\n", 0o644)
+			f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\n", gid, gid), 0o644)
 			f.put("/srv/citron/.git/config", "existing", 0o644)
 			want = append(want, linux.Command{Name: "useradd", Args: []string{
 				"--uid", "20001", "--gid", "alice", "--groups", "shell,citron", "--create-home",
@@ -354,7 +354,7 @@ func TestApplyCreatesActiveUser(t *testing.T) {
 			}
 			f.apply(protocol.DesiredState{
 				DataVolume: "vol-12345678",
-				Accounts:   []protocol.Account{{Slug: "citron", GID: 20000, State: protocol.AccountActive}},
+				Accounts:   []protocol.Account{{Slug: "citron", GID: gid, State: protocol.AccountActive}},
 				Users:      []protocol.User{{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}},
 			})
 			if !reflect.DeepEqual(got, want) {
@@ -378,9 +378,10 @@ func TestApplyRepairsUserGroupMembership(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHardeningFixture(t)
-			groups := fmt.Sprintf("shell:x:990:%s\ncitron:x:20000:%s\nalice:x:20001:\n", tc.shellMembers, tc.acctMembers)
+			gid := fixtureFolderID(t)
+			groups := fmt.Sprintf("shell:x:990:%s\ncitron:x:%d:%s\nalice:x:20001:\n", tc.shellMembers, gid, tc.acctMembers)
 			f.put("/etc/group", groups, 0o644)
-			f.put("/etc/passwd", "citron:x:20000:20000::/srv/citron:/usr/sbin/nologin\nalice:x:20001:20001::/home/alice:/bin/bash\n", 0o644)
+			f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\nalice:x:20001:20001::/home/alice:/bin/bash\n", gid, gid), 0o644)
 			f.put("/srv/citron/.git/config", "existing", 0o644)
 			var got, want []linux.Command
 			if tc.wantAppend {
@@ -396,7 +397,7 @@ func TestApplyRepairsUserGroupMembership(t *testing.T) {
 			}
 			f.apply(protocol.DesiredState{
 				DataVolume: "vol-12345678",
-				Accounts:   []protocol.Account{{Slug: "citron", GID: 20000, State: protocol.AccountActive}},
+				Accounts:   []protocol.Account{{Slug: "citron", GID: gid, State: protocol.AccountActive}},
 				Users:      []protocol.User{{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}},
 			})
 			if !reflect.DeepEqual(got, want) {
@@ -527,17 +528,20 @@ func TestApplyReassignsDeletedUsersFiles(t *testing.T) {
 		}
 		return linux.Result{}, false
 	}
-	f.apply(protocol.DesiredState{
+	err := f.host.Apply(t.Context(), protocol.DesiredState{
 		DataVolume: "vol-12345678",
+		Backup:     installTestState().Backup,
 		Accounts: []protocol.Account{
-			{Slug: "named", GID: 25001, State: protocol.AccountRemoved},
-			{Slug: "mismatch", GID: 25003, State: protocol.AccountRemoved},
+			{Slug: "named", GID: uid, State: protocol.AccountRemoved},
 		},
 		Users: []protocol.User{
-			{Name: "retired", Account: "named", UID: uid, State: protocol.UserDeleted},
+			{Name: "retired", Account: "named", UID: 25005, State: protocol.UserDeleted},
 			{Name: "absent", Account: "named", UID: 25004, State: protocol.UserDeleted},
 		},
 	})
+	if !errors.Is(err, machine.ErrRemovalPending) {
+		t.Fatalf("Apply = %v, want pending removal after user reassignment", err)
+	}
 	want := []string{"usermod --expiredate 1 retired", "systemctl is-active " + retired, "systemctl stop " + retired, "chown", "userdel --remove retired", "groupdel retired"}
 	if !slices.Equal(got, want) || len(owners) != 0 || chowned <= linux.ChownBatch {
 		t.Fatalf("deletion steps = %v, want %v, reassigned %d paths, missing paths %v", got, want, chowned, owners)
@@ -633,6 +637,7 @@ func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
 func TestApplySlicesAndPAM(t *testing.T) {
 	// R-HXNW-RUI8 R-U9X8-WR7R R-BU0D-L2QY
 	f := newHardeningFixture(t)
+	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
 	const pamFile = "/etc/pam.d/sshd"
 	const sharedPAMPath = "/etc/pam.d/password-auth"
@@ -649,15 +654,15 @@ func TestApplySlicesAndPAM(t *testing.T) {
 	lastLine := "session optional pam_other.so \\\n\t" + strings.Repeat("long-option ", 400)
 	f.put(pamFile, preface+directSystemd+absoluteSystemd+"\n"+lastLine, 0o666)
 	f.put(sharedPAMPath, passwordPreface+passwordSystemd+continuedSystemd+longSystemd, 0o666)
-	f.put("/etc/group", "shell:x:990:alice\ncit-ron:x:20000:alice\nalice:x:20001:\n", 0o644)
-	f.put("/etc/passwd", "cit-ron:x:20000:20000::/srv/cit-ron:/usr/sbin/nologin\nalice:x:20001:20001::/home/alice:/bin/bash\n", 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice\ncit-ron:x:%d:alice\nalice:x:20001:\n", gid), 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("cit-ron:x:%d:%d::/srv/cit-ron:/usr/sbin/nologin\nalice:x:20001:20001::/home/alice:/bin/bash\n", gid, gid), 0o644)
 	f.put("/srv/cit-ron/.git/config", "data", 0o600)
 	f.put("/home/alice/file", "data", 0o600)
 	f.put(unitDir+linux.PersonSlice("pear", "inert"), "keep", 0o644)
 	f.put(unitDir+linux.AccountSlice("pear"), "remove", 0o644)
 	f.put(unitDir+linux.PersonSlice("pear", "deleted"), "remove", 0o644)
 	active := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
-		{Slug: "cit-ron", GID: 20000, State: protocol.AccountActive},
+		{Slug: "cit-ron", GID: gid, State: protocol.AccountActive},
 		{Slug: "pear", GID: 20010, State: protocol.AccountRemoved},
 	}, Users: []protocol.User{
 		{Name: "alice", Account: "cit-ron", UID: 20001, State: protocol.UserActive},

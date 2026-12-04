@@ -128,7 +128,8 @@ func (m *Memory) restoreHost(disk *memoryDisk, b *protocol.Backup, backups map[s
 		backup := backups[a.Slug]
 		facts := &backup.facts
 		if facts.Restored.ID == id && facts.Restored.State == protocol.StepDone {
-			if _, restored := disk.restored[a.Slug]; restored {
+			gid, hasFolder := disk.folders[a.Slug]
+			if _, restored := disk.restored[a.Slug]; restored && hasFolder && gid == a.GID {
 				continue
 			}
 		}
@@ -139,7 +140,8 @@ func (m *Memory) restoreHost(disk *memoryDisk, b *protocol.Backup, backups map[s
 			facts.Restored = failed(id, at, protocol.CodeFailed)
 			facts.Error = backupFailed
 		default:
-			disk.folders[a.Slug] = struct{}{}
+			disk.folders[a.Slug] = a.GID
+			delete(disk.seeds, a.Slug)
 			disk.restored[a.Slug] = struct{}{}
 			for _, path := range a.Databases {
 				disk.addDatabase(a.Slug, path, true)

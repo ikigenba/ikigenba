@@ -526,6 +526,7 @@ func hardeningPaths() []string {
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	// R-ZWIA-KLSM R-I677-G8P3 R-3ENQ-ECHG
 	f := newHardeningFixture(t)
+	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
 	const folder = "/srv/citron"
 	const home = "/home/alice"
@@ -545,9 +546,9 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		f.put(path, "fixture for "+path, 0o664)
 	}
 	f.setMode(home, 0o755)
-	f.put("/etc/group", "shell:x:990:alice,unlisted\ncitron:x:24000:alice\nalice:x:24001:\npear:x:24010:\n", 0o644)
-	f.put("/etc/passwd", "citron:x:24000:24000::/srv/citron:/usr/sbin/nologin\nalice:x:24001:24001::/home/alice:/bin/bash\n"+
-		"unlisted:x:24002:24002::/home/unlisted:/bin/bash\npear:x:24010:24010::/srv/pear:/usr/sbin/nologin\n", 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice,unlisted\ncitron:x:%d:alice\nalice:x:24001:\npear:x:24010:\n", gid), 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\nalice:x:24001:24001::/home/alice:/bin/bash\n"+
+		"unlisted:x:24002:24002::/home/unlisted:/bin/bash\npear:x:24010:24010::/srv/pear:/usr/sbin/nologin\n", gid, gid), 0o644)
 	f.put("/etc/shadow", "alice:!:1:::::1:\nunlisted:!:1::::::\n", 0o600)
 	f.put("/etc/pam.d/sshd", "session include password-auth\n", 0o644)
 	f.put(sharedPAMPath, "-session optional pam_systemd.so\n", 0o644)
@@ -561,7 +562,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		Host: "host04", Domain: "metaspot.org",
 		DataVolume: "vol-12345678", Unban: []string{"192.0.2.7"},
 		Accounts: []protocol.Account{
-			{Slug: "citron", GID: 24000, State: protocol.AccountActive},
+			{Slug: "citron", GID: gid, State: protocol.AccountActive},
 			{Slug: "pear", GID: 24010, State: protocol.AccountRemoved},
 		},
 		Users: []protocol.User{
@@ -584,6 +585,8 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		{"usermod", "--expiredate", "1", "unlisted"},
 		{"systemctl", "is-active", "user-24002.slice"},
 		{"systemctl", "stop", "user-24002.slice"},
+		{"systemctl", "is-active", linux.AccountSlice("pear")},
+		{"systemctl", "is-active", "accountsd-litestream@pear.service"},
 	}
 	want = append(want, initialHardeningCommands(f)...)
 	want = append(want, []string{"fail2ban-client", "set", "sshd", "unbanip", "192.0.2.7"})
@@ -597,9 +600,6 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		[]string{"blockdev", "--getsize64", dataDevice}, []string{"xfs_growfs", "-d", f.path("/data")}, []string{"systemctl", "daemon-reload"},
 		[]string{"sshd", "-t", "-f", f.path("/etc/ssh/sshd_config")}, []string{"systemctl", "reload", "sshd.service"}, []string{"systemctl", "daemon-reload"})
 	want = appendSecureCommands(f, want, after, linux.MCPHelper)
-	if before[folder].uid != 24000 || before[folder].gid != 24000 {
-		want = append(want, []string{"chown", "citron:citron", f.path(folder)}, []string{"setfacl", "-d", "-m", "g::rwx,o::-", f.path(folder)})
-	}
 	want = append(want, gitQuery, []string{"usermod", "--expiredate", "", "alice"},
 		[]string{"userdel", "pear"}, []string{"groupdel", "pear"})
 	secureLater := slices.Concat(hardeningPaths(), volumeFiles, []string{dataPrivateKey, dataPublicKey, sharedPAMPath, hostnameDropIn})

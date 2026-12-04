@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -26,7 +25,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 )
 
-const backupPartition = "aws"
+const backupPartition = "aws-cn"
 
 type backupSTS struct {
 	fixtureSTS
@@ -59,12 +58,16 @@ func stateResponse(t *testing.T, w *httptest.ResponseRecorder) protocol.DesiredS
 
 type desiredBackup struct {
 	*store.Store
-	backup *protocol.Backup
+	backup   *protocol.Backup
+	accounts []protocol.Account
 }
 
 func (s desiredBackup) Desired(ctx context.Context, name string) (protocol.DesiredState, error) {
 	state, err := s.Store.Desired(ctx, name)
 	state.Backup = s.backup
+	if s.accounts != nil {
+		state.Accounts = s.accounts
+	}
 	return state, err
 }
 
@@ -133,11 +136,11 @@ func TestBackupOverlayWithoutAccess(t *testing.T) {
 	expectState(t, get(), want)
 }
 
-// R-OFPP-5FPZ.
-func TestBackupCredentialsFollowActiveAndRestoringAccounts(t *testing.T) {
+// R-U80D-466N.
+func TestBackupCredentialsFollowActiveRemovedAndRestoringAccounts(t *testing.T) {
 	_, st, host := fixtureStore(t)
 	ctx := t.Context()
-	for _, slug := range []string{"zebra", "bravo", "acme"} {
+	for _, slug := range []string{"bravo", "acme"} {
 		addBoxAccount(t, st, host.Name, slug)
 	}
 	owner := identity.Caller{UserID: "owner"}
@@ -146,7 +149,7 @@ func TestBackupCredentialsFollowActiveAndRestoringAccounts(t *testing.T) {
 	}
 	hosts := settings.SandboxHosts
 	fake := &backupSTS{assume: func(r cloud.RoleRequest) (cloud.Credentials, error) {
-		return cloud.Credentials{AccessKeyID: "test-id", SecretAccessKey: "test-secret", SessionToken: r.Policy, Expires: fixtureNow.Add(time.Hour)}, nil
+		return cloud.Credentials{AccessKeyID: r.SessionName, SecretAccessKey: "test-secret", SessionToken: r.Policy, Expires: fixtureNow.Add(time.Hour)}, nil
 	}}
 	acc := access.New(access.Config{STS: fake, Hosts: hosts, Now: func() time.Time { return fixtureNow }})
 	stamps := new(requests)
@@ -154,25 +157,31 @@ func TestBackupCredentialsFollowActiveAndRestoringAccounts(t *testing.T) {
 	get := func() protocol.DesiredState {
 		return stateResponse(t, invoke(s, stamps.signed(ctx, http.MethodGet, protocol.StatePath, nil)))
 	}
-	grant := func(prefix string) protocol.Credentials {
-		return protocol.Credentials{AccessKeyID: "test-id", SecretAccessKey: "test-secret",
+	grant := func(slug, prefix string) protocol.Credentials {
+		return protocol.Credentials{AccessKeyID: access.SessionName(host.Name, slug), SecretAccessKey: "test-secret",
 			SessionToken: access.Policy(hosts.BackupBucket(), backupPartition, prefix), Expires: fixtureNow.Add(time.Hour)}
 	}
-	want := []protocol.AccountCredentials{
-		{Account: "acme", Credentials: grant(protocol.AccountPrefix("acme"))},
-		{Account: "zebra", Credentials: grant(protocol.AccountPrefix("zebra"))},
-	}
-	check := func(b *protocol.Backup) {
+	check := func(b *protocol.Backup, slugs ...string) {
 		t.Helper()
-		if b.Host != grant(protocol.HostPrefix(host.Name, host.Seq)) || !reflect.DeepEqual(b.Accounts, want) {
-			t.Fatal("wrong scoped backup credentials")
+		if b.Host != grant("", b.HostPrefix) {
+			t.Fatal("wrong host credentials")
+		}
+		if len(b.Accounts) != len(slugs) {
+			t.Fatalf("got %d account credential sets, want %d", len(b.Accounts), len(slugs))
+		}
+		for i, slug := range slugs {
+			want := protocol.AccountCredentials{Account: slug, Credentials: grant(slug, protocol.AccountPrefix(slug))}
+			if b.Accounts[i] != want {
+				t.Errorf("credential set %d: wrong account or credentials for %q", i, slug)
+			}
 		}
 	}
 	running := get()
-	check(running.Backup)
-	if len(running.Accounts) != 3 || running.Accounts[1].Slug != "bravo" || running.Accounts[1].State != protocol.AccountRemoved {
-		t.Fatalf("fixture did not expose the removed account: %+v", running.Accounts)
+	if len(running.Accounts) != 2 || running.Accounts[0].Slug != "acme" || running.Accounts[0].State != protocol.AccountActive ||
+		running.Accounts[1].Slug != "bravo" || running.Accounts[1].State != protocol.AccountRemoved {
+		t.Fatalf("fixture did not expose the active and removed accounts: %+v", running.Accounts)
 	}
+	check(running.Backup, "acme", "bravo")
 
 	_, replace, _, err := st.ReplaceHost(ctx, host.Name, store.ReplaceBackup, store.Target{}, owner)
 	if err != nil {
@@ -183,22 +192,24 @@ func TestBackupCredentialsFollowActiveAndRestoringAccounts(t *testing.T) {
 	}
 	restoring := get()
 	if len(restoring.Accounts) != 0 || restoring.Backup.Restore == nil || restoring.Backup.Restore.ID != replace.ID ||
-		len(restoring.Backup.Restore.Accounts) != 2 || restoring.Backup.Restore.Accounts[0].Slug != "acme" || restoring.Backup.Restore.Accounts[1].Slug != "zebra" {
+		len(restoring.Backup.Restore.Accounts) != 1 || restoring.Backup.Restore.Accounts[0].Slug != "acme" {
 		t.Fatalf("state did not expose the retired host's restore: %+v", restoring.Backup.Restore)
 	}
-	check(restoring.Backup)
+	check(restoring.Backup, "acme")
 
-	// Exercise an overlapping issue set too. The production store withholds ordinary
-	// accounts during a whole-host restore.
-	s.store = desiredBackup{Store: st, backup: restoring.Backup}
-	if err := st.Admit(ctx, replace.ID); err != nil {
-		t.Fatal(err)
+	// The production store withholds ordinary accounts during a whole-host restore.
+	// Supply both lists at the store seam to exercise their union.
+	combined := *restoring.Backup
+	combined.HostPrefix = protocol.HostPrefix(host.Name, host.Seq+1)
+	combined.Restore = &protocol.HostRestore{ID: replace.ID, Accounts: []protocol.RestoreAccount{{Slug: "acme"}, {Slug: "aardvark"}}}
+	s.store = desiredBackup{Store: st, backup: &combined, accounts: []protocol.Account{
+		running.Accounts[1], running.Accounts[0], {Slug: "zebra", State: "other"},
+	}}
+	overlap := get().Backup
+	if overlap.HostPrefix != combined.HostPrefix {
+		t.Fatalf("host prefix = %q, want %q", overlap.HostPrefix, combined.HostPrefix)
 	}
-	overlap := get()
-	if len(overlap.Accounts) != 3 || overlap.Backup.Restore == nil {
-		t.Fatal("fixture did not overlap active and restoring slugs")
-	}
-	check(overlap.Backup)
+	check(overlap, "aardvark", "acme", "bravo")
 }
 
 // R-GD3T-4WKA.

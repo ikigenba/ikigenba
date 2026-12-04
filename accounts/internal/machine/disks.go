@@ -23,7 +23,7 @@ type memoryDisk struct {
 	mu        sync.Mutex
 	owner     *byte
 	restoreID string
-	folders   map[string]struct{}
+	folders   map[string]int64
 	seeds     map[string]Seed
 	homes     map[string]Home
 	databases map[string]map[string]*memoryDatabase
@@ -56,7 +56,8 @@ type memoryCopies struct {
 	fileDirectories map[string]struct{}
 }
 
-func (d *Disks) disk(volume string, owner *byte, restoreID string) *memoryDisk {
+// lockDisk returns the requested disk with its lock held, or nil for no volume.
+func (d *Disks) lockDisk(volume string, owner *byte, restoreID string) *memoryDisk {
 	if volume == "" {
 		return nil
 	}
@@ -65,7 +66,7 @@ func (d *Disks) disk(volume string, owner *byte, restoreID string) *memoryDisk {
 	disk := d.volumes[volume]
 	if disk == nil {
 		disk = &memoryDisk{
-			owner: owner, restoreID: restoreID, folders: make(map[string]struct{}), seeds: make(map[string]Seed),
+			owner: owner, restoreID: restoreID, folders: make(map[string]int64), seeds: make(map[string]Seed),
 			homes:     make(map[string]Home),
 			databases: make(map[string]map[string]*memoryDatabase), restored: make(map[string]struct{}),
 			replicas: make(map[string]*memoryReplicas),
@@ -73,6 +74,7 @@ func (d *Disks) disk(volume string, owner *byte, restoreID string) *memoryDisk {
 		}
 		d.volumes[volume] = disk
 	}
+	disk.mu.Lock()
 	return disk
 }
 

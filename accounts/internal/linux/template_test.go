@@ -184,7 +184,7 @@ func checkTemplateFailure(t *testing.T, err error, state protocol.DesiredState, 
 }
 
 func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
-	// R-41TT-NZKN
+	// R-TTDK-IXAB
 	for _, setting := range []struct{ url, ref string }{
 		{"http://example.test/team", "main"},
 		{"https://example.test/team", "-c"},
@@ -377,7 +377,7 @@ func TestApplyTemplateRejectsInvalidCheckedOutFiles(t *testing.T) {
 }
 
 func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
-	// R-3UIF-DD4H R-449M-FJ21 R-431Q-1RBC R-XYXQ-0KLZ
+	// R-TOHY-ZUBJ R-TULG-WP10 R-431Q-1RBC R-XYXQ-0KLZ
 	f, state := newHomeFixture(t)
 	state.TemplateURL, state.TemplateRef = "https://example.test/team", "feature"
 	state.Accounts = append([]protocol.Account{
@@ -392,7 +392,7 @@ func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
 	}, state.Users...)
 	first, second := fixtureKey("retained first"), fixtureKey("retained second")
 	state.Users[3].Keys = []string{first, second}
-	f.put("/etc/group", "shell:x:990:daffy\nacme:x:20000:daffy\ndaffy:x:20001:\nretired:x:22002:\nwheel:x:10:bob\n", 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:daffy\nacme:x:%d:daffy\ndaffy:x:20001:\nretired:x:22002:\nwheel:x:10:bob\n", fixtureFolderID(t)), 0o644)
 	f.put("/etc/passwd", homeCreated+"retired:x:22002:22002::/srv/retired:/usr/sbin/nologin\n", 0o644)
 	f.put(homeFile, "existing home", 0o644)
 	f.put(homeKeys, fixtureKey("removed")+"\n", 0o644)
@@ -481,7 +481,7 @@ func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
 }
 
 func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
-	// R-40LX-A7TY R-3Y64-IOCK R-3S2M-LTN3 R-3WY8-4WLV
+	// R-TS5O-55JM R-TPPV-DM28 R-3WY8-4WLV R-TNA2-M2KU
 	f := newHardeningFixture(t)
 	f.template["home/AGENTS.md"] = homeTemplateBody
 	const rawName = "file-\xff"
@@ -491,7 +491,7 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 	state := protocol.DesiredState{DataVolume: "vol-12345678", Host: "host01",
 		Accounts: []protocol.Account{
 			{Slug: "birch", GID: 22002, State: protocol.AccountActive},
-			{Slug: "acme", GID: 22001, State: protocol.AccountActive},
+			{Slug: "acme", GID: fixtureFolderID(t), State: protocol.AccountActive},
 		},
 		Users: []protocol.User{
 			{Name: "duck", Account: "birch", UID: 22005, State: protocol.UserLocked},
@@ -551,7 +551,7 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 		f.expectFile("/home/"+u.Name+"/AGENTS.md", u.Name+", "+u.Account+", ("+u.Name+"), account, <nope>.\n", 0o600)
 	}
 
-	wantSeeds := []protocol.Seed{{GID: 22001, Commit: fixtureCommit}, {GID: 22002, Commit: fixtureCommit}}
+	wantSeeds := []protocol.Seed{{GID: fixtureFolderID(t), Commit: fixtureCommit}, {GID: 22002, Commit: fixtureCommit}}
 	wantHomes := []protocol.Home{{UID: 22003, Commit: fixtureCommit}, {UID: 22004, Commit: fixtureCommit}, {UID: 22005, Commit: fixtureCommit}}
 	check := func(host *linux.Host, s protocol.DesiredState, seeds []protocol.Seed, homes []protocol.Home) {
 		t.Helper()
@@ -576,12 +576,6 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 	}
 	f.put("/etc/passwd", users.String(), 0o644)
 	f.put("/etc/group", groups.String(), 0o644)
-	f.commands = nil
-	f.apply(state)
-	f.forbidCalls("runuser -u "+linux.CloneUser+" ", "useradd ", "groupadd --gid ",
-		"chown --no-dereference root:root "+f.path(linux.TemplateDir),
-		"chown nobody:nobody "+f.path(linux.CloneDir), "chown -R --no-dereference root:root "+f.path(linux.CloneDir))
-	check(f.host, state, wantSeeds, wantHomes)
 
 	// Recreate the same ids from a different clone to check replacement.
 	for _, path := range []string{"/srv/birch", "/home/duck"} {
@@ -613,6 +607,19 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 	other.Users[0].UID = 22100
 	other.Users[1].State = protocol.UserDeleted
 	check(f.host, other, nil, wantHomes[:1])
+
+	// The recording chown cannot give Birch's scratch folder a second uid.
+	// Replay the adopted Acme placement with the users on the actual fixture uid.
+	f.commands = nil
+	repeated := state
+	repeated.Accounts = repeated.Accounts[1:]
+	repeated.Users = repeated.Users[1:]
+	f.apply(repeated)
+	f.forbidCalls("runuser -u "+linux.CloneUser+" ", "useradd ", "groupadd --gid ",
+		"chown --no-dereference root:root "+f.path(linux.TemplateDir),
+		"chown nobody:nobody "+f.path(linux.CloneDir), "chown -R --no-dereference root:root "+f.path(linux.CloneDir))
+	check(f.host, repeated, wantSeeds[:1], wantHomes[:2])
+
 	f.apply(protocol.DesiredState{DataVolume: state.DataVolume})
 	check(f.host, state, nil, nil)
 }
@@ -650,7 +657,7 @@ func TestApplyRefusesACloneAncestorSymlink(t *testing.T) {
 }
 
 func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
-	// R-40LX-A7TY R-3UIF-DD4H
+	// R-TS5O-55JM R-TOHY-ZUBJ
 	f := newSeedFixture(t)
 	f.state.TemplateURL, f.state.TemplateRef = "https://example.test/team", "feature"
 	f.put(seedMarker, seedPending, 0o600)
@@ -665,7 +672,7 @@ func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
 	if failure := checkTemplateFailure(t, err, f.state, ""); failure.Err == nil {
 		t.Fatal("missing clone failure cause")
 	}
-	f.expectSeedCommands(f.chown(seedFolder), f.acl(seedFolder), f.headQuery())
+	f.expectSeedCommands(f.headQuery())
 	safeDir := "git config --file " + f.path("/etc/gitconfig") + " --add safe.directory " + seedFolder
 	if !slices.Contains(f.commands, safeDir) {
 		t.Fatalf("omitted safe.directory command after pending seed clone failed: %q", safeDir)
@@ -675,7 +682,7 @@ func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
 }
 
 func TestApplyTemplateDeadlineSkipsCreationButLaunchFailureStops(t *testing.T) {
-	// R-3TAI-ZLDS R-3UIF-DD4H R-3IBF-JNPJ
+	// R-3TAI-ZLDS R-TOHY-ZUBJ R-3IBF-JNPJ
 	for _, tc := range []struct {
 		name     string
 		cause    error

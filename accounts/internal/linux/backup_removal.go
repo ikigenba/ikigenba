@@ -1,0 +1,80 @@
+package linux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
+	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
+)
+
+func (h *Host) backupRemovalFinals(ctx context.Context, s protocol.DesiredState) error {
+	var passErr error
+	for _, account := range s.Accounts {
+		if account.State != protocol.AccountRemoved || valid.Slug(account.Slug) != nil {
+			continue
+		}
+		path := "/srv/" + account.Slug
+		_, owned, err := h.accountFolder(path, account.GID)
+		if owned {
+			err = h.backupRemovalFinal(ctx, s.Backup, account, path)
+		}
+		passErr = firstBackupError(passErr, err)
+	}
+	return passErr
+}
+
+func (h *Host) backupRemovalFinal(ctx context.Context, b *protocol.Backup, account protocol.Account, path string) error {
+	slug := account.Slug
+	done := removalDone(account.GID)
+	if record, err := h.readRemovalRecord(slug); err == nil && record == done {
+		return nil
+	}
+	if stopped, err := h.checkRemovalUnits(ctx, slug, false); !stopped {
+		return err
+	}
+	snapshotErr := h.snapshotRemoval(ctx, b, slug, path)
+	_, unitErr := h.checkRemovalUnits(ctx, slug, true)
+	failure := firstBackupError(snapshotErr, unitErr)
+	record := done
+	if failure != nil {
+		message := failure.Error()
+		if snapshotErr != nil {
+			message = backupErrorPrefix(message)
+		}
+		record = fmt.Sprintf("failed %d %s\n", account.GID, message)
+	}
+	_, err := h.writeBackupFile(removalRecordPath(slug), []byte(record))
+	return errors.Join(failure, err)
+}
+
+func (h *Host) snapshotRemoval(ctx context.Context, b *protocol.Backup, slug, path string) error {
+	credentials, ok := accountBackupCredentials(b, slug)
+	if !ok {
+		return errors.New(machine.NoCredentials)
+	}
+	repo := h.resticCommand(b, credentials, protocol.FilesPrefix(slug), slug)
+	if err := repo.ready(ctx); err != nil {
+		return err
+	}
+	// With Litestream stopped, restic takes the entire folder, including
+	// the databases and their sidecars. The exit status is the final's result.
+	_, err := repo.run(ctx, []string{"backup", "--json", "--host", slug, h.path(path)}, nil, 0, 3)
+	return err
+}
+
+func (h *Host) checkRemovalUnits(ctx context.Context, slug string, afterSnapshot bool) (bool, error) {
+	allStopped := true
+	var failure error
+	for _, unit := range removalUnits(slug) {
+		stopped, result, err := h.unitStopped(ctx, unit)
+		allStopped = allStopped && stopped && err == nil
+		if afterSnapshot && !stopped && err == nil {
+			err = &CommandError{Label: "systemctl is-active", Result: result}
+		}
+		failure = firstBackupError(failure, err)
+	}
+	return allStopped, failure
+}

@@ -396,14 +396,15 @@ func TestApplyClaudeConfigurationAndInstall(t *testing.T) {
 func TestApplyClaudeCreatesOnlyMachineWideConfiguration(t *testing.T) {
 	// R-SOYB-4QQH
 	f := newClaudeFixture(t)
+	gid := fixtureFolderID(t)
 	f.put("/home/existing/.claude/keep", "home settings", 0o600)
 	if err := os.Mkdir(f.path("/home/fresh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f.put("/srv/citron/.git/config", "repo", 0o600)
-	f.put("/etc/group", "citron:x:21000:existing,fresh\nshell:x:990:existing,fresh\nexisting:x:21001:\nfresh:x:21002:\n", 0o644)
-	f.put("/etc/passwd", "citron:x:21000:21000::/srv/citron:/usr/sbin/nologin\n"+
-		"existing:x:21001:21001::/home/existing:/bin/bash\nfresh:x:21002:21002::/home/fresh:/bin/bash\n", 0o644)
+	f.put("/etc/group", fmt.Sprintf("citron:x:%d:existing,fresh\nshell:x:990:existing,fresh\nexisting:x:21001:\nfresh:x:21002:\n", gid), 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\n"+
+		"existing:x:21001:21001::/home/existing:/bin/bash\nfresh:x:21002:21002::/home/fresh:/bin/bash\n", gid, gid), 0o644)
 	protectedSnapshot := func() map[string]applyHostFile {
 		files := snapshotApplyHost(t, f.root)
 		for path := range files {
@@ -416,7 +417,7 @@ func TestApplyClaudeCreatesOnlyMachineWideConfiguration(t *testing.T) {
 	before := protectedSnapshot()
 	f.apply(protocol.DesiredState{
 		DataVolume: "vol-12345678",
-		Accounts:   []protocol.Account{{Slug: "citron", GID: 21000, State: protocol.AccountActive}},
+		Accounts:   []protocol.Account{{Slug: "citron", GID: gid, State: protocol.AccountActive}},
 		Users: []protocol.User{
 			{Name: "existing", Account: "citron", UID: 21001, State: protocol.UserActive},
 			{Name: "fresh", Account: "citron", UID: 21002, State: protocol.UserActive},
@@ -621,10 +622,11 @@ func TestApplyClaudeRefusesFailedAndOversizeDownloads(t *testing.T) {
 func TestApplyClaudeFailureIsNonfatalAndPaced(t *testing.T) {
 	// R-R7Q6-ONTR R-SBYV-B3AO
 	f := newClaudeFixture(t)
+	gid := fixtureFolderID(t)
 	key := fixtureKey("new user")
 	const name = "alice"
 	state := protocol.DesiredState{DataVolume: "vol-12345678",
-		Accounts: []protocol.Account{{Slug: "citron", GID: 21000, State: protocol.AccountActive}},
+		Accounts: []protocol.Account{{Slug: "citron", GID: gid, State: protocol.AccountActive}},
 		Users:    []protocol.User{{Name: name, Account: "citron", UID: 21001, State: protocol.UserActive, Keys: []string{key}}},
 	}
 	f.put("/srv/citron/.git/config", "fixture repo", 0o600)

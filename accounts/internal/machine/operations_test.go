@@ -154,7 +154,8 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-47XB-KUA4 R-IH6A-W6DC
+	// R-Z3RQ-LFOV R-TY96-2093 R-U0OY-TJQH R-UMN5-PF2Z R-IH6A-W6DC
+	const restoredGID = 20000
 	s := backupState()
 	s.Accounts = nil
 	now := fixtureTime
@@ -171,7 +172,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		Accounts: []protocol.RestoreAccount{
 			{Slug: "zebra"},
 			{Slug: "beta"},
-			{Slug: "acme", Databases: []string{"data/current.db"}},
+			{Slug: "acme", GID: restoredGID, Databases: []string{"data/current.db"}},
 		},
 	}
 	s.Backup.Accounts = append(s.Backup.Accounts, protocol.AccountCredentials{Account: "beta", Credentials: protocol.Credentials{AccessKeyID: "beta-key"}})
@@ -206,7 +207,12 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 	}
 
 	s.DataVolume = "restore-destination"
-	apply(t, m, s)
+	prior := s
+	prior.Accounts = []protocol.Account{{Slug: "acme", GID: restoredGID + 1, State: protocol.AccountActive}}
+	apply(t, m, prior)
+	if got := m.State().Seeds; len(got) != 1 || got[0].Account != "acme" {
+		t.Fatalf("seeds before restore: %+v", got)
+	}
 	checkPending()
 	now = now.Add(backupDelay - time.Second)
 	checkPending()
@@ -223,7 +229,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 	scope := s
 	scope.Accounts = []protocol.Account{
 		{Slug: "alpine", State: protocol.AccountActive},
-		{Slug: "acme", State: protocol.AccountActive},
+		{Slug: "acme", GID: restoredGID, State: protocol.AccountActive},
 		{Slug: "cedar", State: protocol.AccountRemoved},
 	}
 	wantBackups := slices.Insert(slices.Clone(r.Backups), 1, protocol.AccountBackup{Account: "alpine"})
@@ -235,6 +241,10 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		len(state.Seeds) != 0 || !reflect.DeepEqual(r.Backups[0].Databases, []protocol.Database{{Path: "data/current.db"}}) {
 		t.Fatalf("restored volume: %+v", state)
 	}
+	state.Restored[0] = "changed"
+	if restored := m.State().Restored; !slices.Equal(restored, []string{"acme"}) {
+		t.Fatalf("modified snapshot affected restored accounts: %v", restored)
+	}
 	now = now.Add(time.Second)
 	s.Backup.Accounts = append(s.Backup.Accounts, protocol.AccountCredentials{Account: "zebra", Credentials: protocol.Credentials{AccessKeyID: "zebra-key"}})
 	runPass(t, m.Backup, s)
@@ -242,7 +252,11 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		t.Fatalf("late credentials: %+v", r.Backups)
 	}
 	s.Backup.Restore = nil
-	s.Accounts = []protocol.Account{{Slug: "acme", State: protocol.AccountActive}}
+	s.Accounts = prior.Accounts
+	if err := m.Apply(t.Context(), s); !errors.Is(err, machine.ErrFolderTaken) {
+		t.Fatalf("Apply accepted the folder's pre-restore gid: %v", err)
+	}
+	s.Accounts[0].GID = restoredGID
 	apply(t, m, s)
 	if got := m.State(); len(got.Seeds) != 0 || !slices.Equal(got.Restored, []string{"acme", "zebra"}) ||
 		!slices.Equal(got.Folders, got.Restored) {
@@ -257,7 +271,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-7R3H-2O3W R-YQCU-DYJ8 R-IH6A-W6DC
+	// R-7R3H-2O3W R-YQCU-DYJ8 R-IH6A-W6DC R-U0OY-TJQH
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})
@@ -325,8 +339,13 @@ func TestMemoryPartialRestores(t *testing.T) {
 		{ID: "other-account", State: protocol.StepDone, Copy: "restored/20261118T120000Z/docs/a.txt"},
 		{ID: "other-home", State: protocol.StepDone, Copy: "restored/20261118T120000Z/docs/a.txt"},
 	}
-	if got := m.State().Restores; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(got, inspect(t, m, s).Restores) {
+	got := m.State().Restores
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(got, inspect(t, m, s).Restores) {
 		t.Fatalf("restore results: %+v, want %+v", got, want)
+	}
+	got[0] = protocol.RestoreResult{}
+	if fresh := m.State().Restores; !slices.Equal(fresh, want) {
+		t.Fatalf("modified snapshot affected restore results: %+v", fresh)
 	}
 	scope := s
 	backup := *s.Backup

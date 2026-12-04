@@ -3,6 +3,7 @@ package linux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -10,98 +11,144 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
 
 const accountMode = fs.ModeSetgid | 0o770
 
-func (h *Host) accounts(ctx context.Context, s protocol.DesiredState, clone *templateClone) error {
-	var knownDirectories map[string]bool
+type accountApply struct {
+	clone           templateClone
+	refusedFolders  map[string]bool
+	accounts        []protocol.Account
+	safeDirectories map[string]bool
+	deferredErrors  []error
+}
+
+func (a *accountApply) deferError(err error) {
+	a.deferredErrors = append(a.deferredErrors, err)
+}
+
+func (h *Host) readSafeDirectories(ctx context.Context, work *accountApply) error {
+	if work.safeDirectories != nil {
+		return nil
+	}
+	work.safeDirectories = make(map[string]bool, len(work.accounts))
+	var maxPath int
+	for _, account := range work.accounts {
+		path := filepath.Join("/srv", account.Slug)
+		work.safeDirectories[path] = false
+		maxPath = max(maxPath, len(path))
+	}
+	out := lineWriter{limit: maxPath, emit: func(line []byte) {
+		path := string(line)
+		if _, needed := work.safeDirectories[path]; needed {
+			work.safeDirectories[path] = true
+		}
+	}}
+	_, err := h.query(ctx, Command{Name: "git", Args: []string{"config", "--file", h.path("/etc/gitconfig"), "--get-all", "safe.directory"}, Stdout: &out}, 0, 1)
+	if err != nil {
+		return err
+	}
+	out.finish()
+	return nil
+}
+
+func (h *Host) accounts(ctx context.Context, s protocol.DesiredState, work *accountApply) error {
 	for _, account := range s.Accounts {
 		if account.State != protocol.AccountActive {
 			continue
 		}
 		path := filepath.Join("/srv", account.Slug)
-		if err := h.reconcileAccount(ctx, s, account, path, clone); err != nil {
+		available, err := h.reconcileAccount(ctx, s, account, path, work)
+		if err != nil {
 			return err
 		}
-		gitConfig := h.path("/etc/gitconfig")
-		if knownDirectories == nil {
-			res, err := h.query(ctx, Command{Name: "git", Args: []string{"config", "--file", gitConfig, "--get-all", "safe.directory"}}, 0, 1)
-			if err != nil {
-				return err
-			}
-			knownDirectories = make(map[string]bool)
-			for dir := range strings.SplitSeq(string(res.Stdout), "\n") {
-				knownDirectories[dir] = true
-			}
+		if !available {
+			continue
 		}
-		if !knownDirectories[path] {
-			if _, err := h.run(ctx, "git", "config", "--file", gitConfig, "--add", "safe.directory", path); err != nil {
+		if err := h.readSafeDirectories(ctx, work); err != nil {
+			return err
+		}
+		if !work.safeDirectories[path] {
+			if _, err := h.run(ctx, "git", "config", "--file", h.path("/etc/gitconfig"), "--add", "safe.directory", path); err != nil {
 				return err
 			}
-			knownDirectories[path] = true
+			work.safeDirectories[path] = true
 			h.written["/etc/gitconfig"] = struct{}{}
 		}
 	}
 	return nil
 }
 
-func (h *Host) reconcileAccount(ctx context.Context, s protocol.DesiredState, account protocol.Account, path string, clone *templateClone) error {
+func (h *Host) reconcileAccount(ctx context.Context, s protocol.DesiredState, account protocol.Account, path string, work *accountApply) (bool, error) {
 	local, err := h.identity(account.Slug, account.GID, account.Slug)
 	if err != nil {
-		return err
+		return false, err
 	}
 	id := strconv.FormatInt(account.GID, 10)
 	if !local.group {
 		if _, err := h.run(ctx, "groupadd", "--system", "--gid", id, account.Slug); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if !local.account {
 		if _, err := h.run(ctx, "useradd", "--system", "--uid", id, "--gid", account.Slug, "--home-dir", path, "--no-create-home", "--shell", "/usr/sbin/nologin", account.Slug); err != nil {
-			return err
+			return false, err
 		}
 	}
 	staging := filepath.Join("/srv", "."+account.Slug+".seed")
 	if err := os.RemoveAll(h.path(staging)); err != nil {
-		return hostError(staging, err)
+		return false, hostError(staging, err)
 	}
-	info, err := os.Lstat(h.path(path))
+	info, owned, err := h.accountFolder(path, account.GID)
+	if err != nil {
+		return false, err
+	}
+	clone := &work.clone
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case info == nil:
 		ready, err := clone.ensure(ctx, h)
 		if !ready || err != nil {
-			return err
+			return false, err
 		}
-	case err != nil:
-		return hostError(path, err)
-	case !info.IsDir():
-		return hostError(path, fs.ErrInvalid)
+		if err := h.stageAccountFolder(ctx, account, staging, path); err != nil {
+			return false, err
+		}
+	case !owned:
+		work.refusedFolders[account.Slug] = true
+		if stat, ok := info.Sys().(*syscall.Stat_t); info.IsDir() && ok {
+			work.deferError(fmt.Errorf("%s: %w (uid %d, gid %d)", path, machine.ErrFolderTaken, stat.Uid, stat.Gid))
+		} else {
+			work.deferError(fmt.Errorf("%s: %w", path, machine.ErrFolderTaken))
+		}
+		return false, nil
+	default:
+		if err := h.initAccountGit(ctx, account.Slug, path); err != nil {
+			return false, err
+		}
 	}
-	if err := h.ensureAccountFolder(ctx, account, path, staging, info); err != nil {
-		return err
-	}
-	return h.seedAccountFolder(ctx, s, account, path, clone)
+	return true, h.seedAccountFolder(ctx, s, account, path, clone)
 }
 
-func (h *Host) ensureAccountFolder(ctx context.Context, account protocol.Account, path, staging string, info fs.FileInfo) error {
-	if info == nil {
-		if err := h.stageAccountFolder(ctx, account, staging, path); err != nil {
-			return err
-		}
-	} else if !ownerIs(info, account.GID, account.GID) {
-		if err := h.accountFolderPermissions(ctx, account.Slug, path); err != nil {
-			return err
-		}
+func (h *Host) accountFolder(path string, gid int64) (fs.FileInfo, bool, error) {
+	info, err := os.Lstat(h.path(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
 	}
+	if err != nil {
+		return nil, false, hostError(path, err)
+	}
+	return info, info.IsDir() && ownerIs(info, gid, gid), nil
+}
+
+func (h *Host) initAccountGit(ctx context.Context, slug, path string) error {
 	full := h.path(path)
 	_, err := os.Lstat(filepath.Join(full, ".git"))
 	if errors.Is(err, fs.ErrNotExist) {
-		_, err = h.run(ctx, "runuser", "-u", account.Slug, "--", "git", "init", "--shared=group", full)
+		_, err = h.run(ctx, "runuser", "-u", slug, "--", "git", "init", "--shared=group", full)
 		return err
 	}
 	if err != nil {
@@ -150,10 +197,10 @@ func (h *Host) visitChildren(path string, visit func(fs.DirEntry) error) error {
 	}
 }
 
-func (h *Host) reassignFiles(ctx context.Context, uid int64, recipients map[string]bool) error {
-	owners := make(map[string]bool, len(recipients))
+func (h *Host) reassignFiles(ctx context.Context, uid int64, accounts map[string]protocol.Account, refusedFolders map[string]bool) error {
+	owners := make(map[string]bool, len(accounts))
 	if err := h.passwd(func(user string, _, _ int64, home string) {
-		if recipients[user] && home == filepath.Join("/srv", user) {
+		if _, found := accounts[user]; found && home == filepath.Join("/srv", user) {
 			owners[user] = true
 		}
 	}); err != nil {
@@ -161,7 +208,16 @@ func (h *Host) reassignFiles(ctx context.Context, uid int64, recipients map[stri
 	}
 	return h.visitChildren("/srv", func(top fs.DirEntry) error {
 		name := top.Name()
+		if refusedFolders[name] {
+			return nil
+		}
 		base := filepath.Join("/srv", name)
+		if account := accounts[name]; account.State == protocol.AccountRemoved {
+			_, owned, err := h.accountFolder(base, account.GID)
+			if err != nil || !owned {
+				return err
+			}
+		}
 		owner := "root"
 		if top.IsDir() && owners[name] {
 			owner = name
@@ -233,7 +289,8 @@ func (h *Host) chownRoot(ctx context.Context, path string, info fs.FileInfo) err
 	return err
 }
 
-func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, skippedUsers map[string]bool) error {
+func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, work *accountApply) error {
+	skippedUsers := work.clone.skippedUsers
 	for _, path := range []string{DaemonPath, "/etc/accountsd.env", SessionHelper, HostKeyDir, filepath.Join(HostKeyDir, "ssh_host_ed25519_key"), filepath.Join(HostKeyDir, "ssh_host_ed25519_key.pub"), KeysDir} {
 		if err := h.secure(ctx, path); err != nil {
 			return err
@@ -262,7 +319,7 @@ func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, skippedUs
 		return err
 	}
 	for _, a := range s.Accounts {
-		if a.State == protocol.AccountActive {
+		if a.State == protocol.AccountActive && !work.refusedFolders[a.Slug] {
 			path := filepath.Join("/srv", a.Slug)
 			info, err := os.Lstat(h.path(path))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {

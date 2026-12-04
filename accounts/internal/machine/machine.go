@@ -43,6 +43,8 @@ const (
 	invalidStateText   = "invalid desired host state"
 	notSyncedText      = "database has not synced"
 	noSnapshotText     = "no snapshot at the requested time"
+	folderTakenText    = "account folder belongs to another identity"
+	removalPendingText = "account removal is waiting for its final snapshot"
 )
 
 // Errors returned by reconciliation and daemon verification.
@@ -55,6 +57,8 @@ var (
 	ErrInvalidState   = errors.New(invalidStateText)
 	ErrNotSynced      = errors.New(notSyncedText)
 	ErrNoSnapshot     = errors.New(noSnapshotText)
+	ErrFolderTaken    = errors.New(folderTakenText)
+	ErrRemovalPending = errors.New(removalPendingText)
 )
 
 // VerifyDaemon streams and verifies a daemon into dst. A nil dst verifies and

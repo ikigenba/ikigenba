@@ -1,6 +1,8 @@
 package linux_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -8,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -22,9 +26,10 @@ const (
 	seedStaging = "/srv/.citron.seed"
 	seedMarker  = seedFolder + "/" + linux.SeedMarker
 	stageMarker = seedStaging + "/" + linux.SeedMarker
-	seedPending = "pending 22000\n"
 	seedUser    = "runuser -u citron -- "
 )
+
+var seedPending = fmt.Sprintf("pending %d\n", os.Getuid())
 
 func TestSeedMarker(t *testing.T) {
 	// R-QUYZ-0COF
@@ -47,7 +52,7 @@ func newSeedFixture(t *testing.T) *seedFixture {
 	t.Helper()
 	f := &seedFixture{hardeningFixture: newHardeningFixture(t), state: protocol.DesiredState{
 		Host: "host04", DataVolume: "vol-12345678",
-		Accounts: []protocol.Account{{Slug: "citron", GID: 22000, State: protocol.AccountActive}},
+		Accounts: []protocol.Account{{Slug: "citron", GID: fixtureFolderID(t), State: protocol.AccountActive}},
 	}}
 	f.template = map[string]string{"seed/*.md": "literal glob\n", "seed/docs/:(exclude)test": "literal magic\n"}
 	for i := range linux.ChownBatch {
@@ -204,30 +209,114 @@ func TestApplyStagesAndRetriesAccountFolder(t *testing.T) {
 	f.expectFile("/outside/keep", "outside staging", 0o600)
 }
 
-func TestApplyRepairsExistingAccountFolder(t *testing.T) {
-	// R-288Q-42K0 R-5WTB-RRWI
+func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
+	// R-288Q-42K0 R-UAG5-VPO1
 	f := newSeedFixture(t)
 	f.put(seedFolder+"/project", "retained", 0o640)
+	if err := os.Chmod(f.path(seedFolder), fs.ModeSetgid|0o770); err != nil {
+		t.Fatal(err)
+	}
 	f.put("/outside/keep", "outside staging", 0o600)
 	linkInHost(t, f, "/outside", seedStaging)
 	prior := f.stat(seedFolder + "/project")
 	dir := f.stat(seedFolder)
 	f.check = func(_ linux.Command) {
-		switch f.commands[len(f.commands)-1] {
-		case f.chown(seedFolder):
+		if f.commands[len(f.commands)-1] == f.initGit(seedFolder) {
 			f.expectAbsent(seedStaging)
-			f.expectMode(seedFolder, 0o700)
-		case f.acl(seedFolder):
-			f.expectSetgid(seedFolder)
 		}
 	}
 	f.apply(f.state)
-	f.expectSeedCommands(f.chown(seedFolder), f.acl(seedFolder), f.initGit(seedFolder))
+	f.expectSeedCommands(f.initGit(seedFolder))
 	f.expectFile(seedFolder+"/project", "retained", 0o640)
 	assertUnchanged(t, f.path(seedFolder)+"/project", prior)
 	assertUnchanged(t, f.path(seedFolder), dir)
 	f.expectAbsent(seedMarker)
 	f.expectFile("/outside/keep", "outside staging", 0o600)
+}
+
+func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
+	// R-U989-HXXC
+	for _, kind := range []string{"foreign directory", "file", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newHardeningFixture(t)
+			const path = "/srv/mg"
+			const protected = "keep the original bytes"
+			gid := fixtureFolderID(t)
+			switch kind {
+			case "foreign directory":
+				f.put(path+"/AGENTS.md", protected, 0o640)
+				f.setMode(path, 0o750)
+				gid = 21000
+			case "file":
+				f.put(path, protected, 0o640)
+			case "symlink":
+				f.put("/outside/AGENTS.md", protected, 0o640)
+				if err := os.Mkdir(f.path("/srv"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(f.path("/outside"), f.path(path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.Lstat(f.path(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.put("/etc/passwd", "daffy:x:22001:22001::/home/daffy:/bin/bash\n", 0o644)
+			f.put("/etc/group", "shell:x:990:daffy\nmg:x:"+strconv.FormatInt(gid, 10)+":daffy\n", 0o644)
+			f.put(linux.KeysDir+"/bob", "stale key", 0o666)
+			f.put("/home/other/keep", "existing home", 0o600)
+			key := fixtureKey("updated")
+			state := protocol.DesiredState{
+				DataVolume: "vol-12345678",
+				Accounts: []protocol.Account{
+					{Slug: "mg", GID: gid, State: protocol.AccountActive},
+					{Slug: "acme", GID: 22000, State: protocol.AccountActive},
+				},
+				Users: []protocol.User{
+					{Name: "bob", Account: "mg", UID: 22002, State: protocol.UserActive},
+					{Name: "daffy", Account: "mg", UID: 22001, State: protocol.UserActive, Keys: []string{key}},
+					{Name: "other", Account: "acme", UID: 22003, State: protocol.UserActive},
+				},
+			}
+			f.observe = func(c linux.Command) {
+				for _, arg := range c.Args {
+					if arg == "bob" || arg == f.path(linux.KeysDir+"/bob") {
+						t.Fatalf("command named a skipped user: %s %q", c.Name, c.Args)
+					}
+					if arg == path && c.Name == "useradd" && slices.Contains(c.Args, "--no-create-home") {
+						continue
+					}
+					for _, protectedPath := range []string{path, f.path(path)} {
+						if arg == protectedPath || strings.HasPrefix(arg, protectedPath+"/") {
+							t.Fatalf("command named the refused folder: %s %q", c.Name, c.Args)
+						}
+					}
+				}
+			}
+			err = f.host.Apply(t.Context(), state)
+			if !errors.Is(err, machine.ErrFolderTaken) || !strings.Contains(err.Error(), path) ||
+				kind == "foreign directory" && !strings.Contains(err.Error(), strconv.Itoa(os.Getuid())) {
+				t.Fatalf("Apply = %v, want refusal with path and owner", err)
+			}
+			after, err := os.Lstat(f.path(path))
+			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+				t.Fatalf("refused folder changed: %v, %v", after, err)
+			}
+			switch kind {
+			case "foreign directory":
+				f.expectFile(path+"/AGENTS.md", protected, 0o640)
+			case "file":
+				f.expectFile(path, protected, 0o640)
+			case "symlink":
+				f.expectFile("/outside/AGENTS.md", protected, 0o640)
+			}
+			f.expectFile(linux.KeysDir+"/bob", "stale key", 0o666)
+			f.expectFile(linux.KeysDir+"/daffy", key+"\n", 0o644)
+			f.expectFile(linux.KeysDir+"/other", "", 0o644)
+			f.expectMode("/srv/acme", 0o770)
+		})
+	}
 }
 
 func linkInHost(t *testing.T, f *seedFixture, target, link string) {
@@ -238,7 +327,7 @@ func linkInHost(t *testing.T, f *seedFixture, target, link string) {
 }
 
 func TestApplyIgnoresNonpendingSeedMarkers(t *testing.T) {
-	// R-29GM-HUAP
+	// R-TM26-8AU5
 	for _, tc := range []struct {
 		name    string
 		prepare func(*seedFixture)
@@ -275,7 +364,7 @@ func TestApplyIgnoresNonpendingSeedMarkers(t *testing.T) {
 }
 
 func TestMarkerSocket(t *testing.T) {
-	// R-29GM-HUAP
+	// R-TM26-8AU5
 	f := newSeedFixture(t)
 	f.put(seedFolder+"/.git/config", "original", 0o600)
 	listener, err := net.Listen("unix", f.path(seedMarker))
@@ -291,7 +380,7 @@ func TestMarkerSocket(t *testing.T) {
 }
 
 func TestApplyStopsWhenHeadQueryFails(t *testing.T) {
-	// R-29GM-HUAP R-3IBF-JNPJ
+	// R-TM26-8AU5 R-3IBF-JNPJ
 	f := newSeedFixture(t)
 	f.put(seedMarker, seedPending, 0o600)
 	f.fail = f.headQuery()
@@ -300,7 +389,7 @@ func TestApplyStopsWhenHeadQueryFails(t *testing.T) {
 }
 
 func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
-	// R-3ZE0-WG39 R-4957-YM0T
+	// R-TQXR-RDSX R-TZH2-FRZS
 	f := newSeedFixture(t)
 	f.recordOnly = true
 	f.head = 1
@@ -321,7 +410,7 @@ func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
 }
 
 func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
-	// R-4957-YM0T R-3IBF-JNPJ R-3S2M-LTN3
+	// R-TZH2-FRZS R-3IBF-JNPJ R-TNA2-M2KU
 	f := newSeedFixture(t)
 	f.head = 1
 	f.put(seedMarker, seedPending, 0o600)
@@ -338,7 +427,7 @@ func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
 	f.fail = ""
 	f.head = 0 // Git now reports a commit despite the previous command's failure.
 	f.apply(f.state)
-	f.expectSeedCommands(f.chown(seedFolder), f.acl(seedFolder), f.headQuery(), f.tee(seedMarker))
+	f.expectSeedCommands(f.headQuery(), f.tee(seedMarker))
 	f.expectFile(seedMarker, "done\n", 0o600)
 	f.forbidCalls("runuser -u " + linux.CloneUser + " ")
 	out, err = f.host.Inspect(t.Context(), f.state)
@@ -348,7 +437,7 @@ func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
 }
 
 func TestApplySeedsAndCommitsOnce(t *testing.T) {
-	// R-29GM-HUAP R-3ZE0-WG39 R-45HI-TASQ R-4957-YM0T
+	// R-TM26-8AU5 R-TQXR-RDSX R-TVTD-AGRP R-TZH2-FRZS
 	for _, tc := range []struct {
 		name, domain, hostname string
 		retryDone              bool
@@ -417,7 +506,7 @@ func TestApplySeedsAndCommitsOnce(t *testing.T) {
 				f.commands = nil
 				f.head = 0
 				f.apply(f.state)
-				f.expectSeedCommands(f.chown(seedFolder), f.acl(seedFolder), f.headQuery(), f.tee(seedMarker))
+				f.expectSeedCommands(f.headQuery(), f.tee(seedMarker))
 			}
 			f.expectFile(seedMarker, "done\n", 0o600)
 			f.commands = nil
@@ -430,6 +519,42 @@ func TestApplySeedsAndCommitsOnce(t *testing.T) {
 	}
 }
 
+func TestInspectWhileApplyRecordsSeed(t *testing.T) {
+	// R-Y4BZ-20LE
+	f := newSeedFixture(t)
+	f.head = 1
+	f.put(seedMarker, seedPending, 0o600)
+	var commands sync.Mutex
+	execute := f.env.Execute
+	f.env.Execute = func(ctx context.Context, c linux.Command) (linux.Result, error) {
+		commands.Lock()
+		defer commands.Unlock()
+		return execute(ctx, c)
+	}
+	f.host = linux.New(f.env)
+	start := make(chan struct{})
+	applied := make(chan error, 1)
+	go func() {
+		<-start
+		applied <- f.host.Apply(t.Context(), f.state)
+	}()
+	close(start)
+	for range 20 {
+		if _, err := f.host.Inspect(t.Context(), f.state); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.host.Inspect(t.Context(), f.state)
+	want := []protocol.Seed{{GID: f.state.Accounts[0].GID, Commit: fixtureCommit}}
+	if err != nil || !slices.Equal(out.Seeds, want) {
+		t.Fatalf("after concurrent Apply, seeds = %v, %v, want %v", out.Seeds, err, want)
+	}
+}
+
 func (f *seedFixture) seedPlan() ([]string, map[string]string, []string) {
 	f.t.Helper()
 	source := fstest.MapFS{}
@@ -439,7 +564,7 @@ func (f *seedFixture) seedPlan() ([]string, map[string]string, []string) {
 			source[name] = &fstest.MapFile{Data: []byte(contents)}
 		}
 	}
-	want := []string{f.chown(seedFolder), f.acl(seedFolder), f.headQuery()}
+	want := []string{f.headQuery()}
 	files := map[string]string{}
 	var names []string
 	if err := fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {

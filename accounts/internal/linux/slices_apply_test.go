@@ -15,15 +15,16 @@ import (
 func TestApplyReconcilesSlicesForCurrentMemory(t *testing.T) {
 	// R-HXNW-RUI8 R-BU0D-L2QY
 	f := newHardeningFixture(t)
-	f.put("/etc/group", "shell:x:990:alice,bob\ncitron:x:20000:alice,bob\nalice:x:20001:\nbob:x:20002:\n", 0o644)
-	f.put("/etc/passwd", "citron:x:20000:20000::/srv/citron:/usr/sbin/nologin\n"+
-		"alice:x:20001:20001::/home/alice:/bin/bash\nbob:x:20002:20002::/home/bob:/bin/bash\n", 0o644)
+	gid := fixtureFolderID(t)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice,bob\ncitron:x:%d:alice,bob\nalice:x:20001:\nbob:x:20002:\n", gid), 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\n"+
+		"alice:x:20001:20001::/home/alice:/bin/bash\nbob:x:20002:20002::/home/bob:/bin/bash\n", gid, gid), 0o644)
 	f.put("/srv/citron/.git/config", "data", 0o600)
 	f.put("/home/alice/file", "data", 0o600)
 	f.put("/home/bob/file", "data", 0o600)
 	state := protocol.DesiredState{
 		DataVolume: "vol-12345678",
-		Accounts:   []protocol.Account{{Slug: "citron", GID: 20000, State: protocol.AccountActive}},
+		Accounts:   []protocol.Account{{Slug: "citron", GID: gid, State: protocol.AccountActive}},
 		Users: []protocol.User{
 			{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive},
 			{Name: "bob", Account: "citron", UID: 20002, State: protocol.UserLocked},

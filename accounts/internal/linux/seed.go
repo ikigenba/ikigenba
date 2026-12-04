@@ -66,7 +66,9 @@ func (h *Host) seedAccountFolder(ctx context.Context, s protocol.DesiredState, a
 		if err := h.commitSeed(ctx, account.Slug, accountHostName(s), path); err != nil {
 			return err
 		}
+		h.templateCommitsMu.Lock()
 		h.seedCommits[account.GID] = clone.commit
+		h.templateCommitsMu.Unlock()
 	}
 	return h.teeAs(ctx, account.Slug, filepath.Join(full, SeedMarker), strings.NewReader("done\n"))
 }

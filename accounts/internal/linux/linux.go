@@ -2,6 +2,7 @@
 package linux
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -184,6 +185,7 @@ type Host struct {
 	dataVolumeID      string
 	dataSize          string
 	written           map[string]struct{}
+	templateCommitsMu sync.RWMutex
 	seedCommits       map[int64]string
 	homeCommits       map[int64]string
 	backups           []string
@@ -229,9 +231,13 @@ func New(env Env) *Host {
 // Apply brings the host to the desired state in fail-fast order.
 func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr error) {
 	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
+	work := accountApply{clone: cloneFor(s), refusedFolders: make(map[string]bool), accounts: s.Accounts}
 	defer func() {
-		if err := h.removeClone(); applyErr == nil {
-			applyErr = err
+		cleanup := h.removeClone()
+		if len(work.deferredErrors) != 0 {
+			applyErr = errors.Join(append(work.deferredErrors, work.clone.failed, applyErr, cleanup)...)
+		} else if applyErr == nil {
+			applyErr = cmp.Or(work.clone.failed, cleanup)
 		}
 	}()
 	if err := validateState(s); err != nil {
@@ -294,17 +300,16 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	if err := h.slices(ctx, s); err != nil {
 		return err
 	}
-	clone := cloneFor(s)
-	if err := h.accounts(ctx, s, &clone); err != nil {
+	if err := h.accounts(ctx, s, &work); err != nil {
 		return err
 	}
-	if err := h.users(ctx, s, &clone); err != nil {
+	if err := h.users(ctx, s, &work); err != nil {
 		return err
 	}
-	if err := h.removedAccounts(ctx, s); err != nil {
+	if err := h.removedAccounts(ctx, s, &work); err != nil {
 		return err
 	}
-	if err := h.isolation(ctx, s, clone.skippedUsers); err != nil {
+	if err := h.isolation(ctx, s, &work); err != nil {
 		return err
 	}
 	if !zramPaced {
@@ -315,7 +320,7 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	h.applyClaude(ctx)
 	h.applyPackage(ctx, packageNode, &h.nodeFailure)
 	h.applyPackage(ctx, packageBrowser, &h.browserFailure)
-	return clone.failed
+	return nil
 }
 
 func (h *Host) restoreReady(id string) bool {
@@ -339,13 +344,7 @@ func (h *Host) teeAs(ctx context.Context, user, path string, contents io.Reader)
 
 func (h *Host) query(ctx context.Context, c Command, allowed ...int) (Result, error) {
 	res, err := h.env.Execute(ctx, c)
-	if redact := backupDiagnosticRedactor(ctx); redact != nil {
-		// Backup stdout that is decoded goes directly to the command's writer.
-		// Captured bytes in Result are used only for diagnostics.
-		res.Stdout = redact.capture(res.Stdout, MaxCapture)
-		res.Stderr = redact.capture(res.Stderr, MaxCapture)
-		err = redactBackupDiagnostic(redact, err)
-	}
+	res, err = protectCommandDiagnostic(ctx, res, err)
 	if err == nil {
 		if len(allowed) == 0 {
 			return res, nil
@@ -361,4 +360,13 @@ func (h *Host) query(ctx context.Context, c Command, allowed ...int) (Result, er
 		label += " " + c.Args[0]
 	}
 	return res, &CommandError{Label: label, Result: res, Err: err}
+}
+
+func protectCommandDiagnostic(ctx context.Context, res Result, err error) (Result, error) {
+	if redact := backupDiagnosticRedactor(ctx); redact != nil {
+		res.Stdout = redact.capture(res.Stdout, MaxCapture)
+		res.Stderr = redact.capture(res.Stderr, MaxCapture)
+		err = redactBackupDiagnostic(redact, err)
+	}
+	return res, err
 }

@@ -190,11 +190,12 @@ func TestPackageUpgradeWritesPersistentStampOnEveryAttempt(t *testing.T) {
 func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
 	// R-3DFU-0KQR R-3IBF-JNPJ
 	f := newPackageFixture(t)
+	gid := fixtureFolderID(t)
 	node, browser := clientPackages[0], clientPackages[1]
 	const acct = "citron"
 	const name = "alice"
-	f.put("/etc/group", "shell:x:990:alice\ncitron:x:24000:alice\nalice:x:24001:\n", 0o644)
-	f.put("/etc/passwd", "citron:x:24000:24000::/srv/citron:/usr/sbin/nologin\nalice:x:24001:24001::/home/alice:/bin/bash\n", 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice\ncitron:x:%d:alice\nalice:x:24001:\n", gid), 0o644)
+	f.put("/etc/passwd", fmt.Sprintf("citron:x:%d:%d::/srv/citron:/usr/sbin/nologin\nalice:x:24001:24001::/home/alice:/bin/bash\n", gid, gid), 0o644)
 	f.put("/srv/citron/.git/config", "git fixture", 0o644)
 	f.put("/home/alice/keep", "existing user home", 0o600)
 	key := fixtureKey("reader")
@@ -211,7 +212,7 @@ func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
 	}
 	f.apply(protocol.DesiredState{
 		DataVolume: "vol-12345678",
-		Accounts:   []protocol.Account{{Slug: acct, GID: 24000, State: protocol.AccountActive}},
+		Accounts:   []protocol.Account{{Slug: acct, GID: gid, State: protocol.AccountActive}},
 		Users:      []protocol.User{{Name: name, Account: acct, UID: 24001, State: protocol.UserActive, Keys: []string{key}}},
 	})
 	f.expectFile(linux.KeysDir+"/"+name, key+"\n", 0o644)

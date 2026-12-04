@@ -3,6 +3,7 @@ package machine
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -264,26 +265,29 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 		host += "." + s.Domain
 	}
 	var restoreID string
-	if s.Backup != nil {
-		if s.Backup.Restore != nil {
-			restoreID = s.Backup.Restore.ID
-		}
-		if s.Backup.Close != "" {
-			m.lockedClose, m.lockedVersion = s.Backup.Close, s.Version
+	if s.Backup != nil && s.Backup.Restore != nil {
+		restoreID = s.Backup.Restore.ID
+	}
+	disk := m.cfg.Disks.lockDisk(s.DataVolume, m.identity, restoreID)
+	if disk != nil {
+		defer disk.mu.Unlock()
+		for _, account := range s.Accounts {
+			if gid, exists := disk.folders[account.Slug]; exists && account.State == protocol.AccountActive && gid != account.GID {
+				return fmt.Errorf("%s (gid %d): %w", account.Slug, gid, ErrFolderTaken)
+			}
 		}
 	}
-	m.disk = m.cfg.Disks.disk(s.DataVolume, m.identity, restoreID)
-	if m.disk != nil {
-		m.disk.mu.Lock()
-		defer m.disk.mu.Unlock()
+	if s.Backup != nil && s.Backup.Close != "" {
+		m.lockedClose, m.lockedVersion = s.Backup.Close, s.Version
 	}
+	m.disk = disk
 	for _, account := range s.Accounts {
 		switch account.State {
 		case protocol.AccountActive:
 			m.accounts[account.Slug] = Account{Slug: account.Slug, GID: account.GID}
-			if _, exists := m.disk.folders[account.Slug]; !exists {
-				m.disk.folders[account.Slug] = struct{}{}
-				m.disk.seeds[account.Slug] = Seed{
+			if _, exists := disk.folders[account.Slug]; !exists {
+				disk.folders[account.Slug] = account.GID
+				disk.seeds[account.Slug] = Seed{
 					Account: account.Slug, Files: MemorySeedFiles(), Commits: 1,
 					Author: account.Slug, Email: account.Slug + "@" + host, Message: SeedMessage,
 					Commit: MemoryTemplateCommit,
@@ -291,6 +295,10 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 			}
 		case protocol.AccountRemoved:
 			delete(m.accounts, account.Slug)
+			if gid, exists := disk.folders[account.Slug]; exists && gid == account.GID {
+				delete(disk.folders, account.Slug)
+				delete(disk.seeds, account.Slug)
+			}
 		}
 	}
 	named := make(map[string]struct{}, len(s.Users))

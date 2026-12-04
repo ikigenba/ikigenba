@@ -54,6 +54,12 @@ func newHardeningFixture(t *testing.T) *hardeningFixture {
 			}
 			if f.answer != nil {
 				if result, ok := f.answer(call); ok {
+					if c.Stdout != nil && len(result.Stdout) != 0 {
+						if _, err := c.Stdout.Write(result.Stdout); err != nil {
+							return linux.Result{}, err
+						}
+						result.Stdout = nil
+					}
 					return result, nil
 				}
 			}
@@ -67,6 +73,24 @@ func newHardeningFixture(t *testing.T) *hardeningFixture {
 				return linux.Result{ExitCode: 1}, nil
 			}
 			switch c.Name {
+			case "rm":
+				if len(c.Args) == 5 && slices.Equal(c.Args[:4], []string{"-r", "-f", "--one-file-system", "--"}) {
+					if !strings.HasPrefix(c.Args[4], f.root+"/") {
+						t.Fatalf("rm path escaped the fixture root: %s", c.Args[4])
+					}
+					root, err := os.OpenRoot(f.root)
+					if err != nil {
+						return linux.Result{}, err
+					}
+					defer func() { _ = root.Close() }()
+					return linux.Result{}, root.RemoveAll(strings.TrimPrefix(c.Args[4], f.root+"/"))
+				}
+			case "systemctl":
+				if len(c.Args) == 2 && c.Args[0] == "is-active" &&
+					(strings.HasPrefix(c.Args[1], "accountsd-litestream@") || strings.HasPrefix(c.Args[1], "acct-") &&
+						!strings.Contains(strings.TrimPrefix(c.Args[1], "acct-"), "-")) {
+					return linux.Result{ExitCode: 3, Stdout: []byte("inactive\n")}, nil
+				}
 			case "lsblk":
 				if c.Args[0] == "--nodeps" {
 					return hostAnswer("NAME=\"nvme0n1\" SERIAL=\"vol00000000\"\n" +
@@ -84,6 +108,15 @@ func newHardeningFixture(t *testing.T) *hardeningFixture {
 	}
 	f.host = linux.New(f.env)
 	return f
+}
+
+func fixtureFolderID(t *testing.T) int64 {
+	t.Helper()
+	uid, gid := os.Getuid(), os.Getgid()
+	if uid < 1000 || uid != gid {
+		t.Fatalf("account folder fixtures need equal non-system uid and gid, have %d:%d", uid, gid)
+	}
+	return int64(uid)
 }
 
 func hostAnswer(output string) linux.Result { return linux.Result{Stdout: []byte(output)} }

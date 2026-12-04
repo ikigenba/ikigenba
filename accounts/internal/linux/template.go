@@ -53,6 +53,13 @@ type templateClone struct {
 	skippedUsers     map[string]bool
 }
 
+func (c *templateClone) skipUser(name string) {
+	if c.skippedUsers == nil {
+		c.skippedUsers = make(map[string]bool)
+	}
+	c.skippedUsers[name] = true
+}
+
 func cloneFor(s protocol.DesiredState) templateClone {
 	return templateClone{
 		url: cmp.Or(s.TemplateURL, protocol.DefaultTemplateURL),

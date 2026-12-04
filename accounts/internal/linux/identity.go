@@ -189,6 +189,9 @@ func (h *Host) locks(ctx context.Context, s protocol.DesiredState) error {
 			}
 		}
 	}
+	if err := h.stopRemovalUnits(ctx, s.Accounts); err != nil {
+		return err
+	}
 	return h.recordCloseLock(s)
 }
 
@@ -241,11 +244,19 @@ func (h *Host) identity(name string, id int64, account string) (identity, error)
 }
 
 func (h *Host) hasAccount(name string) (bool, error) {
-	var found bool
-	err := h.passwd(func(user string, _, _ int64, _ string) {
-		found = found || user == name
-	})
+	_, found, err := h.accountUID(name)
 	return found, err
+}
+
+func (h *Host) accountUID(name string) (int64, bool, error) {
+	var uid int64
+	var found bool
+	err := h.passwd(func(user string, localUID, _ int64, _ string) {
+		if user == name {
+			uid, found = localUID, true
+		}
+	})
+	return uid, found, err
 }
 
 func (h *Host) dropGroup(ctx context.Context, name string) error {
@@ -262,43 +273,32 @@ func (h *Host) dropGroup(ctx context.Context, name string) error {
 	return err
 }
 
-func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState) error {
-	for _, a := range s.Accounts {
-		if a.State != protocol.AccountRemoved {
-			continue
-		}
-		exists, err := h.hasAccount(a.Slug)
-		if err != nil {
-			return err
-		}
-		if exists {
-			if _, err := h.run(ctx, "userdel", a.Slug); err != nil {
+func (h *Host) users(ctx context.Context, s protocol.DesiredState, work *accountApply) error {
+	var accounts map[string]protocol.Account
+	for _, u := range s.Users {
+		if work.refusedFolders[u.Account] {
+			exists, err := h.hasAccount(u.Name)
+			if err != nil {
 				return err
 			}
+			if !exists {
+				work.clone.skipUser(u.Name)
+				continue
+			}
 		}
-		if err := h.dropGroup(ctx, a.Slug); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (h *Host) users(ctx context.Context, s protocol.DesiredState, clone *templateClone) error {
-	var recipients map[string]bool
-	for _, u := range s.Users {
 		switch u.State {
 		case protocol.UserActive, protocol.UserLocked:
-			if err := h.ensureUser(ctx, u, clone); err != nil {
+			if err := h.ensureUser(ctx, u, &work.clone); err != nil {
 				return err
 			}
 		case protocol.UserDeleted:
-			if recipients == nil {
-				recipients = make(map[string]bool, len(s.Accounts))
+			if accounts == nil {
+				accounts = make(map[string]protocol.Account, len(s.Accounts))
 				for _, a := range s.Accounts {
-					recipients[a.Slug] = true
+					accounts[a.Slug] = a
 				}
 			}
-			if err := h.deleteUser(ctx, u, recipients); err != nil {
+			if err := h.deleteUser(ctx, u, accounts, work.refusedFolders); err != nil {
 				return err
 			}
 		}
@@ -325,10 +325,7 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 				return err
 			}
 			if !ready {
-				if clone.skippedUsers == nil {
-					clone.skippedUsers = make(map[string]bool)
-				}
-				clone.skippedUsers[u.Name] = true
+				clone.skipUser(u.Name)
 				return nil
 			}
 		}
@@ -354,7 +351,9 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 			if err != nil {
 				return err
 			}
+			h.templateCommitsMu.Lock()
 			h.homeCommits[u.UID] = clone.commit
+			h.templateCommitsMu.Unlock()
 			if wroteAgents {
 				if err := h.linkGeminiAgents(ctx, u.Name, home); err != nil {
 					return err
@@ -391,23 +390,39 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 	return nil
 }
 
-func (h *Host) deleteUser(ctx context.Context, u protocol.User, recipients map[string]bool) error {
-	exists, err := h.hasAccount(u.Name)
+func (h *Host) deleteUser(ctx context.Context, u protocol.User, accounts map[string]protocol.Account, refusedFolders map[string]bool) error {
+	uid, exists, err := h.accountUID(u.Name)
 	if err != nil {
 		return err
 	}
 	if exists {
-		if err := h.reassignFiles(ctx, u.UID, recipients); err != nil {
+		if err := h.reassignFiles(ctx, uid, accounts, refusedFolders); err != nil {
 			return err
 		}
 	}
 	if _, err := h.remove(filepath.Join(KeysDir, u.Name)); err != nil || !exists {
 		return err
 	}
+	if err := h.disableLinger(ctx, u.Name); err != nil {
+		return err
+	}
 	if _, err := h.run(ctx, "userdel", "--remove", u.Name); err != nil {
 		return err
 	}
 	return h.dropGroup(ctx, u.Name)
+}
+
+func (h *Host) disableLinger(ctx context.Context, name string) error {
+	path := filepath.Join("/var/lib/systemd/linger", name)
+	_, err := os.Lstat(h.path(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return hostError(path, err)
+	}
+	_, err = h.run(ctx, "loginctl", "disable-linger", name)
+	return err
 }
 
 func (h *Host) optionalMode(path string, mode fs.FileMode) error {

@@ -8,6 +8,8 @@ import (
 )
 
 func (h *Host) pruneTemplateCommits(s protocol.DesiredState) {
+	h.templateCommitsMu.Lock()
+	defer h.templateCommitsMu.Unlock()
 	for gid := range h.seedCommits {
 		if !slices.ContainsFunc(s.Accounts, func(a protocol.Account) bool {
 			return a.GID == gid && a.State == protocol.AccountActive
@@ -25,6 +27,8 @@ func (h *Host) pruneTemplateCommits(s protocol.DesiredState) {
 }
 
 func (h *Host) templateReport(s protocol.DesiredState, report *protocol.Report) {
+	h.templateCommitsMu.RLock()
+	defer h.templateCommitsMu.RUnlock()
 	for _, a := range s.Accounts {
 		if commit := h.seedCommits[a.GID]; commit != "" && a.State == protocol.AccountActive {
 			report.Seeds = append(report.Seeds, protocol.Seed{GID: a.GID, Commit: commit})

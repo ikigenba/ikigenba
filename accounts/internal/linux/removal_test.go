@@ -1,0 +1,601 @@
+package linux_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ikigenba/ikigenba/accounts/internal/linux"
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
+	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+)
+
+const (
+	removalFolder = "/srv/acme"
+	removalStage  = "/srv/.acme.seed"
+	removalTree   = "/srv/.acme.remove"
+	removalMail   = "/var/spool/mail/acme"
+)
+
+type removalApplyFixture struct {
+	*hardeningFixture
+	state    protocol.DesiredState
+	gid      int64
+	rm       func(path string) (linux.Result, error)
+	gitQuery string
+	gitUnset string
+}
+
+func newRemovalApplyFixture(t *testing.T) *removalApplyFixture {
+	t.Helper()
+	if os.Getuid() != os.Getgid() || os.Getuid() < 1000 {
+		t.Fatal("account removal tests require matching non-system user and group IDs")
+	}
+	f := &removalApplyFixture{hardeningFixture: newHardeningFixture(t), gid: int64(os.Getgid())}
+	if err := os.Mkdir(f.path("/srv"), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		t.Fatal(err)
+	}
+	f.state = protocol.DesiredState{
+		Host: "host01", DataVolume: "vol-12345678",
+		Accounts: []protocol.Account{{Slug: "acme", GID: f.gid, State: protocol.AccountRemoved}},
+	}
+	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n", f.gid, f.gid), 0o644)
+	f.put("/etc/group", fmt.Sprintf("shell:x:990:\nacme:x:%d:\n", f.gid), 0o644)
+	git := "git config --file " + f.path("/etc/gitconfig")
+	f.gitQuery = git + " --get-all safe.directory"
+	f.gitUnset = git + " --fixed-value --unset-all safe.directory /srv/acme"
+	base := f.env.Execute
+	f.env.Execute = func(ctx context.Context, c linux.Command) (linux.Result, error) {
+		if c.Name != "rm" {
+			return base(ctx, c)
+		}
+		f.commands = append(f.commands, "rm "+strings.Join(c.Args, " "))
+		if len(c.Args) != 5 || !slices.Equal(c.Args[:4], []string{"-r", "-f", "--one-file-system", "--"}) ||
+			!strings.HasPrefix(c.Args[4], f.root+"/") || filepath.Clean(c.Args[4]) != c.Args[4] {
+			t.Fatalf("unexpected rm invocation: %q", c.Args)
+		}
+		path := strings.TrimPrefix(c.Args[4], f.root)
+		if path == removalFolder {
+			t.Fatalf("rm used the live folder path: %s", path)
+		}
+		if f.rm != nil {
+			return f.rm(path)
+		}
+		return f.remove(path)
+	}
+	f.host = linux.New(f.env)
+	return f
+}
+
+func (f *removalApplyFixture) remove(path string) (linux.Result, error) {
+	f.t.Helper()
+	root, err := os.OpenRoot(f.root)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.RemoveAll(strings.TrimPrefix(path, "/")); err != nil {
+		f.t.Fatal(err)
+	}
+	return linux.Result{}, nil
+}
+
+func (f *removalApplyFixture) rmCall(path string) string {
+	return "rm -r -f --one-file-system -- " + f.path(path)
+}
+
+func (f *removalApplyFixture) expectSelected(accept func(string) bool, want ...string) {
+	f.t.Helper()
+	var got []string
+	for _, call := range f.commands {
+		if accept(call) {
+			got = append(got, call)
+		}
+	}
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("selected commands = %q, want %q", got, want)
+	}
+}
+
+func isAccountCleanup(call string) bool {
+	if strings.HasSuffix(call, " --get-all safe.directory") {
+		return false
+	}
+	for _, prefix := range []string{"rm ", "userdel ", "groupdel ", "loginctl ", "git config "} {
+		if strings.HasPrefix(call, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
+	// R-UBO2-9HEQ
+	for _, tc := range []struct {
+		name, slice, stream   string
+		stopSlice, stopStream bool
+	}{
+		{name: "stopped", slice: "inactive\n", stream: "failed\n"},
+		{name: "starting or stopping", slice: "activating\n", stream: "deactivating\n", stopSlice: true, stopStream: true},
+		{name: "imprecise output", slice: "inactive\n\n", stream: "failed", stopSlice: true, stopStream: true},
+		{name: "case or empty", slice: "Inactive\n", stream: "", stopSlice: true, stopStream: true},
+		{name: "active", slice: "active\n", stream: "inactive\n", stopSlice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			f.put(removalFolder+"/file", "original", 0o600)
+			unit := linux.AccountSlice("acme")
+			stream := "accountsd-litestream@acme.service"
+			sliceQuery := "systemctl is-active " + unit
+			streamQuery := "systemctl is-active " + stream
+			f.answer = func(call string) (linux.Result, bool) {
+				switch call {
+				case sliceQuery:
+					return linux.Result{ExitCode: 9, Stdout: []byte(tc.slice)}, true
+				case streamQuery:
+					return linux.Result{ExitCode: 0, Stdout: []byte(tc.stream)}, true
+				default:
+					return linux.Result{}, false
+				}
+			}
+			expected := []string{sliceQuery}
+			if tc.stopSlice {
+				expected = append(expected, "systemctl stop "+unit)
+			}
+			expected = append(expected, streamQuery)
+			if tc.stopStream {
+				expected = append(expected, "systemctl stop "+stream)
+			}
+			f.apply(f.state)
+			if !slices.Equal(f.commands[:min(len(f.commands), len(expected))], expected) {
+				t.Fatalf("Apply began with %q, want %q", f.commands, expected)
+			}
+			f.expectSelected(func(call string) bool {
+				return call == sliceQuery || call == streamQuery || call == "systemctl stop "+unit || call == "systemctl stop "+stream
+			}, expected...)
+			f.expectAbsent(removalFolder)
+		})
+	}
+}
+
+func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
+	// R-UGJN-SKDI
+	f := newRemovalApplyFixture(t)
+	paths := []string{
+		linux.BackupDir + "/acme.yml", linux.BackupDir + "/acme.env",
+		linux.BackupDir + "/meta/acme", linux.BackupDir + "/manifest/acme",
+		linux.ResticCache + "/acme", removalMail, acmeRemovalRecord,
+	}
+	f.put(removalStage+"/stale", "interrupted seed", 0o600)
+	f.put(removalTree+"/stale", "interrupted removal", 0o600)
+	f.put(removalFolder+"/content", "live folder", 0o600)
+	f.put("/fixture/keep", "outside the account", 0o600)
+	for _, path := range paths {
+		f.put(path, "leftover", 0o600)
+	}
+	if err := os.Symlink(f.path("/fixture/keep"), f.path(removalFolder+"/link")); err != nil {
+		t.Fatal(err)
+	}
+	f.answer = func(call string) (linux.Result, bool) {
+		return hostAnswer("/srv/acme\n"), call == f.gitQuery
+	}
+	f.rm = func(path string) (linux.Result, error) {
+		if path == removalTree {
+			if _, err := os.Lstat(f.path(path + "/stale")); errors.Is(err, fs.ErrNotExist) {
+				f.expectAbsent(removalFolder)
+				f.expectFile(path+"/content", "live folder", 0o600)
+			}
+		}
+		return f.remove(path)
+	}
+	f.apply(f.state)
+	want := []string{
+		f.rmCall(removalStage), f.rmCall(removalTree), f.rmCall(removalTree),
+		"userdel acme", "groupdel acme", f.gitUnset,
+	}
+	for _, path := range paths {
+		want = append(want, f.rmCall(path))
+		f.expectAbsent(path)
+	}
+	f.expectSelected(isAccountCleanup, want...)
+	f.expectAbsent(removalFolder)
+	f.expectAbsent(removalStage)
+	f.expectAbsent(removalTree)
+	f.expectFile("/fixture/keep", "outside the account", 0o600)
+}
+
+func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
+	for _, kind := range []string{"file", "directory", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			f.state.Accounts[0].GID++
+			f.put("/fixture/keep", "outside the account", 0o600)
+			switch kind {
+			case "file":
+				f.put(removalFolder, "untouched", 0o601)
+			case "directory":
+				f.put(removalFolder+"/file", "untouched", 0o601)
+			case "link":
+				f.state.Accounts[0].GID = f.gid
+				if err := os.MkdirAll(f.path("/srv"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(f.path("/fixture"), f.path(removalFolder)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.put(removalMail, "to remove", 0o600)
+			f.answer = func(call string) (linux.Result, bool) {
+				return hostAnswer("/srv/acme\n"), call == f.gitQuery
+			}
+			before, err := os.Lstat(f.path(removalFolder))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.apply(f.state)
+			after, err := os.Lstat(f.path(removalFolder))
+			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+				t.Fatalf("%s changed during removal: %v, %v", kind, after, err)
+			}
+			switch kind {
+			case "file":
+				f.expectFile(removalFolder, "untouched", 0o601)
+			case "directory":
+				f.expectFile(removalFolder+"/file", "untouched", 0o601)
+			case "link":
+				if link, err := os.Readlink(f.path(removalFolder)); link != f.path("/fixture") || err != nil {
+					t.Fatalf("link changed: %q, %v", link, err)
+				}
+			}
+			f.expectFile("/fixture/keep", "outside the account", 0o600)
+			f.expectAbsent(removalMail)
+			f.expectSelected(isAccountCleanup, "userdel acme", "groupdel acme", f.gitUnset, f.rmCall(removalMail))
+		})
+	}
+}
+
+func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
+	// R-UE3V-10W4
+	launchErr := errors.New("could not start fake rm")
+	for _, tc := range []struct {
+		name   string
+		result linux.Result
+		err    error
+	}{
+		{name: "exit status", result: linux.Result{ExitCode: 7, Stdout: []byte("output"), Stderr: []byte("unfinished tree")}},
+		{name: "launch failure", result: linux.Result{Stderr: []byte("launch diagnostic")}, err: launchErr},
+		{name: "surviving entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "other", GID: f.gid + 1, State: protocol.AccountRemoved})
+			f.put(removalFolder+"/closed/file", "unreadable before rm", 0o600)
+			f.setMode(removalFolder+"/closed", 0)
+			root, err := os.OpenRoot(f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = root.Chmod(strings.TrimPrefix(removalFolder+"/closed", "/"), 0o700)
+				_ = root.Chmod(strings.TrimPrefix(removalTree+"/closed", "/"), 0o700)
+				_ = root.Close()
+			})
+			f.put(removalMail, "leave until retry", 0o600)
+			f.put("/var/spool/mail/other", "following removal", 0o600)
+			f.put("/etc/accountsd.env", "isolation", 0o666)
+			f.answer = func(call string) (linux.Result, bool) {
+				return hostAnswer("/srv/acme\n/srv/other\n"), call == f.gitQuery
+			}
+			failing := true
+			f.rm = func(path string) (linux.Result, error) {
+				if path == removalTree {
+					f.expectAbsent(removalFolder)
+					f.expectMode(path+"/closed", 0)
+					if failing {
+						return tc.result, tc.err
+					}
+					f.setMode(path+"/closed", 0o700)
+					f.expectFile(path+"/closed/file", "unreadable before rm", 0o600)
+				}
+				return f.remove(path)
+			}
+			err = f.host.Apply(t.Context(), f.state)
+			var command *linux.CommandError
+			if tc.result.ExitCode != 0 || tc.err != nil {
+				if !errors.As(err, &command) || command.Label != "rm" || !reflect.DeepEqual(command.Result, tc.result) ||
+					(tc.err != nil && !errors.Is(err, tc.err)) {
+					t.Fatalf("rm failure = %v, want result %+v and cause %v", err, tc.result, tc.err)
+				}
+			} else if err == nil || errors.As(err, &command) || !strings.Contains(err.Error(), removalTree) {
+				t.Fatalf("rm left its argument present: %v", err)
+			}
+			f.expectAbsent(removalFolder)
+			f.expectFile(removalMail, "leave until retry", 0o600)
+			f.expectAbsent("/var/spool/mail/other")
+			if !slices.Contains(f.commands, "chown --no-dereference root:root "+f.path("/etc/accountsd.env")) {
+				t.Fatal("isolation did not run after rm failure")
+			}
+			otherUnset := strings.ReplaceAll(f.gitUnset, "/srv/acme", "/srv/other")
+			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), otherUnset, f.rmCall("/var/spool/mail/other"))
+			failing = false
+			f.commands = nil
+			f.state.Accounts = f.state.Accounts[:1]
+			f.apply(f.state)
+			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), "userdel acme", "groupdel acme", f.gitUnset, f.rmCall(removalMail))
+			f.expectAbsent(removalTree)
+			f.expectAbsent(removalMail)
+		})
+	}
+}
+
+func TestApplyRemovalFinalRecord(t *testing.T) {
+	// R-UFBR-ESMT
+	for _, kind := range []string{
+		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "extra bytes", "no newline",
+		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			f.state.Backup = installTestState().Backup
+			f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "other", GID: f.gid + 1, State: protocol.AccountRemoved})
+			f.state.Users = []protocol.User{{Account: "other", Name: "ellen", UID: f.gid + 2, State: protocol.UserDeleted}}
+			f.put(linux.KeysDir+"/ellen", "old authorized key", 0o600)
+			f.put(removalFolder+"/keep", "pending backup", 0o600)
+			f.put(removalMail, "mail", 0o600)
+			f.put("/var/spool/mail/other", "other mail", 0o600)
+			record := fmt.Sprintf("done %d\n", f.gid)
+			const detail = "unable to read the repository"
+			held := true
+			switch kind {
+			case "wrong ID":
+				f.put(acmeRemovalRecord, fmt.Sprintf("done %d\n", f.gid+1), 0o600)
+			case "failed":
+				f.put(acmeRemovalRecord, fmt.Sprintf("failed %d %s\n", f.gid, detail), 0o600)
+			case "wrong failure ID":
+				f.put(acmeRemovalRecord, fmt.Sprintf("failed %d %s\n", f.gid+1, detail), 0o600)
+			case "symlink":
+				f.put("/fixture/final", record, 0o600)
+				f.put(linux.BackupDir+"/removed/parent", "", 0o600)
+				if err := os.Symlink(f.path("/fixture/final"), f.path(acmeRemovalRecord)); err != nil {
+					t.Fatal(err)
+				}
+			case "extra bytes":
+				f.put(acmeRemovalRecord, record+"\n", 0o600)
+			case "no newline":
+				f.put(acmeRemovalRecord, strings.TrimSuffix(record, "\n"), 0o600)
+			case "oversized":
+				f.put(acmeRemovalRecord, record+strings.Repeat("x", linux.MaxCapture), 0o600)
+			case "done":
+				f.put(acmeRemovalRecord, record, 0o600)
+				held = false
+			case "no backups":
+				f.state.Backup = nil
+				held = false
+			case "invalid bucket":
+				f.state.Backup.Bucket = "InvalidBucket"
+				held = false
+			case "invalid region":
+				f.state.Backup.Region = "test region"
+				held = false
+			case "invalid interval":
+				f.state.Backup.Settings.EveryMinutes = 0
+				held = false
+			}
+			err := f.host.Apply(t.Context(), f.state)
+			f.expectAbsent("/var/spool/mail/other")
+			f.expectAbsent(linux.KeysDir + "/ellen")
+			if !held {
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.expectAbsent(removalFolder)
+				f.expectAbsent(removalMail)
+				f.expectAbsent(acmeRemovalRecord)
+				return
+			}
+			if !errors.Is(err, machine.ErrRemovalPending) || !strings.Contains(err.Error(), "acme") ||
+				strings.Contains(err.Error(), detail) != (kind == "failed") {
+				t.Fatalf("%s final: %v", kind, err)
+			}
+			f.expectFile(removalFolder+"/keep", "pending backup", 0o600)
+			f.expectFile(removalMail, "mail", 0o600)
+			f.expectAbsent(removalTree)
+			f.forbidCalls("userdel acme", "groupdel acme", f.gitUnset)
+
+			// A later Apply sees the completed final, even on the same Host instance.
+			if kind == "symlink" {
+				if err := os.Remove(f.path(acmeRemovalRecord)); err != nil {
+					t.Fatal(err)
+				}
+				f.expectFile("/fixture/final", record, 0o600)
+			}
+			f.put(acmeRemovalRecord, record, 0o600)
+			f.apply(f.state)
+			f.expectAbsent(removalFolder)
+			f.expectAbsent(removalMail)
+			f.expectAbsent(acmeRemovalRecord)
+		})
+	}
+}
+
+func TestApplyRemovalSafeDirectories(t *testing.T) {
+	// R-U6SG-QEFY
+	t.Run("one lookup for all accounts", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Backup = installTestState().Backup
+		f.state.Accounts = append(f.state.Accounts,
+			protocol.Account{Slug: "carried", GID: f.gid + 1, State: protocol.AccountRemoved},
+			protocol.Account{Slug: "absent", GID: f.gid + 2, State: protocol.AccountRemoved},
+			protocol.Account{Slug: "added", GID: f.gid + 3, State: protocol.AccountActive},
+			protocol.Account{Slug: "known", GID: f.gid + 4, State: protocol.AccountActive},
+		)
+		f.put(removalFolder+"/keep", "waiting for final", 0o600)
+		f.answer = func(call string) (linux.Result, bool) {
+			return hostAnswer("/srv/acme\n/srv/carried\n/srv/carried\n/srv/absent-child\n/srv/added-child\n/srv/known\n"), call == f.gitQuery
+		}
+		err := f.host.Apply(t.Context(), f.state)
+		if !errors.Is(err, machine.ErrRemovalPending) {
+			t.Fatal(err)
+		}
+		git := "git config --file " + f.path("/etc/gitconfig")
+		f.expectSelected(func(call string) bool { return strings.HasPrefix(call, "git config ") },
+			f.gitQuery,
+			git+" --add safe.directory /srv/added",
+			git+" --fixed-value --unset-all safe.directory /srv/carried")
+		f.expectFile(removalFolder+"/keep", "waiting for final", 0o600)
+	})
+	t.Run("no accounts", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Accounts = nil
+		f.apply(f.state)
+		f.forbidCalls("git config ")
+	})
+	t.Run("missing setting", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "added", GID: f.gid + 1, State: protocol.AccountActive})
+		f.answer = func(call string) (linux.Result, bool) {
+			return linux.Result{ExitCode: 1}, call == f.gitQuery
+		}
+		f.apply(f.state)
+		f.expectSelected(func(call string) bool { return strings.HasPrefix(call, "git config ") },
+			f.gitQuery, "git config --file "+f.path("/etc/gitconfig")+" --add safe.directory /srv/added")
+	})
+	t.Run("unset must succeed", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.put(removalMail, "kept after error", 0o600)
+		f.answer = func(call string) (linux.Result, bool) {
+			switch call {
+			case f.gitQuery:
+				return hostAnswer("/srv/acme\n"), true
+			case f.gitUnset:
+				return linux.Result{ExitCode: 7}, true
+			default:
+				return linux.Result{}, false
+			}
+		}
+		f.applyFails(f.state, f.gitUnset, "git")
+	})
+}
+
+func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
+	// R-UHRK-6C47
+	for _, kind := range []string{"file", "dangling link", "no linger", "no user", "failure"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			const linger = "/var/lib/systemd/linger/alice"
+			f.state.Accounts = nil
+			f.state.Users = []protocol.User{{Name: "alice", UID: f.gid + 1, State: protocol.UserDeleted}}
+			if kind != "no user" {
+				f.put("/etc/passwd", fmt.Sprintf("alice:x:%d:%d::/home/alice:/bin/bash\n", f.gid+1, f.gid+1), 0o644)
+			}
+			switch kind {
+			case "file", "no user", "failure":
+				f.put(linger, "", 0o600)
+			case "dangling link":
+				f.put("/var/lib/systemd/linger/parent", "", 0o600)
+				if err := os.Symlink(f.path("/fixture/not-there"), f.path(linger)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const disable = "loginctl disable-linger alice"
+			const del = "userdel --remove alice"
+			selectLinger := func(call string) bool {
+				return strings.HasPrefix(call, "loginctl ") || strings.HasPrefix(call, "userdel ")
+			}
+			if kind == "failure" {
+				f.answer = func(call string) (linux.Result, bool) {
+					return linux.Result{ExitCode: 7}, call == disable
+				}
+				f.applyFails(f.state, disable, "loginctl")
+				f.expectSelected(selectLinger, disable)
+				return
+			}
+			f.apply(f.state)
+			switch kind {
+			case "no user":
+				f.expectSelected(selectLinger)
+			case "no linger":
+				f.expectSelected(selectLinger, del)
+			default:
+				f.expectSelected(selectLinger, disable, del)
+			}
+		})
+	}
+}
+
+func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
+	// R-UQAU-UQB2
+	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Backup = installTestState().Backup
+		f.state.Accounts = append(f.state.Accounts,
+			protocol.Account{Slug: "foreign", GID: f.gid + 1, State: protocol.AccountActive},
+			protocol.Account{Slug: "stuck", GID: f.gid + 2, State: protocol.AccountRemoved},
+		)
+		f.put("/srv/foreign/data", "different owner", 0o600)
+		f.put(removalFolder+"/keep", "waiting for final", 0o600)
+		f.put("/srv/.stuck.seed/data", "not removed", 0o600)
+		f.put("/etc/accountsd.env", "isolation", 0o666)
+		commandCause := errors.New("could not launch fake chown")
+		rmCause := errors.New("could not launch fake rm")
+		base := f.env.Execute
+		f.env.Execute = func(ctx context.Context, c linux.Command) (linux.Result, error) {
+			result, err := base(ctx, c)
+			if c.Name == "chown" && slices.Contains(c.Args, f.path("/etc/accountsd.env")) {
+				return result, commandCause
+			}
+			return result, err
+		}
+		f.host = linux.New(f.env)
+		f.rm = func(path string) (linux.Result, error) {
+			if path != "/srv/.stuck.seed" {
+				t.Fatalf("unexpected removal: %s", path)
+			}
+			return linux.Result{}, rmCause
+		}
+		err := f.host.Apply(t.Context(), f.state)
+		var command *linux.CommandError
+		if !errors.Is(err, machine.ErrFolderTaken) || !errors.Is(err, machine.ErrRemovalPending) ||
+			!errors.Is(err, commandCause) || !errors.Is(err, rmCause) || !errors.As(err, &command) {
+			t.Fatalf("combined error lost a cause: %v", err)
+		}
+	})
+	t.Run("clone failure", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Backup = installTestState().Backup
+		f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "added", GID: f.gid + 1, State: protocol.AccountActive})
+		f.put(removalFolder+"/keep", "waiting for final", 0o600)
+		f.clone = func(_ context.Context, step string, _ linux.Command) (linux.Result, error) {
+			if step != "clone" {
+				t.Fatalf("command after failed clone: %s", step)
+			}
+			return linux.Result{ExitCode: 7}, nil
+		}
+		err := f.host.Apply(t.Context(), f.state)
+		var clone *linux.TemplateError
+		if !errors.Is(err, machine.ErrRemovalPending) || !errors.As(err, &clone) {
+			t.Fatalf("combined error lost the pending final or failed clone: %v", err)
+		}
+	})
+	t.Run("clone cleanup failure", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Backup = installTestState().Backup
+		f.put(removalFolder+"/keep", "waiting for final", 0o600)
+		f.put(linux.CloneDir+"/private/keep", "retained", 0o600)
+		f.setMode(linux.CloneDir+"/private", 0)
+		t.Cleanup(func() { f.setMode(linux.CloneDir+"/private", 0o700) })
+		err := f.host.Apply(t.Context(), f.state)
+		var pathError *fs.PathError
+		if !errors.Is(err, machine.ErrRemovalPending) || !errors.Is(err, fs.ErrPermission) ||
+			!errors.As(err, &pathError) || !strings.Contains(err.Error(), linux.CloneDir) {
+			t.Fatalf("combined error lost the pending final or failed cleanup: %v", err)
+		}
+	})
+}

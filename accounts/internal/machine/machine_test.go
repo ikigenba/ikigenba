@@ -100,7 +100,7 @@ func apply(t *testing.T, m *machine.Memory, s protocol.DesiredState) {
 }
 
 func TestMemoryApplyAndSnapshot(t *testing.T) {
-	// R-YE5U-K94A R-BGLH-DLLB R-ZKBA-QWDO R-ZLJ7-4O4D
+	// R-U0OY-TJQH R-BGLH-DLLB R-U1WV-7BH6 R-U34R-L37V
 	m := fixedMachine()
 	if got := m.State().Hostname; got != "" {
 		t.Fatalf("initial hostname = %q", got)
@@ -167,14 +167,121 @@ func TestMemoryApplyAndSnapshot(t *testing.T) {
 	want.Users = want.Users[:2]
 	want.Users[0].Locked, want.Users[1].Locked = true, true
 	want.Users[1].Keys = []string{"new"}
+	want.Folders = want.Folders[:1]
+	want.Seeds = want.Seeds[:1]
 	want.Homes = want.Homes[:2]
 	want.Applies++
 	if got := m.State(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("reconciled state = %+v, want %+v", got, want)
 	}
 	apply(t, m, protocol.DesiredState{Host: "host02", Domain: "hosts2.example.com"})
-	if got := m.State().Hostname; got != "host02.hosts2.example.com" {
-		t.Fatalf("updated hostname = %q", got)
+	if got := m.State(); got.Hostname != "host02.hosts2.example.com" || len(got.Folders) != 0 {
+		t.Fatalf("state after changing hostname and detaching disk = %+v", got)
+	}
+}
+
+// R-UMN5-PF2Z R-UNV2-36TO
+func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
+	m := fixedMachine()
+	s := protocol.DesiredState{Host: "host01", DataVolume: "volume-one", Accounts: []protocol.Account{
+		{Slug: "acme", GID: 20000, State: protocol.AccountActive},
+	}}
+	apply(t, m, s)
+	before := m.State()
+	s.Accounts[0].State, s.Accounts[0].GID = protocol.AccountRemoved, 20002
+	apply(t, m, s)
+	if got := m.State(); len(got.Accounts) != 0 || !slices.Equal(got.Folders, []string{"acme"}) || !reflect.DeepEqual(got.Seeds, before.Seeds) {
+		t.Fatalf("removal under another gid changed the folder or retained the account: %+v", got)
+	}
+	s.Accounts[0].GID = 20000
+	apply(t, m, s)
+	if got := m.State(); len(got.Accounts) != 0 || len(got.Folders) != 0 || len(got.Seeds) != 0 {
+		t.Fatalf("removal under the owning gid retained the account, folder or seed: %+v", got)
+	}
+	s.Host = "host02"
+	s.Accounts[0].State, s.Accounts[0].GID = protocol.AccountActive, 20002
+	apply(t, m, s)
+	if got := m.State(); !slices.Equal(got.Accounts, []machine.Account{{Slug: "acme", GID: 20002}}) ||
+		!slices.Equal(got.Folders, []string{"acme"}) || len(got.Seeds) != 1 || got.Seeds[0].Email != "acme@host02" {
+		t.Fatalf("placement under a new gid did not create a fresh folder and one seed: %+v", got)
+	}
+}
+
+// R-UP2Y-GYKD
+func TestMemoryFolderConflictChangesNothing(t *testing.T) {
+	now := fixtureTime
+	disks := machine.NewDisks()
+	m := backupMachine(&now, disks, nil)
+	initial := protocol.DesiredState{Version: 1, Host: "host01", Domain: "hosts.example.com", DataVolume: "volume-one", Accounts: []protocol.Account{
+		{Slug: "acme", GID: 20000, State: protocol.AccountActive},
+		{Slug: "zebra", GID: 20004, State: protocol.AccountActive},
+	}, Users: []protocol.User{{Name: "ada", Account: "acme", UID: 20001, State: protocol.UserActive}}, Allowlist: []string{"2001:db8::/64"}}
+	apply(t, m, initial)
+	const covered, unbanned = "192.0.2.77", "198.51.100.7"
+	m.Ban(covered)
+	m.Ban(unbanned)
+	before := m.State()
+	if len(before.Bans) != 2 || !slices.Equal(before.Allowlist, initial.Allowlist) {
+		t.Fatalf("initial bans and allowlist: %v and %v", before.Bans, before.Allowlist)
+	}
+	conflict := protocol.DesiredState{
+		Version: 2, Host: "new-host", Domain: "hosts.example.com", DataVolume: initial.DataVolume,
+		Accounts: []protocol.Account{
+			{Slug: "camel", GID: 20006, State: protocol.AccountActive},
+			{Slug: "zebra", GID: 20004, State: protocol.AccountRemoved},
+			{Slug: "acme", GID: 20002, State: protocol.AccountActive},
+		},
+		Users:     []protocol.User{{Name: "ada", State: protocol.UserDeleted}},
+		Allowlist: []string{"192.0.2.0/24"}, Unban: []string{unbanned}, Backup: backupState().Backup,
+	}
+	conflict.Backup.Close = "close-request"
+	failure := errors.New("injected")
+	m.SetFailure(failure)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Apply(ctx, conflict); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Apply with a conflicting gid returned %v", err)
+	}
+	if err := m.Apply(t.Context(), conflict); !errors.Is(err, failure) {
+		t.Fatalf("faulted Apply with a conflicting gid returned %v", err)
+	}
+	m.SetFailure(nil)
+	for _, run := range []struct {
+		name    string
+		machine *machine.Memory
+	}{
+		{name: "attached disk", machine: m},
+		{name: "shared disk", machine: backupMachine(&now, disks, nil)},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			prior := run.machine.State()
+			if err := run.machine.Apply(t.Context(), conflict); !errors.Is(err, machine.ErrFolderTaken) {
+				t.Fatalf("Apply with a conflicting gid returned %v", err)
+			}
+			if got := run.machine.State(); !reflect.DeepEqual(got, prior) {
+				t.Fatalf("failed Apply changed machine: %+v, want %+v", got, prior)
+			}
+			if got := m.State(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("failed Apply changed shared disk: %+v, want %+v", got, before)
+			}
+		})
+	}
+	closeState := conflict
+	closeState.Accounts, closeState.Users = initial.Accounts[:1], initial.Users
+	pending := protocol.Step{ID: closeState.Backup.Close, State: protocol.StepPending}
+	runPass(t, m.Backup, closeState)
+	now = now.Add(backupDelay)
+	runPass(t, m.Backup, closeState)
+	if r := inspect(t, m, closeState); r.HostBackup.Final != pending || r.Backups[0].Final != pending {
+		t.Fatalf("rejected Apply locked the close: host %+v, accounts %+v", r.HostBackup, r.Backups)
+	}
+	apply(t, m, closeState)
+	runPass(t, m.Backup, closeState)
+	now = now.Add(backupDelay)
+	runPass(t, m.Backup, closeState)
+	done := protocol.Step{ID: closeState.Backup.Close, State: protocol.StepDone, At: now}
+	if r := inspect(t, m, closeState); r.HostBackup.Final != done || r.Backups[0].Final != done {
+		t.Fatalf("Apply with the owning gid did not lock the close: host %+v, accounts %+v", r.HostBackup, r.Backups)
 	}
 }
 
@@ -246,12 +353,17 @@ func TestMemoryTemplate(t *testing.T) {
 	}
 }
 
-// R-47XB-KUA4 R-46PF-72JF
-func TestMemorySeeds(t *testing.T) {
+// R-TX19-O8IE
+func TestSeedMessage(t *testing.T) {
 	const message string = machine.SeedMessage
 	if message == "" || strings.ContainsAny(message, "\r\n") {
 		t.Fatalf("SeedMessage = %q, want a nonempty line", message)
 	}
+}
+
+// R-TY96-2093 R-U0OY-TJQH
+func TestMemorySeeds(t *testing.T) {
+	const message = machine.SeedMessage
 	paths := machine.MemorySeedFiles()
 	m := fixedMachine()
 	if got := m.State().Seeds; len(got) != 0 {
@@ -272,23 +384,30 @@ func TestMemorySeeds(t *testing.T) {
 	if got := m.State().Seeds; !reflect.DeepEqual(got, []machine.Seed{zebra}) {
 		t.Fatalf("seeds after first apply = %+v, want %+v", got, zebra)
 	}
-	state.Accounts[0].State = protocol.AccountRemoved
+	state.Host = "later"
 	apply(t, m, state)
 	if got := m.State().Seeds; !reflect.DeepEqual(got, []machine.Seed{zebra}) {
-		t.Fatalf("seeds after removal = %+v, want %+v", got, zebra)
+		t.Fatalf("seeds after applying the same account again = %+v, want %+v", got, zebra)
+	}
+	state.Accounts[0].State = protocol.AccountRemoved
+	apply(t, m, state)
+	if got := m.State().Seeds; len(got) != 0 {
+		t.Fatalf("seeds after removal = %+v", got)
 	}
 	state.Host, state.Domain = "host02", ""
 	state.Accounts[0].State = protocol.AccountActive
+	state.Accounts[0].GID = 20005
 	state.Accounts[1].State = protocol.AccountActive
 	state.DataVolume = ""
 	if err := m.Apply(t.Context(), state); !errors.Is(err, machine.ErrNoDataVolume) {
 		t.Fatalf("apply without data volume = %v", err)
 	}
-	if got := m.State().Seeds; !reflect.DeepEqual(got, []machine.Seed{zebra}) {
-		t.Fatalf("seeds after failed apply = %+v, want %+v", got, zebra)
+	if got := m.State().Seeds; len(got) != 0 {
+		t.Fatalf("seeds after failed apply = %+v", got)
 	}
 	state.DataVolume = "vol-00000001"
 	apply(t, m, state)
+	zebra.Email = "zebra@host02"
 	want := []machine.Seed{
 		{Account: "alpaca", Files: paths, Commits: 1, Author: "alpaca", Email: "alpaca@host02", Message: message, Commit: machine.MemoryTemplateCommit},
 		zebra,
@@ -511,7 +630,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 }
 
 func TestMemoryInstallDaemon(t *testing.T) {
-	// R-BLH2-WOK3
+	// R-BLH2-WOK3 R-U0OY-TJQH
 	m := fixedMachine()
 	body := "\x7fELFpayload"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))

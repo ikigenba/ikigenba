@@ -362,7 +362,7 @@ func (s *Server) backup(ctx context.Context, name string, desired protocol.Desir
 	}
 	var slugs []string
 	for _, account := range desired.Accounts {
-		if account.State == protocol.AccountActive {
+		if account.State == protocol.AccountActive || account.State == protocol.AccountRemoved {
 			slugs = append(slugs, account.Slug)
 		}
 	}

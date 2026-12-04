@@ -242,6 +242,7 @@ func (h *Host) Backup(ctx context.Context, s protocol.DesiredState) (result erro
 	}()
 	finals, finalErr := h.backupFinals(ctx, s)
 	passErr = firstBackupError(finalErr, firstBackupError(passErr, cleanupErr))
+	passErr = firstBackupError(passErr, h.backupRemovalFinals(ctx, s))
 	for _, account := range accounts {
 		slug := account.Slug
 		creds, ok := accountBackupCredentials(b, slug)

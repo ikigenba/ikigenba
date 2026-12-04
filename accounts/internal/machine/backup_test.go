@@ -114,8 +114,28 @@ func TestWalkUnrecordedCopy(t *testing.T) {
 	}
 }
 
+// R-ULF9-BNCA
+func TestFolderErrors(t *testing.T) {
+	others := []error{
+		machine.ErrNoDataVolume, machine.ErrDigestMismatch, machine.ErrNotExecutable, machine.ErrTooLarge,
+		machine.ErrIdentity, machine.ErrInvalidState, machine.ErrNotSynced, machine.ErrNoSnapshot,
+		linux.ErrClaudeKey, linux.ErrNodeKey, linux.ErrBrowserKey, linux.ErrTemplate,
+	}
+	for _, err := range []error{machine.ErrFolderTaken, machine.ErrRemovalPending} {
+		if err == nil {
+			t.Fatal("folder error sentinel is nil")
+		}
+		for _, other := range others {
+			if errors.Is(err, other) || errors.Is(other, err) {
+				t.Fatalf("sentinel %v matches %v", err, other)
+			}
+		}
+		others = append(others, err)
+	}
+}
+
 func TestSharedDisks(t *testing.T) {
-	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-47XB-KUA4 R-YE5U-K94A R-Y9A9-165I
+	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-U0OY-TJQH R-Y9A9-165I
 	disks := machine.NewDisks()
 	now := fixtureTime
 	first := backupMachine(&now, disks, nil)
@@ -132,7 +152,8 @@ func TestSharedDisks(t *testing.T) {
 	apply(t, second, volumeOnly)
 	apply(t, own, volumeOnly)
 	got, want := second.State(), first.State()
-	if !slices.Equal(got.Folders, []string{"acme"}) || !reflect.DeepEqual(got.Seeds, want.Seeds) || len(own.State().Folders) != 0 {
+	if !slices.Equal(got.Folders, []string{"acme"}) || len(got.Seeds) != 1 ||
+		!reflect.DeepEqual(got.Seeds, want.Seeds) || len(own.State().Folders) != 0 {
 		t.Fatalf("shared: %+v, original: %+v, independent: %+v", got, want, own.State())
 	}
 	runPass(t, second.Stream, s)
@@ -432,7 +453,7 @@ func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
 }
 
 func TestMemorySnapshotSchedule(t *testing.T) {
-	// R-8RX7-64FH R-YE5U-K94A R-IH6A-W6DC
+	// R-8RX7-64FH R-IH6A-W6DC R-U0OY-TJQH
 	s := backupState()
 	now := fixtureTime.Add(time.Millisecond)
 	var puts []putCall
@@ -442,6 +463,8 @@ func TestMemorySnapshotSchedule(t *testing.T) {
 		return putError
 	})
 	apply(t, m, s)
+	const database = "data/current.db"
+	m.AddDatabase("acme", database, false)
 	good := s.Backup
 	badBucket, badSettings, badCredentials := *good, *good, *good
 	badBucket.Bucket = ""
@@ -497,8 +520,10 @@ func TestMemorySnapshotSchedule(t *testing.T) {
 		}
 	}
 	snap.Backups[0].Snapshots[0] = 0
-	if got := m.State().Backups[0].Snapshots[0]; got != at.Unix() {
-		t.Fatalf("snapshot slice aliases machine state: %d", got)
+	snap.Backups[0].Databases[0].Path = "changed"
+	snap.Backups[0] = protocol.AccountBackup{}
+	if fresh := m.State().Backups[0]; fresh.Account != "acme" || fresh.Snapshots[0] != at.Unix() || fresh.Databases[0].Path != database {
+		t.Fatalf("modified snapshot affected machine backup state: %+v", fresh)
 	}
 	now = fixtureTime.Add(48 * time.Hour)
 	runPass(t, m.Backup, s)
