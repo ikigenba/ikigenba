@@ -14,7 +14,7 @@ import (
 )
 
 func TestMemoryCloseFinals(t *testing.T) {
-	// R-A3JZ-RTBN R-9GDW-I68G
+	// R-LKSS-4N6L R-KXMO-V03E
 	s := backupState()
 	now := fixtureTime
 	var accountPuts int
@@ -96,7 +96,7 @@ func TestMemoryCloseFinals(t *testing.T) {
 }
 
 func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
-	// R-A2C3-E1KY R-A3JZ-RTBN
+	// R-LJKV-QVFW R-LKSS-4N6L
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	s := backupState()
@@ -154,8 +154,10 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-TY96-2093 R-9HLS-VXZ5 R-9L9I-1978 R-9GDW-I68G
+	// R-Z3RQ-LFOV R-TY96-2093 R-KYUL-8RU3 R-L2IA-E326 R-KXMO-V03E
 	const restoredGID = 20000
+	const database = "data/current.db"
+	const protectedDatabase = "protected/data/ledger/books.db"
 	s := backupState()
 	s.Accounts = nil
 	now := fixtureTime
@@ -172,7 +174,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		Accounts: []protocol.RestoreAccount{
 			{Slug: "zebra"},
 			{Slug: "beta"},
-			{Slug: "acme", GID: restoredGID, Databases: []string{"data/current.db"}},
+			{Slug: "acme", GID: restoredGID, Databases: []string{database, protectedDatabase}},
 		},
 	}
 	s.Backup.Accounts = append(s.Backup.Accounts, protocol.AccountCredentials{Account: "beta", Credentials: protocol.Credentials{AccessKeyID: "beta-key"}})
@@ -237,8 +239,9 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		t.Fatalf("active and restoring accounts: %+v, want %+v", got, wantBackups)
 	}
 	state := m.State()
+	wantDatabases := []protocol.Database{{Path: database}, {Path: protectedDatabase}}
 	if !slices.Equal(state.Restored, []string{"acme"}) || !slices.Equal(state.Folders, []string{"acme"}) ||
-		len(state.Seeds) != 0 || !reflect.DeepEqual(r.Backups[0].Databases, []protocol.Database{{Path: "data/current.db"}}) {
+		len(state.Seeds) != 0 || !slices.Equal(r.Backups[0].Databases, wantDatabases) {
 		t.Fatalf("restored volume: %+v", state)
 	}
 	state.Restored[0] = "changed"
@@ -257,6 +260,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		t.Fatalf("Apply accepted the folder's pre-restore gid: %v", err)
 	}
 	s.Accounts[0].GID = restoredGID
+	s.Accounts[0].ProtectedUID = restoredGID + 1
 	apply(t, m, s)
 	if got := m.State(); len(got.Seeds) != 0 || !slices.Equal(got.Restored, []string{"acme", "zebra"}) ||
 		!slices.Equal(got.Folders, got.Restored) {
@@ -265,13 +269,18 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 	replica := backupMachine(&now, disks, nil)
 	apply(t, replica, s)
 	runPass(t, replica.Stream, s)
-	if got := replica.State().Backups[0].Databases[0]; got.Path != "data/current.db" || got.Synced != now {
-		t.Fatalf("restored replica did not stream in WAL mode: %+v", got)
+	for i := range wantDatabases {
+		wantDatabases[i].Oldest = now
+		wantDatabases[i].Written = now
+		wantDatabases[i].Synced = now
+	}
+	if got := replica.State().Backups[0].Databases; !slices.Equal(got, wantDatabases) {
+		t.Fatalf("replicas after streaming the restored databases: %+v, want %+v", got, wantDatabases)
 	}
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-A4RW-5L2C R-YQCU-DYJ8 R-9HLS-VXZ5 R-9GDW-I68G
+	// R-LM0O-IEXA R-YQCU-DYJ8 R-KYUL-8RU3 R-KXMO-V03E
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})
@@ -407,7 +416,7 @@ func TestMemoryPartialRestores(t *testing.T) {
 }
 
 func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
-	// R-A4RW-5L2C
+	// R-LM0O-IEXA
 	s := backupState()
 	now := fixtureTime
 	m := backupMachine(&now, nil, nil)
@@ -454,7 +463,7 @@ func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
 }
 
 func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
-	// R-A4RW-5L2C
+	// R-LM0O-IEXA
 	s := backupState()
 	disks := machine.NewDisks()
 	firstNow, secondNow := fixtureTime, fixtureTime
@@ -494,7 +503,7 @@ func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
 }
 
 func TestMemoryProtectedRestores(t *testing.T) {
-	// R-A4RW-5L2C
+	// R-LM0O-IEXA
 	s := backupState()
 	s.Accounts[0].ProtectedUID = 20002
 	now := fixtureTime

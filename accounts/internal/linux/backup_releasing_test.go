@@ -11,7 +11,7 @@ import (
 )
 
 func TestStreamLeavesProtectedFinalInControlOfUnit(t *testing.T) {
-	// R-97UL-TS1L R-9XGH-UYM6 R-992I-7JSA
+	// R-KNVH-SU5U R-LEPA-7SH4 R-KP3E-6LWJ
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.ProtectedUID = 20100
@@ -100,7 +100,7 @@ func TestStreamLeavesProtectedFinalInControlOfUnit(t *testing.T) {
 }
 
 func TestStreamKeepsReleasingUnitOutOfValidBackupSweep(t *testing.T) {
-	// R-97UL-TS1L R-992I-7JSA
+	// R-KNVH-SU5U R-KP3E-6LWJ
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.ProtectedUID = 20100
@@ -147,7 +147,7 @@ func TestStreamKeepsReleasingUnitOutOfValidBackupSweep(t *testing.T) {
 }
 
 func TestStreamReconcilesOtherUnitsDuringProtectedRelease(t *testing.T) {
-	// R-97UL-TS1L R-9XGH-UYM6 R-992I-7JSA
+	// R-KNVH-SU5U R-LEPA-7SH4 R-KP3E-6LWJ
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	f.state.Accounts[0].Programs = []protocol.Program{

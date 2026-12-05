@@ -64,7 +64,7 @@ func validHostRestore(r *protocol.HostRestore) bool {
 		}
 		seen[account.Slug] = true
 		for _, path := range account.Databases {
-			if valid.DatabasePath(path) != nil {
+			if !validBackupDatabasePath(path) {
 				return false
 			}
 		}

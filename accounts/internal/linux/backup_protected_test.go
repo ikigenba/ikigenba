@@ -22,7 +22,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-AAVE-2FRT R-DVE9-M8WZ R-9XGH-UYM6 R-9BIA-Z39O R-ADB6-TZ97 R-9CQ7-CV0D
+	// R-LS46-F9MR R-DVE9-M8WZ R-LEPA-7SH4 R-KRJ6-Y5DX R-LTC2-T1DG R-KSR3-BX4M
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -91,7 +91,7 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 }
 
 func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
-	// R-96MP-G0AW
+	// R-KMNL-F2F5
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	for i := range linux.MaxDatabasesPerAccount {
@@ -119,7 +119,7 @@ func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
 }
 
 func TestProtectedProgramFinal(t *testing.T) {
-	// R-7SMT-REWF
+	// R-J9VM-48RD
 	for _, tc := range []struct {
 		name       string
 		stop       int
@@ -247,7 +247,7 @@ func TestProtectedProgramFinal(t *testing.T) {
 }
 
 func TestOlderProtectedFinalPublishesOnlyBeforeCleanup(t *testing.T) {
-	// R-7TUQ-56N4 R-7V2M-IYDT
+	// R-JB3I-I0I2 R-JCBE-VS8R
 	for _, test := range []struct {
 		name           string
 		removeAccount  bool
@@ -368,7 +368,7 @@ func TestOlderProtectedFinalPublishesOnlyBeforeCleanup(t *testing.T) {
 }
 
 func TestDelayedProtectedFinalCannotPublishForPriorAccount(t *testing.T) {
-	// R-7V2M-IYDT
+	// R-JCBE-VS8R
 	for _, test := range []struct {
 		name  string
 		reuse bool
@@ -459,7 +459,7 @@ func TestProtectedProgramFinalSkipsAccountWithoutProtectedUID(t *testing.T) {
 }
 
 func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
-	// R-861P-YW22
+	// R-JM2L-XY6B
 	for _, tc := range []struct {
 		name       string
 		firstExit  int
@@ -522,10 +522,13 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 }
 
 func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
-	// R-AFQZ-LIQL R-9OX7-6KFB R-8VNM-02MN R-8Y3E-RM41
+	// R-LVRV-KKUU R-L65Z-JEA9 R-KCWE-CWHL R-KFC7-4FYZ R-J8NP-QH0O
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
+	state.Backup.Restore.Accounts[0].Databases = []string{
+		"data/app.db", "protected/data/ledger/books.db", wholeRestoreProtectedBoundaryPath(),
+	}
 	const work = linux.ProtectedRoot + "/.accountsd-restore-acme"
 	var protectedCommands []string
 	f.executeBackupFixtures(func(c linux.Command) (linux.Result, error) {
@@ -551,7 +554,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 			}
 		case "restore":
 			if args[1] == "snapshot:"+f.path("/srv") {
-				f.put("/srv/.accountsd-restore-acme/acme/notes", "team data", 0o600)
+				f.put("/srv/.accountsd-restore-acme/acme/data/app.db", "team database", 0o600)
 				break
 			}
 			want := []string{"restore", "snapshot:" + f.path(linux.ProtectedRoot), "--target", f.path(work), "--include", "/acme", "--overwrite", "if-changed"}
@@ -576,12 +579,14 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 	f.prepareWholeRestore(state)
 	f.backup(state)
 	f.backup(state)
-	if got := f.backupReport(state).Backups[0].Restored.State; got != protocol.StepDone {
-		t.Fatalf("restore state = %q", got)
+	report := f.backupReport(state)
+	if report.HostBackup.Restored.State != protocol.StepDone || report.Backups[0].Restored.State != protocol.StepDone {
+		t.Fatalf("host restore = %+v, account restore = %+v", report.HostBackup, report.Backups[0])
 	}
 	if !slices.Equal(protectedCommands, []string{"files", "manifest", "replica"}) {
 		t.Fatalf("protected commands = %v", protectedCommands)
 	}
+	f.expectFile("/srv/acme/data/app.db", "team database", 0o600)
 	f.expectFile(backupProtectedAcme+"/bin/program", "protected files", 0o750)
 	f.expectFile(backupProtectedAcme+"/data/ledger/books.db", "restored protected replica", 0o640)
 	if !slices.Contains(f.commands, "chown --no-dereference 23456:34567 "+f.path(work+"/.database")) {
@@ -591,7 +596,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 }
 
 func TestPartialRestoreUsesProtectedFolder(t *testing.T) {
-	// R-8Y3E-RM41 R-9DY3-QMR2 R-9F60-4EHR R-EDOR-CT1E R-AGYV-ZAHA
+	// R-KFC7-4FYZ R-KV6W-3GM0 R-KWES-H8CP R-EDOR-CT1E R-LWZR-YCLJ
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()
