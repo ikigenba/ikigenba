@@ -95,7 +95,7 @@ func TestApplyReconcilesZram(t *testing.T) {
 }
 
 func TestApplySecuresExistingZramFilesBeforeZramCommands(t *testing.T) {
-	// R-KWQG-UW9Z R-I1BL-X5QB R-I2JI-AXH0 R-I677-G8P3
+	// R-KWQG-UW9Z R-I1BL-X5QB R-I2JI-AXH0 R-YRZI-BXSR
 	f := newHardeningFixture(t)
 	f.put(linux.ZramScript, wantZramScript, 0o755)
 	f.put(zramUnitPath, wantZramUnit, 0o644)

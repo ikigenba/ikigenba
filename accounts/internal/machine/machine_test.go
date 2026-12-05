@@ -100,7 +100,7 @@ func apply(t *testing.T, m *machine.Memory, s protocol.DesiredState) {
 }
 
 func TestMemoryApplyAndSnapshot(t *testing.T) {
-	// R-U0OY-TJQH R-BGLH-DLLB R-U1WV-7BH6 R-U34R-L37V
+	// R-H5OI-PZUC R-BGLH-DLLB R-H84B-HJBQ R-H9C7-VB2F
 	m := fixedMachine()
 	if got := m.State().Hostname; got != "" {
 		t.Fatalf("initial hostname = %q", got)
@@ -180,7 +180,7 @@ func TestMemoryApplyAndSnapshot(t *testing.T) {
 	}
 }
 
-// R-UMN5-PF2Z R-UNV2-36TO
+// R-HAK4-92T4 R-HBS0-MUJT
 func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	m := fixedMachine()
 	s := protocol.DesiredState{Host: "host01", DataVolume: "volume-one", Accounts: []protocol.Account{
@@ -207,7 +207,7 @@ func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	}
 }
 
-// R-UP2Y-GYKD
+// R-HCZX-0MAI
 func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	now := fixtureTime
 	disks := machine.NewDisks()
@@ -285,7 +285,7 @@ func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	}
 }
 
-// R-XE7F-IH06
+// R-3ZDX-TJ0V R-XE7F-IH06
 func TestSnapshotShape(_ *testing.T) {
 	var _ struct {
 		Accounts  []machine.Account
@@ -301,10 +301,13 @@ func TestSnapshotShape(_ *testing.T) {
 		Restored  []string
 		Restores  []protocol.RestoreResult
 		Homes     []machine.Home
+		Groups    []machine.Group
+		Programs  []machine.Program
 	} = fixedMachine().State()
 	var _ struct {
-		Slug string
-		GID  int64
+		Slug         string
+		GID          int64
+		ProtectedUID int64
 	} = machine.Account{}
 	var _ struct {
 		Name, Account string
@@ -323,6 +326,15 @@ func TestSnapshotShape(_ *testing.T) {
 		Files         []string
 		Commit        string
 	} = machine.Home{}
+	var _ struct {
+		Account, Name string
+		GID           int64
+		Members       []string
+	} = machine.Group{}
+	var _ struct {
+		Account, Name, Group, Data, SHA256 string
+		Generation                         int64
+	} = machine.Program{}
 }
 
 // R-XFFB-W8QV R-XGN8-A0HK
@@ -361,7 +373,7 @@ func TestSeedMessage(t *testing.T) {
 	}
 }
 
-// R-TY96-2093 R-U0OY-TJQH
+// R-TY96-2093 R-H5OI-PZUC
 func TestMemorySeeds(t *testing.T) {
 	const message = machine.SeedMessage
 	paths := machine.MemorySeedFiles()
@@ -519,7 +531,7 @@ func TestMemoryInspectReportsTemplateCommits(t *testing.T) {
 }
 
 func TestMemoryInspect(t *testing.T) {
-	// R-BE5O-M23X R-IH6A-W6DC
+	// R-BE5O-M23X R-H4GM-C83N
 	now := time.Unix(48, 1234).In(time.FixedZone("test", -3600))
 	m := backupMachine(&now, nil, nil)
 	s := protocol.DesiredState{Host: "host01", Domain: "hosts.example.com", RootGB: 20, DataGB: 30, DataVolume: "vol-00000001", Accounts: []protocol.Account{
@@ -630,7 +642,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 }
 
 func TestMemoryInstallDaemon(t *testing.T) {
-	// R-BLH2-WOK3 R-U0OY-TJQH
+	// R-BLH2-WOK3 R-H5OI-PZUC
 	m := fixedMachine()
 	body := "\x7fELFpayload"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))

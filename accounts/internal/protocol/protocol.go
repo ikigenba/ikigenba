@@ -37,8 +37,8 @@ const (
 // Wire version, payload bounds, and polling interval.
 const (
 	Version        = 1
-	MaxStateBytes  = 2 << 20
-	MaxReportBytes = 384 << 10
+	MaxStateBytes  = 4 << 20
+	MaxReportBytes = 576 << 10
 	MaxBinaryBytes = 64 << 20
 	MaxBoxRequest  = 64 << 10
 	MaxBoxAnswer   = 1 << 20
@@ -91,9 +91,12 @@ type DesiredState struct {
 
 // Account describes a group and its service account.
 type Account struct {
-	Slug  string `json:"slug"`
-	GID   int64  `json:"gid"`
-	State string `json:"state"`
+	Slug         string    `json:"slug"`
+	GID          int64     `json:"gid"`
+	State        string    `json:"state"`
+	ProtectedUID int64     `json:"protected_uid"`
+	Groups       []Group   `json:"groups"`
+	Programs     []Program `json:"programs"`
 }
 
 // User describes an SSH user and their authorized keys.
@@ -141,6 +144,7 @@ type Report struct {
 	Restores        []RestoreResult `json:"restores"`
 	Seeds           []Seed          `json:"seeds"`
 	Homes           []Home          `json:"homes"`
+	Protected       []Protected     `json:"protected"`
 }
 
 // Disk reports filesystem usage.
@@ -346,6 +350,7 @@ func (r Report) Bounded() Report {
 	r.boundBackups()
 	r.Seeds = boundTemplateEntries(r.Seeds, MaxSeeds, func(seed Seed) (int64, string) { return seed.GID, seed.Commit })
 	r.Homes = boundTemplateEntries(r.Homes, MaxHomes, func(home Home) (int64, string) { return home.UID, home.Commit })
+	r.Protected = boundProtected(r.Protected)
 	return r
 }
 

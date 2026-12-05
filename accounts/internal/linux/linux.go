@@ -203,6 +203,8 @@ type Host struct {
 	lockedBackupRepos map[string]error
 	pressureMu        sync.RWMutex
 	pressure          map[pressureUser]pressureState
+	protectedReasons  atomic.Pointer[map[string]string]
+	programDigests    map[string]programDigest
 
 	previousCPU     cpuTimes
 	previousSlices  map[string]int64
@@ -229,6 +231,7 @@ func New(env Env) *Host {
 
 // Apply brings the host to the desired state in fail-fast order.
 func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr error) {
+	h.protectedReasons.Store(nil)
 	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
 	work := accountApply{clone: cloneFor(s), refusedFolders: make(map[string]bool), accounts: s.Accounts}
 	defer func() {
@@ -308,6 +311,7 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	if err := h.users(ctx, s, &work); err != nil {
 		return err
 	}
+	h.applyProtected(ctx, s)
 	if err := h.removedAccounts(ctx, s, &work); err != nil {
 		return err
 	}

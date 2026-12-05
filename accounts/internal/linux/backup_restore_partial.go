@@ -73,6 +73,11 @@ func partialRestoreTarget(s protocol.DesiredState, q protocol.RestoreRequest) (p
 	if !validBackupID(q.ID) || valid.Slug(q.Account) != nil {
 		return protocol.User{}, false
 	}
+	if q.Protected && (q.User != "" || backupProtectedRootReserved(s) || !slices.ContainsFunc(s.Accounts, func(a protocol.Account) bool {
+		return a.Slug == q.Account && a.ProtectedUID != 0
+	})) {
+		return protocol.User{}, false
+	}
 	switch q.Kind {
 	case protocol.RestoreDatabase:
 		return protocol.User{}, valid.DatabasePath(q.Path) == nil
@@ -106,14 +111,14 @@ func (h *Host) runPartialRestore(ctx context.Context, s protocol.DesiredState, q
 	if !present || account < 0 {
 		return protocol.RestoreResult{}, nil
 	}
-	gid := s.Accounts[account].GID
+	placement := s.Accounts[account]
 	var copyName string
 	var err error
 	if q.Kind == protocol.RestoreDatabase {
-		copyName, err = h.partialDatabaseRestore(ctx, s.Backup, q, credentials, gid)
+		copyName, err = h.partialDatabaseRestore(ctx, s.Backup, q, credentials, placement)
 	} else {
 		repo := h.resticCommand(s.Backup, credentials, protocol.FilesPrefix(q.Account), q.Account)
-		copyName, err = h.partialFilesRestore(ctx, repo, q, user, gid)
+		copyName, err = h.partialFilesRestore(ctx, repo, q, user, placement.GID)
 	}
 	if copyName != "" {
 		result.State, result.Copy = protocol.StepDone, copyName
@@ -126,10 +131,16 @@ func (h *Host) runPartialRestore(ctx context.Context, s protocol.DesiredState, q
 	return result, err
 }
 
-func (h *Host) partialDatabaseRestore(ctx context.Context, b *protocol.Backup, q protocol.RestoreRequest, credentials protocol.Credentials, gid int64) (copyName string, result error) {
+func (h *Host) partialDatabaseRestore(ctx context.Context, b *protocol.Backup, q protocol.RestoreRequest, credentials protocol.Credentials, account protocol.Account) (copyName string, result error) {
 	base := "/srv/" + q.Account
-	source := filepath.Join(base, q.Path)
-	permissions := restorePermissions{gid, gid, 0o660}
+	path := q.Path
+	permissions := restorePermissions{account.GID, account.GID, 0o660}
+	if q.Protected {
+		base = ProtectedRoot + "/" + q.Account
+		path = protectedDatabasePrefix + path
+		permissions = restorePermissions{account.ProtectedUID, account.ProtectedUID, 0o600}
+	}
+	source := backupDatabaseHostPath(q.Account, path)
 	stat, err := h.restoreEntry(source)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
@@ -142,7 +153,7 @@ func (h *Host) partialDatabaseRestore(ctx context.Context, b *protocol.Backup, q
 	if err != nil {
 		return "", err
 	}
-	work, err := h.temporaryRestoreWork(ctx, "/srv")
+	work, err := h.temporaryRestoreWork(ctx, filepath.Dir(base))
 	if err != nil {
 		return "", err
 	}
@@ -153,7 +164,7 @@ func (h *Host) partialDatabaseRestore(ctx context.Context, b *protocol.Backup, q
 	}()
 	output := work + "/database"
 	timestamp := q.AsOf.Add(time.Second).UTC().Format(time.RFC3339)
-	if err := h.restoreDatabase(ctx, b, credentials, q.Account, q.Path, output, []string{"-timestamp", timestamp}); err != nil {
+	if err := h.restoreDatabase(ctx, b, credentials, q.Account, path, output, []string{"-timestamp", timestamp}); err != nil {
 		return "", err
 	}
 	if err := h.requireRestoreEntry(output, unix.S_IFREG); err != nil {
@@ -213,6 +224,9 @@ func (h *Host) partialFilesRestore(ctx context.Context, repo backupRestic, q pro
 	if user.Name != "" {
 		base = "/home/" + user.Name
 		permissions = restorePermissions{user.UID, user.UID, 0o700}
+	} else if q.Protected {
+		base = ProtectedRoot + "/" + q.Account
+		permissions = restorePermissions{0, gid, 0o750}
 	}
 	dir, err := h.openRestoreDir(base, false)
 	if err != nil {

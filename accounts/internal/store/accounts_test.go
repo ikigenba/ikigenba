@@ -12,7 +12,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 )
 
-// R-HL2O-Z08H R-0MPJ-YPN7 R-IAOL-06T2
+// R-HL2O-Z08H R-0MPJ-YPN7
 // R-IFK6-J9RU R-IGS2-X1IJ R-I5SZ-H3UA
 // R-I3D6-PKCW R-IU6Z-4IO6 R-I4L3-3C3L R-NNM2-IYVY R-NOTY-WQMN R-PLSC-ZG5U
 func TestAccountLifecycle(t *testing.T) {
@@ -33,7 +33,7 @@ func TestAccountLifecycle(t *testing.T) {
 	_, _, err = s.PlaceAccount(ctx, u.Name, b.Name, caller)
 	checkErr(t, err, store.ErrTaken)
 	ac, acOp := place(t, s, "alfa", h.Name)
-	eq(t, u.UID, a.GID+1)
+	eq(t, u.UID, a.GID+2)
 	eq(t, ac.GID, u.UID+1)
 	bc, bcOp := place(t, s, "bravo", b.Name)
 	_, _, err = s.PlaceAccount(ctx, a.Slug, b.Name, caller)
@@ -156,7 +156,7 @@ func TestUsersKeysAndPaging(t *testing.T) {
 	a, _ := place(t, s, "alfa", h.Name)
 	b, _ := place(t, s, "bravo", h.Name)
 	u := value(t, result(s.AddUser(ctx, a.Slug, "charlie", firstKey, caller)))
-	eq(t, u, store.User{Name: "charlie", Account: a.Slug, State: store.UserActive, UID: b.GID + 1, Version: 4,
+	eq(t, u, store.User{Name: "charlie", Account: a.Slug, State: store.UserActive, UID: b.GID + 2, Version: 4,
 		Pending: true, Keys: []store.Key{firstKey}, Created: now.UTC().Truncate(time.Second), CreatedBy: caller.UserID})
 	x := value(t, result(s.AddUser(ctx, a.Slug, "alfa-user", firstKey, caller)))
 	y := value(t, result(s.AddUser(ctx, b.Slug, "bravo-user", firstKey, caller)))

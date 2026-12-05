@@ -732,7 +732,8 @@ func TestSandboxBanDropReachesHostReport(t *testing.T) {
 	run.call(tools.ToolAddUser, tools.UserKeyArgs{Account: "acme", User: "daffy", Key: validKey()}, nil)
 	driveUntil(t, clock, func() bool {
 		var users tools.UserList
-		run.call(tools.ToolUsers, tools.AccountArgs{Account: "acme"}, &users)
+		filter := "acme"
+		run.call(tools.ToolUsers, tools.UsersArgs{Account: &filter}, &users)
 		info, err := os.Lstat(socket)
 		return len(users.Users) == 1 && !users.Users[0].Pending && err == nil && info.Mode()&os.ModeSocket != 0
 	})
@@ -1007,6 +1008,11 @@ func assertTrailSecrecy(t *testing.T, events []telemetry.Event, invites ...tools
 			forbidden = append(forbidden, fragment)
 		}
 	}
+	assertTrailMarkersAbsent(t, events, forbidden...)
+}
+
+func assertTrailMarkersAbsent(t *testing.T, events []telemetry.Event, forbidden ...string) {
+	t.Helper()
 	for i, event := range events {
 		data, err := json.Marshal(event)
 		if err != nil {

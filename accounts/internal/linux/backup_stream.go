@@ -34,7 +34,7 @@ func backupLitestreamYAML(b *protocol.Backup, slug string, paths []string) []byt
 	var config strings.Builder
 	fmt.Fprintf(&config, "snapshot:\n  interval: 24h\n  retention: %dh\nshutdown-sync-timeout: %ds\ndbs:\n", 24*b.Settings.WindowDays, ShutdownSyncTimeout/time.Second)
 	for _, p := range paths {
-		lines := []string{"/srv/" + slug + "/" + p, BackupDir + "/meta/" + slug + "/" + p, b.Bucket, protocol.DataPrefix(slug) + "/" + strings.TrimPrefix(p, "data/"), b.Region}
+		lines := []string{backupDatabaseHostPath(slug, p), BackupDir + "/meta/" + slug + "/" + p, b.Bucket, backupDatabaseReplicaPath(slug, p), b.Region}
 		quoted := make([][]byte, len(lines))
 		for i, line := range lines {
 			quoted[i], _ = json.Marshal(line)
@@ -118,16 +118,24 @@ func (h *Host) Stream(ctx context.Context, s protocol.DesiredState) error {
 	accountErrors := make(map[string]error, len(s.Accounts))
 	var unitWritten bool
 	var unitErr error
+	protectedReserved := backupProtectedRootReserved(s)
 	accounts := backupActiveAccounts(s)
 	for _, account := range accounts {
 		slug := account.Slug
-		walk, walkErr := h.walkBackupDatabases(slug)
-		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil)
+		if protectedReserved {
+			account.ProtectedUID = 0
+		}
+		walk, walkErr := h.walkBackupDatabases(account)
+		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, protectedReserved)
 		passErr = firstBackupError(passErr, firstBackupError(walkErr, saveErr))
 		creds, ok := accountBackupCredentials(b, slug)
 		paths := walPaths(walk)
 		retain[slug] = !ok || len(paths) != 0
 		if !ok {
+			if protectedReserved {
+				config, err := h.readBounded(BackupDir + "/" + slug + ".yml")
+				retain[slug] = err == nil && !strings.Contains(string(config), "  - path: \""+ProtectedRoot+"/"+slug+"/")
+			}
 			continue
 		}
 		accountErrors[slug] = walkErr
@@ -310,7 +318,7 @@ func (h *Host) removeStreamMeta(slug string) error {
 
 func (h *Host) streamDatabase(ctx context.Context, b *protocol.Backup, slug string, c protocol.Credentials, config string, db *backupDatabase) error {
 	now := h.env.Now()
-	hostPath := "/srv/" + slug + "/" + db.Path
+	hostPath := backupDatabaseHostPath(slug, db.Path)
 	configPath, dbPath := h.path(config), h.path(hostPath)
 	var local uint64
 	var localOK bool

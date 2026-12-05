@@ -378,7 +378,7 @@ func TestApplyTemplateRejectsInvalidCheckedOutFiles(t *testing.T) {
 }
 
 func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
-	// R-7M1Z-1GQN R-7QXK-KJPF R-431Q-1RBC R-XYXQ-0KLZ
+	// R-7M1Z-1GQN R-7QXK-KJPF R-F4IJ-RRCO R-XYXQ-0KLZ
 	f, state := newHomeFixture(t)
 	state.TemplateURL, state.TemplateRef = "https://example.test/team", "feature"
 	state.Accounts = append([]protocol.Account{

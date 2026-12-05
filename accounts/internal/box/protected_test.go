@@ -1,0 +1,466 @@
+package box_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ikigenba/ikigenba/accounts/internal/box"
+	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/store"
+	"github.com/ikigenba/ikigenba/accounts/internal/tools"
+	"github.com/ikigenba/ikigenba/accounts/internal/trail"
+	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/appkit/mcp"
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
+)
+
+const (
+	booksGroup = "acme_books"
+	ledger     = "ledger"
+	viewer     = "ledger-viewer"
+	ledgerFile = "/home/daffy/build/ledger"
+)
+
+func checkGroup(t *testing.T, got tools.Group, name string, program bool, members ...string) {
+	t.Helper()
+	if got.Name != name || got.Program != program || got.Members == nil || !slices.Equal(got.Members, members) {
+		t.Fatalf("group = %+v, want %s (program %t) with %v", got, name, program, members)
+	}
+}
+
+type protectedBox struct {
+	*fixture
+	client *mcp.Client
+}
+
+func setupProtectedBox(t *testing.T) protectedBox {
+	t.Helper()
+	f := setup(t)
+	f.seed()
+	c, _ := f.box(true)
+	return protectedBox{f, c}
+}
+
+func (f protectedBox) callAs(name, tool string, args any) mcp.Result {
+	f.t.Helper()
+	return as(f.t, f.client, name, tool, args)
+}
+
+func (f protectedBox) call(tool string, args any) mcp.Result {
+	f.t.Helper()
+	return f.callAs(daffy, tool, args)
+}
+
+func (f protectedBox) version() int64 {
+	f.t.Helper()
+	h, err := f.st.Host(f.t.Context(), f.host)
+	must(f.t, err)
+	return h.Version
+}
+
+func (f protectedBox) advanced(before int64, by int64) {
+	f.t.Helper()
+	if after := f.version(); after != before+by {
+		f.t.Fatalf("version advanced from %d to %d, want advance by %d", before, after, by)
+	}
+}
+
+func (f protectedBox) desiredAccount() protocol.Account {
+	f.t.Helper()
+	desired, err := f.st.Desired(f.t.Context(), f.host)
+	must(f.t, err)
+	for _, a := range desired.Accounts {
+		if a.Slug == acme {
+			return a
+		}
+	}
+	f.t.Fatalf("desired state has no %s account", acme)
+	return protocol.Account{}
+}
+
+func (f protectedBox) refuseUnchanged(tool string, args any, want string) {
+	f.t.Helper()
+	before := f.snapshot()
+	refusal(f.t, f.call(tool, args), want)
+	f.unchanged(before)
+}
+
+// R-S8E1-3EOX R-7YSV-OBDR
+func TestProtectedProgramsWalkthrough(t *testing.T) {
+	f := setupProtectedBox(t)
+	noArgs := box.NoArgs{}
+	if got := answer[box.GroupList](t, f.callAs(bugs, box.ToolGroups, noArgs)); got.Groups == nil || len(got.Groups) != 0 {
+		t.Fatal(got)
+	}
+	refusal(t, f.callAs(bugs, box.ToolCreateGroup, box.GroupArgs{Name: booksGroup}), box.OnlyAdmin)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolCreateGroup, box.GroupArgs{Name: booksGroup})), booksGroup, false)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: bugs})), booksGroup, false, bugs)
+	answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Path: "/home/daffy/ledger", Name: ledger}))
+	data := ledger
+	answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Path: "/home/daffy/ledger", Name: viewer, Data: &data}))
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, box.MemberArgs{Group: "acme_ledger", User: bugs})), "acme_ledger", true, bugs)
+
+	groups := answer[box.GroupList](t, f.call(box.ToolGroups, noArgs)).Groups
+	if len(groups) != 3 {
+		t.Fatal(groups)
+	}
+	checkGroup(t, groups[0], booksGroup, false, bugs)
+	checkGroup(t, groups[1], "acme_ledger", true, bugs)
+	checkGroup(t, groups[2], "acme_ledger-viewer", true)
+	programs := answer[box.ProgramList](t, f.call(box.ToolPrograms, noArgs)).Programs
+	if len(programs) != 2 || programs[0].Name != ledger || programs[0].State != protocol.ProgramInstalling ||
+		programs[1].Name != viewer || programs[1].State != protocol.ProgramInstalling || programs[1].Group != "acme_ledger-viewer" || programs[1].Data != ledger {
+		t.Fatal(programs)
+	}
+	programs[1] = answer[tools.Program](t, f.call(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: viewer}))
+	if programs[1].State != protocol.ProgramRemoving {
+		t.Fatal(programs)
+	}
+	f.refuseUnchanged(box.ToolDeleteGroup, box.GroupArgs{Name: "acme_ledger"}, box.ProgramGroup)
+	f.refuseUnchanged(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: elmer}, tools.NoUser)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Path: "/home/daffy/ledger", Name: "books"}, tools.NameTaken)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Path: "/home/bugs/ledger", Name: "x"}, tools.InvalidPath)
+	central := answer[tools.AccountRead](t, as(t, f.central(), daffy, tools.ToolAccount, tools.AccountArgs{Account: acme}))
+	if !reflect.DeepEqual(central.Groups, groups) || !slices.Equal(central.Programs, programs) {
+		t.Fatalf("central account answered %+v, want groups %+v and programs %+v", central, groups, programs)
+	}
+	if got := answer[box.ProgramList](t, f.callAs(elmer, box.ToolPrograms, noArgs)); got.Programs == nil || len(got.Programs) != 0 {
+		t.Fatal(got)
+	}
+}
+
+// R-G432-K140 R-G5AY-XSUP R-G6IV-BKLE R-G7QR-PCC3 R-G1N9-SHMM
+func TestProtectedGroupChanges(t *testing.T) {
+	f := setupProtectedBox(t)
+	ctx := t.Context()
+	_, _, err := f.st.SetAdmin(ctx, beta, elmer, true)
+	must(t, err)
+	_, err = f.st.CreateGroupAs(ctx, elmer, "ops")
+	must(t, err)
+
+	for _, name := range []string{"books", "acme_Books", "acme_-x", ""} {
+		f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: name}, tools.InvalidName)
+	}
+	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: "beta_x"}, box.NoGroup)
+	before := f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolCreateGroup, box.GroupArgs{Name: booksGroup})), booksGroup, false)
+	f.advanced(before, 1)
+	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: booksGroup}, tools.NameTaken)
+
+	_, err = f.st.Lock(ctx, acme, bugs)
+	must(t, err)
+	member := box.MemberArgs{Group: booksGroup, User: bugs}
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, member)), booksGroup, false, bugs)
+	f.advanced(before, 1)
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, member)), booksGroup, false, bugs)
+	f.advanced(before, 0)
+	_, err = f.st.Unlock(ctx, acme, bugs)
+	must(t, err)
+
+	answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Path: ledgerFile, Name: ledger}))
+	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: "acme_ledger"}, tools.NameTaken)
+	f.refuseUnchanged(box.ToolDeleteGroup, box.GroupArgs{Name: "acme_ledger"}, box.ProgramGroup)
+	for _, tool := range []string{box.ToolAddGroupMember, box.ToolRemoveGroupMember} {
+		f.refuseUnchanged(tool, box.MemberArgs{Group: "beta_ops", User: elmer}, box.NoGroup)
+		for _, name := range []string{"", elmer, "nobody"} {
+			f.refuseUnchanged(tool, box.MemberArgs{Group: booksGroup, User: name}, tools.NoUser)
+		}
+	}
+	for _, name := range []string{"books", acme, "", "beta_ops"} {
+		f.refuseUnchanged(box.ToolDeleteGroup, box.GroupArgs{Name: name}, box.NoGroup)
+	}
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: daffy})), booksGroup, false, bugs, daffy)
+	groups := answer[box.GroupList](t, f.callAs(bugs, box.ToolGroups, box.NoArgs{})).Groups
+	if len(groups) != 2 {
+		t.Fatal(groups)
+	}
+	checkGroup(t, groups[0], booksGroup, false, bugs, daffy)
+	checkGroup(t, groups[1], "acme_ledger", true)
+	desired := f.desiredAccount()
+	if len(desired.Groups) != 2 || desired.Groups[0].Name != booksGroup || desired.Groups[0].GID <= desired.GID ||
+		desired.Groups[0].GID == desired.ProtectedUID || !slices.Equal(desired.Groups[0].Members, []string{bugs, daffy}) {
+		t.Fatalf("desired groups = %+v", desired.Groups)
+	}
+	member.Group = "acme_ledger"
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, member)), "acme_ledger", true, bugs)
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, member)), "acme_ledger", true)
+	f.advanced(before, 1)
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, member)), "acme_ledger", true)
+	f.advanced(before, 0)
+	_, err = f.st.Lock(ctx, acme, bugs)
+	must(t, err)
+	_, err = f.st.Delete(ctx, acme, bugs)
+	must(t, err)
+	f.refuseUnchanged(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: bugs}, tools.UserRemoving)
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, box.MemberArgs{Group: booksGroup, User: bugs})), booksGroup, false, daffy)
+	f.advanced(before, 1)
+	before = f.version()
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolDeleteGroup, box.GroupArgs{Name: booksGroup})), booksGroup, false, daffy)
+	f.advanced(before, 1)
+	groups = answer[box.GroupList](t, f.call(box.ToolGroups, box.NoArgs{})).Groups
+	if len(groups) != 1 {
+		t.Fatal(groups)
+	}
+	checkGroup(t, groups[0], "acme_ledger", true)
+
+	user, err := f.st.UserNamed(ctx, elmer)
+	must(t, err)
+	_, err = f.st.AddUser(ctx, beta, booksGroup, user.Keys[0], identity.Caller{UserID: "central-creator"})
+	must(t, err)
+	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: booksGroup}, tools.NameTaken)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "books", Path: ledgerFile}, tools.NameTaken)
+	for i := range store.MaxHandGroups {
+		name := fmt.Sprintf("acme_g%02d", i)
+		checkGroup(t, answer[tools.Group](t, f.call(box.ToolCreateGroup, box.GroupArgs{Name: name})), name, false)
+	}
+	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: "acme_over"}, box.GroupLimit)
+}
+
+// R-G8YO-342S R-GA6K-GVTH R-G2V6-69DB
+func TestProtectedProgramChanges(t *testing.T) {
+	f := setupProtectedBox(t)
+	ctx := t.Context()
+	for _, name := range []string{"", "Ledger", strings.Repeat("a", 28)} {
+		f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: name, Path: "relative"}, tools.InvalidName)
+	}
+	badData := "data/db"
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Data: &badData, Path: "relative"}, tools.InvalidName)
+	for _, path := range []string{"/home/bugs/x", "/home/daffy", "build/ledger"} {
+		f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Path: path}, tools.InvalidPath)
+	}
+	_, err := f.st.CreateGroupAs(ctx, daffy, "books")
+	must(t, err)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "books", Path: ledgerFile}, tools.NameTaken)
+	before := f.version()
+	sharedData := "ledger-data"
+	install := box.InstallArgs{Name: ledger, Path: ledgerFile}
+	first := answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Path: ledgerFile, Data: &sharedData}))
+	f.advanced(before, 1)
+	want := tools.Program{Name: ledger, Group: "acme_ledger", Data: sharedData, InstalledBy: daffy, Installed: f.now.UTC().Format(time.RFC3339), State: protocol.ProgramInstalling}
+	if first != want {
+		t.Fatalf("install answered %+v, want %+v", first, want)
+	}
+	a := f.desiredAccount()
+	admin, err := f.st.UserNamed(ctx, daffy)
+	must(t, err)
+	if len(a.Programs) != 1 || a.Programs[0].Name != first.Name || a.Programs[0].Data != first.Data ||
+		a.Programs[0].Group != first.Group || a.Programs[0].State != first.State ||
+		a.Programs[0].SourceUID != admin.UID || a.Programs[0].SourcePath != ledgerFile || a.Programs[0].Discard {
+		t.Fatal(a.Programs)
+	}
+	_, err = f.st.AddGroupMemberAs(ctx, daffy, first.Group, bugs)
+	must(t, err)
+	digest := strings.Repeat("a", 64)
+	generation := a.Programs[0].Generation
+	const reportedReason = "host kept a prior build"
+	result := protocol.Protected{GID: a.GID, Programs: []protocol.ProgramReport{{
+		Name: ledger, Generation: generation, SHA256: digest, Reason: reportedReason,
+	}}}
+	_, err = f.st.RecordReport(ctx, f.host, protocol.Report{Protected: []protocol.Protected{result}}, f.now)
+	must(t, err)
+	installed := answer[box.ProgramList](t, f.callAs(bugs, box.ToolPrograms, box.NoArgs{})).Programs
+	prior := want
+	prior.State, prior.SHA256, prior.Reason = protocol.ProgramInstalled, digest, reportedReason
+	if !slices.Equal(installed, []tools.Program{prior}) {
+		t.Fatalf("programs answered %+v, want %+v", installed, prior)
+	}
+	otherData := "other"
+	changedData := install
+	changedData.Data = &otherData
+	f.refuseUnchanged(box.ToolInstallProgram, changedData, box.DataChange)
+	before = f.version()
+	reinstalled := answer[tools.Program](t, f.call(box.ToolInstallProgram, install))
+	f.advanced(before, 1)
+	want.SHA256 = digest
+	if reinstalled != want || f.desiredAccount().Programs[0].Generation <= generation {
+		t.Fatalf("reinstall answered %+v, want %+v", reinstalled, want)
+	}
+	groups := answer[box.GroupList](t, f.call(box.ToolGroups, box.NoArgs{})).Groups
+	checkGroup(t, groups[1], first.Group, true, bugs)
+
+	view := answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Name: viewer, Path: ledgerFile, Data: &sharedData}))
+	third := answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Name: "stats", Path: ledgerFile}))
+	if third.Data != third.Name {
+		t.Fatalf("first install without data answered %+v", third)
+	}
+	_, _, err = f.st.SetAdmin(ctx, beta, elmer, true)
+	must(t, err)
+	_, err = f.st.InstallProgramAs(ctx, elmer, "foreign", "", "/home/elmer/build")
+	must(t, err)
+	a = f.desiredAccount()
+	result.Programs[0].Generation = a.Programs[0].Generation
+	_, err = f.st.RecordReport(ctx, f.host, protocol.Report{Protected: []protocol.Protected{result}}, f.now)
+	must(t, err)
+	before = f.version()
+	removeViewer := box.RemoveProgramArgs{Name: viewer}
+	view.State = protocol.ProgramRemoving
+	if removed := answer[tools.Program](t, f.call(box.ToolRemoveProgram, removeViewer)); removed != view {
+		t.Fatal(removed, view)
+	}
+	f.advanced(before, 1)
+	before = f.version()
+	if again := answer[tools.Program](t, f.call(box.ToolRemoveProgram, removeViewer)); again != view {
+		t.Fatal(again, view)
+	}
+	f.advanced(before, 0)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: viewer, Path: ledgerFile}, box.ProgramRemoving)
+	f.refuseUnchanged(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: "missing"}, box.NoProgram)
+	groups = answer[box.GroupList](t, f.call(box.ToolGroups, box.NoArgs{})).Groups
+	checkGroup(t, groups[2], view.Group, true)
+	want.State, want.Reason = protocol.ProgramInstalled, reportedReason
+	programs := answer[box.ProgramList](t, f.callAs(bugs, box.ToolPrograms, box.NoArgs{})).Programs
+	if !slices.Equal(programs, []tools.Program{want, view, third}) {
+		t.Fatal(programs)
+	}
+
+	_, err = f.st.RecordReport(ctx, f.host, protocol.Report{
+		Backups: []protocol.AccountBackup{{Account: acme, Snapshot: f.now.Add(-24 * time.Hour)}},
+	}, f.now)
+	must(t, err)
+	for _, args := range []any{
+		map[string]any{"name": ledger},
+		map[string]any{"name": ledger, "discard": nil},
+		map[string]any{"name": ledger, "discard": false},
+	} {
+		f.refuseUnchanged(box.ToolRemoveProgram, args, box.BackupUnhealthy)
+	}
+	discard := true
+	before = f.version()
+	generation = f.desiredAccount().Programs[1].Generation
+	want.State, want.Reason = protocol.ProgramRemoving, ""
+	removed := answer[tools.Program](t, f.call(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: ledger, Discard: &discard}))
+	f.advanced(before, 1)
+	if removed != want {
+		t.Fatal(removed, want)
+	}
+	a = f.desiredAccount()
+	if a.Programs[0].State != protocol.ProgramRemoving || !a.Programs[0].Discard || a.Programs[0].Generation != generation+1 {
+		t.Fatal(a.Programs)
+	}
+	groups = answer[box.GroupList](t, f.call(box.ToolGroups, box.NoArgs{})).Groups
+	checkGroup(t, groups[1], first.Group, true, bugs)
+	programs = answer[box.ProgramList](t, f.call(box.ToolPrograms, box.NoArgs{})).Programs
+	if !slices.Equal(programs, []tools.Program{want, view, third}) {
+		t.Fatalf("programs after removal request = %+v", programs)
+	}
+	stored, err := f.st.Programs(ctx, acme)
+	must(t, err)
+	if len(stored) != 3 || stored[0].Name != ledger || stored[0].Reason != "" {
+		t.Fatalf("stored programs after removal request = %+v", stored)
+	}
+	for i := 3; i < protocol.MaxPrograms; i++ {
+		answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Name: fmt.Sprintf("p%02d", i), Path: ledgerFile}))
+	}
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "overflow", Path: ledgerFile}, box.ProgramLimit)
+	answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Name: third.Name, Path: ledgerFile}))
+
+	_, err = f.st.RecordReport(ctx, f.host, protocol.Report{
+		Backups: []protocol.AccountBackup{{Account: acme, Snapshot: f.now}},
+	}, f.now)
+	must(t, err)
+	before = f.version()
+	third.State = protocol.ProgramRemoving
+	if got := answer[tools.Program](t, f.call(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: third.Name})); got != third {
+		t.Fatal(got, third)
+	}
+	f.advanced(before, 1)
+	for _, p := range f.desiredAccount().Programs {
+		if p.Name == third.Name && p.Discard {
+			t.Fatal(p)
+		}
+	}
+}
+
+// R-G8YO-342S
+func TestProgramInstallRecordsBoxTime(t *testing.T) {
+	eventNow := time.Date(2026, 11, 25, 17, 30, 1, 234567890, time.FixedZone("event", 2*60*60))
+	f := setupWithTelemetryClock(t, func() time.Time { return eventNow })
+	f.seed()
+	c, _ := f.box(true)
+	got := answer[tools.Program](t, as(t, c, daffy, box.ToolInstallProgram, box.InstallArgs{Path: ledgerFile, Name: ledger}))
+	stored, err := f.st.Programs(t.Context(), acme)
+	must(t, err)
+	want := f.w.Now()
+	if len(stored) != 1 || stored[0].Installed != want || got.Installed != want.Format(time.RFC3339) {
+		t.Fatalf("stored %+v and answered %q, want timestamp %s", stored, got.Installed, want.Format(time.RFC3339Nano))
+	}
+}
+
+// R-7TXA-58EZ R-S4QB-Y3GU R-S5Y8-BV7J
+func TestProtectedBoxChangeEvents(t *testing.T) {
+	f := setupProtectedBox(t)
+	const privatePath = "/home/daffy/private-build-marker"
+	type changeCase struct {
+		tool, actor, user string
+		args              any
+		refusal, event    string
+		attrs             telemetry.Attrs
+	}
+	books := box.GroupArgs{Name: booksGroup}
+	member := box.MemberArgs{Group: booksGroup, User: bugs}
+	install := box.InstallArgs{Path: privatePath, Name: ledger}
+	discard := true
+	remove := box.RemoveProgramArgs{Name: ledger, Discard: &discard}
+	for _, step := range []changeCase{
+		{box.ToolGroups, bugs, "", box.NoArgs{}, "", "", nil},
+		{box.ToolPrograms, bugs, "", box.NoArgs{}, "", "", nil},
+		{box.ToolCreateGroup, bugs, "", books, box.OnlyAdmin, "", nil},
+		{box.ToolCreateGroup, daffy, "", books, "", trail.EventGroupCreated, telemetry.Attrs{"group": booksGroup}},
+		{box.ToolCreateGroup, daffy, "", books, tools.NameTaken, "", nil},
+		{box.ToolAddGroupMember, daffy, bugs, member, "", trail.EventGroupMemberAdded, telemetry.Attrs{"group": booksGroup, "user": bugs}},
+		{box.ToolAddGroupMember, daffy, bugs, member, "", "", nil},
+		{box.ToolInstallProgram, daffy, "", box.InstallArgs{Path: "relative", Name: ledger}, tools.InvalidPath, "", nil},
+		{box.ToolInstallProgram, daffy, "", install, "", trail.EventProgramInstallAsked, telemetry.Attrs{"program": ledger, "group": "acme_ledger", "data": ledger}},
+		{box.ToolRemoveGroupMember, daffy, bugs, member, "", trail.EventGroupMemberRemoved, telemetry.Attrs{"group": booksGroup, "user": bugs}},
+		{box.ToolRemoveGroupMember, daffy, bugs, member, "", "", nil},
+		{box.ToolRemoveProgram, daffy, "", remove, "", trail.EventProgramRemoveAsked, telemetry.Attrs{"program": ledger, "discard": true}},
+		{box.ToolRemoveProgram, daffy, "", remove, "", "", nil},
+		{box.ToolDeleteGroup, daffy, "", books, "", trail.EventGroupDeleted, telemetry.Attrs{"group": booksGroup}},
+		{box.ToolDeleteGroup, daffy, "", books, box.NoGroup, "", nil},
+		{box.ToolGroups, bugs, "", box.NoArgs{}, "", "", nil},
+		{box.ToolPrograms, bugs, "", box.NoArgs{}, "", "", nil},
+	} {
+		start := len(f.events())
+		r := f.callAs(step.actor, step.tool, step.args)
+		result := trail.ResultOK
+		if step.refusal != "" {
+			refusal(t, r, step.refusal)
+			result = trail.ResultRefused
+		} else {
+			_ = answer[map[string]any](t, r)
+		}
+		var got, want []telemetry.Event
+		for _, ev := range f.events()[start:] {
+			encoded, err := json.Marshal(ev)
+			must(t, err)
+			if strings.Contains(string(encoded), privatePath) {
+				t.Fatalf("%s logged its source path in %s", step.tool, ev.Name)
+			}
+			if ev.Name != "tool.called" {
+				got = append(got, telemetry.Event{Name: ev.Name, User: ev.User, Attrs: ev.Attrs})
+			}
+		}
+		who := box.ActorPrefix + step.actor
+		if step.event != "" {
+			step.attrs["account"], step.attrs["host"] = acme, f.host
+			want = append(want, telemetry.Event{Name: step.event, User: who, Attrs: step.attrs})
+		}
+		if step.tool != box.ToolGroups && step.tool != box.ToolPrograms {
+			want = append(want, telemetry.Event{Name: trail.EventChangeFinished, User: who,
+				Attrs: telemetry.Attrs{"tool": step.tool, "account": acme, "host": f.host, "user": step.user, "ip": "", "result": result}})
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s emitted %+v, want %+v", step.tool, got, want)
+		}
+	}
+}

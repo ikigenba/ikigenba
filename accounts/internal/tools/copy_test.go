@@ -23,7 +23,7 @@ func TestFirstLine(t *testing.T) {
 }
 
 // R-Y3NM-ABQI R-YH2I-HSW5 R-ZB0K-I008 R-ZC8G-VRQX R-CSDA-A2TO R-CPXH-IJCA R-0VXT-EZQU R-YFUM-415G R-0UPX-1805 R-HIWJ-5E6D R-HLCB-WXNR R-HHOM-RMFO R-4JHB-J3J5
-// R-VVBY-ASMX R-VWJU-OKDM
+// R-VVBY-ASMX R-VWJU-OKDM R-8IB9-SN8V R-8JJ6-6EZK
 func TestCopyAndTimeout(t *testing.T) {
 	const (
 		_ = tools.NotConfigured
@@ -73,6 +73,8 @@ func TestCopyAndTimeout(t *testing.T) {
 		_ = tools.BadReplace
 		_ = tools.InvalidPath
 		_ = tools.BadTime
+		_ = tools.ProtectedWithUser
+		_ = tools.ArgProtected
 		_ = tools.AccountNotActive
 		_ = tools.NoDatabase
 		_ = tools.NotRestorable
@@ -109,7 +111,7 @@ func TestCopyAndTimeout(t *testing.T) {
 		tools.TooManyKeys, tools.GrowLimit, tools.UserNotLocked, tools.UserRemoving,
 		tools.NameHasRecord, tools.CloudFailed, tools.InvalidAddress, tools.PrefixTooWide, tools.TooManyUnbans, tools.AllowlistFull, tools.NoLink, tools.NoInvite, tools.TooManyInvites, tools.NoKeptVolume, tools.VolumeDeleting,
 		tools.HostNotClosed, tools.HostWithheld, tools.NoDataVolume, tools.KeepsVolumeSize, tools.BadReplace, tools.InvalidPath,
-		tools.BadTime, tools.AccountNotActive, tools.NoDatabase, tools.NotRestorable, tools.NoSnapshot,
+		tools.BadTime, tools.ProtectedWithUser, tools.AccountNotActive, tools.NoDatabase, tools.NotRestorable, tools.NoSnapshot,
 		tools.TooManyRestores, tools.AccountExists, tools.NameHasBackups, tools.BackupsDeleting, tools.NoAddress,
 		tools.InvalidURL, tools.InvalidRef,
 	}
@@ -124,7 +126,7 @@ func TestCopyAndTimeout(t *testing.T) {
 		tools.ArgHost, tools.ArgAccount, tools.ArgUser, tools.ArgKey,
 		tools.ArgType, tools.ArgRootGB, tools.ArgDataGB, tools.ArgIP,
 		tools.ArgAdmin, tools.ArgInvite, tools.ArgKeepData, tools.ArgVolume,
-		tools.ArgFrom, tools.ArgLost, tools.ArgPath, tools.ArgAsOf, tools.ArgSnapshot,
+		tools.ArgFrom, tools.ArgLost, tools.ArgPath, tools.ArgAsOf, tools.ArgSnapshot, tools.ArgProtected,
 		tools.ArgURL, tools.ArgRef,
 	} {
 		if copy == "" || strings.Contains(copy, "\n") {

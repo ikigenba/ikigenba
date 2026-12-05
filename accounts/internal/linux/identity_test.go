@@ -191,7 +191,7 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-CM22-DSSX R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ R-SM70-07MK
+	// R-F5QG-5J3D R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ R-EHCG-I49H
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
@@ -581,7 +581,7 @@ func TestApplyLeavesGroupAlreadyRemovedByUserdel(t *testing.T) {
 }
 
 func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
-	// R-431Q-1RBC R-KWQG-UW9Z R-KXYD-8O0O
+	// R-431Q-1RBC R-F4IJ-RRCO R-KWQG-UW9Z R-KXYD-8O0O
 	f := newHardeningFixture(t)
 	const passwd = "retained:x:25001:25001::/home/retained:/bin/bash\nforeign:x:25002:25002::/srv/foreign:/usr/sbin/nologin\n"
 	const group = "shell:x:990:retained\nforeign:x:25002:\nretained:x:25001:\n"

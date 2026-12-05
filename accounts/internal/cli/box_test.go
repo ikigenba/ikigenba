@@ -110,6 +110,18 @@ func fakeHostIdentity(region, instance string, now time.Time, signature int) str
 
 // R-AX78-VHKU (AWS), R-Z3DU-2772, R-IJ8P-GADI, R-Z89F-LA5U, R-ZI0M-NG3E.
 func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
+	testRunBoxToolWiring(t, false, "")
+}
+
+// R-WT9J-4XOD, R-DTNH-4XQH, R-KMYT-96IM.
+func TestRunProtectedBoxTrail(t *testing.T) {
+	const sourceMarker = "PATHMARKPATHMARKPATHMARK"
+	t.Run("event details", func(t *testing.T) { testRunBoxToolWiring(t, true, "") })
+	t.Run("source path secrecy", func(t *testing.T) { testRunBoxToolWiring(t, true, sourceMarker) })
+}
+
+func testRunBoxToolWiring(t *testing.T, protected bool, sourceMarker string) {
+	t.Helper()
 	clock := newDrivenClock()
 	hosts := settings.SandboxHosts
 	hosts.Domain = "hosts.one.test"
@@ -177,6 +189,7 @@ func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
 	boxRequest := func(method string, params map[string]any, requestID string, user store.User, status int) boxReply {
 		t.Helper()
 		next++
+		clock.advance(time.Second)
 		want := &boxTrailExpectation{status: status, method: http.MethodPost, headerUser: "owner"}
 		if user.Name == "bugs" {
 			want.headerUser = ""
@@ -272,12 +285,13 @@ func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
 	if len(catalogs) != 3 {
 		t.Fatalf("factory catalogs before readiness notification: %v", catalogs)
 	}
-	userTools := []string{tools.ToolAddKey, box.ToolKeys, tools.ToolRemoveKey}
+	userTools := []string{tools.ToolAddKey, box.ToolKeys, tools.ToolRemoveKey, box.ToolGroups, box.ToolPrograms}
 	checkList(boxRequest(protocol.MethodToolsList, nil, "box-user-tools", daffy, http.StatusOK), catalogs[1], userTools, 2)
 	call("box-last-key", daffy, tools.ToolRemoveKey, box.KeyArgs{Key: key}, trail.ResultRefused, box.LastKey)
 	call("box-add-key", daffy, tools.ToolAddKey, box.KeyArgs{Key: extraKey}, trail.ResultOK, "")
 	var users tools.UserList
-	run.call(tools.ToolUsers, tools.AccountArgs{Account: "acme"}, &users)
+	filter := "acme"
+	run.call(tools.ToolUsers, tools.UsersArgs{Account: &filter}, &users)
 	index := slices.IndexFunc(users.Users, func(user tools.User) bool { return user.User == "daffy" })
 	if index < 0 || !slices.Contains(users.Users[index].Keys, extraKey) {
 		t.Fatalf("central list did not read the added key: %+v", users)
@@ -297,7 +311,9 @@ func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
 	run.call(tools.ToolSetAdmin, tools.SetAdminArgs{Account: "acme", User: "daffy", Admin: true}, nil)
 	checkList(boxRequest(protocol.MethodToolsList, nil, "box-admin-tools", daffy, http.StatusOK), catalogs[2],
 		append(slices.Clone(userTools), tools.ToolUsers, tools.ToolLockUser, tools.ToolUnlockUser, tools.ToolDeleteUser,
-			tools.ToolSetAdmin, tools.ToolCreateInvite, tools.ToolListInvites, tools.ToolRevokeInvite), 3)
+			tools.ToolSetAdmin, tools.ToolCreateInvite, tools.ToolListInvites, tools.ToolRevokeInvite,
+			box.ToolCreateGroup, box.ToolDeleteGroup, box.ToolAddGroupMember, box.ToolRemoveGroupMember,
+			box.ToolInstallProgram, box.ToolRemoveProgram), 3)
 	makeInvite := func(requestID, base string) tools.InviteMade {
 		t.Helper()
 		reply := call(requestID, daffy, tools.ToolCreateInvite, box.NoArgs{}, trail.ResultOK, "")
@@ -348,7 +364,13 @@ func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
 	call("box-set-admin-absent", daffy, tools.ToolSetAdmin, box.SetAdminArgs{User: "elmer", Admin: true}, trail.ResultRefused, tools.NoUser)
 	assertBoxStoreFailureTrail(t, d, record, daffy.Name, bugs.Name, first.Invite)
 	call("box-users", daffy, tools.ToolUsers, box.NoArgs{}, "", "")
+	if protected && sourceMarker == "" {
+		assertProtectedBoxCalls(t, call, requests, daffy, bugs, host.Host, "")
+	}
 	call("box-lock", daffy, tools.ToolLockUser, box.UserArgs{User: "bugs"}, trail.ResultOK, "")
+	if sourceMarker != "" {
+		assertProtectedBoxCalls(t, call, requests, daffy, bugs, host.Host, sourceMarker)
+	}
 	random.failToken.Store(true)
 	call("box-invite-token-failed", daffy, tools.ToolCreateInvite, box.NoArgs{}, trail.ResultFailed, store.Unreachable)
 	call("box-unlock", daffy, tools.ToolUnlockUser, box.UserArgs{User: "bugs"}, trail.ResultOK, "")
@@ -361,6 +383,100 @@ func TestRunBoxToolWiringAndSecrecy(t *testing.T) {
 	events := run.capture.Events()
 	assertBoxTrail(t, events, requests)
 	assertTrailSecrecy(t, events, first, made)
+	if sourceMarker != "" {
+		assertTrailMarkersAbsent(t, events, strings.ToLower(sourceMarker))
+	}
+}
+
+func assertProtectedBoxCalls(t *testing.T, call func(string, store.User, string, any, string, string) boxReply,
+	requests map[string]*boxTrailExpectation, admin, member store.User, host, sourceMarker string) {
+	t.Helper()
+	const group, program = "acme_books", "ledger"
+	programGroup := "acme_" + program
+	source := sourceMarker
+	if source == "" {
+		source = program
+	}
+	path := "/home/" + admin.Name + "/" + source
+	groupCall := func(id, tool string, args any, event, group, user string) {
+		t.Helper()
+		reply := call(id, admin, tool, args, trail.ResultOK, "")
+		answer := decodeBoxContent[tools.Group](t, reply)
+		if answer.Name != group {
+			t.Fatalf("%s answered group %q, want %q", tool, answer.Name, group)
+		}
+		attrs := telemetry.Attrs{"account": admin.Account, "host": host, "group": answer.Name}
+		if user != "" {
+			attrs["user"] = user
+		}
+		requests[id].detail = telemetry.Event{Name: event, Attrs: attrs}
+	}
+
+	if sourceMarker == "" {
+		call("box-protected-create-refused", member, box.ToolCreateGroup,
+			box.GroupArgs{Name: group}, trail.ResultRefused, box.OnlyAdmin)
+	}
+	groupCall("box-protected-create", box.ToolCreateGroup, box.GroupArgs{Name: group}, trail.EventGroupCreated, group, "")
+	call("box-protected-create-duplicate", admin, box.ToolCreateGroup,
+		box.GroupArgs{Name: group}, trail.ResultRefused, tools.NameTaken)
+	membership := box.MemberArgs{Group: group, User: member.Name}
+	groupCall("box-protected-add", box.ToolAddGroupMember, membership, trail.EventGroupMemberAdded, group, member.Name)
+	call("box-protected-add-unchanged", admin, box.ToolAddGroupMember, membership, trail.ResultOK, "")
+
+	const installID = "box-protected-install"
+	reply := call(installID, admin, box.ToolInstallProgram, box.InstallArgs{Path: path, Name: program}, trail.ResultOK, "")
+	installed := decodeBoxContent[tools.Program](t, reply)
+	if installed.Name != program || installed.Group != programGroup || installed.Data != program {
+		t.Fatalf("install response = %+v", installed)
+	}
+	requests[installID].detail = telemetry.Event{Name: trail.EventProgramInstallAsked, Attrs: telemetry.Attrs{
+		"account": admin.Account, "host": host, "program": installed.Name, "group": installed.Group, "data": installed.Data,
+	}}
+	programMember := box.MemberArgs{Group: programGroup, User: member.Name}
+	groupCall("box-protected-add-program", box.ToolAddGroupMember, programMember, trail.EventGroupMemberAdded, programGroup, member.Name)
+	call("box-protected-groups", admin, box.ToolGroups, box.NoArgs{}, "", "")
+	call("box-protected-programs", admin, box.ToolPrograms, box.NoArgs{}, "", "")
+	groupCall("box-protected-remove-member", box.ToolRemoveGroupMember, membership, trail.EventGroupMemberRemoved, group, member.Name)
+	groupCall("box-protected-remove-program-member", box.ToolRemoveGroupMember, programMember, trail.EventGroupMemberRemoved, programGroup, member.Name)
+	call("box-protected-remove-unchanged", admin, box.ToolRemoveGroupMember, membership, trail.ResultOK, "")
+
+	const alias = "ledger-viewer"
+	const aliasInstallID = "box-protected-install-alias"
+	shared := program
+	usingSharedData := box.InstallArgs{Path: "/home/" + admin.Name + "/viewer", Name: alias, Data: &shared}
+	aliased := decodeBoxContent[tools.Program](t, call(aliasInstallID, admin, box.ToolInstallProgram, usingSharedData, trail.ResultOK, ""))
+	requests[aliasInstallID].detail = telemetry.Event{Name: trail.EventProgramInstallAsked, Attrs: telemetry.Attrs{
+		"account": admin.Account, "host": host, "program": aliased.Name, "group": aliased.Group, "data": aliased.Data,
+	}}
+
+	const aliasRemoveID = "box-protected-remove-alias"
+	removedAlias := decodeBoxContent[tools.Program](t, call(aliasRemoveID, admin, box.ToolRemoveProgram,
+		box.RemoveProgramArgs{Name: alias}, trail.ResultOK, ""))
+	requests[aliasRemoveID].detail = telemetry.Event{Name: trail.EventProgramRemoveAsked, Attrs: telemetry.Attrs{
+		"account": admin.Account, "host": host, "program": removedAlias.Name, "discard": false,
+	}}
+
+	const removeID = "box-protected-remove-program"
+	discard := true
+	remove := box.RemoveProgramArgs{Name: program, Discard: &discard}
+	removed := decodeBoxContent[tools.Program](t, call(removeID, admin, box.ToolRemoveProgram, remove, trail.ResultOK, ""))
+	requests[removeID].detail = telemetry.Event{Name: trail.EventProgramRemoveAsked, Attrs: telemetry.Attrs{
+		"account": admin.Account, "host": host, "program": removed.Name, "discard": true,
+	}}
+	call("box-protected-remove-program-unchanged", admin, box.ToolRemoveProgram, remove, trail.ResultOK, "")
+	groupCall("box-protected-delete", box.ToolDeleteGroup, box.GroupArgs{Name: group}, trail.EventGroupDeleted, group, "")
+}
+
+func decodeBoxContent[T any](t *testing.T, reply boxReply) T {
+	t.Helper()
+	var value T
+	if reply.IsError {
+		t.Fatalf("MCP returned an error result: %s", reply.body)
+	}
+	if err := json.Unmarshal(reply.Content, &value); err != nil {
+		t.Fatalf("decode MCP content %s: %v", reply.Content, err)
+	}
+	return value
 }
 
 func assertAWSStateDomain(t *testing.T, run *integrationRun, hosts settings.Hosts, instance string, now time.Time) {
@@ -472,7 +588,9 @@ func assertBoxTrail(t *testing.T, events []telemetry.Event, requests map[string]
 				if event.Attrs["tool"] != want.tool || event.Attrs["result"] != want.result {
 					t.Errorf("%s: box change = %+v, want tool %q and result %q", id, event.Attrs, want.tool, want.result)
 				}
-			case trail.EventInviteCreated, trail.EventInviteRevoked, trail.EventAdminChanged:
+			case trail.EventInviteCreated, trail.EventInviteRevoked, trail.EventAdminChanged,
+				trail.EventGroupCreated, trail.EventGroupDeleted, trail.EventGroupMemberAdded, trail.EventGroupMemberRemoved,
+				trail.EventProgramInstallAsked, trail.EventProgramRemoveAsked:
 				changes = append(changes, event.Name)
 				if !reflect.DeepEqual(event.Attrs, want.detail.Attrs) {
 					t.Errorf("%s: %s fields = %+v, want %+v", id, event.Name, event.Attrs, want.detail.Attrs)

@@ -1115,7 +1115,7 @@ func addressCalls() []catalogCall {
 	}
 }
 
-// R-WEUC-F4I1 R-EH3H-OOMA R-IJ8P-GADI
+// R-KMYT-96IM R-EH3H-OOMA R-IJ8P-GADI
 func TestRunTrail(t *testing.T) {
 	r := startIntegration(t, integrationOptions{})
 	type requestRecord struct {
@@ -1220,7 +1220,7 @@ func TestRunTrail(t *testing.T) {
 }
 
 func eventNames() []string {
-	return strings.Fields("service.started service.stopping request.started request.finished tool.called change.finished operation.started operation.finished host.changed account.changed host.silent host.synced host.apply_failed resource.unexplained invite.created invite.revoked invite.used admin.changed volume.changed template.changed")
+	return strings.Fields("service.started service.stopping request.started request.finished tool.called change.finished operation.started operation.finished host.changed account.changed host.silent host.synced host.apply_failed resource.unexplained invite.created invite.revoked invite.used admin.changed volume.changed template.changed group.created group.deleted group.member_added group.member_removed program.install_asked program.remove_asked")
 }
 
 // R-7SSU-QP74

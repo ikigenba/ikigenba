@@ -50,8 +50,9 @@ type MemoryConfig struct {
 
 // Account is the account identity present on a simulated host.
 type Account struct {
-	Slug string
-	GID  int64
+	Slug         string
+	GID          int64
+	ProtectedUID int64
 }
 
 // User is a login account on a simulated host.
@@ -92,6 +93,8 @@ type Snapshot struct {
 	Restored  []string
 	Restores  []protocol.RestoreResult
 	Homes     []Home
+	Groups    []Group
+	Programs  []Program
 }
 
 // Memory is an in-memory machine for tests and sandbox hosts.
@@ -100,6 +103,7 @@ type Memory struct {
 	cfg              MemoryConfig
 	booted           time.Time
 	accounts         map[string]Account
+	protected        map[string]*memoryProtected
 	users            map[string]User
 	disk             *memoryDisk
 	identity         *byte
@@ -147,7 +151,8 @@ func NewMemory(cfg MemoryConfig) *Memory {
 	return &Memory{
 		cfg: cfg, booted: cfg.Now().UTC().Truncate(time.Second),
 		accounts: make(map[string]Account), users: make(map[string]User),
-		identity: new(byte), bans: make(map[string]protocol.Ban),
+		protected: make(map[string]*memoryProtected),
+		identity:  new(byte), bans: make(map[string]protocol.Ban),
 		failing: make(map[string]bool), requests: make(map[string]memoryRequest),
 	}
 }
@@ -173,6 +178,7 @@ func (m *Memory) State() Snapshot {
 		m.disk.snapshot(&out)
 	}
 	out.Backups, out.Restores = m.backupReport(m.lastPass)
+	m.snapshotProtected(&out)
 	return out
 }
 
@@ -284,7 +290,10 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 	for _, account := range s.Accounts {
 		switch account.State {
 		case protocol.AccountActive:
-			m.accounts[account.Slug] = Account{Slug: account.Slug, GID: account.GID}
+			m.accounts[account.Slug] = Account{Slug: account.Slug, GID: account.GID, ProtectedUID: account.ProtectedUID}
+			if account.ProtectedUID != 0 {
+				m.applyProtected(account, s.Backup)
+			}
 			if _, exists := disk.folders[account.Slug]; !exists {
 				disk.folders[account.Slug] = account.GID
 				disk.seeds[account.Slug] = Seed{
@@ -295,6 +304,7 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 			}
 		case protocol.AccountRemoved:
 			delete(m.accounts, account.Slug)
+			delete(m.protected, account.Slug)
 			if gid, exists := disk.folders[account.Slug]; exists && gid == account.GID {
 				delete(disk.folders, account.Slug)
 				delete(disk.seeds, account.Slug)
@@ -375,6 +385,7 @@ func (m *Memory) Inspect(_ context.Context, s protocol.DesiredState) (protocol.R
 	slices.SortFunc(report.Slices, func(a, b protocol.Slice) int { return cmp.Compare(a.Account, b.Account) })
 	selection := selectBackups(s)
 	report.Backups, report.Restores = m.backupReport(selection)
+	report.Protected = m.protectedReport(s.Accounts)
 	report.HostBackup = m.hostBackup
 	if selection.close == "" || report.HostBackup.Final.ID != selection.close {
 		report.HostBackup.Final = protocol.Step{}

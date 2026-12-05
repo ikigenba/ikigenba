@@ -56,7 +56,7 @@ func TestBackupConstants(t *testing.T) {
 	}
 }
 
-// R-CG27-FU05, R-8ALV-6ZZ0, R-CII0-7DHJ, R-CM5P-COPM, R-CNDL-QGGB, R-COLI-4870, R-3J0Y-UCP7.
+// R-CG27-FU05, R-8ALV-6ZZ0, R-INO2-5JRS, R-CM5P-COPM, R-CNDL-QGGB, R-COLI-4870, R-JYUJ-RDRH.
 func TestBackupWireObjects(t *testing.T) {
 	// Struct conversion checks the ordered Go fields independently of their JSON tags.
 	_ = struct {
@@ -101,12 +101,13 @@ func TestBackupWireObjects(t *testing.T) {
 		Databases []string
 	}(RestoreAccount{})
 	_ = struct {
-		ID      string
-		Account string
-		Kind    string
-		Path    string
-		User    string
-		AsOf    time.Time
+		ID        string
+		Account   string
+		Kind      string
+		Path      string
+		User      string
+		AsOf      time.Time
+		Protected bool
 	}(RestoreRequest{})
 	_ = struct {
 		Account        string
@@ -156,7 +157,7 @@ func TestBackupWireObjects(t *testing.T) {
 	accountCredentials := AccountCredentials{"acme", credentials}
 	restoreAccount := RestoreAccount{"acme", gid, []string{"data/example.db"}}
 	hostRestore := HostRestore{"restore-host", []RestoreAccount{restoreAccount}}
-	request := RestoreRequest{"restore-part", "acme", RestoreFiles, "example.txt", "daffy", when}
+	request := RestoreRequest{"restore-part", "acme", RestoreFiles, "example.txt", "", when, true}
 	backup := Backup{"example-bucket", "us-east-1", settings, credentials, []AccountCredentials{accountCredentials}, "hosts/host01/1/", "close-host", &hostRestore, []RestoreRequest{request}}
 	db := Database{"data/example.db", when, when, when, "database fault"}
 	step := Step{"op_0123456789abcdef", StepDone, when, ""}
@@ -169,7 +170,7 @@ func TestBackupWireObjects(t *testing.T) {
 	const accountCredentialsJSON = `{"account":"acme","credentials":` + credentialsJSON + `}`
 	const restoreAccountJSON = `{"slug":"acme","gid":20001,"databases":["data/example.db"]}`
 	const hostRestoreJSON = `{"id":"restore-host","accounts":[` + restoreAccountJSON + `]}`
-	const requestJSON = `{"id":"restore-part","account":"acme","kind":"files","path":"example.txt","user":"daffy","as_of":` + stamp + `}`
+	const requestJSON = `{"id":"restore-part","account":"acme","kind":"files","path":"example.txt","user":"","as_of":` + stamp + `,"protected":true}`
 	const stepJSON = `{"id":"op_0123456789abcdef","state":"done","at":` + stamp + `,"code":""}`
 	const dbJSON = `{"path":"data/example.db","oldest":` + stamp + `,"written":` + stamp + `,"synced":` + stamp + `,"error":"database fault"}`
 	for _, tt := range []struct {
@@ -192,7 +193,7 @@ func TestBackupWireObjects(t *testing.T) {
 		{AccountCredentials{}, `{"account":"","credentials":{"access_key_id":"","secret_access_key":"","session_token":"","expires":"0001-01-01T00:00:00Z"}}`},
 		{RestoreAccount{}, `{"slug":"","gid":0,"databases":null}`},
 		{HostRestore{}, `{"id":"","accounts":null}`},
-		{RestoreRequest{}, `{"id":"","account":"","kind":"","path":"","user":"","as_of":"0001-01-01T00:00:00Z"}`},
+		{RestoreRequest{}, `{"id":"","account":"","kind":"","path":"","user":"","as_of":"0001-01-01T00:00:00Z","protected":false}`},
 		{Database{}, `{"path":"","oldest":"0001-01-01T00:00:00Z","written":"0001-01-01T00:00:00Z","synced":"0001-01-01T00:00:00Z","error":""}`},
 		{AccountBackup{}, `{"account":"","snapshot":"0001-01-01T00:00:00Z","snapshots":null,"checked":"0001-01-01T00:00:00Z","error":"","databases":null,"database_total":0,"database_errors":0,"synced":"0001-01-01T00:00:00Z","written":"0001-01-01T00:00:00Z","final":{"id":"","state":"","at":"0001-01-01T00:00:00Z","code":""},"restored":{"id":"","state":"","at":"0001-01-01T00:00:00Z","code":""}}`},
 		{RestoreResult{}, `{"id":"","state":"","copy":"","error":""}`},
@@ -218,7 +219,7 @@ func TestDecodePreviousBackupWire(t *testing.T) {
 	}
 }
 
-// R-CS97-9JF3, R-HCXM-9QWF.
+// R-CS97-9JF3, R-ISJN-OMQK.
 func TestBoundedBackups(t *testing.T) {
 	longEscaped := strings.Repeat("<", 50)
 	longMultibyte := strings.Repeat("a", 253) + "é"
@@ -315,7 +316,7 @@ func TestBoundedBackups(t *testing.T) {
 	}
 }
 
-// R-HFDF-1ADT.
+// R-ITRK-2EH9.
 func TestReportBudget(t *testing.T) {
 	n := int64(math.MaxInt64)
 	f := -1.2345678901234567e-06
@@ -370,6 +371,11 @@ func TestReportBudget(t *testing.T) {
 	commit := strings.Repeat("a", 64)
 	for i := range 60 {
 		report.Seeds = append(report.Seeds, Seed{n - int64(i), commit})
+		protected := Protected{GID: n - int64(i), Reason: ReasonNotBackedUp}
+		for j := range 25 {
+			protected.Programs = append(protected.Programs, ProgramReport{distinctASCII(j, 32), commit, n, ReasonNotBackedUp})
+		}
+		report.Protected = append(report.Protected, protected)
 	}
 	for i := range 250 {
 		report.Homes = append(report.Homes, Home{n - int64(i), commit})

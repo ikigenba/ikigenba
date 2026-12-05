@@ -378,6 +378,7 @@ func (h *Host) Inspect(ctx context.Context, s protocol.DesiredState) (protocol.R
 	out.Hostname = h.staticHostname()
 	h.backupReport(s, &out)
 	h.templateReport(s, &out)
+	out.Protected = h.inspectProtected(s)
 	h.previousInspect, h.inspected = now, true
 	return out, ctx.Err()
 }

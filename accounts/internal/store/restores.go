@@ -13,16 +13,16 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 )
 
-const restoreFields = "id, host, host_seq, account, kind, path, user_name, as_of, copy, state, reason, asked, created_by"
+const restoreFields = "id, host, host_seq, account, kind, path, user_name, as_of, copy, state, reason, asked, created_by, protected"
 
 func scanRestore(r scanner) (v Restore, err error) {
 	err = r.Scan(&v.ID, &v.Host, &v.Account, &v.Kind, &v.Path, &v.User, storedTime{&v.AsOf}, &v.Copy,
-		&v.State, &v.Reason, storedTime{&v.Asked}, &v.CreatedBy)
+		&v.State, &v.Reason, storedTime{&v.Asked}, &v.CreatedBy, &v.Protected)
 	return v, err
 }
 
 const restoreSelect = `SELECT id, (SELECT name FROM hosts WHERE seq = host_seq) AS host, account, kind, path, user_name,
-	as_of, copy, state, reason, asked, created_by FROM restores`
+	as_of, copy, state, reason, asked, created_by, protected FROM restores`
 
 type restoreOp struct {
 	restore Restore
@@ -30,7 +30,7 @@ type restoreOp struct {
 }
 
 func validRestore(r RestoreRequest) bool {
-	if r.Account == "" || r.AsOf.IsZero() {
+	if r.Account == "" || r.AsOf.IsZero() || r.Protected && r.User != "" {
 		return false
 	}
 	switch r.Kind {
@@ -95,6 +95,10 @@ func checkRestore(q query, r RestoreRequest, stamp time.Time) (Host, error) {
 }
 
 func checkRestoreTime(r RestoreRequest, entries []protocol.AccountBackup, stamp time.Time) error {
+	path := r.Path
+	if r.Protected {
+		path = "protected/" + path
+	}
 	for _, entry := range entries {
 		if entry.Account != r.Account {
 			continue
@@ -106,7 +110,7 @@ func checkRestoreTime(r RestoreRequest, entries []protocol.AccountBackup, stamp 
 			continue
 		}
 		for _, d := range entry.Databases {
-			if d.Path == r.Path {
+			if d.Path == path {
 				if d.Oldest.IsZero() || d.Oldest.After(r.AsOf) || r.AsOf.After(stamp) {
 					return ErrNotRestorable
 				}
@@ -134,10 +138,10 @@ func (s *Store) RequestRestore(ctx context.Context, r RestoreRequest, c identity
 			return restoreOp{}, err
 		}
 		restore := Restore{ID: op.ID, Host: h.Name, Account: r.Account, Kind: r.Kind, Path: r.Path, User: r.User,
-			AsOf: r.AsOf, State: protocol.StepPending, Asked: stamp, CreatedBy: c.UserID}
-		if err := w.exec("INSERT INTO restores ("+restoreFields+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?)",
+			AsOf: r.AsOf, State: protocol.StepPending, Asked: stamp, CreatedBy: c.UserID, Protected: r.Protected}
+		if err := w.exec("INSERT INTO restores ("+restoreFields+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, ?)",
 			op.ID, h.Name, h.Seq, r.Account, r.Kind, r.Path, r.User, r.AsOf.Unix(),
-			protocol.StepPending, stamp.Unix(), c.UserID); err != nil {
+			protocol.StepPending, stamp.Unix(), c.UserID, r.Protected); err != nil {
 			return restoreOp{}, err
 		}
 		_, err = w.bump(h.Name)
@@ -174,9 +178,9 @@ func (s *recordReader) RestoresOn(ctx context.Context, host string, limit int) (
 
 func pendingRestores(q query, h Host) ([]protocol.RestoreRequest, error) {
 	return collect(q, func(r scanner) (v protocol.RestoreRequest, err error) {
-		err = r.Scan(&v.ID, &v.Account, &v.Kind, &v.Path, &v.User, storedTime{&v.AsOf})
+		err = r.Scan(&v.ID, &v.Account, &v.Kind, &v.Path, &v.User, storedTime{&v.AsOf}, &v.Protected)
 		return v, err
-	}, `SELECT id, account, kind, path, user_name, as_of FROM restores
+	}, `SELECT id, account, kind, path, user_name, as_of, protected FROM restores
 		WHERE host = ? AND host_seq = ? AND state = 'pending' ORDER BY id LIMIT ?`, h.Name, h.Seq, valid.MaxRestoresPerHost)
 }
 

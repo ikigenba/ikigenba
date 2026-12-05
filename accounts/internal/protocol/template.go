@@ -1,10 +1,5 @@
 package protocol
 
-import (
-	"cmp"
-	"slices"
-)
-
 // Team template defaults and the bounds on reported template commits.
 const (
 	DefaultTemplateURL = "https://github.com/ikigenba/team-template"
@@ -41,26 +36,8 @@ func ValidTemplateCommit(commit string) bool {
 
 // boundTemplateEntries retains the first valid entry for each of the lowest IDs.
 func boundTemplateEntries[T any](entries []T, limit int, fields func(T) (int64, string)) []T {
-	if entries == nil {
-		return nil
-	}
-	result := make([]T, 0, min(len(entries), limit))
-	for _, entry := range entries {
+	return boundUnique(entries, limit, func(entry T) (int64, bool) {
 		id, commit := fields(entry)
-		if id < 1 || !ValidTemplateCommit(commit) {
-			continue
-		}
-		i, found := slices.BinarySearchFunc(result, id, func(other T, target int64) int {
-			otherID, _ := fields(other)
-			return cmp.Compare(otherID, target)
-		})
-		if found || i == limit {
-			continue
-		}
-		if len(result) == limit {
-			result = result[:limit-1]
-		}
-		result = slices.Insert(result, i, entry)
-	}
-	return result
+		return id, id > 0 && ValidTemplateCommit(commit)
+	})
 }

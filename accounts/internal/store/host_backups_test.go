@@ -442,7 +442,7 @@ func TestBackupHostGuardsForResourcesAndDestructiveDelete(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 }
 
-// R-PRLR-U8IK R-PSTO-8099 R-PHUK-S2L0 R-SWN0-F5KI R-50PQ-7WUW
+// R-PRLR-U8IK R-PSTO-8099 R-PHUK-S2L0 R-SWN0-F5KI
 func TestFinishingRetiredBackupReplacementWithholdsWithoutRestore(t *testing.T) {
 	for _, volume := range []string{"", "replacement-volume"} {
 		t.Run(volume, func(t *testing.T) {
@@ -487,7 +487,7 @@ func TestFinishingRetiredBackupReplacementWithholdsWithoutRestore(t *testing.T) 
 	}
 }
 
-// R-PNY2-OXAH R-PP5Z-2P16 R-PHUK-S2L0 R-SWN0-F5KI R-50PQ-7WUW
+// R-PNY2-OXAH R-PP5Z-2P16 R-PHUK-S2L0 R-SWN0-F5KI
 func TestFailedReplacementCanBeReplacedFromBackupAgain(t *testing.T) {
 	_, s, _ := fixture(t)
 	h := readyHost(t, s)
@@ -522,7 +522,7 @@ func TestFailedReplacementCanBeReplacedFromBackupAgain(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), live)
 }
 
-// R-PQDV-GGRV R-PHUK-S2L0 R-SWN0-F5KI R-50PQ-7WUW
+// R-PQDV-GGRV R-PHUK-S2L0 R-SWN0-F5KI
 func TestDeleteClearsRestoreButKeepsWithholdingUntilNameReuse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "record.db")
 	random := counterRandom(1 << 63)
@@ -563,7 +563,7 @@ func TestDeleteClearsRestoreButKeepsWithholdingUntilNameReuse(t *testing.T) {
 	}
 	a, _ := place(t, s, "new-account", reused.Name)
 	d := value(t, result(s.Desired(ctx, reused.Name)))
-	eq(t, d.Accounts, []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive}})
+	eq(t, d.Accounts, []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}}})
 	eq(t, d.Backup.Restore, (*protocol.HostRestore)(nil))
 }
 

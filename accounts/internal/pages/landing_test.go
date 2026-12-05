@@ -721,6 +721,7 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 		{Account: "zulu", Health: store.BackupNone, Databases: []pages.DatabaseRow{}},
 	}
 	seeds := []pages.SeedRow{{Account: "alpha"}, {Account: "zulu"}}
+	protected := []pages.ProtectedRow{{Account: "alpha"}, {Account: "zulu"}}
 	reportView := &pages.ReportView{
 		Received: "2026-11-17T14:05:09Z", ReceivedText: "2026-11-17 14:05:09 UTC", Hostname: reportedHostname, InstanceID: "reported-instance", Type: "reported-type",
 		AMI: "reported-ami", OS: "reported-os", Kernel: "reported-kernel", DaemonVersion: "reported-daemon", Booted: created, BootedText: createdSecond,
@@ -736,7 +737,7 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 		BanTotal: 300, Allowlist: []string{"192.0.2.7"},
 	}
 	for _, method := range []string{"GET", "HEAD"} {
-		same(t, answer(f, method, target, "viewer"), expected(f, method, target, "host", 200, pages.HostData{Banner: b, Host: view, Report: reportView, Backups: backups, Seeds: seeds}))
+		same(t, answer(f, method, target, "viewer"), expected(f, method, target, "host", 200, pages.HostData{Banner: b, Host: view, Report: reportView, Backups: backups, Seeds: seeds, Protected: protected}))
 	}
 	empty, create, err := st.CreateHost(t.Context(), hostSpec, caller)
 	if err != nil {
@@ -793,7 +794,7 @@ func TestHostDetailsAndLatestReport(t *testing.T) {
 			}
 			want := *emptyView
 			want.BanTotal = total
-			same(t, answer(f, "GET", target, "viewer"), expected(f, "GET", target, "host", 200, pages.HostData{Banner: b, Host: view, Report: &want, Backups: backups, Seeds: seeds}))
+			same(t, answer(f, "GET", target, "viewer"), expected(f, "GET", target, "host", 200, pages.HostData{Banner: b, Host: view, Report: &want, Backups: backups, Seeds: seeds, Protected: protected}))
 		})
 	}
 }
@@ -852,9 +853,10 @@ func TestHostUserMemoryReport(t *testing.T) {
 				{User: "alice", Account: "zulu"},
 			}, Bans: []pages.BanRow{}, Allowlist: []string{},
 		},
-		Backups: []pages.BackupRow{{Account: "alpha", Health: store.BackupNone}, {Account: "zulu", Health: store.BackupNone}},
-		Seeds:   []pages.SeedRow{{Account: "alpha"}, {Account: "zulu"}},
-		Homes:   []pages.HomeRow{{User: "alice", Account: "zulu"}, {User: "bob", Account: "alpha"}, {User: "zoe", Account: "alpha"}},
+		Backups:   []pages.BackupRow{{Account: "alpha", Health: store.BackupNone}, {Account: "zulu", Health: store.BackupNone}},
+		Seeds:     []pages.SeedRow{{Account: "alpha"}, {Account: "zulu"}},
+		Homes:     []pages.HomeRow{{User: "alice", Account: "zulu"}, {User: "bob", Account: "alpha"}, {User: "zoe", Account: "alpha"}},
+		Protected: []pages.ProtectedRow{{Account: "alpha"}, {Account: "zulu"}},
 	}
 	got := pages.CapturePageData[pages.HostData](t, f.cfg, request("GET", target, "viewer"), "host")
 	if got.Report == nil || !reflect.DeepEqual(got.Report.Users, data.Report.Users) {

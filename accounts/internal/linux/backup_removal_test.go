@@ -86,8 +86,35 @@ func stoppedRemovalUnit(c linux.Command) linux.Result {
 	return linux.Result{ExitCode: 4, Stdout: []byte("activating\n")}
 }
 
+func TestRemovalFinalIncludesMatchingProtectedFolder(t *testing.T) {
+	for _, includeTeam := range []bool{true, false} {
+		t.Run(fmt.Sprintf("team folder %t", includeTeam), func(t *testing.T) {
+			f, gid := newRemovalBackupFixture(t)
+			f.state.Accounts[0].ProtectedUID = 20100
+			f.put(backupProtectedAcme+"/data/ledger/books.db-wal", "wal", 0o600)
+			var paths []string
+			if includeTeam {
+				paths = append(paths, f.path("/srv/acme"))
+			} else if err := os.Rename(f.path("/srv/acme"), f.path("/srv/other")); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, f.path(backupProtectedAcme))
+			calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+				if c.Name == "systemctl" {
+					return stoppedRemovalUnit(c), nil
+				}
+				return linux.Result{}, nil
+			})
+			f.backup()
+			assertRemovalCommands(t, f, *calls, acmeRemovalUnitChecks[0], acmeRemovalUnitChecks[1],
+				[]string{"cat", "config"}, append([]string{"backup", "--json", "--host", "acme"}, paths...),
+				acmeRemovalUnitChecks[0], acmeRemovalUnitChecks[1])
+			f.expectFile(acmeRemovalRecord, fmt.Sprintf("done %d\n", gid), 0o600)
+		})
+	}
+}
+
 func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, status := range []int{0, 3} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -120,7 +147,6 @@ func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
 }
 
 func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
-	// R-7DIO-D2JS
 	f, gid := newRemovalBackupFixture(t)
 	done := fmt.Sprintf("done %d\n", gid)
 	const target = linux.BackupDir + "/other-record"
@@ -147,7 +173,6 @@ func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsIfEitherUnitAnswersZero(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, unit := range acmeRemovalUnitChecks {
 		t.Run(unit[2], func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -185,7 +210,6 @@ func TestRemovalFinalLeavesRecordOnInitialUnitCheckFailure(t *testing.T) {
 }
 
 func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, entry := range []string{"missing", "file", "link", "other-gid"} {
 		t.Run(entry, func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -218,7 +242,6 @@ func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
 }
 
 func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, tc := range []struct {
 		name             string
 		firstRestart     string
@@ -275,7 +298,6 @@ func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
 }
 
 func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
-	// R-7DIO-D2JS
 	f, gid := newRemovalBackupFixture(t)
 	failing := true
 	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
@@ -304,7 +326,6 @@ func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
 }
 
 func TestRemovalFinalStopsResticAfterInitOrBackupFailure(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, verb := range []string{"init", "backup"} {
 		t.Run(verb, func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -335,7 +356,6 @@ func TestRemovalFinalStopsResticAfterInitOrBackupFailure(t *testing.T) {
 }
 
 func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
-	// R-7DIO-D2JS
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -360,7 +380,6 @@ func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
 }
 
 func TestRemovalFinalRequiresBackupConfiguration(t *testing.T) {
-	// R-7DIO-D2JS
 	f, gid := newRemovalBackupFixture(t)
 	record := fmt.Sprintf("failed %d earlier attempt\n", gid)
 	f.put(acmeRemovalRecord, record, 0o600)
@@ -378,7 +397,6 @@ func TestRemovalFinalRequiresBackupConfiguration(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
-	// R-7DIO-D2JS
 	f, gid := newRemovalBackupFixture(t)
 	f.state.DataVolume = "vol-12345678"
 	f.state.Backup.Restore = &protocol.HostRestore{ID: "replacement"}
@@ -428,7 +446,7 @@ func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
 }
 
 func TestBackupPassesPreserveRemovalRecordsAndInspectIgnoresThem(t *testing.T) {
-	// R-7FYH-4M16
+	// R-G07X-PSMQ
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

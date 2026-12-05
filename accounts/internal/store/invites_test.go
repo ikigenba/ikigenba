@@ -292,7 +292,7 @@ func TestEnrollCreatesOnlyAfterRefusals(t *testing.T) {
 	i, u, err := s.Enroll(ctx, token, "new-user", firstKey)
 	checkErr(t, err, nil)
 	eq(t, i, first)
-	eq(t, u, store.User{Name: "new-user", Account: a.Slug, Admin: true, UID: b.GID + 1,
+	eq(t, u, store.User{Name: "new-user", Account: a.Slug, Admin: true, UID: b.GID + 2,
 		State: store.UserActive, Pending: true, Keys: []store.Key{firstKey}, Version: before.Version + 1,
 		Created: now.UTC().Truncate(time.Second), CreatedBy: caller.UserID})
 	eq(t, value(t, result(s.NameHeld(ctx, u.Name))), true)

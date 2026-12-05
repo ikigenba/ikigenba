@@ -77,7 +77,17 @@ func (h *Host) removalPending(account protocol.Account, backup *protocol.Backup)
 
 // Identify foreign folders before a deleted user's files can be reassigned.
 func (h *Host) identifyForeignRemovedFolders(accounts []protocol.Account, work *accountApply) error {
+	inspectProtected := !protectedRootReserved(accounts) && h.realProtectedDirectory(ProtectedRoot)
 	for _, account := range accounts {
+		if account.ProtectedUID != 0 && inspectProtected {
+			path := filepath.Join(ProtectedRoot, account.Slug)
+			if info, err := h.protectedEntry(path); err == nil && info != nil && !protectedFolderOwned(info, account.GID) {
+				if work.foreignProtected == nil {
+					work.foreignProtected = make(map[string]bool)
+				}
+				work.foreignProtected[account.Slug] = true
+			}
+		}
 		if account.State != protocol.AccountRemoved {
 			continue
 		}
@@ -98,7 +108,7 @@ func (h *Host) identifyForeignRemovedFolders(accounts []protocol.Account, work *
 func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState, work *accountApply) error {
 	for _, account := range s.Accounts {
 		if account.State == protocol.AccountRemoved {
-			if err := h.removeAccount(ctx, account, s.Backup, work); err != nil {
+			if err := h.removeAccount(ctx, account, s, work); err != nil {
 				return err
 			}
 		}
@@ -106,8 +116,13 @@ func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState, wor
 	return nil
 }
 
-func (h *Host) removeAccount(ctx context.Context, account protocol.Account, backup *protocol.Backup, work *accountApply) error {
+func (h *Host) removeAccount(ctx context.Context, account protocol.Account, s protocol.DesiredState, work *accountApply) error {
 	slug := account.Slug
+	if account.ProtectedUID != 0 && !protectedRootReserved(s.Accounts) {
+		if proceed, err := h.removeProtectedFolder(ctx, account, s.Backup, work); err != nil || !proceed {
+			return err
+		}
+	}
 	building := filepath.Join("/srv", "."+slug+".seed")
 	removing := filepath.Join("/srv", "."+slug+".remove")
 	path := filepath.Join("/srv", slug)
@@ -124,7 +139,7 @@ func (h *Host) removeAccount(ctx context.Context, account protocol.Account, back
 		if work.foreignRemovedFolders[slug] {
 			return hostError(path, fs.ErrExist)
 		}
-		if pending := h.removalPending(account, backup); pending != nil {
+		if pending := h.removalPending(account, s.Backup); pending != nil {
 			work.deferError(pending)
 			return nil
 		}
@@ -135,10 +150,44 @@ func (h *Host) removeAccount(ctx context.Context, account protocol.Account, back
 			return nil
 		}
 	}
-	return h.removeAccountResidue(ctx, slug, work)
+	return h.removeAccountResidue(ctx, account, s, work)
 }
 
-func (h *Host) removeAccountResidue(ctx context.Context, slug string, work *accountApply) error {
+func (h *Host) removeProtectedFolder(ctx context.Context, account protocol.Account, backup *protocol.Backup, work *accountApply) (bool, error) {
+	if !h.realProtectedDirectory(ProtectedRoot) {
+		return true, nil
+	}
+	path := filepath.Join(ProtectedRoot, account.Slug)
+	owned := func() (bool, error) {
+		info, err := h.protectedEntry(path)
+		return !work.foreignProtected[account.Slug] && protectedFolderOwned(info, account.GID), err
+	}
+	if pending := h.removalPending(account, backup); pending != nil {
+		matches, err := owned()
+		if matches {
+			work.deferError(pending)
+		}
+		return !matches, err
+	}
+	stage := filepath.Join(ProtectedRoot, "."+account.Slug+".new")
+	removing := filepath.Join(ProtectedRoot, "."+account.Slug+".remove")
+	for _, residue := range []string{stage, removing} {
+		if ok, err := h.removeTreeIfPresent(ctx, residue, work); err != nil || !ok {
+			return false, err
+		}
+	}
+	matches, err := owned()
+	if err != nil || !matches {
+		return err == nil, err
+	}
+	if err := os.Rename(h.path(path), h.path(removing)); err != nil {
+		return false, hostError(path, err)
+	}
+	return h.removeTree(ctx, removing, work), nil
+}
+
+func (h *Host) removeAccountResidue(ctx context.Context, account protocol.Account, s protocol.DesiredState, work *accountApply) error {
+	slug := account.Slug
 	exists, err := h.hasAccount(slug)
 	if err != nil {
 		return err
@@ -150,6 +199,11 @@ func (h *Host) removeAccountResidue(ctx context.Context, slug string, work *acco
 	}
 	if err := h.dropGroup(ctx, slug); err != nil {
 		return err
+	}
+	if account.ProtectedUID != 0 {
+		if ok, err := h.removeProtectedIdentity(ctx, account, s, work); err != nil || !ok {
+			return err
+		}
 	}
 	path := filepath.Join("/srv", slug)
 	if err := h.readSafeDirectories(ctx, work); err != nil {
@@ -174,6 +228,43 @@ func (h *Host) removeAccountResidue(ctx context.Context, slug string, work *acco
 		}
 	}
 	return nil
+}
+
+func (h *Host) removeProtectedIdentity(ctx context.Context, account protocol.Account, s protocol.DesiredState, work *accountApply) (bool, error) {
+	if err := h.dropStaleGroups(ctx, account.Slug, s); err != nil {
+		return false, err
+	}
+	name := "_" + account.Slug
+	uid, found, err := h.accountUID(name)
+	if err != nil {
+		return false, err
+	}
+	if found && uid == account.ProtectedUID {
+		if _, err := h.run(ctx, "userdel", name); err != nil {
+			return false, err
+		}
+	}
+	gid, found, err := h.protectedGroupID(name)
+	if err != nil {
+		return false, err
+	}
+	if found && gid == account.ProtectedUID {
+		if _, err := h.run(ctx, "groupdel", name); err != nil {
+			return false, err
+		}
+	}
+	for _, residue := range []string{
+		filepath.Join(ProtectedDir, account.Slug),
+		filepath.Join(BackupDir, "protected", account.Slug),
+	} {
+		if err := h.backupDirectory(filepath.Dir(residue), "", false); err != nil {
+			return false, err
+		}
+		if ok, err := h.removeTreeIfPresent(ctx, residue, work); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (h *Host) removeTreeIfPresent(ctx context.Context, path string, work *accountApply) (bool, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
@@ -25,7 +26,7 @@ type accountShape = struct {
 	Created, CreatedBy                    string
 }
 
-// R-GLZ8-TL5M R-0JQT-LABW R-W2NC-LF33 R-W3V8-Z6TS R-VYZN-G3V0
+// R-GLZ8-TL5M R-0JQT-LABW R-SATT-UY6B R-W3V8-Z6TS R-VYZN-G3V0
 func TestOutputTypes(t *testing.T) {
 	t.Helper()
 	_ = hostShape(tools.Host{})
@@ -50,6 +51,8 @@ func TestOutputTypes(t *testing.T) {
 		Created, CreatedBy, Template          string
 		UserNames                             []string
 		Operation                             *tools.Operation
+		Groups                                []tools.Group
+		Programs                              []tools.Program
 	}(tools.AccountRead{})
 	_ = struct {
 		User, Account                            string
@@ -124,7 +127,7 @@ func wireArray(t *testing.T, obj json.RawMessage, name string, members ...string
 	wireMembers(t, items[0], members...)
 }
 
-// R-GLZ8-TL5M R-YS1L-XQKE R-0JQT-LABW R-W2NC-LF33 R-W3V8-Z6TS R-CG6A-GDEQ R-XTWF-85SY R-VYZN-G3V0
+// R-GLZ8-TL5M R-YS1L-XQKE R-0JQT-LABW R-SATT-UY6B R-W3V8-Z6TS R-CG6A-GDEQ R-XTWF-85SY R-VYZN-G3V0
 func TestOutputEncoding(t *testing.T) {
 	hostFields := []string{"host", "dns_name", "state", "reason", "on_delete", "health", "type", "root_gb", "data_gb", "eip", "accounts", "reported", "closed", "replace"}
 	accountFields := []string{"account", "host", "dns_name", "state", "reason", "users", "invites", "created", "created_by"}
@@ -168,11 +171,17 @@ func TestOutputEncoding(t *testing.T) {
 
 	accountReadFields := slices.Concat(accountFields, []string{"template", "user_names"})
 	emptyAccount := testEncoding(t, tools.AccountRead{})
-	wireMembers(t, emptyAccount, accountReadFields...)
+	wireMembers(t, emptyAccount, slices.Concat(accountReadFields, []string{"groups", "programs"})...)
 	wireArray(t, emptyAccount, "user_names")
-	account := testEncoding(t, tools.AccountRead{Operation: &tools.Operation{}})
-	wireMembers(t, account, append(accountReadFields, "operation")...)
+	wireArray(t, emptyAccount, "groups")
+	wireArray(t, emptyAccount, "programs")
+	account := testEncoding(t, tools.AccountRead{
+		Operation: &tools.Operation{}, Groups: []tools.Group{{Name: "acme_books"}}, Programs: []tools.Program{{Name: "ledger"}},
+	})
+	wireMembers(t, account, slices.Concat(accountReadFields, []string{"operation", "groups", "programs"})...)
 	wireMembers(t, field(t, account, "operation"), opFields...)
+	wireArray(t, account, "groups", "name", "program", "members")
+	wireArray(t, account, "programs", "name", "group", "data", "sha256", "installed_by", "installed", "state", "reason")
 
 	wireMembers(t, testEncoding(t, tools.HostChange{}), "host", "state", "on_delete", "operation")
 	wireMembers(t, testEncoding(t, tools.HostResize{}), "host", "state", "operation", "restarts")
@@ -324,7 +333,7 @@ func TestKeptVolumeOutputEncoding(t *testing.T) {
 	}
 }
 
-// R-XAGL-KTXQ R-HSNQ-7K3X R-HTVM-LBUM R-HV3I-Z3LB
+// R-XAGL-KTXQ R-HSNQ-7K3X R-8S2G-UT6F R-HV3I-Z3LB
 func TestBackupOutputEncoding(t *testing.T) {
 	_ = struct {
 		Account, Host, State, Health, Snapshot, Checked, Error                   string
@@ -342,7 +351,10 @@ func TestBackupOutputEncoding(t *testing.T) {
 		Databases               []tools.DatabasePoint
 		DatabaseTotal           int
 	}(tools.RestorePoints{})
-	_ = struct{ Restore, Account, Host, Kind, Path, User, AsOf, State string }(tools.RestoreMade{})
+	_ = struct {
+		Restore, Account, Host, Kind, Path, User, AsOf, State string
+		Protected                                             bool
+	}(tools.RestoreMade{})
 	_ = struct{ Account, State string }(tools.BackupsDeletion{})
 
 	next := "answer-token"
@@ -369,6 +381,12 @@ func TestBackupOutputEncoding(t *testing.T) {
 	if got := string(field(t, raw, "snapshots")); got != `["one"]` {
 		t.Fatal(got)
 	}
-	wireMembers(t, testEncoding(t, tools.RestoreMade{}), "restore", "account", "host", "kind", "path", "user", "as_of", "state")
+	for _, protected := range []bool{false, true} {
+		raw := testEncoding(t, tools.RestoreMade{Protected: protected})
+		wireMembers(t, raw, "restore", "account", "host", "kind", "path", "user", "as_of", "state", "protected")
+		if got, want := string(field(t, raw, "protected")), strconv.FormatBool(protected); got != want {
+			t.Fatalf("protected = %s, want %s", got, want)
+		}
+	}
 	wireMembers(t, testEncoding(t, tools.BackupsDeletion{}), "account", "state")
 }

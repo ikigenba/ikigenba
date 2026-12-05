@@ -129,7 +129,7 @@ func (cfg Config) ensureNameFree(ctx context.Context, name string) error {
 }
 
 func (cfg Config) createAccount(ctx context.Context, c identity.Caller, a CreateAccountArgs, r *changeRecord) (Account, error) {
-	if err := valid.Slug(a.Account); err != nil {
+	if err := valid.NewSlug(a.Account); err != nil {
 		return Account{}, nameError(err)
 	}
 	h, err := cfg.Store.Host(ctx, a.Host)

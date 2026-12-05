@@ -219,10 +219,18 @@ func (cfg Config) account(ctx context.Context, args AccountArgs) (AccountRead, e
 	if err != nil {
 		return AccountRead{}, err
 	}
+	groups, err := cfg.Store.Groups(ctx, a.Slug)
+	if err != nil {
+		return AccountRead{}, storeError(err, NoAccount)
+	}
+	programs, err := cfg.Store.Programs(ctx, a.Slug)
+	if err != nil {
+		return AccountRead{}, storeError(err, NoAccount)
+	}
 	answer := cfg.accountAnswer(a)
 	return AccountRead{
 		Account: answer.Account, Host: answer.Host, DNSName: answer.DNSName, State: answer.State,
 		Reason: answer.Reason, Users: answer.Users, Invites: answer.Invites, Created: answer.Created, CreatedBy: answer.CreatedBy,
-		Template: a.Template, UserNames: names, Operation: op,
+		Template: a.Template, UserNames: names, Operation: op, Groups: GroupList(groups), Programs: ProgramList(programs),
 	}, nil
 }

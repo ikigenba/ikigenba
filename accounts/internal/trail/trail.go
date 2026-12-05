@@ -25,6 +25,12 @@ const (
 	EventAdminChanged        = "admin.changed"
 	EventVolumeChanged       = "volume.changed"
 	EventTemplateChanged     = "template.changed"
+	EventGroupCreated        = "group.created"
+	EventGroupDeleted        = "group.deleted"
+	EventGroupMemberAdded    = "group.member_added"
+	EventGroupMemberRemoved  = "group.member_removed"
+	EventProgramInstallAsked = "program.install_asked"
+	EventProgramRemoveAsked  = "program.remove_asked"
 )
 
 // Change results, account removal and resource kinds.
@@ -131,4 +137,36 @@ func VolumeChanged(ctx context.Context, w *telemetry.Writer, volume, host, from,
 // TemplateChanged queues a change to the team template setting.
 func TemplateChanged(ctx context.Context, w *telemetry.Writer, url, ref string) {
 	w.Emit(ctx, EventTemplateChanged, telemetry.Attrs{"url": url, "ref": ref})
+}
+
+// GroupCreated queues a new hand-made group.
+func GroupCreated(ctx context.Context, w *telemetry.Writer, account, host, group string) {
+	w.Emit(ctx, EventGroupCreated, telemetry.Attrs{"account": account, "host": host, "group": group})
+}
+
+// GroupDeleted queues a hand-made group deletion.
+func GroupDeleted(ctx context.Context, w *telemetry.Writer, account, host, group string) {
+	w.Emit(ctx, EventGroupDeleted, telemetry.Attrs{"account": account, "host": host, "group": group})
+}
+
+// GroupMemberAdded queues a group membership addition.
+func GroupMemberAdded(ctx context.Context, w *telemetry.Writer, account, host, group, user string) {
+	w.Emit(ctx, EventGroupMemberAdded, telemetry.Attrs{"account": account, "host": host, "group": group, "user": user})
+}
+
+// GroupMemberRemoved queues a group membership removal.
+func GroupMemberRemoved(ctx context.Context, w *telemetry.Writer, account, host, group, user string) {
+	w.Emit(ctx, EventGroupMemberRemoved, telemetry.Attrs{"account": account, "host": host, "group": group, "user": user})
+}
+
+// ProgramInstallAsked queues a request to install or upgrade a protected program.
+func ProgramInstallAsked(ctx context.Context, w *telemetry.Writer, account, host, program, group, data string) {
+	w.Emit(ctx, EventProgramInstallAsked, telemetry.Attrs{
+		"account": account, "host": host, "program": program, "group": group, "data": data,
+	})
+}
+
+// ProgramRemoveAsked queues a request to remove a protected program.
+func ProgramRemoveAsked(ctx context.Context, w *telemetry.Writer, account, host, program string, discard bool) {
+	w.Emit(ctx, EventProgramRemoveAsked, telemetry.Attrs{"account": account, "host": host, "program": program, "discard": discard})
 }

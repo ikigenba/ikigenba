@@ -94,7 +94,7 @@ func assertCancelled(t *testing.T, f *fixture, e telemetry.Event, id, kind, host
 	}
 }
 
-// R-2MSQ-2I2A R-2LKT-OQBL R-2O0M-G9SZ R-2P8I-U1JO R-2QGF-7TAD
+// R-CJWJ-9PHP R-CHGQ-I60B R-CF0X-QMIX R-CG8U-4E9M R-CL4F-NH8E
 func TestCreateAccountBackupCheck(t *testing.T) {
 	synctest.Test(t, testCreateAccountBackupCheck)
 }
@@ -146,7 +146,7 @@ func testCreateAccountBackupCheck(t *testing.T) {
 }
 
 // R-I8IF-6KQY R-I9QB-KCHN R-8OBJ-WZXT R-8QRC-OJF7 R-HYR8-4ETE R-HAD8-GZZI R-AR65-3I4X
-// R-GTAN-47LS R-32NF-1IPB R-ASE1-H9VM R-H31U-6DJC R-2U44-D4IG R-HWBF-CVC0
+// R-GTAN-47LS R-32NF-1IPB R-ASE1-H9VM R-H31U-6DJC R-COS4-SSGH R-HWBF-CVC0
 func TestCloseOpenTools(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -415,7 +415,7 @@ func failRetiredReplacement(t *testing.T, f *fixture, host string) tools.HostRea
 	return readHost(t, f, host)
 }
 
-// R-QWUX-5IGZ R-QY2T-JA7O R-QZAP-X1YD R-R0IM-ATP2 R-IFTT-H774 R-AR65-3I4X R-32NF-1IPB R-ASE1-H9VM
+// R-SGXB-RSVS R-SI58-5KMH R-8Y5Y-RNVW R-8ZDV-5FML R-8TAD-8KX4 R-AR65-3I4X R-32NF-1IPB R-ASE1-H9VM
 func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -437,6 +437,7 @@ func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 		{tools.ToolRestoreDatabase, map[string]any{"account": "missing", "path": db.Path, "as_of": "bad"}, tools.BadTime},
 		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "path": "../etc", "snapshot": "bad"}, tools.InvalidPath},
 		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "path": nil, "snapshot": "bad"}, tools.BadTime},
+		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "user": "daffy", "snapshot": asOf, "protected": true}, tools.ProtectedWithUser},
 	} {
 		refusal(t, f.call(tc.name, tc.args), tc.want)
 	}
@@ -588,7 +589,7 @@ func stampRestoreTime(when time.Time) string {
 	return when.UTC().Format(time.RFC3339)
 }
 
-// R-QWUX-5IGZ R-QZAP-X1YD
+// R-SGXB-RSVS R-8Y5Y-RNVW
 func TestRestoreToolsCountReportedUnsettledRestores(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -628,7 +629,68 @@ func TestRestoreToolsCountReportedUnsettledRestores(t *testing.T) {
 	refusal(t, f.call(tools.ToolRestoreFiles, files), tools.TooManyRestores)
 }
 
-// R-1XGJ-IPPB R-1YOF-WHG0 R-1ZWC-A96P R-I170-VYAS R-PQKT-Z939 R-PJXN-MABK R-2U44-D4IG R-HWBF-CVC0
+// R-8TAD-8KX4 R-SGXB-RSVS R-SI58-5KMH R-8Y5Y-RNVW R-8ZDV-5FML
+func TestProtectedRestoreTools(t *testing.T) {
+	f := setup(t)
+	h, _ := f.seedHost(true)
+	acme := createActiveAccount(f, "acme", h.Name).Account
+	at := f.now.UTC().Truncate(time.Second).Add(-time.Hour)
+	const path = "data/ledger/books.db"
+	on := true
+	db := tools.RestoreDatabaseArgs{Account: acme, Path: path, AsOf: at.Format(time.RFC3339), Protected: &on}
+	entry := protocol.AccountBackup{
+		Account: acme, Snapshots: []int64{at.Unix()}, Databases: []protocol.Database{{Path: path, Oldest: at}},
+	}
+	backupReport(f, h.Name, entry)
+	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.NoDatabase)
+
+	entry.Databases = append(entry.Databases, protocol.Database{Path: "protected/" + path, Oldest: at.Add(time.Second)})
+	backupReport(f, h.Name, entry)
+	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.NotRestorable)
+	db.AsOf = at.Add(time.Second).Format(time.RFC3339)
+	before := readHost(t, f, h.Name)
+	database := answer[tools.RestoreMade](t, f.call(tools.ToolRestoreDatabase, db))
+	files := answer[tools.RestoreMade](t, f.call(tools.ToolRestoreFiles, map[string]any{
+		"account": acme, "path": "bin", "snapshot": at.Format(time.RFC3339), "protected": true,
+	}))
+	for _, want := range []tools.RestoreMade{
+		{Restore: database.Restore, Account: acme, Host: h.Name, Kind: protocol.RestoreDatabase, Path: path,
+			AsOf: db.AsOf, State: protocol.StepPending, Protected: true},
+		{Restore: files.Restore, Account: acme, Host: h.Name, Kind: protocol.RestoreFiles, Path: "bin",
+			AsOf: at.Format(time.RFC3339), State: protocol.StepPending, Protected: true},
+	} {
+		actual := database
+		if want.Kind == protocol.RestoreFiles {
+			actual = files
+		}
+		if actual != want || want.Restore == "" {
+			t.Fatalf("restore = %+v, want %+v", actual, want)
+		}
+		record, err := f.st.Restore(t.Context(), want.Restore)
+		op := f.operation(want.Restore)
+		if err != nil || !record.Protected || record.User != "" || record.Path != want.Path ||
+			op.Kind != store.OpRestore || op.Status != store.OpRunning || op.Caller.UserID != f.caller.UserID {
+			t.Fatalf("restore record = %+v, operation = %+v, error = %v", record, op, err)
+		}
+	}
+	desired, err := f.st.Desired(t.Context(), h.Name)
+	if err != nil || len(desired.Backup.Restores) != 2 {
+		t.Fatalf("desired = %+v, error = %v", desired, err)
+	}
+	for _, restore := range desired.Backup.Restores {
+		if !restore.Protected || restore.User != "" {
+			t.Fatalf("desired restore = %+v", restore)
+		}
+	}
+	if got := readHost(t, f, h.Name); got.Version != before.Version+2 || got.State != before.State {
+		t.Fatalf("protected restores changed host to %+v", got)
+	}
+	if got := readAccount(t, f, acme); got.State != store.AccountActive {
+		t.Fatalf("protected restores changed account to %+v", got)
+	}
+}
+
+// R-1XGJ-IPPB R-1YOF-WHG0 R-1ZWC-A96P R-I170-VYAS R-PQKT-Z939 R-PJXN-MABK R-COS4-SSGH R-HWBF-CVC0
 func TestBackupReadTools(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(true)

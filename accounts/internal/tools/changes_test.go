@@ -28,7 +28,7 @@ type callCase struct {
 	want string
 }
 
-// R-ESC3-AJ89 R-Z1SS-ZWHY R-ZOFG-PH5V R-2QGF-7TAD R-D1GS-WBBJ
+// R-ESC3-AJ89 R-Z1SS-ZWHY R-ZOFG-PH5V R-CL4F-NH8E R-D1GS-WBBJ
 func TestDisabledAndUnavailableTools(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
@@ -244,7 +244,7 @@ func checkRetryHost(t *testing.T, f *fixture, id, state string) tools.HostChange
 	return got
 }
 
-// R-2O0M-G9SZ R-2P8I-U1JO R-2LKT-OQBL
+// R-CF0X-QMIX R-CG8U-4E9M R-CHGQ-I60B
 func TestCreateAccountDNS(t *testing.T) {
 	synctest.Test(t, testCreateAccountDNS)
 }
@@ -256,11 +256,21 @@ func testCreateAccountDNS(t *testing.T) {
 	place := tools.CreateAccountArgs{Account: "acme", Host: host.Name}
 	f.seedAccount("held", host.Name)
 	answer[tools.UserChange](t, f.call(tools.ToolAddUser, tools.UserKeyArgs{Account: "held", User: "held-user", Key: key(1)}))
+	legacySlug := strings.Repeat("x", 32)
+	if err := valid.Slug(legacySlug); err != nil {
+		t.Fatal(err)
+	}
+	f.seedAccount(legacySlug, host.Name)
+	if got := readAccount(t, f, legacySlug); got.Account != legacySlug {
+		t.Fatalf("legacy account = %+v", got)
+	}
 	deleting, _ := f.seedHost(true)
 	checkHostOperation(t, f, tools.ToolDeleteHost, deleting.Name, store.OpDelete, store.HostDeleting)
 	for _, c := range []callCase{
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "bad name", Host: host.Name}, tools.InvalidName},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "www", Host: host.Name}, tools.ReservedName},
+		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "protected", Host: host.Name}, tools.ReservedName},
+		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: legacySlug, Host: host.Name}, tools.InvalidName},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "held", Host: "missing"}, tools.NoHost},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "held", Host: deleting.Name}, tools.HostGone},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "held", Host: host.Name}, tools.NameTaken},
@@ -451,7 +461,7 @@ func testRemoveAccountWithUsers(t *testing.T) {
 	refusal(t, f.call(tools.ToolRemoveAccount, unplace), tools.AccountHasUsers)
 }
 
-// R-1HKD-XOF2 R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
+// R-GF25-ZYS9 R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
 func TestUserAndKeyChanges(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(false)
@@ -544,7 +554,7 @@ func TestUserAndKeyChanges(t *testing.T) {
 	}
 }
 
-// R-1HKD-XOF2
+// R-GF25-ZYS9
 func TestAccountUserCapacity(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(false)

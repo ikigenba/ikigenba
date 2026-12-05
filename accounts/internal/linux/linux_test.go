@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM R-I677-G8P3
+	// R-ZWIA-KLSM R-YRZI-BXSR
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -525,7 +525,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-I677-G8P3 R-3ENQ-ECHG
+	// R-ZWIA-KLSM R-YRZI-BXSR R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
@@ -578,7 +578,8 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
 		[]string{"/var/log/journal", "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
 			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
-			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
+			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit,
+			filepath.Dir(linux.ProfilePath), linux.ProfilePath, linux.ProtectedRoot}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)
 
 	dataDevice := f.path("/dev/nvme1n1")
@@ -601,8 +602,9 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		[]string{"blockdev", "--getsize64", dataDevice}, []string{"xfs_growfs", "-d", f.path("/data")}, []string{"systemctl", "daemon-reload"},
 		[]string{"sshd", "-t", "-f", f.path("/etc/ssh/sshd_config")}, []string{"systemctl", "reload", "sshd.service"}, []string{"systemctl", "daemon-reload"})
 	want = appendSecureCommands(f, want, after, linux.MCPHelper)
-	want = append(want, gitQuery, []string{"usermod", "--expiredate", "", "alice"},
-		[]string{"userdel", "pear"}, []string{"groupdel", "pear"})
+	want = append(want, gitQuery, []string{"usermod", "--expiredate", "", "alice"})
+	want = appendSecureCommands(f, want, after, linux.ProfilePath)
+	want = append(want, []string{"userdel", "pear"}, []string{"groupdel", "pear"})
 	secureLater := slices.Concat(hardeningPaths(), volumeFiles, []string{dataPrivateKey, dataPublicKey, sharedPAMPath, hostnameDropIn})
 	slices.Sort(secureLater)
 	want = appendSecureCommands(f, want, after, slices.Concat(secureFirst, secureLater)...)

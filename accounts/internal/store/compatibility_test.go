@@ -281,7 +281,8 @@ ALTER TABLE hosts ADD COLUMN record_reason TEXT;
 		"0005_host_records.sql": {Data: hostRecordsSchema}, "0006_kept_volumes.sql": {Data: keptSchema},
 		"0007_host_backups.sql": {Data: backupSchema}, "0008_weekly_retention.sql": {Data: weeklySchema},
 		"0009_team_template.sql": {Data: templateSchema}, "0010_memory_pressure.sql": {Data: pressureSchema},
-		"0011_expand.sql": {Data: []byte(extra.String())}}
+		"0012_expand.sql": {Data: []byte(extra.String())}}
+	expanded["0011_protected.sql"] = &fstest.MapFile{Data: value(t, result(fs.ReadFile(migrations, "0011_protected.sql")))}
 	cfg.Rand = new(counterRandom)
 	_, withExtra := open(t, filepath.Join(t.TempDir(), "expand.db"), expanded, cfg)
 	for _, s := range []*store.Store{baseline, withoutLegacy, withExtra} {

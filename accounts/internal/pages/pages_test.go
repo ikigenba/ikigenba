@@ -181,7 +181,7 @@ func TestPageNamesAndTimeLayouts(t *testing.T) {
 	}
 }
 
-// R-2QRO-TAYI R-CDGQ-KT3P R-CEOM-YKUE R-WM5Q-PQY7 R-WNDN-3IOW R-CH4F-Q4BS R-CICC-3W2H R-CM01-97AK R-WII1-KFQ4 R-HRKE-UZSR R-HSSB-8RJG
+// R-2QRO-TAYI R-CDGQ-KT3P R-CEOM-YKUE R-KBZP-T8UD R-WNDN-3IOW R-CH4F-Q4BS R-CICC-3W2H R-CM01-97AK R-WII1-KFQ4 R-HRKE-UZSR R-HSSB-8RJG
 func TestPageDataShapes(t *testing.T) {
 	t.Helper()
 	_ = struct {
@@ -233,6 +233,7 @@ func TestPageDataShapes(t *testing.T) {
 		RestoreTotal  int
 		Seeds         []pages.SeedRow
 		Homes         []pages.HomeRow
+		Protected     []pages.ProtectedRow
 	}(pages.HostData{})
 	_ = struct{ Account, Commit string }(pages.SeedRow{})
 	_ = struct{ User, Account, Commit string }(pages.HomeRow{})
@@ -302,7 +303,7 @@ func TestPageDataShapes(t *testing.T) {
 	}(pages.MemoryRow{})
 }
 
-// R-A8L8-1TI4 R-A9T4-FL8T R-ATBI-JX3X R-CY71-2WPI R-WPTF-V26A R-HV84-0B0U R-AICF-3ZFO R-AJKB-HR6D R-AM04-9ANR R-7E62-5GAS R-7FDY-J81H
+// R-A8L8-1TI4 R-A9T4-FL8T R-ATBI-JX3X R-CY71-2WPI R-WPTF-V26A R-HV84-0B0U R-AICF-3ZFO R-AJKB-HR6D R-AM04-9ANR R-7E62-5GAS R-7FDY-J81H R-DMC2-UBAB
 func TestTemplateSet(t *testing.T) {
 	t.Chdir(t.TempDir())
 	independent, err := page.Templates().ParseFS(accounts.Assets(), "*.html")
@@ -345,6 +346,7 @@ func TestTemplateSet(t *testing.T) {
 	check("landing", pages.LandingData{Banner: b, Configured: true, Hosts: []pages.HostRow{}, KeptVolumes: []pages.KeptVolumeRow{}, Accounts: []pages.AccountRow{}, Users: []pages.UserRow{}})
 	reports := hostTemplateReports()
 	states := []string{store.HostProvisioning, store.HostRunning, store.HostStopping, store.HostStopped, store.HostStarting, store.HostResizing, store.HostDeleting, store.HostClosing, store.HostOpening, store.HostReplacing, store.HostRestoring, store.HostFailed}
+	checkProtectedTemplates(check, states, reports[len(reports)-1])
 	healths := []string{store.HealthSync, store.HealthPending, store.HealthError, store.HealthPressure, store.HealthSilent, store.HealthNone}
 	users := []pages.MemoryRow{
 		{User: "chosen-user", Account: "chosen-slice", MemoryBytes: 19, SwapBytes: 20, Pressure10: 12.1, Pressure60: 7.3},
@@ -484,6 +486,58 @@ func checkTemplateCommits(check func(string, any), data pages.HostData) {
 	check("host", data)
 	data.Homes = []pages.HomeRow{{"chosen-seeded-user", "chosen-seeded", commit}, {"chosen-unseeded-user", "chosen-unseeded", ""}}
 	check("host", data)
+}
+
+func checkProtectedTemplates(check func(string, any), states []string, report *pages.ReportView) {
+	const stamp, visible = "2026-11-17T14:05:09Z", "2026-11-17 14:05:09 UTC"
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	protected := []pages.ProtectedRow{
+		{Account: "chosen-account", Groups: []pages.GroupRow{}, Programs: []pages.ProgramRow{}},
+		{
+			Account: "chosen-protected", Reason: protocol.ReasonFailed,
+			Groups: []pages.GroupRow{
+				{Name: "chosen_audit", Program: true, Members: []string{}},
+				{Name: "chosen_books", Members: []string{}},
+				{Name: "chosen_ledger", Program: true, Members: []string{"chosen-member"}},
+				{Name: "chosen_ops", Members: []string{"chosen-admin"}},
+			},
+		},
+	}
+	for _, state := range []string{protocol.ProgramInstalling, protocol.ProgramInstalled, protocol.ProgramRemoving} {
+		for _, sha256 := range []string{"", digest} {
+			for _, reason := range []string{"", protocol.ReasonFailed} {
+				protected[1].Programs = append(protected[1].Programs, pages.ProgramRow{
+					Name: "ledger", Group: "chosen_ledger", Data: "ledger", InstalledBy: "chosen-admin",
+					Installed: stamp, InstalledText: visible, State: state, SHA256: sha256, Reason: reason,
+				})
+			}
+		}
+	}
+	for _, reason := range []string{protocol.ReasonNoSource, protocol.ReasonNotRegular, protocol.ReasonOutsideHome,
+		protocol.ReasonTooLarge, protocol.ReasonNoGroup, protocol.ReasonNotBackedUp} {
+		account := "account-" + reason
+		protected = append(protected, pages.ProtectedRow{
+			Account: account, Reason: reason,
+			Programs: []pages.ProgramRow{{
+				Name: "ledger", Group: account + "_ledger", Data: "ledger", InstalledBy: "chosen-admin",
+				Installed: stamp, InstalledText: visible, State: protocol.ProgramInstalled, Reason: reason,
+			}},
+		})
+	}
+	empty := pages.HostData{Host: pages.HostView{Name: "chosen-host", Health: store.HealthSync}}
+	withReport := empty
+	withReport.Report = report
+	withReport.Seeds = []pages.SeedRow{{Account: "chosen-account", Commit: digest}}
+	withReport.Homes = []pages.HomeRow{{User: "chosen-member", Account: "chosen-account", Commit: digest}}
+	fillBackupTemplates(&withReport, stamp, visible, protocol.ReasonFailed)
+	for _, state := range states {
+		for _, data := range []pages.HostData{empty, withReport} {
+			data.Host.State = state
+			check("host", data)
+			data.Protected = protected
+			check("host", data)
+		}
+	}
 }
 
 func checkJoinTemplates(t *testing.T, check func(string, any)) {

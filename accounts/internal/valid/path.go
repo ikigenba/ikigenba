@@ -35,22 +35,26 @@ func DatabasePath(p string) error {
 }
 
 func validatePath(p string, limit int) error {
-	if len(p) > limit-2 || !utf8.ValidString(p) {
+	if !pathTextFits(p, limit) {
 		return ErrPath
-	}
-	for i := range len(p) {
-		if p[i] < 0x20 || p[i] == 0x7f {
-			return ErrPath
-		}
 	}
 	for part := range strings.SplitSeq(p, "/") {
 		if part == "" || part == "." || part == ".." {
 			return ErrPath
 		}
 	}
-	encoded, _ := json.Marshal(p)
-	if len(encoded) > limit {
-		return ErrPath
-	}
 	return nil
+}
+
+func pathTextFits(p string, limit int) bool {
+	if len(p) > limit-2 || !utf8.ValidString(p) {
+		return false
+	}
+	for i := range len(p) {
+		if p[i] < 0x20 || p[i] == 0x7f {
+			return false
+		}
+	}
+	encoded, _ := json.Marshal(p)
+	return len(encoded) <= limit
 }

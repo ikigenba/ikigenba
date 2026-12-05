@@ -41,7 +41,7 @@ func collectAccounts(q query, stamp time.Time, stmt string, args ...any) ([]Acco
 		accountSelectWithInvites+stmt, append([]any{stamp.Unix()}, args...)...)
 }
 
-// NameHeld reports whether a user or account currently holds the name.
+// NameHeld reports whether a user, account or group currently holds the name.
 func (s *Store) NameHeld(ctx context.Context, name string) (bool, error) {
 	return read(ctx, &s.recordReader, name != "", func(q query) (held bool, err error) {
 		err = q.row("SELECT EXISTS (SELECT 1 FROM names WHERE name = ?)", name).Scan(&held)
@@ -67,6 +67,15 @@ func purgeAccount(q query, slug string, stamp time.Time) error {
 	}
 	if err := deleteAccountInvites(q, slug); err != nil {
 		return err
+	}
+	groups, err := collect(q, scanString, "DELETE FROM protected_groups WHERE account = ? RETURNING name", slug)
+	if err != nil {
+		return err
+	}
+	for _, name := range groups {
+		if err := q.exec("DELETE FROM names WHERE name = ?", name); err != nil {
+			return err
+		}
 	}
 	if err := q.exec("DELETE FROM accounts WHERE slug = ?", slug); err != nil {
 		return err
@@ -111,6 +120,10 @@ func (s *Store) PlaceAccount(ctx context.Context, slug, host string, c identity.
 		if err != nil {
 			return accountOp{}, err
 		}
+		protectedUID, err := allocate(w.query, "uid_gid", FirstID)
+		if err != nil {
+			return accountOp{}, err
+		}
 		version, err := w.bump(host)
 		if err != nil {
 			return accountOp{}, err
@@ -121,8 +134,8 @@ func (s *Store) PlaceAccount(ctx context.Context, slug, host string, c identity.
 		}
 		a := Account{Slug: slug, Host: host, State: AccountPending, GID: gid, Version: version, Operation: op.ID,
 			Created: stamp, CreatedBy: c.UserID}
-		return accountOp{account: a, op: op}, w.exec("INSERT INTO accounts ("+accountFields+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			a.Slug, a.Host, a.State, a.Reason, a.GID, a.Version, a.RemovedVersion, a.Change, a.Operation, a.Created.Unix(), a.CreatedBy)
+		return accountOp{account: a, op: op}, w.exec("INSERT INTO accounts ("+accountFields+", protected_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			a.Slug, a.Host, a.State, a.Reason, a.GID, a.Version, a.RemovedVersion, a.Change, a.Operation, a.Created.Unix(), a.CreatedBy, protectedUID)
 	})
 	return out.account, out.op, err
 }

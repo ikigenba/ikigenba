@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 // Desired builds the host's versioned reconciliation document.
-func (s *recordReader) Desired(ctx context.Context, host string) (protocol.DesiredState, error) {
-	return read(ctx, s, host != "", func(q query) (protocol.DesiredState, error) {
+func (s *Store) Desired(ctx context.Context, host string) (protocol.DesiredState, error) {
+	return write(ctx, s, host != "", func(w *writing) (protocol.DesiredState, error) {
+		q := w.query
 		h, err := liveHost(q, host)
 		if err != nil {
 			return protocol.DesiredState{}, err
@@ -75,7 +77,11 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 		if a.State == AccountRemoving {
 			state = protocol.AccountRemoved
 		}
-		d.Accounts = append(d.Accounts, protocol.Account{Slug: a.Slug, GID: a.GID, State: state})
+		entry := protocol.Account{Slug: a.Slug, GID: a.GID, State: state, Groups: []protocol.Group{}, Programs: []protocol.Program{}}
+		if err := desiredProtectedAccount(q, &entry); err != nil {
+			return err
+		}
+		d.Accounts = append(d.Accounts, entry)
 	}
 	for _, u := range users {
 		state := u.State
@@ -92,6 +98,43 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 		d.Users = append(d.Users, protocol.User{Name: u.Name, Account: u.Account, UID: u.UID, State: state, Keys: keys})
 	}
 	return nil
+}
+
+func desiredProtectedAccount(q query, entry *protocol.Account) error {
+	var uid int64
+	if err := q.row("SELECT protected_uid FROM accounts WHERE slug = ?", entry.Slug).Scan(&uid); err != nil {
+		return err
+	}
+	if uid == 0 {
+		var err error
+		uid, err = allocate(q, "uid_gid", FirstID)
+		if err != nil {
+			return err
+		}
+		if err := q.exec("UPDATE accounts SET protected_uid = ? WHERE slug = ?", uid, entry.Slug); err != nil {
+			return err
+		}
+	}
+	if len(entry.Slug) > valid.MaxNewSlug {
+		return nil
+	}
+	entry.ProtectedUID = uid
+	if entry.State != protocol.AccountActive {
+		return nil
+	}
+	groups, err := loadGroups(q, entry.Slug, true)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		entry.Groups = append(entry.Groups, protocol.Group{Name: g.Name, GID: g.GID, Members: g.Members})
+	}
+	entry.Programs, err = collect(q, func(r scanner) (protocol.Program, error) {
+		p, err := scanProgram(r)
+		return protocol.Program{Name: p.Name, Group: p.Group, Data: p.Data, Generation: p.Generation,
+			State: p.State, SourceUID: p.sourceUID, SourcePath: p.sourcePath, Discard: p.discard}, err
+	}, programSelect+" WHERE account = ? ORDER BY name", entry.Slug)
+	return err
 }
 
 func desiredHostRestore(q query, h Host, opID string) (*protocol.HostRestore, error) {
@@ -284,6 +327,10 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 			return Transition{}, err
 		}
 		if err := recordBackupReport(w.query, h, &r); err != nil {
+			return Transition{}, err
+		}
+		r.Protected, err = foldProtectedReport(w.query, h.Name, r.Protected)
+		if err != nil {
 			return Transition{}, err
 		}
 		body, err := json.Marshal(r)

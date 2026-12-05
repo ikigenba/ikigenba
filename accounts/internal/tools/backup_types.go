@@ -18,17 +18,19 @@ type BackupStatusArgs struct {
 
 // RestoreDatabaseArgs specifies a database and the point in time to restore.
 type RestoreDatabaseArgs struct {
-	Account string `json:"account" description:"SSH account slug." mcp:"required"`
-	Path    string `json:"path" description:"Path relative to the account folder or the user's home." mcp:"required"`
-	AsOf    string `json:"as_of" description:"Database restore time in RFC 3339 format." mcp:"required"`
+	Account   string `json:"account" description:"SSH account slug." mcp:"required"`
+	Path      string `json:"path" description:"Path relative to the account folder or the user's home." mcp:"required"`
+	AsOf      string `json:"as_of" description:"Database restore time in RFC 3339 format." mcp:"required"`
+	Protected *bool  `json:"protected" description:"Restore from the account's protected folder. Defaults to false."`
 }
 
 // RestoreFilesArgs specifies a snapshot and an optional home and path.
 type RestoreFilesArgs struct {
-	Account  string  `json:"account" description:"SSH account slug." mcp:"required"`
-	User     *string `json:"user" description:"SSH user name."`
-	Path     *string `json:"path" description:"Path relative to the account folder or the user's home."`
-	Snapshot string  `json:"snapshot" description:"File snapshot time in RFC 3339 format." mcp:"required"`
+	Account   string  `json:"account" description:"SSH account slug." mcp:"required"`
+	User      *string `json:"user" description:"SSH user name."`
+	Path      *string `json:"path" description:"Path relative to the account folder or the user's home."`
+	Snapshot  string  `json:"snapshot" description:"File snapshot time in RFC 3339 format." mcp:"required"`
+	Protected *bool   `json:"protected" description:"Restore from the account's protected folder. Defaults to false."`
 }
 
 // AccountBackups summarizes backup health and the status of any deletion.
@@ -80,14 +82,15 @@ type RestorePoints struct {
 
 // RestoreMade describes a recorded restore.
 type RestoreMade struct {
-	Restore string `json:"restore" mcp:"required"`
-	Account string `json:"account" mcp:"required"`
-	Host    string `json:"host" mcp:"required"`
-	Kind    string `json:"kind" mcp:"required"`
-	Path    string `json:"path" mcp:"required"`
-	User    string `json:"user" mcp:"required"`
-	AsOf    string `json:"as_of" mcp:"required"`
-	State   string `json:"state" mcp:"required"`
+	Restore   string `json:"restore" mcp:"required"`
+	Account   string `json:"account" mcp:"required"`
+	Host      string `json:"host" mcp:"required"`
+	Kind      string `json:"kind" mcp:"required"`
+	Path      string `json:"path" mcp:"required"`
+	User      string `json:"user" mcp:"required"`
+	AsOf      string `json:"as_of" mcp:"required"`
+	State     string `json:"state" mcp:"required"`
+	Protected bool   `json:"protected" mcp:"required"`
 }
 
 // BackupsDeletion shows the state of an account backups delete.

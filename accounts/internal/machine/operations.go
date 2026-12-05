@@ -158,9 +158,11 @@ type memoryRequest struct {
 }
 
 func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backups map[string]*memoryBackup, failing map[string]bool, now time.Time) {
-	active := make(map[string]bool)
+	active := make(map[string]int64)
 	for _, account := range s.Accounts {
-		active[account.Slug] = account.State == protocol.AccountActive
+		if account.State == protocol.AccountActive {
+			active[account.Slug] = account.ProtectedUID
+		}
 	}
 	for _, q := range s.Backup.Restores {
 		r, seen := m.requests[q.ID]
@@ -168,18 +170,23 @@ func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backup
 			r.first = now
 			m.requests[q.ID] = r
 		}
-		if r.result.State != "" || now.Before(r.first.Add(m.cfg.ApplyDelay)) || !active[q.Account] || credentialsFor(s.Backup, q.Account).AccessKeyID == "" {
+		protectedUID, ok := active[q.Account]
+		if r.result.State != "" || now.Before(r.first.Add(m.cfg.ApplyDelay)) || !ok || credentialsFor(s.Backup, q.Account).AccessKeyID == "" {
 			continue
 		}
-		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account])
+		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account], protectedUID)
 		m.requests[q.ID] = r
 	}
 }
 
-func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing bool) protocol.RestoreResult {
+func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing bool, protectedUID int64) protocol.RestoreResult {
 	result := protocol.RestoreResult{ID: q.ID, State: protocol.StepFailed}
 	if failing {
 		result.Error = backupFailed
+		return result
+	}
+	if q.Protected && (q.User != "" || protectedUID == 0) {
+		result.Error = ErrInvalidState.Error()
 		return result
 	}
 	if disk == nil {
@@ -189,11 +196,15 @@ func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64,
 	disk.mu.Lock()
 	defer disk.mu.Unlock()
 	var databases map[string]*memoryDatabase
-	scope := copyScope{account: q.Account}
+	scope := copyScope{account: q.Account, protected: q.Protected}
+	var prefix string
+	if q.Protected {
+		prefix = "protected/"
+	}
 	switch q.Kind {
 	case protocol.RestoreDatabase:
 		databases = disk.databases[q.Account]
-		if databases[q.Path] == nil {
+		if databases[prefix+q.Path] == nil {
 			result.Error = ErrNotSynced.Error()
 			return result
 		}
@@ -222,7 +233,7 @@ func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64,
 				continue
 			}
 			copies.fileDirectories[directory] = struct{}{}
-		} else if _, used := copies.paths[name]; used || databases[name] != nil {
+		} else if _, used := copies.paths[name]; used || databases[prefix+name] != nil {
 			continue
 		}
 		copies.paths[name] = struct{}{}

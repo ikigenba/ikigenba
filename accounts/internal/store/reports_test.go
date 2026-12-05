@@ -10,7 +10,7 @@ import (
 )
 
 // R-GVGS-XTNW R-HBBH-WUAX R-IXUO-9TW9 R-IZ2K-NLMY R-PKAD-JM2E
-// R-J0AH-1DDN R-J1ID-F54C R-J2Q9-SWV1 R-J6DY-Y834 R-IQJ9-Z7G3 R-50PQ-7WUW
+// R-J0AH-1DDN R-J1ID-F54C R-J2Q9-SWV1 R-J6DY-Y834 R-IQJ9-Z7G3
 func TestDesiredReportAndWatch(t *testing.T) {
 	_, s, now := fixture(t)
 	h, provision := create(t, s)
@@ -30,7 +30,7 @@ func TestDesiredReportAndWatch(t *testing.T) {
 		TemplateURL: protocol.DefaultTemplateURL, TemplateRef: protocol.DefaultTemplateRef,
 		Allowlist: []string{}, Unban: []string{},
 		Backup:   &protocol.Backup{HostPrefix: protocol.HostPrefix(h.Name, h.Seq), Restores: []protocol.RestoreRequest{}},
-		Accounts: []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive}},
+		Accounts: []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}}},
 		Users: []protocol.User{
 			{Name: user.Name, Account: a.Slug, UID: user.UID, State: protocol.UserActive, Keys: []string{firstKey.Line}},
 			{Name: tombstone.Name, Account: a.Slug, UID: tombstone.UID, State: protocol.UserDeleted, Keys: []string{firstKey.Line}},
@@ -138,7 +138,7 @@ func TestDesiredReportAndWatch(t *testing.T) {
 	z, _ := place(t, s, "empty", h.Name)
 	_, removal := remove(t, s, z.Slug)
 	d = value(t, result(s.Desired(ctx, h.Name)))
-	eq(t, d.Accounts[0], protocol.Account{Slug: z.Slug, GID: z.GID, State: protocol.AccountRemoved})
+	eq(t, d.Accounts[0], protocol.Account{Slug: z.Slug, GID: z.GID, State: protocol.AccountRemoved, ProtectedUID: z.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}})
 	checkErr(t, s.Finish(ctx, removal.ID, store.Update{}), nil)
 	d.Accounts = d.Accounts[1:]
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), d)

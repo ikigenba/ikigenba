@@ -13,13 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 const sqliteHeader = "SQLite format 3\x00"
@@ -36,33 +36,12 @@ func missingBackupDirectory(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 }
 
-func (h *Host) walkBackupDatabases(slug string) (backupWalk, error) {
-	srv, err := openBackupDirectory(unix.AT_FDCWD, h.path("/srv"))
-	if err != nil {
-		if missingBackupDirectory(err) {
-			return backupWalk{}, nil
-		}
-		return backupWalk{}, hostError("/srv", err)
+func (h *Host) walkBackupDatabases(account protocol.Account) (backupWalk, error) {
+	walker := backupWalker{slug: account.Slug}
+	err := h.walkBackupData(&walker, "data")
+	if account.ProtectedUID != 0 && !errors.Is(err, machine.ErrTooLarge) {
+		err = h.walkBackupData(&walker, protectedDatabasePrefix+"data")
 	}
-	account, err := openBackupDirectory(int(srv.Fd()), slug)
-	_ = srv.Close()
-	if err != nil {
-		if missingBackupDirectory(err) {
-			return backupWalk{}, nil
-		}
-		return backupWalk{}, hostError("/srv/"+slug, err)
-	}
-	data, err := openBackupDirectory(int(account.Fd()), "data")
-	_ = account.Close()
-	if err != nil {
-		if missingBackupDirectory(err) {
-			return backupWalk{}, nil
-		}
-		return backupWalk{}, hostError("/srv/"+slug+"/data", err)
-	}
-	defer func() { _ = data.Close() }()
-	walker := backupWalker{accountRoot: "/srv/" + slug}
-	err = walker.directory(data, "data", 0)
 	if errors.Is(err, machine.ErrTooLarge) {
 		return backupWalk{Error: machine.DataTooLarge}, walker.failure
 	}
@@ -73,11 +52,27 @@ func (h *Host) walkBackupDatabases(slug string) (backupWalk, error) {
 	return walker.walk, walker.failure
 }
 
+func (h *Host) walkBackupData(walker *backupWalker, path string) error {
+	hostPath := backupDatabaseHostPath(walker.slug, path)
+	data, err := h.openRestoreDir(hostPath, false)
+	if missingBackupDirectory(err) {
+		return nil
+	}
+	if err != nil {
+		if walker.failure == nil {
+			walker.failure = err
+		}
+		return nil
+	}
+	defer func() { _ = data.Close() }()
+	return walker.directory(data, path, 0)
+}
+
 type backupWalker struct {
-	walk        backupWalk
-	visited     int
-	accountRoot string
-	failure     error
+	walk    backupWalk
+	visited int
+	slug    string
+	failure error
 }
 
 type backupDirectory interface {
@@ -99,7 +94,7 @@ func (w *backupWalker) directory(dir backupDirectory, path string, depth int) er
 					return err
 				}
 				if w.failure == nil {
-					w.failure = hostError(filepath.Join(w.accountRoot, p), err)
+					w.failure = hostError(backupDatabaseHostPath(w.slug, p), err)
 				}
 			}
 		}
@@ -108,7 +103,7 @@ func (w *backupWalker) directory(dir backupDirectory, path string, depth int) er
 		}
 		if err != nil {
 			if w.failure == nil {
-				w.failure = hostError(filepath.Join(w.accountRoot, path), err)
+				w.failure = hostError(backupDatabaseHostPath(w.slug, path), err)
 			}
 			return nil
 		}
@@ -130,7 +125,7 @@ func (w *backupWalker) visit(fd int, entry fs.DirEntry, path string, depth int) 
 		defer func() { _ = child.Close() }()
 		return w.directory(child, path, depth+1)
 	}
-	if !entry.Type().IsRegular() || valid.DatabasePath(path) != nil {
+	if !entry.Type().IsRegular() || !validBackupDatabasePath(path) {
 		return nil
 	}
 	database, wal, err := backupDBHeader(fd, entry.Name())
@@ -169,7 +164,7 @@ func backupDBHeader(fd int, name string) (database, wal bool, err error) {
 	return true, n == len(header) && header[18] == 2 && header[19] == 2, nil
 }
 
-func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady bool) (backupWalk, error) {
+func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady, protectedReserved bool) (backupWalk, error) {
 	h.backupFactsMu.Lock()
 	defer h.backupFactsMu.Unlock()
 
@@ -199,6 +194,13 @@ func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWal
 			(err == nil || errors.Is(err, fs.ErrNotExist))
 		if retained {
 			walk = facts.Walk
+			if protectedReserved {
+				previousCount := len(walk.Databases)
+				walk.Databases = slices.DeleteFunc(walk.Databases, func(db backupDatabase) bool {
+					return strings.HasPrefix(db.Path, protectedDatabasePrefix)
+				})
+				walk.Total -= previousCount - len(walk.Databases)
+			}
 			walk.Error = machine.DataTooLarge
 		}
 		facts.WalkRecorded = retained || first

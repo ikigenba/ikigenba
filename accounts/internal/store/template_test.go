@@ -260,15 +260,13 @@ func TestTemplateMigrationUpgradesPreviousRecords(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "record.db")
 	cfg := store.Config{Now: func() time.Time { return baseTime }, Rand: new(counterRandom)}
-	d, s := open(t, path, earlier, cfg)
-	host, op := create(t, s)
-	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
-	a, op := place(t, s, "acme", host.Name)
-	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
-	u := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+	d, _ := open(t, path, earlier, cfg)
+	host, _ := seedEarlierCreate(t, d.Write, 1)
+	a := seedEarlierAccount(t, d, host, "acme", store.FirstID)
+	u := seedEarlierUser(t, d, a, "daffy", store.FirstID+1)
 	checkErr(t, d.Close(), nil)
 
-	_, s = open(t, path, migrations, cfg)
+	_, s := open(t, path, migrations, cfg)
 	eq(t, value(t, result(s.Account(ctx, a.Slug))).Template, "")
 	eq(t, value(t, result(s.User(ctx, a.Slug, u.Name))).Template, "")
 	eq(t, value(t, result(s.TemplateSettings(ctx))), store.DefaultTemplateSettings())
@@ -294,14 +292,14 @@ func TestMemoryPressureMigrationUpgradesPreviousHosts(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "record.db")
 	cfg := store.Config{Now: func() time.Time { return baseTime }, Rand: new(counterRandom)}
-	d, s := open(t, path, earlier, cfg)
-	host, op := create(t, s)
-	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
-	a, _ := place(t, s, "acme", host.Name)
-	u := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+	d, _ := open(t, path, earlier, cfg)
+	host, _ := seedEarlierCreate(t, d.Write, 1)
+	a := seedEarlierAccount(t, d, host, "acme", store.FirstID)
+	u := seedEarlierUser(t, d, a, "daffy", store.FirstID+1)
 	checkErr(t, d.Close(), nil)
 
-	d, s = open(t, path, migrations, cfg)
+	d, s := open(t, path, migrations, cfg)
+	checkErr(t, s.Finish(ctx, host.Operation, store.Update{}), nil)
 	host = value(t, result(s.Host(ctx, host.Name)))
 	eq(t, host.Stuck, false)
 	eq(t, store.Health(host, baseTime), store.HealthNone)

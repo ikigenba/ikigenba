@@ -1,0 +1,246 @@
+package machine_test
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
+	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+)
+
+func TestMemoryProtectedAccounts(t *testing.T) {
+	// R-3ZDX-TJ0V R-YPJP-KEBD
+	m := fixedMachine()
+	s := backupState()
+	s.Accounts = []protocol.Account{
+		{
+			Slug: "acme", GID: 20010, State: protocol.AccountActive, ProtectedUID: 20011,
+			Groups: []protocol.Group{
+				{Name: "acme_ledger", GID: 20013},
+				{Name: "acme_books", GID: 20012, Members: []string{"zoe", "alice"}},
+			},
+			Programs: []protocol.Program{
+				{Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 7, State: protocol.ProgramInstalling, SourcePath: "/home/alice/ledger"},
+				{Name: "index", Group: "acme_index", Data: "ledger", Generation: 8, State: protocol.ProgramInstalled},
+			},
+		},
+		{Slug: "legacy", GID: 20004, State: protocol.AccountActive},
+		{Slug: "beta", GID: 20000, State: protocol.AccountActive, ProtectedUID: 20001,
+			Groups: []protocol.Group{{Name: "beta_ledger", GID: 20002}},
+			Programs: []protocol.Program{
+				{Name: "ledger", Group: "beta_ledger", Data: "ledger", Generation: 9, State: protocol.ProgramInstalling, SourcePath: "/home/bob/ledger"},
+			}},
+	}
+	apply(t, m, s)
+	account := &s.Accounts[0]
+	acmeDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(account.Programs[0].SourcePath)))
+	betaDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(s.Accounts[2].Programs[0].SourcePath)))
+	wantGroups := []machine.Group{
+		{Account: "acme", Name: "acme_books", GID: 20012, Members: []string{"alice", "zoe"}},
+		{Account: "acme", Name: "acme_ledger", GID: 20013},
+		{Account: "beta", Name: "beta_ledger", GID: 20002},
+	}
+	wantPrograms := []machine.Program{
+		{Account: "acme", Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 7, SHA256: acmeDigest},
+		{Account: "beta", Name: "ledger", Group: "beta_ledger", Data: "ledger", Generation: 9, SHA256: betaDigest},
+	}
+	wantAccounts := []machine.Account{
+		{Slug: "acme", GID: 20010, ProtectedUID: 20011}, {Slug: "beta", GID: 20000, ProtectedUID: 20001}, {Slug: "legacy", GID: 20004},
+	}
+	check := func() {
+		t.Helper()
+		got := m.State()
+		if !reflect.DeepEqual(got.Groups, wantGroups) || !slices.Equal(got.Programs, wantPrograms) ||
+			!slices.Equal(got.Accounts, wantAccounts) {
+			t.Fatalf("protected snapshot: groups %+v, programs %+v, accounts %+v", got.Groups, got.Programs, got.Accounts)
+		}
+	}
+	check()
+	wantReport := []protocol.Protected{
+		{GID: 20000, Programs: []protocol.ProgramReport{{Name: "ledger", Generation: 9, SHA256: betaDigest}}},
+		{GID: 20010, Programs: []protocol.ProgramReport{{Name: "index"}, {Name: "ledger", Generation: 7, SHA256: acmeDigest}}},
+	}
+	if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, wantReport) {
+		t.Fatalf("protected report = %+v, want %+v", got, wantReport)
+	}
+
+	mutable := m.State()
+	mutable.Groups[0].Members[0], mutable.Groups[1].Name, mutable.Programs[0].SHA256 = "", "", ""
+	account.Groups[1].Members[0] = "changed outside apply"
+	check()
+
+	account.Groups = account.Groups[:1]
+	apply(t, m, s)
+	wantGroups = wantGroups[1:]
+	check()
+
+	failure := errors.New("injected apply failure")
+	m.SetFailure(failure)
+	account.State = protocol.AccountRemoved
+	if err := m.Apply(t.Context(), s); !errors.Is(err, failure) {
+		t.Fatalf("failed Apply = %v", err)
+	}
+	check()
+
+	m.SetFailure(nil)
+	account.State, account.ProtectedUID, account.Groups = protocol.AccountActive, 0, nil
+	apply(t, m, s)
+	wantAccounts[0].ProtectedUID = 0
+	check()
+	if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, wantReport[:1]) {
+		t.Fatalf("report after applying legacy account state = %+v", got)
+	}
+
+	account.State = protocol.AccountRemoved
+	apply(t, m, s)
+	wantGroups, wantPrograms, wantAccounts = wantGroups[1:], wantPrograms[1:], wantAccounts[1:]
+	check()
+	account.State, account.ProtectedUID = protocol.AccountActive, 20011
+	if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, []protocol.Protected{
+		wantReport[0], {GID: 20010, Programs: []protocol.ProgramReport{{Name: "index"}, {Name: "ledger"}}},
+	}) {
+		t.Fatalf("removed account retained program generations = %+v", got)
+	}
+}
+
+func TestMemoryProgramGenerations(t *testing.T) {
+	m := fixedMachine()
+	s := backupState()
+	account := &s.Accounts[0]
+	account.GID, account.ProtectedUID = 20000, 20001
+	const path = "/home/alice/ledger"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(path)))
+	first := protocol.Program{Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 1, State: protocol.ProgramInstalling, SourcePath: path}
+	second := protocol.Program{Name: "ledger-viewer", Group: "acme_ledger-viewer", Data: first.Data, Generation: 1, State: protocol.ProgramInstalling, SourcePath: path}
+	account.Programs = []protocol.Program{second, first}
+	account.Groups = []protocol.Group{{Name: first.Group, GID: 20002}}
+	check := func(want []protocol.ProgramReport, installed ...string) {
+		t.Helper()
+		apply(t, m, s)
+		report := inspect(t, m, s).Protected
+		if len(report) != 1 || !slices.Equal(report[0].Programs, want) {
+			t.Fatalf("program report = %+v, want %+v", report, want)
+		}
+		got := m.State().Programs
+		if len(got) != len(installed) {
+			t.Fatalf("installed programs = %+v, want %v", got, installed)
+		}
+		for i, program := range got {
+			if program.Name != installed[i] || program.SHA256 != digest {
+				t.Fatalf("installed programs = %+v, want %v with digest %s", got, installed, digest)
+			}
+		}
+	}
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 1},
+		{Name: second.Name, Generation: 1, Reason: protocol.ReasonNoGroup},
+	}, first.Name)
+	account.Groups = append(account.Groups, protocol.Group{Name: second.Group, GID: 20003})
+	account.Programs[1].SourcePath = "/home/alice/replaced"
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 1},
+		{Name: second.Name, Generation: 1, Reason: protocol.ReasonNoGroup},
+	}, first.Name)
+	account.Programs[0].Generation = 2
+	account.Programs[1].Generation = 0
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 1},
+		{Name: second.Name, SHA256: digest, Generation: 2},
+	}, first.Name, second.Name)
+
+	m.FailBackups(account.Slug, true)
+	account.Programs[0].State, account.Programs[0].Generation = protocol.ProgramRemoving, 3
+	account.Programs[1].State = protocol.ProgramInstalled
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 1},
+		{Name: second.Name, Generation: 3},
+	}, first.Name)
+
+	account.Programs[1].State, account.Programs[1].Generation = protocol.ProgramRemoving, 4
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 4, Reason: protocol.ReasonNotBackedUp},
+		{Name: second.Name, Generation: 3},
+	}, first.Name)
+
+	account.Programs[1].Discard = true
+	check([]protocol.ProgramReport{
+		{Name: first.Name, SHA256: digest, Generation: 4, Reason: protocol.ReasonNotBackedUp},
+		{Name: second.Name, Generation: 3},
+	}, first.Name)
+	account.Programs[1].Generation = 5
+	check([]protocol.ProgramReport{
+		{Name: first.Name, Generation: 5},
+		{Name: second.Name, Generation: 3},
+	})
+
+	m.FailBackups(account.Slug, false)
+	first.Generation = 6
+	account.Programs = []protocol.Program{first}
+	check([]protocol.ProgramReport{{Name: first.Name, SHA256: digest, Generation: 6}}, first.Name)
+	account.Programs[0].Generation, account.Programs[0].Group = 7, second.Group
+	check([]protocol.ProgramReport{{Name: first.Name, SHA256: digest, Generation: 7, Reason: protocol.ReasonNoGroup}}, first.Name)
+
+	account.Programs[0].Generation, account.Programs[0].Group = 8, first.Group
+	account.Programs[0].SourcePath = "/home/alice/ledger-new"
+	digest = fmt.Sprintf("%x", sha256.Sum256([]byte(account.Programs[0].SourcePath)))
+	check([]protocol.ProgramReport{{Name: first.Name, SHA256: digest, Generation: 8}}, first.Name)
+
+	account.Programs = nil
+	check(nil, first.Name)
+	account.Programs = []protocol.Program{first}
+	check([]protocol.ProgramReport{{Name: first.Name, SHA256: digest, Generation: 8}}, first.Name)
+
+	account.Programs[0].State, account.Programs[0].Generation = protocol.ProgramRemoving, 9
+	check([]protocol.ProgramReport{{Name: first.Name, Generation: 9}})
+
+	account.Programs = nil
+	check(nil)
+}
+
+func TestMemoryProgramRemovalRequiresUsableBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		disable func(*protocol.DesiredState)
+	}{
+		{"missing backup", func(s *protocol.DesiredState) { s.Backup = nil }},
+		{"missing bucket", func(s *protocol.DesiredState) { s.Backup.Bucket = "" }},
+		{"zero interval", func(s *protocol.DesiredState) { s.Backup.Settings.EveryMinutes = 0 }},
+		{"negative interval", func(s *protocol.DesiredState) { s.Backup.Settings.EveryMinutes = -1 }},
+		{"missing account entry", func(s *protocol.DesiredState) { s.Backup.Accounts = nil }},
+		{"missing access key", func(s *protocol.DesiredState) { s.Backup.Accounts[0].Credentials.AccessKeyID = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := fixedMachine()
+			s := backupState()
+			account := &s.Accounts[0]
+			account.GID, account.ProtectedUID = 20000, 20001
+			account.Groups = []protocol.Group{{Name: "acme_ledger", GID: 20002}}
+			account.Programs = []protocol.Program{{
+				Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 1,
+				State: protocol.ProgramInstalling, SourcePath: "/home/alice/ledger",
+			}}
+			p := &account.Programs[0]
+			apply(t, m, s)
+			installed := m.State().Programs
+			if len(installed) != 1 || installed[0].Name != p.Name || installed[0].SHA256 == "" {
+				t.Fatalf("initial install = %+v", installed)
+			}
+			tc.disable(&s)
+			p.State, p.Generation = protocol.ProgramRemoving, 2
+			apply(t, m, s)
+			want := []protocol.Protected{{GID: account.GID, Programs: []protocol.ProgramReport{{
+				Name: p.Name, SHA256: installed[0].SHA256, Generation: p.Generation, Reason: protocol.ReasonNotBackedUp,
+			}}}}
+			if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, want) {
+				t.Fatalf("protected report = %+v, want %+v", got, want)
+			}
+			if got := m.State().Programs; !slices.Equal(got, installed) {
+				t.Fatalf("rejected removal changed installed program to %+v", got)
+			}
+		})
+	}
+}

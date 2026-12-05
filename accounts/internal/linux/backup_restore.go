@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -105,8 +106,9 @@ func (h *Host) backupWholeRestore(ctx context.Context, s protocol.DesiredState) 
 		}
 	}
 	var passErr error
+	protectedReserved := backupProtectedRootReserved(s)
 	for _, account := range restore.Accounts {
-		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account))
+		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account, protectedReserved))
 	}
 	return passErr
 }
@@ -140,7 +142,7 @@ func (h *Host) restoreHostKeys(ctx context.Context, repo backupRestic) error {
 	return err
 }
 
-func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount) error {
+func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, protectedReserved bool) error {
 	attempt := restoreAttemptFor(h.readAccountBackupForPass(ctx, account.Slug).Operation.Restore, b.Restore.ID)
 	if restoreFinished(attempt.Step) {
 		return nil
@@ -153,7 +155,7 @@ func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, a
 
 	repo := h.resticCommand(b, credentials, protocol.FilesPrefix(account.Slug), account.Slug)
 	repo.restoreOnly = true
-	err := h.restoreWholeAccount(ctx, b, account, credentials, repo, &attempt)
+	err := h.restoreWholeAccount(ctx, b, account, credentials, repo, &attempt, protectedReserved)
 	h.finishRestoreAttempt(&attempt, err)
 	if errors.Is(err, errRestoreTargetOccupied) {
 		err = nil
@@ -162,10 +164,11 @@ func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, a
 }
 
 type restoreSnapshot struct {
-	id       string
-	at       time.Time
-	homes    []string
-	manifest bool
+	id        string
+	at        time.Time
+	homes     []string
+	manifest  bool
+	protected bool
 }
 
 func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug string, asOf *time.Time) (restoreSnapshot, error) {
@@ -177,6 +180,7 @@ func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug 
 	var result, current restoreSnapshot
 	homePrefix := h.path("/home") + "/"
 	manifest := h.path(BackupDir + "/manifest/" + slug)
+	protected := h.path(ProtectedRoot + "/" + slug)
 	fields := []string{"time", "id"}
 	emit := func(fields map[string]string) {
 		at, err := time.Parse(time.RFC3339Nano, fields["time"])
@@ -193,6 +197,9 @@ func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug 
 		listing = newBackupJSONArrayWithStrings(fields, "paths", func(value string) {
 			if value == manifest {
 				current.manifest = true
+			}
+			if value == protected {
+				current.protected = true
 			}
 			if home, ok := strings.CutPrefix(value, homePrefix); ok && valid.Name(home) == nil {
 				// Repository snapshots carry paths from a state's bounded user set.
@@ -217,21 +224,25 @@ type wholeRestoreTarget struct {
 	work string
 }
 
-func wholeRestoreTargets(slug string, homes []string) []wholeRestoreTarget {
-	targets := make([]wholeRestoreTarget, 0, len(homes)+1)
+func wholeRestoreTargets(slug string, snapshot restoreSnapshot) []wholeRestoreTarget {
+	targets := make([]wholeRestoreTarget, 0, len(snapshot.homes)+2)
 	targets = append(targets, wholeRestoreTarget{path: "/srv/" + slug, work: "/srv/" + restoreWorkPrefix + slug})
-	for _, home := range homes {
+	if snapshot.protected {
+		targets = append(targets, wholeRestoreTarget{path: ProtectedRoot + "/" + slug, work: ProtectedRoot + "/" + restoreWorkPrefix + slug})
+	}
+	for _, home := range snapshot.homes {
 		targets = append(targets, wholeRestoreTarget{path: "/home/" + home, work: "/home/" + restoreWorkPrefix + home})
 	}
 	return targets
 }
 
-func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, repo backupRestic, attempt *backupRestoreAttempt) error {
+func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, repo backupRestic, attempt *backupRestoreAttempt, protectedReserved bool) error {
 	snapshot, err := h.findRestoreSnapshot(ctx, repo, account.Slug, nil)
 	if err != nil {
 		return err
 	}
-	targets := wholeRestoreTargets(account.Slug, snapshot.homes)
+	snapshot.protected = snapshot.protected && !protectedReserved
+	targets := wholeRestoreTargets(account.Slug, snapshot)
 	if !attempt.Checked {
 		for _, target := range targets {
 			if err := h.checkRestoreTarget(target.path); err != nil {
@@ -254,12 +265,13 @@ func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, acco
 		}
 	}
 
-	if !slices.Contains(attempt.Moved, targets[0].path) {
+	if !slices.Contains(attempt.Moved, targets[0].path) ||
+		snapshot.protected && !slices.Contains(attempt.Moved, targets[1].path) {
 		manifest, err := h.restoreManifest(ctx, repo, snapshot, account.Slug)
 		if err != nil {
 			return err
 		}
-		if err := h.restoreWholeDatabases(ctx, b, account, credentials, manifest, targets[0].work); err != nil {
+		if err := h.restoreWholeDatabases(ctx, b, account, credentials, manifest, targets, attempt.Moved); err != nil {
 			return err
 		}
 	}
@@ -287,6 +299,11 @@ func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, acco
 }
 
 func (h *Host) restoreTargetToWork(ctx context.Context, repo backupRestic, snapshot string, target wholeRestoreTarget) error {
+	if filepath.Dir(target.path) == ProtectedRoot {
+		if err := h.prepareProtectedRestoreRoot(ctx); err != nil {
+			return err
+		}
+	}
 	if err := h.prepareRestoreWork(ctx, target.work); err != nil {
 		return err
 	}
@@ -296,6 +313,26 @@ func (h *Host) restoreTargetToWork(ctx context.Context, repo backupRestic, snaps
 	}
 	_, err := repo.run(ctx, args, io.Discard, 0)
 	return err
+}
+
+func (h *Host) prepareProtectedRestoreRoot(ctx context.Context) error {
+	stat, err := h.restoreEntry(ProtectedRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(h.path(ProtectedRoot), 0o700); err != nil {
+			return hostError(ProtectedRoot, err)
+		}
+		stat, err = h.restoreEntry(ProtectedRoot)
+	}
+	if err != nil {
+		return err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return hostError(ProtectedRoot, fs.ErrInvalid)
+	}
+	if stat.Uid != 0 || stat.Gid != 0 {
+		return h.setRestorePermissions(ctx, ProtectedRoot, "root:root", 0o755)
+	}
+	return h.mode(ProtectedRoot, 0o755)
 }
 
 func (h *Host) moveWholeRestoreTarget(target wholeRestoreTarget) (bool, error) {

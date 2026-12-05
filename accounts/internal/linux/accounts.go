@@ -26,6 +26,7 @@ type accountApply struct {
 	clone                 templateClone
 	refusedFolders        map[string]bool
 	foreignRemovedFolders map[string]bool
+	foreignProtected      map[string]bool
 	accounts              []protocol.Account
 	safeDirectories       map[string]bool
 	deferredErrors        []error
@@ -239,6 +240,9 @@ func (h *Host) reassignFiles(ctx context.Context, uid int64, accounts map[string
 		}
 		var walk func(string, fs.DirEntry) error
 		walk = func(path string, entry fs.DirEntry) error {
+			if filepath.Dir(path) == ProtectedRoot && work.foreignProtected[entry.Name()] {
+				return nil
+			}
 			info, err := entry.Info()
 			if err != nil {
 				return hostError(path, err)
@@ -350,17 +354,32 @@ func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, work *acc
 			}
 		}
 	}
-	return h.removeOtherGroups(ctx, s.Users, skippedUsers)
+	return h.removeOtherGroups(ctx, s, skippedUsers)
 }
 
-func (h *Host) removeOtherGroups(ctx context.Context, users []protocol.User, skippedUsers map[string]bool) error {
+func (h *Host) removeOtherGroups(ctx context.Context, state protocol.DesiredState, skippedUsers map[string]bool) error {
+	accounts := make(map[string]protocol.Account, len(state.Accounts))
+	for _, account := range state.Accounts {
+		accounts[account.Slug] = account
+	}
+	namedUsers := make(map[string]bool, len(state.Users))
+	for _, user := range state.Users {
+		namedUsers[user.Name] = true
+	}
 	var commandErr error
 	err := h.groups(func(group string, _ int64, members []string) {
 		if group == ShellGroup || commandErr != nil {
 			return
 		}
-		for _, user := range users {
+		for _, user := range state.Users {
 			if skippedUsers[user.Name] || group == user.Account || group == user.Name {
+				continue
+			}
+			account, found := accounts[user.Account]
+			if (found && account.ProtectedUID == 0 && groupOfSlug(group, user.Account) && !namedUsers[group]) ||
+				slices.ContainsFunc(account.Groups, func(entry protocol.Group) bool {
+					return entry.Name == group && slices.Contains(entry.Members, user.Name)
+				}) {
 				continue
 			}
 			for _, member := range members {

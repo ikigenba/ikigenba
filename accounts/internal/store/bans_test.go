@@ -245,10 +245,10 @@ func TestDesiredOrdersAccountsUsersAndKeys(t *testing.T) {
 
 	got := value(t, result(s.Desired(ctx, h.Name)))
 	eq(t, got.Accounts, []protocol.Account{
-		{Slug: active.Slug, GID: active.GID, State: protocol.AccountActive},
-		{Slug: failed.Slug, GID: failed.GID, State: protocol.AccountActive},
-		{Slug: removing.Slug, GID: removing.GID, State: protocol.AccountRemoved},
-		{Slug: pending.Slug, GID: pending.GID, State: protocol.AccountActive},
+		{Slug: active.Slug, GID: active.GID, State: protocol.AccountActive, ProtectedUID: active.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: failed.Slug, GID: failed.GID, State: protocol.AccountActive, ProtectedUID: failed.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: removing.Slug, GID: removing.GID, State: protocol.AccountRemoved, ProtectedUID: removing.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: pending.Slug, GID: pending.GID, State: protocol.AccountActive, ProtectedUID: pending.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
 	})
 	eq(t, got.Users, []protocol.User{
 		{Name: user.Name, Account: pending.Slug, UID: user.UID, State: protocol.UserActive, Keys: []string{firstKey.Line}},

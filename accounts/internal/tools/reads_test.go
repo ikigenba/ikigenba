@@ -260,7 +260,7 @@ func TestReadAnswers(t *testing.T) {
 	refusal(t, f.call(tools.ToolHost, tools.HostArgs{Host: deleted.Name}), tools.NoHost)
 }
 
-// R-Z947-AIY4 R-2U44-D4IG
+// R-Z947-AIY4 R-COS4-SSGH
 func TestReadOnlyEffects(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
