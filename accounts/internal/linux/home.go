@@ -3,9 +3,11 @@ package linux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
@@ -18,6 +20,8 @@ const (
 	GeminiDir = ".gemini"
 	// GeminiLink is the path to Gemini CLI's link relative to a user's home.
 	GeminiLink = GeminiDir + "/" + HomeAgentsFile
+	// DiagShellFile introduces a failure to copy or set the mode of a shell startup file.
+	DiagShellFile = "cannot install shell startup file"
 )
 
 func (h *Host) populateHome(ctx context.Context, user protocol.User, home string) (bool, error) {
@@ -83,4 +87,44 @@ func (h *Host) linkGeminiAgents(ctx context.Context, user, home string) error {
 	}
 	_, err = h.run(ctx, "runuser", "-u", user, "--", "ln", "-s", "-T", filepath.Join(home, HomeAgentsFile), h.path(link))
 	return err
+}
+
+func (h *Host) ensureShellFiles(ctx context.Context, user, home string) error {
+	info, err := os.Lstat(h.path(home))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return hostError(home, err)
+	case !info.IsDir():
+		return nil
+	}
+	for _, filename := range []string{".bashrc", ".bash_profile", ".bash_logout"} {
+		source := filepath.Join("/etc/skel", filename)
+		info, err := os.Lstat(h.path(source))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return hostError(source, err)
+		case !info.Mode().IsRegular():
+			continue
+		}
+		target := filepath.Join(home, filename)
+		if _, err := os.Lstat(h.path(target)); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return hostError(target, err)
+			}
+			continue
+		}
+		_, err = h.run(ctx, "runuser", "-u", user, "--", "cp", "-T", "--", h.path(source), h.path(target))
+		if err == nil {
+			_, err = h.run(ctx, "runuser", "-u", user, "--", "chmod", "0644", h.path(target))
+		}
+		if err != nil && h.env.Stderr != nil {
+			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(err.Error())
+			_, _ = fmt.Fprintf(h.env.Stderr, "accountsd: %s: %s %s: %s\n", DiagShellFile, user, filename, line)
+		}
+	}
+	return nil
 }

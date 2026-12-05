@@ -363,7 +363,7 @@ func TestApplyClaudeConfigurationAndInstall(t *testing.T) {
 		f.setMode(dir, 0o700)
 	}
 	f.put("/home/existing/.claude/keep", "home settings", 0o600)
-	f.put(linux.SkelDir+"/keep", "skeleton data", 0o600)
+	f.put(legacySkelDir+"/keep", "skeleton data", 0o600)
 	f.answer = func(call string) (linux.Result, bool) {
 		if call == claudeKeyProbe {
 			for _, file := range claudeFiles {
@@ -390,7 +390,7 @@ func TestApplyClaudeConfigurationAndInstall(t *testing.T) {
 	f.expectPackageCalls(claudeKeyProbe, claudePackageProbe)
 	assertHostChanges(t, snapshot, snapshotApplyHost(t, f.root), nil)
 	f.expectFile("/home/existing/.claude/keep", "home settings", 0o600)
-	f.expectFile(linux.SkelDir+"/keep", "skeleton data", 0o600)
+	f.expectFile(legacySkelDir+"/keep", "skeleton data", 0o600)
 }
 
 func TestApplyClaudeCreatesOnlyMachineWideConfiguration(t *testing.T) {
@@ -408,7 +408,7 @@ func TestApplyClaudeCreatesOnlyMachineWideConfiguration(t *testing.T) {
 	protectedSnapshot := func() map[string]applyHostFile {
 		files := snapshotApplyHost(t, f.root)
 		for path := range files {
-			if path != "/home" && !strings.HasPrefix(path, "/home/") && !strings.HasPrefix(path, linux.SkelDir+"/") {
+			if path != "/home" && !strings.HasPrefix(path, "/home/") && !strings.HasPrefix(path, legacySkelDir+"/") {
 				delete(files, path)
 			}
 		}
@@ -429,7 +429,7 @@ func TestApplyClaudeCreatesOnlyMachineWideConfiguration(t *testing.T) {
 	for _, dir := range claudeDirectories {
 		f.expectMode(dir, 0o755)
 	}
-	f.expectMode(linux.SkelDir, 0o755)
+	f.expectAbsent(legacySkelDir)
 	assertHostChanges(t, before, protectedSnapshot(), nil)
 }
 
@@ -639,7 +639,7 @@ func TestApplyClaudeFailureIsNonfatalAndPaced(t *testing.T) {
 	f.expectPackageCalls(claudeKeyProbe, claudePackageProbe, claudeInstall)
 	f.expectFile(linux.KeysDir+"/"+name, key+"\n", 0o644)
 	f.expectFile("/etc/systemd/system/"+linux.PersonSlice("citron", name), "[Slice]\nMemoryHigh=1073741824\nMemoryMax=1610612736\nMemorySwapMax=536870912\nTasksMax=256\n", 0o644)
-	if !slices.Contains(f.commands, "useradd --uid 21001 --gid alice --groups shell,citron --create-home --home-dir "+f.path("/home/alice")+" --skel "+f.path(linux.SkelDir)+" --key HOME_MODE=0700 --shell /bin/bash alice") {
+	if !slices.Contains(f.commands, "useradd --uid 21001 --gid alice --groups shell,citron --create-home --home-dir "+f.path("/home/alice")+" --key HOME_MODE=0700 --shell /bin/bash alice") {
 		t.Fatal("user was not applied before the failed install")
 	}
 	f.expectAbsent(linux.ClaudeStamp)

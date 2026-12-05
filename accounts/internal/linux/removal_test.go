@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -167,7 +168,7 @@ func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
 }
 
 func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
-	// R-LX0B-KB6W R-M7ZF-08V5
+	// R-7B2V-LJ2E R-7KU2-NOZY
 	f := newRemovalApplyFixture(t)
 	f.state.Users = []protocol.User{{Name: "bob", Account: "acme", UID: f.gid + 1, State: protocol.UserDeleted}}
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
@@ -188,7 +189,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.answer = func(call string) (linux.Result, bool) {
-		return hostAnswer("/srv/acme\n"), call == f.gitQuery
+		return hostAnswer("/srv/acme\n/srv/acme/repos/*\n"), call == f.gitQuery
 	}
 	f.rm = func(path string) (linux.Result, error) {
 		if path == removalTree {
@@ -203,7 +204,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 	want := []string{
 		"userdel --remove bob",
 		f.rmCall(removalStage), f.rmCall(removalTree), f.rmCall(removalTree),
-		"userdel acme", "groupdel acme", f.gitUnset,
+		"userdel acme", "groupdel acme", f.gitUnset, f.gitUnset + "/repos/*",
 	}
 	for _, path := range paths {
 		want = append(want, f.rmCall(path))
@@ -217,7 +218,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 }
 
 func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
-	// R-LX0B-KB6W
+	// R-7B2V-LJ2E
 	for _, kind := range []string{"file", "directory", "link"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)
@@ -268,7 +269,7 @@ func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
 }
 
 func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T) {
-	// R-LX0B-KB6W
+	// R-7B2V-LJ2E
 	f := newRemovalApplyFixture(t)
 	f.state.Accounts[0].GID = f.gid + 1
 	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid, State: protocol.UserDeleted}}
@@ -315,7 +316,7 @@ func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T
 }
 
 func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
-	// R-LX0B-KB6W
+	// R-7B2V-LJ2E
 	f := newRemovalApplyFixture(t)
 	if err := os.Remove(f.path("/srv")); err != nil {
 		t.Fatal(err)
@@ -332,7 +333,7 @@ func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
-	// R-LX0B-KB6W R-M6RI-MH4G
+	// R-7B2V-LJ2E R-7JM6-9X99
 	launchErr := errors.New("could not start fake rm")
 	for _, tc := range []struct {
 		name   string
@@ -361,7 +362,7 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 			f.put("/var/spool/mail/other", "following removal", 0o600)
 			f.put("/etc/accountsd.env", "isolation", 0o666)
 			f.answer = func(call string) (linux.Result, bool) {
-				return hostAnswer("/srv/acme\n/srv/other\n"), call == f.gitQuery
+				return hostAnswer("/srv/acme\n/srv/acme/repos/*\n/srv/other\n/srv/other/repos/*\n"), call == f.gitQuery
 			}
 			failing := true
 			f.rm = func(path string) (linux.Result, error) {
@@ -393,12 +394,12 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 				t.Fatal("isolation did not run after rm failure")
 			}
 			otherUnset := strings.ReplaceAll(f.gitUnset, "/srv/acme", "/srv/other")
-			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), otherUnset, f.rmCall("/var/spool/mail/other"))
+			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), otherUnset, otherUnset+"/repos/*", f.rmCall("/var/spool/mail/other"))
 			failing = false
 			f.commands = nil
 			f.state.Accounts = f.state.Accounts[:1]
 			f.apply(f.state)
-			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), "userdel acme", "groupdel acme", f.gitUnset, f.rmCall(removalMail))
+			f.expectSelected(isAccountCleanup, f.rmCall(removalTree), "userdel acme", "groupdel acme", f.gitUnset, f.gitUnset+"/repos/*", f.rmCall(removalMail))
 			f.expectAbsent(removalTree)
 			f.expectAbsent(removalMail)
 		})
@@ -406,7 +407,7 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 }
 
 func TestApplyRemovalFinalRecord(t *testing.T) {
-	// R-M0O0-PMEZ
+	// R-7EQK-QUAH
 	for _, kind := range []string{
 		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "parent symlink", "extra bytes", "no newline",
 		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
@@ -508,29 +509,58 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 }
 
 func TestApplyRemovalSafeDirectories(t *testing.T) {
-	// R-M33T-H5WD
+	// R-71BO-JD4U
 	t.Run("one lookup for all accounts", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
 		f.state.Accounts = append(f.state.Accounts,
-			protocol.Account{Slug: "carried", GID: f.gid + 1, State: protocol.AccountRemoved},
+			protocol.Account{Slug: "removed-both", GID: f.gid + 1, State: protocol.AccountRemoved},
 			protocol.Account{Slug: "absent", GID: f.gid + 2, State: protocol.AccountRemoved},
-			protocol.Account{Slug: "added", GID: f.gid + 3, State: protocol.AccountActive},
-			protocol.Account{Slug: "known", GID: f.gid + 4, State: protocol.AccountActive},
+			protocol.Account{Slug: "host-needed", GID: f.gid + 3, State: protocol.AccountActive},
+			protocol.Account{Slug: "repos-needed", GID: f.gid + 4, State: protocol.AccountActive},
+			protocol.Account{Slug: "repos-only", GID: f.gid + 5, State: protocol.AccountRemoved},
+			protocol.Account{Slug: "settled", GID: f.gid + 6, State: protocol.AccountActive},
 		)
 		f.put(removalFolder+"/keep", "waiting for final", 0o600)
-		f.answer = func(call string) (linux.Result, bool) {
-			return hostAnswer("/srv/acme\n/srv/carried\n/srv/carried\n/srv/absent-child\n/srv/added-child\n/srv/known\n"), call == f.gitQuery
+		const unrelated = "[user]\n\tname = Local Operator\n"
+		f.put("/etc/gitconfig", unrelated, 0o644)
+		configPath := f.path("/etc/gitconfig")
+		base := f.env.Execute
+		f.env.Execute = func(ctx context.Context, c linux.Command) (linux.Result, error) {
+			if c.Name != "git" || !slices.Equal(c.Args, []string{"config", "--file", configPath, "--get-all", "safe.directory"}) {
+				return base(ctx, c)
+			}
+			f.commands = append(f.commands, f.gitQuery)
+			if c.Stdout == nil {
+				t.Fatal("Git trust query did not stream stdout")
+			}
+			for _, chunk := range []string{
+				"/srv/acme\n/srv/acme/repos/*\n/srv/removed-both\n/srv/removed-both\n/srv/removed-both/repos/",
+				"*\n/srv/absent-child\n/srv/absent/repos/other\n/srv/host-needed/",
+				"repos/*\n/srv/repos-needed\n/srv/repos-needed/repos/*", // A matching prefix of an oversized line.
+				strings.Repeat("x", 2*linux.MaxCapture),
+				"\n/srv/repos-only/repos/*\n/srv/settled\n/srv/settled/repos/*\n",
+			} {
+				if _, err := io.WriteString(c.Stdout, chunk); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return linux.Result{}, nil
 		}
+		f.host = linux.New(f.env)
 		err := f.host.Apply(t.Context(), f.state)
 		if !errors.Is(err, machine.ErrRemovalPending) {
 			t.Fatal(err)
 		}
-		git := "git config --file " + f.path("/etc/gitconfig")
-		f.expectSelected(func(call string) bool { return strings.HasPrefix(call, "git config ") },
+		git := "git config --file " + configPath
+		f.expectSelected(func(call string) bool { return strings.Contains(call, configPath) },
 			f.gitQuery,
-			git+" --add safe.directory /srv/added",
-			git+" --fixed-value --unset-all safe.directory /srv/carried")
+			git+" --add safe.directory /srv/host-needed",
+			git+" --add safe.directory /srv/repos-needed/repos/*",
+			git+" --fixed-value --unset-all safe.directory /srv/removed-both",
+			git+" --fixed-value --unset-all safe.directory /srv/removed-both/repos/*",
+			git+" --fixed-value --unset-all safe.directory /srv/repos-only/repos/*")
+		f.expectFile("/etc/gitconfig", unrelated, 0o644)
 		f.expectFile(removalFolder+"/keep", "waiting for final", 0o600)
 	})
 	t.Run("no accounts", func(t *testing.T) {
@@ -539,24 +569,33 @@ func TestApplyRemovalSafeDirectories(t *testing.T) {
 		f.apply(f.state)
 		f.forbidCalls("git config ")
 	})
-	t.Run("missing setting", func(t *testing.T) {
+	t.Run("missing setting and repeat", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
-		f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "added", GID: f.gid + 1, State: protocol.AccountActive})
+		f.state.Accounts[0].State = protocol.AccountActive
+		f.put(removalFolder+"/.git/config", "existing repository", 0o600)
 		f.answer = func(call string) (linux.Result, bool) {
 			return linux.Result{ExitCode: 1}, call == f.gitQuery
 		}
 		f.apply(f.state)
-		f.expectSelected(func(call string) bool { return strings.HasPrefix(call, "git config ") },
-			f.gitQuery, "git config --file "+f.path("/etc/gitconfig")+" --add safe.directory /srv/added")
+		git := "git config --file " + f.path("/etc/gitconfig")
+		isGitConfig := func(call string) bool { return strings.HasPrefix(call, "git config ") }
+		f.expectSelected(isGitConfig, f.gitQuery, git+" --add safe.directory /srv/acme", git+" --add safe.directory /srv/acme/repos/*")
+		f.commands = nil
+		f.answer = func(call string) (linux.Result, bool) {
+			return hostAnswer("/srv/acme\n/srv/acme/repos/*\n"), call == f.gitQuery
+		}
+		f.apply(f.state)
+		f.expectSelected(isGitConfig, f.gitQuery)
 	})
 	t.Run("unset must succeed", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.put(removalMail, "kept after error", 0o600)
+		unsetRepos := f.gitUnset + "/repos/*"
 		f.answer = func(call string) (linux.Result, bool) {
 			switch call {
 			case f.gitQuery:
-				return hostAnswer("/srv/acme\n"), true
-			case f.gitUnset:
+				return hostAnswer("/srv/acme\n/srv/acme/repos/*\n"), true
+			case unsetRepos:
 				return linux.Result{ExitCode: 1}, true
 			default:
 				return linux.Result{}, false
@@ -567,7 +606,16 @@ func TestApplyRemovalSafeDirectories(t *testing.T) {
 		if !errors.As(err, &command) || command.Label != "git" || command.Result.ExitCode != 1 {
 			t.Fatalf("Apply = %v, want git unset exit status 1", err)
 		}
+		isGitConfig := func(call string) bool { return strings.HasPrefix(call, "git config ") }
+		f.expectSelected(isGitConfig, f.gitQuery, f.gitUnset, unsetRepos)
 		f.expectFile(removalMail, "kept after error", 0o600)
+		f.commands = nil
+		f.answer = func(call string) (linux.Result, bool) {
+			return hostAnswer("/srv/acme/repos/*\n"), call == f.gitQuery
+		}
+		f.apply(f.state)
+		f.expectSelected(isGitConfig, f.gitQuery, unsetRepos)
+		f.expectAbsent(removalMail)
 	})
 }
 
@@ -618,7 +666,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-M4BP-UXN2
+	// R-7H6D-IDRV
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup

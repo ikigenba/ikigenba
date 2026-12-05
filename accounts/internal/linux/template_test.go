@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -184,7 +185,7 @@ func checkTemplateFailure(t *testing.T, err error, state protocol.DesiredState, 
 }
 
 func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
-	// R-TTDK-IXAB
+	// R-7PPO-6RYQ
 	for _, setting := range []struct{ url, ref string }{
 		{"http://example.test/team", "main"},
 		{"https://example.test/team", "-c"},
@@ -193,8 +194,8 @@ func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
 		state.TemplateURL, state.TemplateRef = setting.url, setting.ref
 		err := f.host.Apply(t.Context(), state)
 		failure := checkTemplateFailure(t, err, state, "")
-		if !errors.Is(failure, linux.ErrTemplate) {
-			t.Fatalf("Apply error = %v, want ErrTemplate", err)
+		if !errors.Is(err, linux.ErrTemplate) {
+			t.Fatalf("Apply error = %v, want ErrTemplate for %q at %q", err, failure.URL, failure.Ref)
 		}
 		f.forbidCalls("runuser -u "+linux.CloneUser+" ", "chown nobody:nobody ", "chown --no-dereference root:root "+f.path(linux.TemplateDir))
 		f.expectAbsent(linux.TemplateDir)
@@ -377,7 +378,7 @@ func TestApplyTemplateRejectsInvalidCheckedOutFiles(t *testing.T) {
 }
 
 func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
-	// R-TOHY-ZUBJ R-TULG-WP10 R-431Q-1RBC R-XYXQ-0KLZ
+	// R-7M1Z-1GQN R-7QXK-KJPF R-431Q-1RBC R-XYXQ-0KLZ
 	f, state := newHomeFixture(t)
 	state.TemplateURL, state.TemplateRef = "https://example.test/team", "feature"
 	state.Accounts = append([]protocol.Account{
@@ -431,6 +432,9 @@ func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
 	}
 	f.expectFile("/srv/retired/retained", "keep", 0o600)
 	f.expectFile(homeKeys, first+"\n"+second+"\n", 0o644)
+	if owner := f.stat(homeKeys).Sys().(*syscall.Stat_t).Uid; int64(owner) != int64(os.Geteuid()) {
+		t.Fatalf("keys file owner = %d, want %d", owner, os.Geteuid())
+	}
 	f.expectFile(homeFile, "existing home", 0o644)
 	f.expectMode(homeDir, 0o700)
 	if mode := f.stat("/srv/acme").Mode(); mode&(os.ModeSetgid|os.ModePerm) != os.ModeSetgid|0o770 {
@@ -481,7 +485,7 @@ func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
 }
 
 func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
-	// R-TS5O-55JM R-TPPV-DM28 R-3WY8-4WLV R-TNA2-M2KU
+	// R-7OHR-T081 R-7N9V-F8HC R-79UZ-7RBP R-TNA2-M2KU
 	f := newHardeningFixture(t)
 	f.template["home/AGENTS.md"] = homeTemplateBody
 	const rawName = "file-\xff"
@@ -657,7 +661,7 @@ func TestApplyRefusesACloneAncestorSymlink(t *testing.T) {
 }
 
 func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
-	// R-TS5O-55JM R-TOHY-ZUBJ
+	// R-7OHR-T081 R-7M1Z-1GQN
 	f := newSeedFixture(t)
 	f.state.TemplateURL, f.state.TemplateRef = "https://example.test/team", "feature"
 	f.put(seedMarker, seedPending, 0o600)
@@ -673,16 +677,18 @@ func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
 		t.Fatal("missing clone failure cause")
 	}
 	f.expectSeedCommands(f.headQuery())
-	safeDir := "git config --file " + f.path("/etc/gitconfig") + " --add safe.directory " + seedFolder
-	if !slices.Contains(f.commands, safeDir) {
-		t.Fatalf("omitted safe.directory command after pending seed clone failed: %q", safeDir)
+	trust := "git config --file " + f.path("/etc/gitconfig") + " --add safe.directory "
+	for _, safeDir := range []string{seedFolder, seedFolder + "/repos/*"} {
+		if !slices.Contains(f.commands, trust+safeDir) {
+			t.Fatalf("omitted safe.directory command after pending seed clone failed: %q", trust+safeDir)
+		}
 	}
 	f.expectFile(seedMarker, seedPending, 0o600)
 	f.expectAbsent(linux.CloneDir)
 }
 
 func TestApplyTemplateDeadlineSkipsCreationButLaunchFailureStops(t *testing.T) {
-	// R-3TAI-ZLDS R-TOHY-ZUBJ R-3IBF-JNPJ
+	// R-3TAI-ZLDS R-7M1Z-1GQN R-3IBF-JNPJ
 	for _, tc := range []struct {
 		name     string
 		cause    error

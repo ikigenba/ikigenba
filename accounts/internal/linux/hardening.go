@@ -13,28 +13,45 @@ import (
 const unitDirectory = "/etc/systemd/system/"
 
 func (h *Host) packages(ctx context.Context) error {
-	if err := h.changePackages(ctx, "install", 1, "nftables", "fail2ban-server", "dnf-automatic", "git"); err != nil {
+	if err := h.changePackages(ctx, "install", 1, "nftables", "fail2ban-server", "dnf-automatic", "git", "sqlite"); err != nil {
+		return err
+	}
+	if err := h.developmentTools(ctx); err != nil {
 		return err
 	}
 	return h.changePackages(ctx, "remove", 0, "cronie", "at")
 }
 
 func (h *Host) changePackages(ctx context.Context, verb string, wantedStatus int, names ...string) error {
-	args := []string{verb, "-y"}
+	packages, err := h.packagesWithStatus(ctx, wantedStatus, names...)
+	if err != nil || len(packages) == 0 {
+		return err
+	}
+	_, err = h.run(ctx, "dnf", append([]string{verb, "-y"}, packages...)...)
+	return err
+}
+
+func (h *Host) developmentTools(ctx context.Context) error {
+	missing, err := h.packagesWithStatus(ctx, 1, "gcc", "gcc-c++", "make")
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	_, err = h.run(ctx, "dnf", "group", "install", "-y", "Development Tools")
+	return err
+}
+
+func (h *Host) packagesWithStatus(ctx context.Context, wantedStatus int, names ...string) ([]string, error) {
+	var packages []string
 	for _, name := range names {
 		result, err := h.query(ctx, Command{Name: "rpm", Args: []string{"-q", name}}, 0, 1)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if result.ExitCode == wantedStatus {
-			args = append(args, name)
+			packages = append(packages, name)
 		}
 	}
-	if len(args) > 2 {
-		_, err := h.run(ctx, "dnf", args...)
-		return err
-	}
-	return nil
+	return packages, nil
 }
 
 const imdsRulesPath = "/etc/nftables/ikigenba-imds.nft"
@@ -215,12 +232,8 @@ func (h *Host) shell(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, path := range []string{KeysDir, SkelDir} {
-		if _, err := h.dir(path, 0o755); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = h.dir(KeysDir, 0o755)
+	return err
 }
 
 func (h *Host) hasShellGroup() (bool, error) {

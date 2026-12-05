@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,8 @@ func newHomeFixture(t *testing.T) (*hardeningFixture, protocol.DesiredState) {
 
 func (f *hardeningFixture) playHomeCommand(c linux.Command) error {
 	useradd := c.Name == "useradd" && c.Args[len(c.Args)-1] == homeUser
-	if !useradd && (c.Name != "runuser" || c.Args[1] != homeUser) {
+	if !useradd && (c.Name != "runuser" || len(c.Args) < 5 ||
+		!strings.HasPrefix(c.Args[len(c.Args)-1], f.path("/home")+"/")) {
 		return nil
 	}
 	root, err := os.OpenRoot(f.root)
@@ -74,6 +76,9 @@ func (f *hardeningFixture) playHomeCommand(c linux.Command) error {
 	}
 	defer func() { _ = root.Close() }()
 	if useradd {
+		if err := root.WriteFile("etc/passwd", []byte(homeCreated), 0o644); err != nil {
+			return err
+		}
 		path := strings.TrimPrefix(homeDir, "/")
 		_, err := root.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -101,6 +106,22 @@ func (f *hardeningFixture) playHomeCommand(c linux.Command) error {
 		}
 		_, err = io.Copy(file, c.Stdin)
 		return errors.Join(err, file.Close())
+	case "cp":
+		source, err := filepath.Rel(f.root, c.Args[len(c.Args)-2])
+		if err != nil {
+			return err
+		}
+		body, err := root.Open(source)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = body.Close() }()
+		file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(file, body)
+		return errors.Join(err, file.Close())
 	case "ln":
 		return root.Symlink(c.Args[len(c.Args)-2], path)
 	default:
@@ -110,7 +131,7 @@ func (f *hardeningFixture) playHomeCommand(c linux.Command) error {
 
 func homeUseradd(f *hardeningFixture, locked bool) string {
 	cmd := "useradd --uid 20001 --gid daffy --groups shell,acme --create-home --home-dir " + f.path(homeDir) +
-		" --skel " + f.path(linux.SkelDir) + " --key HOME_MODE=0700 --shell /bin/bash"
+		" --key HOME_MODE=0700 --shell /bin/bash"
 	if locked {
 		cmd += " --expiredate 1"
 	}
@@ -132,8 +153,8 @@ func assertNoHomeCommand(t *testing.T, f *hardeningFixture, programs ...string) 
 }
 
 func TestApplyWritesNewHomeAsUser(t *testing.T) {
-	// R-3N71-2QOB R-3WY8-4WLV R-3OEX-GIF0
-	// R-3PMT-UA5P
+	// R-74ZD-OOCX R-79UZ-7RBP R-767A-2G3M
+	// R-77F6-G7UB
 	for _, tc := range []struct {
 		name   string
 		locked bool
@@ -197,7 +218,7 @@ func TestApplyWritesNewHomeAsUser(t *testing.T) {
 }
 
 func TestApplyPreservesExistingHomeTargets(t *testing.T) {
-	// R-3OEX-GIF0 R-3QUQ-81WE
+	// R-767A-2G3M R-78N2-TZL0
 	for _, kind := range []string{"file", "directory", "dangling link"} {
 		t.Run(kind, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -242,7 +263,7 @@ func TestApplyPreservesExistingHomeTargets(t *testing.T) {
 }
 
 func TestApplyLeavesExistingUserWithoutHomeFile(t *testing.T) {
-	// R-3N71-2QOB R-3QUQ-81WE
+	// R-74ZD-OOCX R-78N2-TZL0
 	f, state := newHomeFixture(t)
 	f.put("/etc/passwd", homeCreated, 0o644)
 	f.apply(state)
@@ -254,7 +275,7 @@ func TestApplyLeavesExistingUserWithoutHomeFile(t *testing.T) {
 }
 
 func TestApplyStopsAtHomeCommandFailure(t *testing.T) {
-	// R-3OEX-GIF0 R-3N71-2QOB
+	// R-767A-2G3M R-74ZD-OOCX
 	for _, label := range []string{"useradd", "tee", "chmod"} {
 		t.Run(label, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -295,7 +316,7 @@ func TestApplyStopsAtHomeCommandFailure(t *testing.T) {
 }
 
 func TestApplySkipsOccupiedHomeTargetsAndSubtrees(t *testing.T) {
-	// R-3N71-2QOB R-3QUQ-81WE
+	// R-74ZD-OOCX R-78N2-TZL0
 	f, state := newHomeFixture(t)
 	f.template["home/config/new"] = "new"
 	f.template["home/tail"] = "new"
@@ -332,7 +353,7 @@ func TestApplySkipsOccupiedHomeTargetsAndSubtrees(t *testing.T) {
 }
 
 func TestApplyStopsWhenHomeCannotBeReadBeforeUseradd(t *testing.T) {
-	// R-3OEX-GIF0
+	// R-767A-2G3M
 	f, state := newHomeFixture(t)
 	f.put("/home", "not a directory", 0o600)
 	err := f.host.Apply(t.Context(), state)
@@ -344,7 +365,7 @@ func TestApplyStopsWhenHomeCannotBeReadBeforeUseradd(t *testing.T) {
 }
 
 func TestApplyStopsWhenCloneHomeTargetCannotBeRead(t *testing.T) {
-	// R-3N71-2QOB
+	// R-74ZD-OOCX
 	f, state := newHomeFixture(t)
 	f.observe = func(_ linux.Command) {
 		if f.commands[len(f.commands)-1] != homeUseradd(f, false) {

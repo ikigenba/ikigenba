@@ -27,7 +27,7 @@ import (
 var _ machine.Machine = (*linux.Host)(nil)
 
 func TestLinuxSeam(t *testing.T) {
-	// R-XUKR-ZUNU R-BNWV-O81H R-BP4S-1ZS6 R-BQCO-FRIV
+	// R-XUKR-ZUNU R-BNWV-O81H R-6U0A-8QOO R-BQCO-FRIV
 	var host machine.Machine = linux.New(linux.Env{
 		Root:    t.TempDir(),
 		Execute: func(context.Context, linux.Command) (linux.Result, error) { return linux.Result{}, nil },
@@ -40,7 +40,7 @@ func TestLinuxSeam(t *testing.T) {
 		t.Fatal("New returned a nil host")
 	}
 	if linux.ShellGroup != "shell" || linux.KeysDir != "/etc/ssh/authorized_keys" ||
-		linux.SkelDir != "/var/lib/accountsd/skel" || linux.DataDir != "/data" || linux.HostKeyDir != "/data/ssh" ||
+		linux.DataDir != "/data" || linux.HostKeyDir != "/data/ssh" ||
 		linux.DaemonPath != "/usr/local/bin/accountsd" || linux.PoolSlice != "acct.slice" || linux.MaxCapture != 64<<10 ||
 		linux.ChownBatch != 100 || linux.MaxJournalLine != 64<<10 || linux.UpdatesInterval != time.Hour {
 		t.Fatal("host seam constants differ from the declared values")
@@ -453,7 +453,7 @@ func TestApplyChangesOnlyManagedFiles(t *testing.T) {
 	want = append(want, []string{"systemctl", "daemon-reload"})
 	want = appendSecureCommands(f, want, after, linux.MCPHelper)
 	expectApplyCommands(t, commands, want...)
-	assertHostChanges(t, before, after, append(hardeningPaths(), "/var/log/journal", linux.SkelDir, linux.KeysDir,
+	assertHostChanges(t, before, after, append(hardeningPaths(), "/var/log/journal", linux.KeysDir,
 		linux.SessionHelper, linux.MCPHelper, hostnameDropIn))
 }
 
@@ -494,6 +494,7 @@ func expectApplyCommands(t *testing.T, got []linux.Command, want ...[]string) {
 func initialHardeningCommands(f *hardeningFixture) [][]string {
 	return [][]string{
 		{"rpm", "-q", "nftables"}, {"rpm", "-q", "fail2ban-server"}, {"rpm", "-q", "dnf-automatic"}, {"rpm", "-q", "git"},
+		{"rpm", "-q", "sqlite"}, {"rpm", "-q", "gcc"}, {"rpm", "-q", "gcc-c++"}, {"rpm", "-q", "make"},
 		{"rpm", "-q", "cronie"}, {"rpm", "-q", "at"},
 		{"systemctl", "daemon-reload"}, {"nft", "list", "table", "inet", "ikigenba_imds"},
 		{"nft", "-f", f.path(hardenRules)}, {"systemctl", "is-enabled", "ikigenba-imds.service"},
@@ -555,7 +556,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	gitQuery := []string{"git", "config", "--file", f.path("/etc/gitconfig"), "--get-all", "safe.directory"}
 	gitCall := strings.Join(gitQuery, " ")
 	f.answer = func(call string) (linux.Result, bool) {
-		return hostAnswer(folder + "\n"), call == gitCall
+		return hostAnswer(folder + "\n" + folder + "/repos/*\n"), call == gitCall
 	}
 	before := snapshotApplyHost(t, f.root)
 	commands := applyRecordingCommands(f, protocol.DesiredState{
@@ -575,7 +576,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		unitDir + linux.AccountSlice("citron"), unitDir + linux.PersonSlice("citron", "alice"), aliceKeys}
 	secureFirst := []string{linux.DaemonPath, linux.SessionHelper, linux.HostKeyDir, dataPrivateKey, dataPublicKey, linux.KeysDir}
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
-		[]string{"/var/log/journal", linux.SkelDir, "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
+		[]string{"/var/log/journal", "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
 			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
 			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)

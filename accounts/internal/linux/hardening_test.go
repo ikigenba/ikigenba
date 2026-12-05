@@ -231,6 +231,7 @@ const hardenIMDSUnit = "/etc/systemd/system/ikigenba-imds.service"
 const hardenJournal = "/etc/systemd/journald.conf.d/ikigenba.conf"
 const hardenUpdates = "/etc/dnf/automatic.conf"
 const hardenJail = "/etc/fail2ban/jail.d/ikigenba.local"
+const legacySkelDir = "/var/lib/accountsd/skel"
 
 const wantIMDSRules = "table inet ikigenba_imds\ndelete table inet ikigenba_imds\ntable inet ikigenba_imds {\n\tchain output {\n\t\ttype filter hook output priority filter; policy accept;\n\t\tmeta skuid != 0 ip daddr 169.254.169.254 drop\n\t\tmeta skuid != 0 ip6 daddr fd00:ec2::254 drop\n\t}\n}\n"
 const wantIMDSUnit = "[Unit]\nBefore=sshd.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=nft -f /etc/nftables/ikigenba-imds.nft\n\n[Install]\nWantedBy=multi-user.target\n"
@@ -238,26 +239,28 @@ const wantJournal = "[Journal]\nStorage=persistent\n"
 const wantJail = "[sshd]\nenabled = true\nbackend = systemd\nmode = normal\nbanaction = nftables-multiport\nmaxretry = 5\nfindtime = 10m\nbantime = 10m\nignoreip = 127.0.0.1/8 ::1\n"
 
 func TestApplyPackages(t *testing.T) {
-	// R-GZKW-7A5C R-H0SS-L1W1
+	// R-6V86-MIFD R-AS42-YTX0 R-PHPO-ZBR5
 	tests := []struct {
 		name                    string
 		missing                 []string
 		wantInstall, wantRemove []string
+		wantDevelopmentTools    bool
 	}{
 		{
 			name:    "no package changes",
 			missing: []string{"cronie", "at"},
 		},
 		{
-			name:        "install and remove all",
-			missing:     []string{"nftables", "fail2ban-server", "dnf-automatic", "git"},
-			wantInstall: []string{"dnf", "install", "-y", "nftables", "fail2ban-server", "dnf-automatic", "git"},
-			wantRemove:  []string{"dnf", "remove", "-y", "cronie", "at"},
+			name:                 "install and remove all",
+			missing:              []string{"nftables", "fail2ban-server", "dnf-automatic", "git", "sqlite", "gcc", "gcc-c++", "make"},
+			wantInstall:          []string{"dnf", "install", "-y", "nftables", "fail2ban-server", "dnf-automatic", "git", "sqlite"},
+			wantRemove:           []string{"dnf", "remove", "-y", "cronie", "at"},
+			wantDevelopmentTools: true,
 		},
 		{
-			name:        "install git only",
-			missing:     []string{"git", "cronie", "at"},
-			wantInstall: []string{"dnf", "install", "-y", "git"},
+			name:        "install sqlite only",
+			missing:     []string{"sqlite", "cronie", "at"},
+			wantInstall: []string{"dnf", "install", "-y", "sqlite"},
 		},
 		{
 			name:        "install missing packages and remove at",
@@ -270,16 +273,20 @@ func TestApplyPackages(t *testing.T) {
 			missing:    []string{"at"},
 			wantRemove: []string{"dnf", "remove", "-y", "cronie"},
 		},
+		{name: "missing gcc only", missing: []string{"gcc", "cronie", "at"}, wantDevelopmentTools: true},
+		{name: "missing gcc-c++ only", missing: []string{"gcc-c++", "cronie", "at"}, wantDevelopmentTools: true},
+		{name: "missing make only", missing: []string{"make", "cronie", "at"}, wantDevelopmentTools: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			f := newHardeningFixture(t)
 			f.answer = func(call string) (linux.Result, bool) {
 				name, ok := strings.CutPrefix(call, "rpm -q ")
+				result := linux.Result{Stdout: []byte("package installed"), Stderr: []byte("package missing")}
 				if ok && slices.Contains(test.missing, name) {
-					return linux.Result{ExitCode: 1}, true
+					result.ExitCode = 1
 				}
-				return linux.Result{}, ok
+				return result, ok || call == "dnf group install -y Development Tools"
 			}
 			var got [][]string
 			f.observe = func(c linux.Command) {
@@ -293,9 +300,14 @@ func TestApplyPackages(t *testing.T) {
 				{"rpm", "-q", "fail2ban-server"},
 				{"rpm", "-q", "dnf-automatic"},
 				{"rpm", "-q", "git"},
+				{"rpm", "-q", "sqlite"},
 			}
 			if test.wantInstall != nil {
 				want = append(want, test.wantInstall)
+			}
+			want = append(want, []string{"rpm", "-q", "gcc"}, []string{"rpm", "-q", "gcc-c++"}, []string{"rpm", "-q", "make"})
+			if test.wantDevelopmentTools {
+				want = append(want, []string{"dnf", "group", "install", "-y", "Development Tools"})
 			}
 			want = append(want, []string{"rpm", "-q", "cronie"}, []string{"rpm", "-q", "at"})
 			if test.wantRemove != nil {
@@ -309,7 +321,7 @@ func TestApplyPackages(t *testing.T) {
 }
 
 func TestApplyStopsAtCommandFailure(t *testing.T) {
-	// R-3IBF-JNPJ
+	// R-3IBF-JNPJ R-AS42-YTX0
 	launchError := errors.New("executable unavailable")
 	for _, tc := range []struct {
 		name, command, label string
@@ -318,12 +330,19 @@ func TestApplyStopsAtCommandFailure(t *testing.T) {
 		{"launch error", "nft list table inet ikigenba_imds", "nft", launchError},
 		{"systemctl status", "systemctl daemon-reload", "systemctl daemon-reload", nil},
 		{"dnf status", "dnf install -y git", "dnf install", nil},
+		{"dnf group status", "dnf group install -y Development Tools", "dnf group", nil},
+		{"dnf group launch error", "dnf group install -y Development Tools", "dnf group", launchError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHardeningFixture(t)
-			if tc.label == "dnf install" {
+			switch tc.label {
+			case "dnf install":
 				f.answer = func(call string) (linux.Result, bool) {
 					return linux.Result{ExitCode: 1}, call == "rpm -q git"
+				}
+			case "dnf group":
+				f.answer = func(call string) (linux.Result, bool) {
+					return linux.Result{ExitCode: 1}, call == "rpm -q make"
 				}
 			}
 			want := linux.Result{ExitCode: 7, Stdout: []byte("partial stdout"), Stderr: []byte("partial stderr")}
@@ -350,7 +369,9 @@ func TestApplyStopsAtCommandFailure(t *testing.T) {
 			}
 			f.expectAbsent(hardenJournal)
 			f.expectAbsent(claudeSettingsPath)
-			if tc.label != "dnf install" {
+			if strings.HasPrefix(tc.label, "dnf ") {
+				f.expectAbsent(hardenIMDSUnit)
+			} else {
 				f.expectFile(hardenIMDSUnit, wantIMDSUnit, 0o644)
 			}
 		})
@@ -380,8 +401,17 @@ func TestApplyStopsAtHostFilesystemFailure(t *testing.T) {
 func TestApplyHostHardening(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "root:x:0:\n", 0o644)
-	f.put(linux.SkelDir+"/retained", "keep\n", 0o600)
-	f.setMode(linux.SkelDir, 0o700)
+	f.put(legacySkelDir+"/retained", "keep\n", 0o600)
+	f.setMode(legacySkelDir, 0o700)
+	legacyDirectory := f.stat(legacySkelDir)
+	legacyFile := f.stat(legacySkelDir + "/retained")
+	f.observe = func(c linux.Command) {
+		for _, arg := range c.Args {
+			if strings.Contains(arg, legacySkelDir) {
+				t.Errorf("command %q %q names the legacy skeleton", c.Name, c.Args)
+			}
+		}
+	}
 	f.answer = func(call string) (linux.Result, bool) {
 		switch call {
 		case "rpm -q nftables", "rpm -q dnf-automatic", "nft list table inet ikigenba_imds":
@@ -398,10 +428,10 @@ func TestApplyHostHardening(t *testing.T) {
 		return linux.Result{}, false
 	}
 	f.apply(protocol.DesiredState{})
-	// R-BYVZ-45PQ R-C03V-HXGF R-C1BR-VP74 R-C3RK-N8OI R-ZHGD-K9Z9 R-C67D-ES5W
+	// R-BYVZ-45PQ R-C03V-HXGF R-C1BR-VP74 R-C3RK-N8OI R-ZHGD-K9Z9 R-6YVV-RTNG
 	sequence := []string{
-		"rpm -q nftables", "rpm -q fail2ban-server", "rpm -q dnf-automatic", "rpm -q git", "dnf install -y nftables dnf-automatic",
-		"rpm -q cronie", "rpm -q at",
+		"rpm -q nftables", "rpm -q fail2ban-server", "rpm -q dnf-automatic", "rpm -q git", "rpm -q sqlite", "dnf install -y nftables dnf-automatic",
+		"rpm -q gcc", "rpm -q gcc-c++", "rpm -q make", "rpm -q cronie", "rpm -q at",
 		"systemctl daemon-reload", "nft list table inet ikigenba_imds", "nft -f " + f.path(hardenRules), "systemctl is-enabled ikigenba-imds.service", "systemctl enable ikigenba-imds.service",
 		"systemd-tmpfiles --create --prefix " + f.path("/var/log/journal"), "systemctl restart systemd-journald.service", "journalctl --flush",
 		"systemctl is-enabled dnf-automatic.timer", "systemctl is-active dnf-automatic.timer", "systemctl enable --now dnf-automatic.timer",
@@ -419,14 +449,21 @@ func TestApplyHostHardening(t *testing.T) {
 	f.expectFile(hardenUpdates, "[commands]\nupgrade_type = security\napply_updates = yes\n", 0o644)
 	f.expectFile(hardenJail, wantJail, 0o644)
 	f.expectMode(linux.KeysDir, 0o755)
-	f.expectMode(linux.SkelDir, 0o755)
-	f.expectFile(linux.SkelDir+"/retained", "keep\n", 0o600)
-	entries, err := os.ReadDir(f.path(linux.SkelDir))
+	if !f.stat(linux.KeysDir).IsDir() {
+		t.Fatal("keys path is not a directory")
+	}
+	f.expectMode(legacySkelDir, 0o700)
+	f.expectFile(legacySkelDir+"/retained", "keep\n", 0o600)
+	assertUnchanged(t, f.path(legacySkelDir), legacyDirectory)
+	assertUnchanged(t, f.path(legacySkelDir+"/retained"), legacyFile)
+	entries, err := os.ReadDir(f.path(legacySkelDir))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("skeleton entries = %v, %v", entries, err)
 	}
 	f.answer, f.commands = nil, nil
+	f.setMode(linux.KeysDir, 0o700)
 	f.apply(protocol.DesiredState{})
+	f.expectMode(linux.KeysDir, 0o755)
 	f.forbidCalls("dnf ", "nft -f", "systemctl daemon-reload", "systemd-tmpfiles ", "systemctl restart", "journalctl ", "systemctl enable", "systemctl reload ", "groupadd ")
 }
 

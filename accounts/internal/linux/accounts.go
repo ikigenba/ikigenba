@@ -17,7 +17,10 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
 
-const accountMode = fs.ModeSetgid | 0o770
+const (
+	accountMode = fs.ModeSetgid | 0o770
+	gitConfig   = "/etc/gitconfig"
+)
 
 type accountApply struct {
 	clone                 templateClone
@@ -32,24 +35,29 @@ func (a *accountApply) deferError(err error) {
 	a.deferredErrors = append(a.deferredErrors, err)
 }
 
+func accountSafeDirectories(path string) [2]string {
+	return [2]string{path, filepath.Join(path, "repos", "*")}
+}
+
 func (h *Host) readSafeDirectories(ctx context.Context, work *accountApply) error {
 	if work.safeDirectories != nil {
 		return nil
 	}
-	work.safeDirectories = make(map[string]bool, len(work.accounts))
+	work.safeDirectories = make(map[string]bool, 2*len(work.accounts))
 	var maxPath int
 	for _, account := range work.accounts {
-		path := filepath.Join("/srv", account.Slug)
-		work.safeDirectories[path] = false
-		maxPath = max(maxPath, len(path))
+		for _, path := range accountSafeDirectories(filepath.Join("/srv", account.Slug)) {
+			work.safeDirectories[path] = false
+			maxPath = max(maxPath, len(path))
+		}
 	}
-	out := lineWriter{limit: maxPath, emit: func(line []byte) {
+	out := lineWriter{line: make([]byte, 0, maxPath), limit: maxPath, emit: func(line []byte) {
 		path := string(line)
 		if _, needed := work.safeDirectories[path]; needed {
 			work.safeDirectories[path] = true
 		}
 	}}
-	_, err := h.query(ctx, Command{Name: "git", Args: []string{"config", "--file", h.path("/etc/gitconfig"), "--get-all", "safe.directory"}, Stdout: &out}, 0, 1)
+	_, err := h.query(ctx, Command{Name: "git", Args: []string{"config", "--file", h.path(gitConfig), "--get-all", "safe.directory"}, Stdout: &out}, 0, 1)
 	if err != nil {
 		return err
 	}
@@ -73,12 +81,14 @@ func (h *Host) accounts(ctx context.Context, s protocol.DesiredState, work *acco
 		if err := h.readSafeDirectories(ctx, work); err != nil {
 			return err
 		}
-		if !work.safeDirectories[path] {
-			if _, err := h.run(ctx, "git", "config", "--file", h.path("/etc/gitconfig"), "--add", "safe.directory", path); err != nil {
+		for _, directory := range accountSafeDirectories(path) {
+			if work.safeDirectories[directory] {
+				continue
+			}
+			if _, err := h.run(ctx, "git", "config", "--file", h.path(gitConfig), "--add", "safe.directory", directory); err != nil {
 				return err
 			}
-			work.safeDirectories[path] = true
-			h.written["/etc/gitconfig"] = struct{}{}
+			work.safeDirectories[directory] = true
 		}
 	}
 	return nil

@@ -66,7 +66,7 @@ func TestApplyRejectsMalformedHostnameAfterLocks(t *testing.T) {
 	})
 }
 
-// R-I677-G8P3 R-ZQES-NR35.
+// R-I677-G8P3 R-ZQES-NR35 R-6YVV-RTNG.
 func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "", 0o644)
@@ -75,10 +75,10 @@ func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 		if c.Name == "hostnamectl" {
 			f.expectFile(hostnameDropIn, hostnameConfig, 0o644)
 			f.expectMode(linux.KeysDir, 0o755)
-			f.expectMode(linux.SkelDir, 0o755)
 		}
 	}
 	f.apply(nameState())
+	f.expectAbsent(legacySkelDir)
 	group := slices.Index(f.commands, "groupadd --system shell")
 	hostname := slices.Index(f.commands, setHostName)
 	grow := slices.Index(f.commands, "lsblk --pairs --noheadings --output NAME,PKNAME,FSTYPE,MOUNTPOINT")

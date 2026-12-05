@@ -155,11 +155,14 @@ func (h *Host) removeAccountResidue(ctx context.Context, slug string, work *acco
 	if err := h.readSafeDirectories(ctx, work); err != nil {
 		return err
 	}
-	if work.safeDirectories[path] {
-		if _, err := h.run(ctx, "git", "config", "--file", h.path("/etc/gitconfig"), "--fixed-value", "--unset-all", "safe.directory", path); err != nil {
+	for _, directory := range accountSafeDirectories(path) {
+		if !work.safeDirectories[directory] {
+			continue
+		}
+		if _, err := h.run(ctx, "git", "config", "--file", h.path(gitConfig), "--fixed-value", "--unset-all", "safe.directory", directory); err != nil {
 			return err
 		}
-		h.written["/etc/gitconfig"] = struct{}{}
+		work.safeDirectories[directory] = false
 	}
 	for _, residue := range []string{
 		filepath.Join(BackupDir, slug+".yml"), filepath.Join(BackupDir, slug+".env"),

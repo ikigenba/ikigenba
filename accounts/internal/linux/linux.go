@@ -24,7 +24,6 @@ import (
 const (
 	ShellGroup      = "shell"
 	KeysDir         = "/etc/ssh/authorized_keys"
-	SkelDir         = "/var/lib/accountsd/skel"
 	DataDir         = "/data"
 	HostKeyDir      = "/data/ssh"
 	DaemonPath      = "/usr/local/bin/accountsd"

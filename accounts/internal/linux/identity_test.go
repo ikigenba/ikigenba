@@ -191,7 +191,7 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-CM22-DSSX R-0FNF-5G1G R-KZ69-MFRD R-TULG-WP10 R-82VL-4Z30 R-XYXQ-0KLZ R-SM70-07MK
+	// R-CM22-DSSX R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ R-SM70-07MK
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
@@ -226,7 +226,7 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 			f.put("/etc/group", "shell:x:990:retained\n"+groups, 0o644)
 		}
 		if call == gitQuery {
-			return hostAnswer("/srv/other\n/srv/perry\n"), true
+			return hostAnswer("/srv/other\n/srv/perry\n/srv/perry/repos/*\n"), true
 		}
 		if call == "usermod --expiredate  maia" {
 			f.expectFile(linux.KeysDir+"/maia", first+"\n"+second+"\n", 0o644)
@@ -271,7 +271,7 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 		"usermod --append --groups shell,perry maia",
 		"usermod --expiredate  maia",
 		"groupadd --gid 21004 leon",
-		"useradd --uid 21004 --gid leon --groups shell,citron --create-home --home-dir " + f.path("/home/leon") + " --skel " + f.path(linux.SkelDir) + " --key HOME_MODE=0700 --shell /bin/bash --expiredate 1 leon",
+		"useradd --uid 21004 --gid leon --groups shell,citron --create-home --home-dir " + f.path("/home/leon") + " --key HOME_MODE=0700 --shell /bin/bash --expiredate 1 leon",
 		"userdel willow",
 		"groupdel willow",
 		"gpasswd --delete maia wheel",
@@ -320,7 +320,7 @@ func TestApplyRefusesIdentityMismatch(t *testing.T) {
 }
 
 func TestApplyCreatesActiveUser(t *testing.T) {
-	// R-KZ69-MFRD
+	// R-703S-5LE5
 	for _, tc := range []struct {
 		name         string
 		privateGroup bool
@@ -343,7 +343,7 @@ func TestApplyCreatesActiveUser(t *testing.T) {
 			f.put("/srv/citron/.git/config", "existing", 0o644)
 			want = append(want, linux.Command{Name: "useradd", Args: []string{
 				"--uid", "20001", "--gid", "alice", "--groups", "shell,citron", "--create-home",
-				"--home-dir", f.path("/home/alice"), "--skel", f.path(linux.SkelDir),
+				"--home-dir", f.path("/home/alice"),
 				"--key", "HOME_MODE=0700", "--shell", "/bin/bash", "alice",
 			}})
 			var got []linux.Command
@@ -365,7 +365,7 @@ func TestApplyCreatesActiveUser(t *testing.T) {
 }
 
 func TestApplyRepairsUserGroupMembership(t *testing.T) {
-	// R-KZ69-MFRD
+	// R-703S-5LE5
 	for _, tc := range []struct {
 		name         string
 		shellMembers string
@@ -408,7 +408,7 @@ func TestApplyRepairsUserGroupMembership(t *testing.T) {
 }
 
 func TestApplyLocksBeforeRefusingConflictingUserIdentity(t *testing.T) {
-	// R-KZ69-MFRD R-KXYD-8O0O
+	// R-703S-5LE5 R-KXYD-8O0O
 	const groups = "shell:x:990:alice\ncitron:x:20000:alice\n"
 	const group = "alice:x:20001:\n"
 	const login = "alice:x:20001:20001::/home/alice:/bin/bash\n"

@@ -79,7 +79,7 @@ func assertNoGeminiDirectoryMetadataCommands(t *testing.T, f *hardeningFixture) 
 }
 
 func TestApplyUsesGeminiDirectoryFromHomeTemplate(t *testing.T) {
-	// R-3PMT-UA5P R-3QUQ-81WE
+	// R-77F6-G7UB R-78N2-TZL0
 	const keep = "<user> settings"
 	for _, tc := range []struct {
 		name          string
@@ -102,8 +102,20 @@ func TestApplyUsesGeminiDirectoryFromHomeTemplate(t *testing.T) {
 				f.template["home/"+linux.HomeAgentsFile+"/notes"] = "nested notes"
 			}
 			f.template["home/"+linux.GeminiDir+"/settings"] = keep
+			f.template["home/z-notes"] = "last home file"
 			if tc.geminiFile {
 				f.template["home/"+linux.GeminiLink] = "<account> Gemini instructions"
+			}
+			link := geminiSymlink(f)
+			lastHomeCommand := "runuser -u " + homeUser + " -- chmod 0644 " + f.path(homeDir+"/z-notes")
+			f.observe = func(c linux.Command) {
+				if c.Name+" "+strings.Join(c.Args, " ") != link {
+					return
+				}
+				if !slices.Contains(f.commands, lastHomeCommand) {
+					t.Fatal("Gemini link attempted before the last home template command")
+				}
+				f.expectAbsent(homeKeys)
 			}
 			f.apply(state)
 			f.expectMode(geminiDir, 0o755)
@@ -113,7 +125,7 @@ func TestApplyUsesGeminiDirectoryFromHomeTemplate(t *testing.T) {
 				t.Fatal("template directory was not made by the walk")
 			}
 			if tc.homeFile && !tc.geminiFile {
-				assertGeminiCommands(t, f, geminiSymlink(f))
+				assertGeminiCommands(t, f, link)
 				assertHomeLink(t, f, geminiLink, homeFile)
 			} else {
 				assertGeminiCommands(t, f)
@@ -128,7 +140,7 @@ func TestApplyUsesGeminiDirectoryFromHomeTemplate(t *testing.T) {
 }
 
 func TestApplyUsesExistingGeminiDirectoryWithoutChangingIt(t *testing.T) {
-	// R-3PMT-UA5P
+	// R-77F6-G7UB
 	for _, kind := range []string{"absent", "file", "directory", "symlink", "dangling symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -189,7 +201,7 @@ func TestApplyUsesExistingGeminiDirectoryWithoutChangingIt(t *testing.T) {
 }
 
 func TestApplySkipsGeminiPathThatIsNotDirectory(t *testing.T) {
-	// R-3PMT-UA5P
+	// R-77F6-G7UB
 	for _, kind := range []string{"file", "symlink to directory"} {
 		t.Run(kind, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -221,7 +233,7 @@ func TestApplySkipsGeminiPathThatIsNotDirectory(t *testing.T) {
 }
 
 func TestApplyStopsOnGeminiFilesystemError(t *testing.T) {
-	// R-3PMT-UA5P R-3WY8-4WLV
+	// R-77F6-G7UB R-79UZ-7RBP
 	for _, path := range []string{geminiDir, geminiLink} {
 		t.Run(path, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -258,7 +270,7 @@ func TestApplyStopsOnGeminiFilesystemError(t *testing.T) {
 }
 
 func TestApplyDoesNotRetryGeminiAfterCommandFailure(t *testing.T) {
-	// R-3PMT-UA5P R-3QUQ-81WE R-3WY8-4WLV
+	// R-77F6-G7UB R-78N2-TZL0 R-79UZ-7RBP
 	for _, label := range []string{"mkdir", "ln"} {
 		t.Run(label, func(t *testing.T) {
 			f, state := newHomeFixture(t)

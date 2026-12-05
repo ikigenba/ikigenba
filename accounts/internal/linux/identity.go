@@ -339,7 +339,7 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 	}
 	if !local.account {
 		args := []string{"--uid", id, "--gid", u.Name, "--groups", groups, "--create-home",
-			"--home-dir", h.path(home), "--skel", h.path(SkelDir), "--key", "HOME_MODE=0700", "--shell", "/bin/bash"}
+			"--home-dir", h.path(home), "--key", "HOME_MODE=0700", "--shell", "/bin/bash"}
 		if u.State == protocol.UserLocked {
 			args = append(args, "--expiredate", "1")
 		}
@@ -362,6 +362,15 @@ func (h *Host) ensureUser(ctx context.Context, u protocol.User, clone *templateC
 		}
 	} else if !local.inShell || !local.groupOfAccount {
 		if _, err := h.run(ctx, "usermod", "--append", "--groups", groups, u.Name); err != nil {
+			return err
+		}
+	}
+	hasAccount, err := h.hasAccount(u.Name)
+	if err != nil {
+		return err
+	}
+	if hasAccount {
+		if err := h.ensureShellFiles(ctx, u.Name, home); err != nil {
 			return err
 		}
 	}
