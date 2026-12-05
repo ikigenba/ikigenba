@@ -168,7 +168,7 @@ func TestManualGroupsClaimNamesAndHaveTheirOwnQuota(t *testing.T) {
 	value(t, result(s.AddUser(ctx, b.Slug, books.Name, firstKey, caller)))
 }
 
-// R-R1P5-GJQC R-9W4P-EZOQ R-AR78-HA45
+// R-R1P5-GJQC R-R2X1-UBH1 R-9W4P-EZOQ R-AR78-HA45 R-08Q2-MBU7
 func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -182,6 +182,7 @@ func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	observe(s.AddGroupMemberAs(ctx, admin.Name, g.Name, other.Name)).assertZero(t, store.ErrNoUser)
 	observe(s.RemoveGroupMemberAs(ctx, admin.Name, "", "")).assertZero(t, store.ErrNoGroup)
 	observe(s.RemoveGroupMemberAs(ctx, admin.Name, g.Name, "")).assertZero(t, store.ErrNoUser)
+	observe(s.RemoveGroupMemberAs(ctx, admin.Name, g.Name, other.Name)).assertZero(t, store.ErrNoUser)
 	value(t, result(s.Lock(ctx, a.Slug, user.Name)))
 	before := value(t, result(s.Host(ctx, h.Name))).Version
 	g.Members = []string{user.Name}
@@ -213,6 +214,9 @@ func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	audit = value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, audit.Name, user.Name)))
 	eq(t, audit.Members, wantMembers)
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
+	desired.Version++
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
+	eq(t, value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, audit.Name, user.Name))), audit)
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: u.Version}, *now)))
 	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, desired.Version)
@@ -220,15 +224,20 @@ func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
 }
 
-// R-QZ9C-P08Y R-R0H9-2RZN R-R1P5-GJQC
+// R-QZ9C-P08Y R-R0H9-2RZN R-R1P5-GJQC R-R2X1-UBH1
 func TestGroupChangesArePublishedAtReplacementAdmission(t *testing.T) {
 	db, s, _, reopen := protectedFixture(t)
 	h := readyHost(t, s)
 	a := activeAccount(t, s, "acme", h.Name)
 	admin := addAdmin(t, s, a.Slug, "bugs")
 	member := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+	retiring := value(t, result(s.AddUser(ctx, a.Slug, "elmer", firstKey, caller)))
 	books := value(t, result(s.CreateGroupAs(ctx, admin.Name, "books")))
 	books = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, books.Name, member.Name)))
+	books = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, books.Name, retiring.Name)))
+	value(t, result(s.Lock(ctx, a.Slug, retiring.Name)))
+	retiring = value(t, result(s.Delete(ctx, a.Slug, retiring.Name)))
+	eq(t, retiring.State, store.UserRemoving)
 	old := value(t, result(s.CreateGroupAs(ctx, admin.Name, "old")))
 	_, op, _ := replaceHost(t, s, h.Name, store.ReplaceBackup, store.Target{})
 	checkErr(t, s.Retire(ctx, op.ID), nil)
@@ -242,6 +251,9 @@ func TestGroupChangesArePublishedAtReplacementAdmission(t *testing.T) {
 	eq(t, audit.Members, []string{member.Name})
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
 	books = value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, books.Name, member.Name)))
+	eq(t, books.Members, []string{retiring.Name})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	books = value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, books.Name, retiring.Name)))
 	eq(t, books.Members, []string{})
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
 

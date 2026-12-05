@@ -45,7 +45,7 @@ func replaceHost(t *testing.T, s *store.Store, host, mode string, target store.T
 }
 
 // R-5YUW-XHMC R-ZCEG-5W4O R-5NVT-HJY3 R-PMQ6-B5JS R-PU1K-LRZY
-// R-5RJI-MV66 R-GT8P-VIM1 R-6EPL-WI9D R-OVXY-HY6R
+// R-5RJI-MV66 R-GT8P-VIM1 R-6EPL-WI9D R-OVXY-HY6R R-08Q2-MBU7
 func TestCloseRecordsStepsAndKeepsLockThroughFailureRetryAndFinish(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -254,6 +254,30 @@ func TestReportSettlesOnlyEligibleBackupStepsAndBoundsTheReason(t *testing.T) {
 	_, err = s.RecordReport(ctx, h.Name, protocol.Report{Backups: []protocol.AccountBackup{{Account: "late", Final: step}}}, *now)
 	checkErr(t, err, nil)
 	eq(t, value(t, result(s.BackupSteps(ctx, closeOp.ID))), steps)
+}
+
+// R-08Q2-MBU7
+func TestAddingUserAdvancesVersionWhileHostIsWithheld(t *testing.T) {
+	_, s, _ := fixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	_, replacement, _ := replaceHost(t, s, h.Name, store.ReplaceBackup, store.Target{})
+	checkErr(t, s.Retire(ctx, replacement.ID), nil)
+	withheld := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, withheld.Accounts, []protocol.Account{})
+	eq(t, withheld.Users, []protocol.User{})
+
+	u := value(t, result(s.AddUser(ctx, a.Slug, "bugs", firstKey, caller)))
+	withheld.Version++
+	eq(t, u.Version, withheld.Version)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+
+	checkErr(t, s.Admit(ctx, replacement.ID), nil)
+	published := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, published.Version, withheld.Version+1)
+	eq(t, published.Users, []protocol.User{{
+		Name: u.Name, Account: a.Slug, UID: u.UID, State: protocol.UserActive, Keys: []string{firstKey.Line},
+	}})
 }
 
 // R-666B-842I R-67E7-LVT7 R-68M3-ZNJW R-PHUK-S2L0 R-5SRF-0MWV

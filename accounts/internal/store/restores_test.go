@@ -91,7 +91,7 @@ func TestRestoreChecksArgumentsAndTheLatestReportBeforeRecording(t *testing.T) {
 }
 
 // R-6QWL-Q7OB R-6BLI-POCE R-W9TP-MEN4 R-ZEU8-XFM2 R-PMQ6-B5JS R-OYDR-9HO5
-// R-4VU4-OTW4 R-535I-ZGCA
+// R-4VU4-OTW4 R-535I-ZGCA R-08Q2-MBU7
 func TestRestoreResultsStayWithTheirHostAndLeavePendingDesired(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)

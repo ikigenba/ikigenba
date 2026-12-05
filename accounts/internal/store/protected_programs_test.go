@@ -64,7 +64,7 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	observe(s.DeleteGroupAs(ctx, admin.Name, removing.Group)).assertZero(t, store.ErrProgramGroup)
 }
 
-// R-OGRV-T2T5 R-9ZSE-KAWT R-AR78-HA45 R-R5CU-LUYF
+// R-OGRV-T2T5 R-9ZSE-KAWT R-AR78-HA45 R-EYS1-65QG
 func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -107,7 +107,7 @@ func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	})
 }
 
-// R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45 R-R6KQ-ZMP4 R-R7SN-DEFT
+// R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45 R-09XZ-03KW R-0B5V-DVBL
 func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -197,7 +197,7 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{reinstalled})
 }
 
-// R-R6KQ-ZMP4 R-R7SN-DEFT
+// R-09XZ-03KW R-0B5V-DVBL
 func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -248,7 +248,7 @@ func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), after)
 }
 
-// R-R44Y-837Q R-R5CU-LUYF R-R6KQ-ZMP4 R-R7SN-DEFT
+// R-R44Y-837Q R-EYS1-65QG R-09XZ-03KW R-0B5V-DVBL
 func TestProgramChangesArePublishedAtReplacementAdmission(t *testing.T) {
 	db, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -300,7 +300,7 @@ func settleProgram(t *testing.T, s *store.Store, h store.Host, a store.Account, 
 	}}, when)))
 }
 
-// R-R6KQ-ZMP4 R-R7SN-DEFT
+// R-09XZ-03KW R-0B5V-DVBL
 func TestReportKeepsButDoesNotFoldProgramsOfRemovingAccount(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)

@@ -251,12 +251,7 @@ func (s *Store) changeGroupMembership(ctx context.Context, actor, group, user st
 		if err := applyGroupMembership(w.query, &g, user, index, add); err != nil {
 			return groupChange{}, err
 		}
-		out := groupChange{group: g, changed: true}
-		if state == UserRemoving {
-			// Desired already omits this member.
-			return out, nil
-		}
-		return out, bumpAccount(w, u.Account)
+		return groupChange{group: g, changed: true}, bumpAccount(w, u.Account)
 	})
 	return out.group, out.changed, err
 }

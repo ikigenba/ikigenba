@@ -40,7 +40,7 @@ func TestTemplateSettingsRead(t *testing.T) {
 	eq(t, store.DefaultTemplateSettings(), defaults)
 }
 
-// R-VKCU-UUYO R-VLKR-8MPD.
+// R-VKCU-UUYO R-VLKR-8MPD R-08Q2-MBU7.
 func TestTemplateSettingsUpdateAndDesired(t *testing.T) {
 	d, s, _ := fixture(t)
 	host, _ := create(t, s)

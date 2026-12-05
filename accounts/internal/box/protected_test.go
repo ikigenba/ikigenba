@@ -134,7 +134,7 @@ func TestProtectedProgramsWalkthrough(t *testing.T) {
 	}
 }
 
-// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-G1N9-SHMM
+// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-RCO8-WHEL R-G1N9-SHMM
 func TestProtectedGroupChanges(t *testing.T) {
 	f := setupProtectedBox(t)
 	ctx := t.Context()
@@ -204,7 +204,7 @@ func TestProtectedGroupChanges(t *testing.T) {
 	before = f.version()
 	projected := f.desiredAccount()
 	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, box.MemberArgs{Group: booksGroup, User: bugs})), booksGroup, false, daffy)
-	f.advanced(before, 0)
+	f.advanced(before, 1)
 	if got := f.desiredAccount(); !reflect.DeepEqual(got, projected) {
 		t.Fatalf("removing a deleted user's membership changed desired account from %+v to %+v", projected, got)
 	}
@@ -393,7 +393,7 @@ func TestProtectedProgramChanges(t *testing.T) {
 	}
 }
 
-// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-RF41-O0VZ R-RGBY-1SMO
+// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-RCO8-WHEL R-RF41-O0VZ R-RGBY-1SMO
 func TestProtectedBoxChangesPublishAtAdmission(t *testing.T) {
 	f := setupProtectedBox(t)
 	ctx := t.Context()

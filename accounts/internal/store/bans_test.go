@@ -179,7 +179,7 @@ func TestUnbanRunningAppliesToTheWholeRunningSet(t *testing.T) {
 	closed(t, chC, false)
 }
 
-// R-28JF-USNZ
+// R-28JF-USNZ R-08Q2-MBU7
 func TestDesiredBanEditsAndReportPurge(t *testing.T) {
 	_, s, now := fixture(t)
 	h := runningHost(t, s, "host")
