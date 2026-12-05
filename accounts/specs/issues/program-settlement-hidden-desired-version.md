@@ -1,7 +1,0 @@
-# Program settlement for an account already marked removed
-
-The third protected-programs build at `0432ce30` found conflicting version requirements in `D04-store.md`. R-AW2U-0D2X requires every host version increment to accompany a change to the desired payload in the same transaction. R-AYIM-RWKB and R-AZQJ-5OB0 require an increment when a matching report settles a program, including while the program's account is being removed. R-AR78-HA45 omits programs and groups from the desired payload once the account is marked removed.
-
-Start a program removal, remove its last administrator and settle the user deletion with an earlier report that leaves the program pending. Read desired version V with the account still active. Hold a report for V confirming the program removal, mark the account removed at V+1, and then deliver the held report before unplacement finishes. The report route accepts that older report and the store finds the account and program by GID and generation. Before and after settlement, the account is still marked removed with no groups or programs in `Desired`. R-AZQJ-5OB0 requires version V+2 even though no desired payload member changed. The same sequence can settle an install under R-AYIM-RWKB. The build run preserves the specified program settlements and same-version template updates, leaving R-AW2U-0D2X open.
-
-Specify whether to settle late program reports for accounts marked removed, and whether a settlement that changes only hidden rows increments the host version.
