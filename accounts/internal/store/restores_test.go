@@ -143,8 +143,8 @@ func TestRestoreResultsStayWithTheirHostAndLeavePendingDesired(t *testing.T) {
 	closed(t, settleWatch, false)
 	eq(t, value(t, result(s.Restore(ctx, aRestore.ID))), want)
 	after := value(t, result(s.Desired(ctx, h.Name)))
-	eq(t, after.Version, d.Version)
-	eq(t, after.Backup.Restores, []protocol.RestoreRequest{})
+	d.Backup.Restores = []protocol.RestoreRequest{}
+	eq(t, after, d)
 	_, err = s.RecordReport(ctx, h.Name, protocol.Report{Restores: []protocol.RestoreResult{
 		{ID: aRestore.ID, State: protocol.StepFailed, Error: "too late"},
 	}}, *now)

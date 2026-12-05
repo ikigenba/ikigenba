@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
@@ -73,14 +72,13 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 	if err != nil {
 		return err
 	}
-	legacyProtected := slices.ContainsFunc(accounts, func(a Account) bool { return a.Slug == "protected" })
 	for _, a := range accounts {
 		state := protocol.AccountActive
 		if a.State == AccountRemoving {
 			state = protocol.AccountRemoved
 		}
 		entry := protocol.Account{Slug: a.Slug, GID: a.GID, State: state, Groups: []protocol.Group{}, Programs: []protocol.Program{}}
-		if err := desiredProtectedAccount(q, &entry, legacyProtected); err != nil {
+		if err := desiredProtectedAccount(q, &entry); err != nil {
 			return err
 		}
 		d.Accounts = append(d.Accounts, entry)
@@ -102,7 +100,7 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 	return nil
 }
 
-func desiredProtectedAccount(q query, entry *protocol.Account, legacyProtected bool) error {
+func desiredProtectedAccount(q query, entry *protocol.Account) error {
 	var uid int64
 	if err := q.row("SELECT protected_uid FROM accounts WHERE slug = ?", entry.Slug).Scan(&uid); err != nil {
 		return err
@@ -117,7 +115,7 @@ func desiredProtectedAccount(q query, entry *protocol.Account, legacyProtected b
 			return err
 		}
 	}
-	if legacyProtected || len(entry.Slug) > valid.MaxNewSlug {
+	if len(entry.Slug) > valid.MaxNewSlug {
 		return nil
 	}
 	entry.ProtectedUID = uid

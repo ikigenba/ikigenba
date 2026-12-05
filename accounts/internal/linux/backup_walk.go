@@ -36,10 +36,10 @@ func missingBackupDirectory(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 }
 
-func (h *Host) walkBackupDatabases(account protocol.Account) (backupWalk, error) {
-	walker := backupWalker{slug: account.Slug}
+func (h *Host) walkBackupDatabases(slug string, protectedEnabled bool) (backupWalk, error) {
+	walker := backupWalker{slug: slug}
 	err := h.walkBackupData(&walker, "data")
-	if account.ProtectedUID != 0 && !errors.Is(err, machine.ErrTooLarge) {
+	if protectedEnabled && !errors.Is(err, machine.ErrTooLarge) {
 		err = h.walkBackupData(&walker, protectedDatabasePrefix+"data")
 	}
 	if errors.Is(err, machine.ErrTooLarge) {

@@ -66,6 +66,7 @@ const (
 	ProgramRemoving string = "the program is being removed"
 	DataChange      string = "an installed program keeps its data directory name"
 	BackupUnhealthy string = "removing the last program using this data requires a healthy backup or discard"
+	InvalidSource   string = "the source must be a file path under your home directory"
 )
 
 // Config supplies the record, event writer, and invite link base.

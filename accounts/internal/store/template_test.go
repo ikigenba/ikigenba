@@ -58,9 +58,8 @@ func TestTemplateSettingsUpdateAndDesired(t *testing.T) {
 	eq(t, got, updated)
 	eq(t, value(t, result(s.TemplateSettings(ctx))), updated)
 	after := value(t, result(s.Desired(ctx, host.Name)))
-	eq(t, after.TemplateURL, updated.URL)
-	eq(t, after.TemplateRef, updated.Ref)
-	eq(t, after.Version, before.Version)
+	before.TemplateRef = updated.Ref
+	eq(t, after, before)
 	eq(t, value(t, result(s.Host(ctx, other.Name))).Version, other.Version)
 	select {
 	case <-watch:
@@ -78,9 +77,8 @@ func TestTemplateSettingsUpdateAndDesired(t *testing.T) {
 	eq(t, changed, true)
 	eq(t, got, updated)
 	after = value(t, result(s.Desired(ctx, host.Name)))
-	eq(t, after.TemplateURL, updated.URL)
-	eq(t, after.TemplateRef, updated.Ref)
-	eq(t, after.Version, before.Version)
+	before.TemplateURL = updated.URL
+	eq(t, after, before)
 	badURL, badRef := "http://git.example.test", "a..b"
 	for _, args := range [][2]*string{{&badURL, nil}, {nil, &badRef}, {&updated.URL, &badRef}} {
 		got, changed, err = s.SetTemplateSettings(ctx, args[0], args[1])

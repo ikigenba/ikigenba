@@ -236,7 +236,7 @@ func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
 }
 
 func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
-	// R-PQ74-308C
+	// R-22WQ-6ELX
 	for _, kind := range []string{"foreign directory", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHardeningFixture(t)

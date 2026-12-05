@@ -29,11 +29,8 @@ var backupID = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 func validBackupID(id string) bool { return backupID.MatchString(id) }
 
-// A host can receive a placement made before this name was reserved.
-const legacyProtectedSlug = "protected"
-
 func validPlacedSlug(slug string) bool {
-	return slug == legacyProtectedSlug || valid.Slug(slug) == nil
+	return slug == machine.LegacyProtectedSlug || valid.Slug(slug) == nil
 }
 
 func validateState(s protocol.DesiredState) error {

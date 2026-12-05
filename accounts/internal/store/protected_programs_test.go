@@ -10,7 +10,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
 )
 
-// R-6LVR-TH5H R-SLIG-FRVP
+// R-6LVR-TH5H R-ATN1-8TLJ R-AR78-HA45
 func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -61,14 +61,14 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	observe(s.DeleteGroupAs(ctx, admin.Name, removing.Group)).assertZero(t, store.ErrProgramGroup)
 }
 
-// R-OGRV-T2T5 R-SJ2N-O8EB R-9ZSE-KAWT
+// R-OGRV-T2T5 R-B0YF-JG1P R-9ZSE-KAWT R-AR78-HA45
 func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
 	a := activeAccount(t, s, "acme", h.Name)
 	admin := addAdmin(t, s, a.Slug, "bugs")
 	ledger := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
-	viewer := value(t, result(s.InstallProgramAs(ctx, admin.Name, "viewer", ledger.Data, ledgerSource)))
+	viewer := value(t, result(s.InstallProgramAs(ctx, admin.Name, "archive-viewer", ledger.Data, ledgerSource)))
 	observe(s.RemoveProgramAs(ctx, admin.Name, "", false)).assertZero(t, store.ErrNotFound)
 	before := value(t, result(s.Host(ctx, h.Name))).Version
 	removedViewer := value(t, result(s.RemoveProgramAs(ctx, admin.Name, viewer.Name, false)))
@@ -99,12 +99,12 @@ func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	eq(t, removal.SHA256, ledger.SHA256)
 	d := value(t, result(s.Desired(ctx, h.Name))).Accounts[0].Programs
 	eq(t, d, []protocol.Program{
-		{Name: removal.Name, Group: removal.Group, Data: removal.Data, State: protocol.ProgramRemoving, Generation: removal.Generation},
 		{Name: viewer.Name, Group: viewer.Group, Data: viewer.Data, State: protocol.ProgramRemoving, Generation: viewer.Generation},
+		{Name: removal.Name, Group: removal.Group, Data: removal.Data, State: protocol.ProgramRemoving, Generation: removal.Generation},
 	})
 }
 
-// R-SGMU-WOWX R-SHUR-AGNM R-A73S-UXCZ R-9ZSE-KAWT
+// R-AYIM-RWKB R-AZQJ-5OB0 R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45 R-B0YF-JG1P
 func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -173,6 +173,7 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), refused)
 
 	r = value(t, result(s.RemoveProgramAs(ctx, "bugs", p.Name, true)))
+	eq(t, r.Reason, "")
 	entry.Generation, entry.Reason = r.Generation, ""
 	before := value(t, result(s.Host(ctx, h.Name))).Version
 	settleProgram(t, s, h, a, entry, *now)
@@ -193,7 +194,7 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{reinstalled})
 }
 
-// R-SGMU-WOWX R-SHUR-AGNM
+// R-AYIM-RWKB R-AZQJ-5OB0
 func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)

@@ -18,7 +18,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-DVE9-M8WZ R-GPTT-QZ7B R-Q9PI-7C3G R-QAXE-L3U5 R-Q61T-20VD R-Q4TW-O94O
+	// R-DVE9-M8WZ R-GPTT-QZ7B R-2IRF-5F8Y R-0K18-YQ8O R-0L95-CHZD
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -81,7 +81,7 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 }
 
 func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
-	// R-Q79P-FSM2
+	// R-2GBM-DVRK
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	for i := range linux.MaxDatabasesPerAccount {
@@ -109,7 +109,7 @@ func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
 }
 
 func TestProtectedProgramFinal(t *testing.T) {
-	// R-QY3H-UQXC
+	// R-0SKJ-N4FJ
 	for _, tc := range []struct {
 		name       string
 		stop       int
@@ -225,7 +225,7 @@ func TestProtectedProgramFinal(t *testing.T) {
 }
 
 func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
-	// R-P310-TD55
+	// R-1EIQ-IZS1
 	for _, tc := range []struct {
 		name       string
 		firstExit  int
@@ -288,7 +288,7 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 }
 
 func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
-	// R-QVNP-37FY R-PTUT-8BGF R-PXII-DMOI
+	// R-2YM4-4FVZ R-26KF-BPU0 R-2908-39BE
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -357,7 +357,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 }
 
 func TestPartialRestoreUsesProtectedFolder(t *testing.T) {
-	// R-PXII-DMOI R-QDD7-CNBJ R-QFT0-46SX R-EDOR-CT1E R-QC5A-YVKU
+	// R-2908-39BE R-2L77-WYQC R-2NN0-OI7Q R-EDOR-CT1E R-0NOY-41GR
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()

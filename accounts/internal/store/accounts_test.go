@@ -12,7 +12,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 )
 
-// R-HL2O-Z08H R-0MPJ-YPN7
+// R-HL2O-Z08H R-0MPJ-YPN7 R-ASF4-V1UU
 // R-IFK6-J9RU R-IGS2-X1IJ R-I5SZ-H3UA
 // R-IU6Z-4IO6 R-I4L3-3C3L R-NNM2-IYVY R-NOTY-WQMN R-PLSC-ZG5U
 func TestAccountLifecycle(t *testing.T) {
@@ -86,6 +86,7 @@ func TestAccountLifecycle(t *testing.T) {
 	checkErr(t, s.Finish(ctx, retry.ID, store.Update{}), nil)
 	_, err = s.Account(ctx, bc.Slug)
 	checkErr(t, err, store.ErrNotFound)
+	eq(t, value(t, result(s.NameHeld(ctx, bc.Slug))), false)
 	eq(t, value(t, result(s.Host(ctx, b.Name))).Version, bc.RemovedVersion)
 	eq(t, value(t, result(s.AccountsOn(ctx, b.Name))), []store.Account{})
 

@@ -168,7 +168,7 @@ func TestManualGroupsClaimNamesAndHaveTheirOwnQuota(t *testing.T) {
 	value(t, result(s.AddUser(ctx, b.Slug, books.Name, firstKey, caller)))
 }
 
-// R-9TOW-NG7C R-9UWT-17Y1 R-9W4P-EZOQ
+// R-9TOW-NG7C R-9UWT-17Y1 R-9W4P-EZOQ R-AR78-HA45
 func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -194,19 +194,26 @@ func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	eq(t, value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, g.Name, admin.Name))), g)
 	eq(t, value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, g.Name, admin.Name))), g)
 	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, before+3)
-	second := value(t, result(s.CreateGroupAs(ctx, admin.Name, "readers")))
-	second = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, second.Name, user.Name)))
+	locked := value(t, result(s.AddUser(ctx, a.Slug, "amy", firstKey, caller)))
+	value(t, result(s.Lock(ctx, a.Slug, locked.Name)))
+	audit := value(t, result(s.CreateGroupAs(ctx, admin.Name, "audit")))
+	for _, member := range []string{user.Name, admin.Name, locked.Name} {
+		audit = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, audit.Name, member)))
+	}
 	u := value(t, result(s.Delete(ctx, a.Slug, user.Name)))
 	observe(s.AddGroupMemberAs(ctx, admin.Name, g.Name, user.Name)).assertZero(t, store.ErrUserRemoving)
-	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{g, second})
+	eq(t, audit.Members, []string{locked.Name, admin.Name, user.Name})
+	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
 	desired := value(t, result(s.Desired(ctx, h.Name)))
-	for _, group := range desired.Accounts[0].Groups {
-		eq(t, group.Members, []string{})
-	}
+	wantMembers := []string{locked.Name, admin.Name}
+	eq(t, desired.Accounts[0].Groups, []protocol.Group{
+		{Name: audit.Name, GID: audit.GID, Members: wantMembers},
+		{Name: g.Name, GID: g.GID, Members: []string{}},
+	})
 	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: u.Version}, *now)))
 	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, desired.Version)
-	g.Members, second.Members = []string{}, []string{}
-	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{g, second})
+	audit.Members, g.Members = wantMembers, []string{}
+	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
 }
 
 // R-9IPT-7IJ3 R-9L5L-Z20H

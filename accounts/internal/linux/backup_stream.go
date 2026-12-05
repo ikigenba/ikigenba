@@ -118,10 +118,12 @@ func (h *Host) Stream(ctx context.Context, s protocol.DesiredState) error {
 	var unitWritten bool
 	var unitErr error
 	accounts := backupActiveAccounts(s)
+	allowed := machine.ProtectedAllowed(s.Accounts)
 	for _, account := range accounts {
 		slug := account.Slug
-		walk, walkErr := h.walkBackupDatabases(account)
-		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, account.ProtectedUID == 0)
+		protectedEnabled := allowed && account.ProtectedUID != 0
+		walk, walkErr := h.walkBackupDatabases(slug, protectedEnabled)
+		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, !protectedEnabled)
 		passErr = firstBackupError(passErr, firstBackupError(walkErr, saveErr))
 		creds, ok := accountBackupCredentials(b, slug)
 		paths := walPaths(walk)

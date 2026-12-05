@@ -358,6 +358,7 @@ func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, work *acc
 }
 
 func (h *Host) removeOtherGroups(ctx context.Context, state protocol.DesiredState, skippedUsers map[string]bool) error {
+	allowed := machine.ProtectedAllowed(state.Accounts)
 	accounts := make(map[string]protocol.Account, len(state.Accounts))
 	for _, account := range state.Accounts {
 		accounts[account.Slug] = account
@@ -371,12 +372,17 @@ func (h *Host) removeOtherGroups(ctx context.Context, state protocol.DesiredStat
 		if group == ShellGroup || commandErr != nil {
 			return
 		}
+		if !allowed && !namedUsers[group] && slices.ContainsFunc(state.Accounts, func(account protocol.Account) bool {
+			return groupOfSlug(group, account.Slug)
+		}) {
+			return // The guarded host leaves existing account groups alone.
+		}
 		for _, user := range state.Users {
 			if skippedUsers[user.Name] || group == user.Account || group == user.Name {
 				continue
 			}
 			account, found := accounts[user.Account]
-			if (found && account.ProtectedUID == 0 && groupOfSlug(group, user.Account) && !namedUsers[group]) ||
+			if (found && (!allowed || account.ProtectedUID == 0) && groupOfSlug(group, user.Account) && !namedUsers[group]) ||
 				slices.ContainsFunc(account.Groups, func(entry protocol.Group) bool {
 					return entry.Name == group && slices.Contains(entry.Members, user.Name)
 				}) {

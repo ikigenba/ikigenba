@@ -20,7 +20,7 @@ import (
 )
 
 func TestApplyInvalidStateDoesNothing(t *testing.T) {
-	// R-OH2T-XHSN
+	// R-0GDJ-TF0L
 	acct := protocol.Account{Slug: "citron", GID: 20000, State: protocol.AccountActive}
 	user := protocol.User{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}
 	cases := map[string]func(*protocol.DesiredState){
@@ -191,7 +191,7 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-OS1X-DFGW R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ R-EHCG-I49H
+	// R-0HLG-76RA R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
@@ -581,7 +581,7 @@ func TestApplyLeavesGroupAlreadyRemovedByUserdel(t *testing.T) {
 }
 
 func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
-	// R-431Q-1RBC R-OQU0-ZNQ7 R-KWQG-UW9Z R-KXYD-8O0O
+	// R-431Q-1RBC R-14RJ-GTUH R-KWQG-UW9Z R-KXYD-8O0O
 	f := newHardeningFixture(t)
 	const passwd = "retained:x:25001:25001::/home/retained:/bin/bash\nforeign:x:25002:25002::/srv/foreign:/usr/sbin/nologin\n"
 	const group = "shell:x:990:retained\nforeign:x:25002:\nretained:x:25001:\n"

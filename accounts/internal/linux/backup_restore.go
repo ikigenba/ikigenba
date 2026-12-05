@@ -107,7 +107,7 @@ func (h *Host) backupWholeRestore(ctx context.Context, s protocol.DesiredState) 
 	}
 	var passErr error
 	protectedReserved := slices.ContainsFunc(restore.Accounts, func(account protocol.RestoreAccount) bool {
-		return account.Slug == legacyProtectedSlug
+		return account.Slug == machine.LegacyProtectedSlug
 	})
 	for _, account := range restore.Accounts {
 		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account, protectedReserved))

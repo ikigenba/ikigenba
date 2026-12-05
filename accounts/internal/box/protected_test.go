@@ -90,7 +90,7 @@ func (f protectedBox) refuseUnchanged(tool string, args any, want string) {
 	f.unchanged(before)
 }
 
-// R-S8E1-3EOX R-7YSV-OBDR
+// R-RRL7-5I1E R-7YSV-OBDR
 func TestProtectedProgramsWalkthrough(t *testing.T) {
 	f := setupProtectedBox(t)
 	noArgs := box.NoArgs{}
@@ -124,7 +124,7 @@ func TestProtectedProgramsWalkthrough(t *testing.T) {
 	f.refuseUnchanged(box.ToolDeleteGroup, box.GroupArgs{Name: "acme_ledger"}, box.ProgramGroup)
 	f.refuseUnchanged(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: elmer}, tools.NoUser)
 	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Path: "/home/daffy/ledger", Name: "books"}, tools.NameTaken)
-	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Path: "/home/bugs/ledger", Name: "x"}, tools.InvalidPath)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Path: "/home/bugs/ledger", Name: "x"}, box.InvalidSource)
 	central := answer[tools.AccountRead](t, as(t, f.central(), daffy, tools.ToolAccount, tools.AccountArgs{Account: acme}))
 	if !reflect.DeepEqual(central.Groups, groups) || !slices.Equal(central.Programs, programs) {
 		t.Fatalf("central account answered %+v, want groups %+v and programs %+v", central, groups, programs)
@@ -226,7 +226,7 @@ func TestProtectedGroupChanges(t *testing.T) {
 	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: "acme_over"}, box.GroupLimit)
 }
 
-// R-G8YO-342S R-GA6K-GVTH R-G2V6-69DB
+// R-PW5I-428G R-GA6K-GVTH R-G2V6-69DB
 func TestProtectedProgramChanges(t *testing.T) {
 	f := setupProtectedBox(t)
 	ctx := t.Context()
@@ -236,11 +236,18 @@ func TestProtectedProgramChanges(t *testing.T) {
 	badData := "data/db"
 	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Data: &badData, Path: "relative"}, tools.InvalidName)
 	for _, path := range []string{"/home/bugs/x", "/home/daffy", "build/ledger"} {
-		f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Path: path}, tools.InvalidPath)
+		f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: ledger, Path: path}, box.InvalidSource)
 	}
 	_, err := f.st.CreateGroupAs(ctx, daffy, "books")
 	must(t, err)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "books", Path: "relative"}, box.InvalidSource)
 	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "books", Path: ledgerFile}, tools.NameTaken)
+	foreign, err := f.st.UserNamed(ctx, elmer)
+	must(t, err)
+	_, err = f.st.AddUser(ctx, beta, "acme_foreign", foreign.Keys[0], identity.Caller{UserID: "central-creator"})
+	must(t, err)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "foreign", Path: "relative"}, box.InvalidSource)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: "foreign", Path: ledgerFile}, tools.NameTaken)
 	before := f.version()
 	sharedData := "ledger-data"
 	install := box.InstallArgs{Name: ledger, Path: ledgerFile}
@@ -314,6 +321,7 @@ func TestProtectedProgramChanges(t *testing.T) {
 	}
 	f.advanced(before, 0)
 	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: viewer, Path: ledgerFile}, box.ProgramRemoving)
+	f.refuseUnchanged(box.ToolInstallProgram, box.InstallArgs{Name: viewer, Path: ledgerFile, Data: &otherData}, box.ProgramRemoving)
 	f.refuseUnchanged(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: "missing"}, box.NoProgram)
 	groups = answer[box.GroupList](t, f.call(box.ToolGroups, box.NoArgs{})).Groups
 	checkGroup(t, groups[2], view.Group, true)
@@ -381,7 +389,7 @@ func TestProtectedProgramChanges(t *testing.T) {
 	}
 }
 
-// R-G8YO-342S
+// R-PW5I-428G
 func TestProgramInstallRecordsBoxTime(t *testing.T) {
 	eventNow := time.Date(2026, 11, 25, 17, 30, 1, 234567890, time.FixedZone("event", 2*60*60))
 	f := setupWithTelemetryClock(t, func() time.Time { return eventNow })
@@ -396,7 +404,7 @@ func TestProgramInstallRecordsBoxTime(t *testing.T) {
 	}
 }
 
-// R-7TXA-58EZ R-S4QB-Y3GU R-S5Y8-BV7J
+// R-7TXA-58EZ R-PXDE-HTZ5 R-S5Y8-BV7J
 func TestProtectedBoxChangeEvents(t *testing.T) {
 	f := setupProtectedBox(t)
 	const privatePath = "/home/daffy/private-build-marker"
@@ -419,7 +427,7 @@ func TestProtectedBoxChangeEvents(t *testing.T) {
 		{box.ToolCreateGroup, daffy, "", books, tools.NameTaken, "", nil},
 		{box.ToolAddGroupMember, daffy, bugs, member, "", trail.EventGroupMemberAdded, telemetry.Attrs{"group": booksGroup, "user": bugs}},
 		{box.ToolAddGroupMember, daffy, bugs, member, "", "", nil},
-		{box.ToolInstallProgram, daffy, "", box.InstallArgs{Path: "relative", Name: ledger}, tools.InvalidPath, "", nil},
+		{box.ToolInstallProgram, daffy, "", box.InstallArgs{Path: "relative", Name: ledger}, box.InvalidSource, "", nil},
 		{box.ToolInstallProgram, daffy, "", install, "", trail.EventProgramInstallAsked, telemetry.Attrs{"program": ledger, "group": "acme_ledger", "data": ledger}},
 		{box.ToolRemoveGroupMember, daffy, bugs, member, "", trail.EventGroupMemberRemoved, telemetry.Attrs{"group": booksGroup, "user": bugs}},
 		{box.ToolRemoveGroupMember, daffy, bugs, member, "", "", nil},
@@ -463,4 +471,69 @@ func TestProtectedBoxChangeEvents(t *testing.T) {
 			t.Fatalf("%s emitted %+v, want %+v", step.tool, got, want)
 		}
 	}
+}
+
+// R-PXDE-HTZ5
+func TestProtectedBoxRefusalEvents(t *testing.T) {
+	f := setupProtectedBox(t)
+	ctx := t.Context()
+	for i := range store.MaxHandGroups {
+		_, err := f.st.CreateGroupAs(ctx, daffy, fmt.Sprintf("g%02d", i))
+		must(t, err)
+	}
+	for i := range protocol.MaxPrograms {
+		_, err := f.st.InstallProgramAs(ctx, daffy, fmt.Sprintf("p%02d", i), "", ledgerFile)
+		must(t, err)
+	}
+	_, err := f.st.RemoveProgramAs(ctx, daffy, "p01", true)
+	must(t, err)
+	_, err = f.st.Lock(ctx, acme, bugs)
+	must(t, err)
+	_, err = f.st.Delete(ctx, acme, bugs)
+	must(t, err)
+
+	check := func(caller, tool string, args any, text, account, host, user, result string) {
+		t.Helper()
+		start := len(f.events())
+		refusal(t, call(t, f.client, caller, tool, args), text)
+		var got []telemetry.Event
+		for _, event := range f.events()[start:] {
+			if event.Name != "tool.called" {
+				got = append(got, telemetry.Event{Name: event.Name, User: event.User, Attrs: event.Attrs})
+			}
+		}
+		want := []telemetry.Event{{
+			Name: trail.EventChangeFinished, User: caller,
+			Attrs: telemetry.Attrs{"tool": tool, "account": account, "host": host, "user": user, "ip": "", "result": result},
+		}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s refused with %q and emitted %+v, want %+v", tool, text, got, want)
+		}
+	}
+
+	admin := box.ActorPrefix + daffy
+	otherData := "other"
+	for _, step := range []struct {
+		tool, text, user string
+		args             any
+	}{
+		{box.ToolCreateGroup, tools.InvalidName, "", box.GroupArgs{Name: "invalid"}},
+		{box.ToolCreateGroup, box.GroupLimit, "", box.GroupArgs{Name: "acme_over"}},
+		{box.ToolDeleteGroup, box.ProgramGroup, "", box.GroupArgs{Name: "acme_p00"}},
+		{box.ToolAddGroupMember, tools.NoUser, elmer, box.MemberArgs{Group: "acme_g00", User: elmer}},
+		{box.ToolAddGroupMember, tools.UserRemoving, bugs, box.MemberArgs{Group: "acme_g00", User: bugs}},
+		{box.ToolRemoveGroupMember, box.NoGroup, bugs, box.MemberArgs{Group: "acme_missing", User: bugs}},
+		{box.ToolInstallProgram, box.ProgramLimit, "", box.InstallArgs{Name: "overflow", Path: ledgerFile}},
+		{box.ToolInstallProgram, box.ProgramRemoving, "", box.InstallArgs{Name: "p01", Path: ledgerFile}},
+		{box.ToolInstallProgram, box.DataChange, "", box.InstallArgs{Name: "p00", Path: ledgerFile, Data: &otherData}},
+		{box.ToolRemoveProgram, box.NoProgram, "", box.RemoveProgramArgs{Name: "missing"}},
+		{box.ToolRemoveProgram, box.BackupUnhealthy, "", box.RemoveProgramArgs{Name: "p00"}},
+	} {
+		check(admin, step.tool, step.args, step.text, acme, f.host, step.user, trail.ResultRefused)
+	}
+	member := box.MemberArgs{Group: "acme_g00", User: bugs}
+	check(box.ActorPrefix+"missing", box.ToolAddGroupMember, member, box.OnlyAdmin, "", "", bugs, trail.ResultRefused)
+	must(t, f.d.Close())
+	check("central-creator", box.ToolAddGroupMember, member, box.OnlyAdmin, "", "", bugs, trail.ResultRefused)
+	check(admin, box.ToolAddGroupMember, member, store.Unreachable, "", "", bugs, trail.ResultFailed)
 }

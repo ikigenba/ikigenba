@@ -13,7 +13,7 @@ import (
 )
 
 func TestMemoryProtectedAccounts(t *testing.T) {
-	// R-3ZDX-TJ0V R-R2Z3-DTW4 R-QWVL-GZ6N
+	// R-3ZDX-TJ0V R-113U-BIME
 	m := fixedMachine()
 	s := backupState()
 	s.Accounts = []protocol.Account{
@@ -95,7 +95,7 @@ func TestMemoryProtectedAccounts(t *testing.T) {
 		t.Fatalf("report after applying legacy account state = %+v", got)
 	}
 
-	account.State = protocol.AccountRemoved
+	account.State, account.ProtectedUID = protocol.AccountRemoved, 20011
 	apply(t, m, s)
 	wantGroups, wantPrograms, wantAccounts = wantGroups[1:], wantPrograms[1:], wantAccounts[1:]
 	check()
@@ -108,7 +108,7 @@ func TestMemoryProtectedAccounts(t *testing.T) {
 }
 
 func TestMemoryProgramGenerations(t *testing.T) {
-	// R-ON6B-UCI4 R-QWVL-GZ6N
+	// R-0YO1-JZ50 R-113U-BIME
 	m := fixedMachine()
 	s := backupState()
 	account := &s.Accounts[0]
@@ -223,7 +223,7 @@ func TestMemoryProgramGenerations(t *testing.T) {
 }
 
 func TestMemoryProgramHistoryUsesLastSuccessfulApply(t *testing.T) {
-	// R-ON6B-UCI4 R-QWVL-GZ6N
+	// R-0YO1-JZ50 R-113U-BIME
 	for _, tc := range []struct {
 		name   string
 		update func(protocol.Account) []protocol.Account
@@ -279,7 +279,7 @@ func TestMemoryProgramHistoryUsesLastSuccessfulApply(t *testing.T) {
 }
 
 func TestMemoryProgramRemovalRequiresUsableBackup(t *testing.T) {
-	// R-ON6B-UCI4
+	// R-0YO1-JZ50
 	for _, tc := range []struct {
 		name    string
 		disable func(*protocol.DesiredState)

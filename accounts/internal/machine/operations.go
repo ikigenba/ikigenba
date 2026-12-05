@@ -158,10 +158,11 @@ type memoryRequest struct {
 }
 
 func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backups map[string]*memoryBackup, failing map[string]bool, now time.Time) {
-	active := make(map[string]int64)
+	active := make(map[string]bool)
+	allowed := ProtectedAllowed(s.Accounts)
 	for _, account := range s.Accounts {
 		if account.State == protocol.AccountActive {
-			active[account.Slug] = account.ProtectedUID
+			active[account.Slug] = allowed && account.ProtectedUID != 0
 		}
 	}
 	for _, q := range s.Backup.Restores {
@@ -170,22 +171,22 @@ func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backup
 			r.first = now
 			m.requests[q.ID] = r
 		}
-		protectedUID, ok := active[q.Account]
+		protectedEnabled, ok := active[q.Account]
 		if r.result.State != "" || now.Before(r.first.Add(m.cfg.ApplyDelay)) || !ok || credentialsFor(s.Backup, q.Account).AccessKeyID == "" {
 			continue
 		}
-		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account], protectedUID)
+		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account], protectedEnabled)
 		m.requests[q.ID] = r
 	}
 }
 
-func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing bool, protectedUID int64) protocol.RestoreResult {
+func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing, protectedEnabled bool) protocol.RestoreResult {
 	result := protocol.RestoreResult{ID: q.ID, State: protocol.StepFailed}
 	if failing {
 		result.Error = backupFailed
 		return result
 	}
-	if q.Protected && (q.User != "" || protectedUID == 0) {
+	if q.Protected && (q.User != "" || !protectedEnabled) {
 		result.Error = ErrInvalidState.Error()
 		return result
 	}

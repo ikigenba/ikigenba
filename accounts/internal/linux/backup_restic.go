@@ -333,6 +333,7 @@ func (h *Host) backupAccount(ctx context.Context, s protocol.DesiredState, accou
 
 func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState, account protocol.Account, args []string, final *backupCloseLock, includeDatabasesUnder string) ([]string, error) {
 	slug := account.Slug
+	protectedEnabled := account.ProtectedUID != 0 && machine.ProtectedAllowed(s.Accounts)
 	for {
 		facts, walk, readiness := h.accountBackupForPass(ctx, account)
 		if walk != walkKept {
@@ -344,7 +345,7 @@ func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState
 		if final != nil && !facts.syncedAfter(final.at) {
 			return nil, errResticFinalNotSynced
 		}
-		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk, account.ProtectedUID == 0)
+		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk, !protectedEnabled)
 		if err != nil {
 			if !errors.Is(err, errResticWalkUnavailable) {
 				err = hostError(BackupDir+"/manifest/"+slug, err)
@@ -353,7 +354,7 @@ func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState
 			}
 			return nil, unavailableResticWalk(final, readiness)
 		}
-		prepared := slices.Concat(args, h.backupAccountArgs(s, account, manifest, paths, includeDatabasesUnder))
+		prepared := slices.Concat(args, h.backupAccountArgs(s, account, manifest, paths, includeDatabasesUnder, protectedEnabled))
 		// A new walk can finish while the manifest is being written. Use
 		// that walk before launching the snapshot, without locking restic.
 		latest, walk, readiness := h.accountBackupForPass(ctx, account)
@@ -427,7 +428,7 @@ var resticPatternEscape = strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\
 
 func escapeResticPattern(s string) string { return resticPatternEscape.Replace(s) }
 
-func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Account, manifest string, paths []string, includeDatabasesUnder string) []string {
+func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Account, manifest string, paths []string, includeDatabasesUnder string, protectedEnabled bool) []string {
 	slug := account.Slug
 	var args []string
 	for _, path := range paths {
@@ -458,7 +459,7 @@ func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Accou
 		}
 	}
 	args = append(args, h.path("/srv/"+slug))
-	if account.ProtectedUID != 0 {
+	if protectedEnabled {
 		protected := ProtectedRoot + "/" + slug
 		if stat, err := h.restoreEntry(protected); err == nil && stat.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 			args = append(args, h.path(protected))

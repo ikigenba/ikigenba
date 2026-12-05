@@ -102,7 +102,7 @@ func TestBackupCopy(t *testing.T) {
 }
 
 func TestWalkUnrecordedCopy(t *testing.T) {
-	// R-PYQE-REF7
+	// R-2A84-H123
 	const text string = machine.WalkUnrecorded
 	if text == "" || strings.ContainsAny(text, "\r\n") {
 		t.Fatalf("invalid walk diagnostic %q", text)
@@ -135,7 +135,7 @@ func TestFolderErrors(t *testing.T) {
 }
 
 func TestSharedDisks(t *testing.T) {
-	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-QKOL-N9RP R-Y9A9-165I
+	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-2Q2T-G1P4 R-Y9A9-165I
 	disks := machine.NewDisks()
 	now := fixtureTime
 	first := backupMachine(&now, disks, nil)
@@ -194,7 +194,7 @@ func putCounts(puts []putCall) map[putCall]int {
 }
 
 func TestMemoryStream(t *testing.T) {
-	// R-YJ1G-3C32 R-YGLN-BSLO R-QJGP-9I10 R-YQCU-DYJ8
+	// R-YGLN-BSLO R-2OUX-29YF R-YQCU-DYJ8
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond).In(time.FixedZone("test", -3600))
 	var puts []putCall
@@ -270,7 +270,7 @@ func TestMemoryStream(t *testing.T) {
 }
 
 func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
-	// R-OWXI-WIFO
+	// R-18F8-M52K
 	for _, variant := range []string{
 		"removed in stream", "removed in backup", "absent in stream", "absent in backup",
 		"removed without backup settings", "removed during restore", "changed gid in backup", "changed gid in stream",
@@ -379,7 +379,7 @@ func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
 }
 
 func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
-	// R-OWXI-WIFO
+	// R-18F8-M52K
 	s := backupState()
 	s.Accounts[0].GID = 20001
 	removed := s
@@ -412,7 +412,7 @@ func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
 }
 
 func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
-	// R-OWXI-WIFO
+	// R-18F8-M52K
 	s := backupState()
 	const gid = 20001
 	s.Accounts[0].GID = gid
@@ -453,7 +453,7 @@ func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
 }
 
 func TestMemorySnapshotSchedule(t *testing.T) {
-	// R-8RX7-64FH R-QJGP-9I10 R-QKOL-N9RP
+	// R-8RX7-64FH R-2OUX-29YF R-2Q2T-G1P4
 	s := backupState()
 	now := fixtureTime.Add(time.Millisecond)
 	var puts []putCall
@@ -636,7 +636,7 @@ func TestMemoryRestoredAccountDropsSnapshotRetry(t *testing.T) {
 }
 
 func TestMemoryInspectDatabaseAggregate(t *testing.T) {
-	// R-QJGP-9I10
+	// R-2OUX-29YF
 	s := backupState()
 	disks := machine.NewDisks()
 	early, late := fixtureTime, fixtureTime.Add(time.Minute)

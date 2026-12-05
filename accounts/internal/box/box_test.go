@@ -456,14 +456,14 @@ func testArgumentRefusals(t *testing.T, c, expected *mcp.Client, want toolSpec) 
 	}
 }
 
-// R-ZZ7J-DKTW R-RMFU-7JCF
+// R-ZZ7J-DKTW R-PUXL-QAHR
 func TestBoxRefusalConstants(t *testing.T) {
 	const (
 		_ = box.LastKey
 		_ = box.NotSelf
 		_ = box.OnlyAdmin
 		_ = box.NoGroup + box.ProgramGroup + box.GroupLimit + box.ProgramLimit
-		_ = box.NoProgram + box.ProgramRemoving + box.DataChange + box.BackupUnhealthy
+		_ = box.NoProgram + box.ProgramRemoving + box.DataChange + box.BackupUnhealthy + box.InvalidSource
 	)
 	seen := map[string]bool{}
 	for _, text := range []string{
@@ -475,13 +475,17 @@ func TestBoxRefusalConstants(t *testing.T) {
 		tools.AccountFull, tools.TooManyKeys, tools.GrowLimit, tools.UserNotLocked, tools.UserRemoving,
 		tools.NameHasRecord, tools.CloudFailed, tools.InvalidAddress, tools.PrefixTooWide, tools.TooManyUnbans,
 		tools.AllowlistFull, tools.TooManyInvites, tools.NoInvite, tools.NoLink,
-		tools.InvalidPath,
+		tools.NoKeptVolume, tools.VolumeDeleting, tools.HostNotClosed, tools.NoDataVolume,
+		tools.KeepsVolumeSize, tools.BadReplace, tools.InvalidPath, tools.BadTime, tools.AccountNotActive,
+		tools.NoDatabase, tools.NotRestorable, tools.NoSnapshot, tools.TooManyRestores, tools.AccountExists,
+		tools.NameHasBackups, tools.BackupsDeleting, tools.NoAddress, tools.ProtectedWithUser,
+		tools.InvalidURL, tools.InvalidRef,
 	} {
 		seen[text] = true
 	}
 	for _, refusal := range []string{
 		box.LastKey, box.NotSelf, box.OnlyAdmin, box.NoGroup, box.ProgramGroup, box.GroupLimit, box.ProgramLimit,
-		box.NoProgram, box.ProgramRemoving, box.DataChange, box.BackupUnhealthy,
+		box.NoProgram, box.ProgramRemoving, box.DataChange, box.BackupUnhealthy, box.InvalidSource,
 	} {
 		if refusal == "" || bytes.ContainsRune([]byte(refusal), '\n') || seen[refusal] {
 			t.Fatal(refusal)

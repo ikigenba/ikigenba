@@ -287,11 +287,12 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 		m.lockedClose, m.lockedVersion = s.Backup.Close, s.Version
 	}
 	m.disk = disk
+	allowed := ProtectedAllowed(s.Accounts)
 	for _, account := range s.Accounts {
 		switch account.State {
 		case protocol.AccountActive:
 			m.accounts[account.Slug] = Account{Slug: account.Slug, GID: account.GID, ProtectedUID: account.ProtectedUID}
-			if account.ProtectedUID != 0 {
+			if allowed && account.ProtectedUID != 0 {
 				m.applyProtected(account, s.Backup)
 			}
 			if _, exists := disk.folders[account.Slug]; !exists {
@@ -304,7 +305,9 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 			}
 		case protocol.AccountRemoved:
 			delete(m.accounts, account.Slug)
-			delete(m.protected, account.Slug)
+			if allowed && account.ProtectedUID != 0 {
+				delete(m.protected, account.Slug)
+			}
 			if gid, exists := disk.folders[account.Slug]; exists && gid == account.GID {
 				delete(disk.folders, account.Slug)
 				delete(disk.seeds, account.Slug)

@@ -15,7 +15,7 @@ import (
 )
 
 func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
-	// R-Q4TW-O94O R-Q61T-20VD R-QC5A-YVKU R-QT7W-BNYK
+	// R-13JN-323S R-0L95-CHZD R-0K18-YQ8O R-0NOY-41GR R-0MH1-Q9Q2 R-0SKJ-N4FJ
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.GID = fixtureFolderID(t)
@@ -24,7 +24,7 @@ func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
 	f.put(backupProtectedAcme+"/data/ledger/app.db", walSQLite, 0o600)
 	f.stream()
 
-	account.ProtectedUID = 0
+	account.Programs = []protocol.Program{{Name: "ledger", Data: "ledger", State: protocol.ProgramRemoving, Generation: 5}}
 	f.state.Accounts = append(f.state.Accounts, protocol.Account{
 		Slug: "protected", GID: account.GID + 1, State: protocol.AccountActive,
 	})
@@ -84,7 +84,7 @@ func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
 }
 
 func TestBackupOfLegacyProtectedAccount(t *testing.T) {
-	// R-Q61T-20VD R-Q4TW-O94O R-QT7W-BNYK
+	// R-0K18-YQ8O R-0L95-CHZD R-0MH1-Q9Q2
 	f := newBackupPassFixture(t)
 	gid := fixtureFolderID(t)
 	f.state.Accounts[0] = protocol.Account{Slug: "protected", GID: gid, State: protocol.AccountActive}
@@ -121,7 +121,7 @@ func TestBackupOfLegacyProtectedAccount(t *testing.T) {
 }
 
 func TestWholeRestoreRestoresLegacyProtectedAsAnOrdinaryAccount(t *testing.T) {
-	// R-QUFS-PFP9 R-QVNP-37FY
+	// R-2XE7-QO5A R-2YM4-4FVZ
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()

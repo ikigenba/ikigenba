@@ -12,12 +12,13 @@ import (
 )
 
 func (h *Host) backupRemovalFinals(ctx context.Context, s protocol.DesiredState) error {
+	allowed := machine.ProtectedAllowed(s.Accounts)
 	var passErr error
 	for _, account := range s.Accounts {
 		if account.State != protocol.AccountRemoved || !validPlacedSlug(account.Slug) {
 			continue
 		}
-		paths, err := h.removalSnapshotPaths(account)
+		paths, err := h.removalSnapshotPaths(account, allowed && account.ProtectedUID != 0)
 		if err == nil && len(paths) != 0 {
 			err = h.backupRemovalFinal(ctx, s.Backup, account, paths)
 		}
@@ -26,7 +27,7 @@ func (h *Host) backupRemovalFinals(ctx context.Context, s protocol.DesiredState)
 	return passErr
 }
 
-func (h *Host) removalSnapshotPaths(account protocol.Account) ([]string, error) {
+func (h *Host) removalSnapshotPaths(account protocol.Account, protectedEnabled bool) ([]string, error) {
 	var paths []string
 	folder := "/srv/" + account.Slug
 	_, owned, err := h.accountFolder(folder, account.GID)
@@ -36,7 +37,7 @@ func (h *Host) removalSnapshotPaths(account protocol.Account) ([]string, error) 
 	if owned {
 		paths = append(paths, h.path(folder))
 	}
-	if account.ProtectedUID == 0 {
+	if !protectedEnabled {
 		return paths, nil
 	}
 	protected := ProtectedRoot + "/" + account.Slug

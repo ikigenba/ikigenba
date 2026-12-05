@@ -95,7 +95,7 @@ func (cfg Config) installProgram(ctx context.Context, _ identity.Caller, a Insta
 		return tools.Program{}, errors.New(tools.InvalidName)
 	}
 	if valid.SourcePath(r.actor, a.Path) != nil {
-		return tools.Program{}, errors.New(tools.InvalidPath)
+		return tools.Program{}, errors.New(InvalidSource)
 	}
 	p, err := cfg.Store.InstallProgramAtAs(ctx, r.actor, a.Name, data, a.Path, cfg.Telemetry.Now())
 	if err != nil {

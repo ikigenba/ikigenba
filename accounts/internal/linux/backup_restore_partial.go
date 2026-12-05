@@ -73,7 +73,7 @@ func partialRestoreTarget(s protocol.DesiredState, q protocol.RestoreRequest) (p
 	if !validBackupID(q.ID) || valid.Slug(q.Account) != nil {
 		return protocol.User{}, false
 	}
-	if q.Protected && (q.User != "" || !slices.ContainsFunc(s.Accounts, func(a protocol.Account) bool {
+	if q.Protected && (q.User != "" || !machine.ProtectedAllowed(s.Accounts) || !slices.ContainsFunc(s.Accounts, func(a protocol.Account) bool {
 		return a.Slug == q.Account && a.ProtectedUID != 0
 	})) {
 		return protocol.User{}, false

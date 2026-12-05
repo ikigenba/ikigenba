@@ -14,7 +14,7 @@ import (
 )
 
 func TestMemoryCloseFinals(t *testing.T) {
-	// R-8T53-JW66 R-QJGP-9I10
+	// R-8T53-JW66 R-2OUX-29YF
 	s := backupState()
 	now := fixtureTime
 	var accountPuts int
@@ -154,7 +154,7 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-TY96-2093 R-QKOL-N9RP R-QOCA-SKZS R-QJGP-9I10
+	// R-Z3RQ-LFOV R-TY96-2093 R-2Q2T-G1P4 R-2TQI-LCX7 R-2OUX-29YF
 	const restoredGID = 20000
 	s := backupState()
 	s.Accounts = nil
@@ -271,7 +271,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-QH0W-HYJM R-YQCU-DYJ8 R-QJGP-9I10 R-QKOL-N9RP
+	// R-12BQ-PAD3 R-YQCU-DYJ8 R-2OUX-29YF R-2Q2T-G1P4
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})
@@ -407,7 +407,7 @@ func TestMemoryPartialRestores(t *testing.T) {
 }
 
 func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
-	// R-QH0W-HYJM
+	// R-12BQ-PAD3
 	s := backupState()
 	now := fixtureTime
 	m := backupMachine(&now, nil, nil)
@@ -454,7 +454,7 @@ func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
 }
 
 func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
-	// R-QH0W-HYJM
+	// R-12BQ-PAD3
 	s := backupState()
 	disks := machine.NewDisks()
 	firstNow, secondNow := fixtureTime, fixtureTime
@@ -494,7 +494,7 @@ func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
 }
 
 func TestMemoryProtectedRestores(t *testing.T) {
-	// R-QH0W-HYJM
+	// R-12BQ-PAD3
 	s := backupState()
 	s.Accounts[0].ProtectedUID = 20002
 	now := fixtureTime
@@ -550,5 +550,70 @@ func TestMemoryProtectedRestores(t *testing.T) {
 	if len(got) != 1 || got[0].ID != protectedFiles.ID || got[0].State != protocol.StepFailed ||
 		got[0].Copy != "" || got[0].Error == "" {
 		t.Fatalf("restore for legacy protected account: %+v", got)
+	}
+}
+
+func TestMemoryGuardPreservesProtectedStateAndSkipsProtectedWork(t *testing.T) {
+	// R-13JN-323S R-0YO1-JZ50 R-113U-BIME R-12BQ-PAD3
+	s := backupState()
+	account := &s.Accounts[0]
+	account.ProtectedUID = 20002
+	account.Groups = []protocol.Group{{Name: "acme_ledger", GID: 20003}}
+	account.Programs = []protocol.Program{{
+		Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 1,
+		State: protocol.ProgramInstalling, SourcePath: "/home/alice/ledger",
+	}}
+	now := fixtureTime
+	var puts []string
+	m := backupMachine(&now, nil, func(_ protocol.Credentials, key string) error {
+		puts = append(puts, key)
+		return nil
+	})
+	apply(t, m, s)
+	before := m.State()
+	beforeProgram := inspect(t, m, s).Protected[0].Programs[0]
+	m.AddDatabase("acme", "data/ordinary.db", true)
+	m.AddDatabase("acme", "protected/data/ledger.db", true)
+
+	account.Groups = nil
+	account.Programs[0].Generation = 2
+	account.Programs[0].State, account.Programs[0].Discard = protocol.ProgramRemoving, true
+	s.Accounts = append(s.Accounts, protocol.Account{Slug: "protected", GID: 20010, State: protocol.AccountRemoved})
+	apply(t, m, s)
+	got := m.State()
+	if !reflect.DeepEqual(got.Groups, before.Groups) || !slices.Equal(got.Programs, before.Programs) ||
+		got.Accounts[0].ProtectedUID != s.Accounts[0].ProtectedUID {
+		t.Fatalf("guarded machine state = %+v", got)
+	}
+	report := inspect(t, m, s)
+	if len(report.Protected) != 1 || report.Protected[0].GID != s.Accounts[0].GID ||
+		report.Protected[0].Reason != protocol.ReasonFailed ||
+		!slices.Equal(report.Protected[0].Programs, []protocol.ProgramReport{beforeProgram}) {
+		t.Fatalf("guarded program report = %+v", report.Protected)
+	}
+
+	runPass(t, m.Stream, s)
+	if !slices.Equal(puts, []string{protocol.AccountPrefix("acme") + "data/ordinary.db"}) {
+		t.Fatalf("guarded stream puts = %v", puts)
+	}
+
+	s.Backup.Restores = []protocol.RestoreRequest{{
+		ID: "protected-copy", Account: "acme", Kind: protocol.RestoreDatabase,
+		Path: "data/ledger.db", AsOf: fixtureTime, Protected: true,
+	}}
+	runPass(t, m.Backup, s)
+	now = now.Add(backupDelay)
+	runPass(t, m.Backup, s)
+	if got := m.State().Restores; len(got) != 1 || got[0].ID != "protected-copy" ||
+		got[0].State != protocol.StepFailed || got[0].Copy != "" || got[0].Error == "" {
+		t.Fatalf("guarded restore results = %+v", got)
+	}
+
+	s.Accounts[0].State = protocol.AccountRemoved
+	apply(t, m, s)
+	got = m.State()
+	if slices.Contains(got.Folders, "acme") || !reflect.DeepEqual(got.Groups, before.Groups) ||
+		!slices.Equal(got.Programs, before.Programs) {
+		t.Fatalf("guarded account removal = %+v", got)
 	}
 }

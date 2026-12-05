@@ -78,7 +78,7 @@ func (h *Host) removalPending(account protocol.Account, backup *protocol.Backup)
 
 // Identify foreign folders before a deleted user's files can be reassigned.
 func (h *Host) identifyForeignRemovedFolders(accounts []protocol.Account, work *accountApply) error {
-	inspectProtected := slices.ContainsFunc(accounts, func(a protocol.Account) bool {
+	inspectProtected := machine.ProtectedAllowed(accounts) && slices.ContainsFunc(accounts, func(a protocol.Account) bool {
 		return a.ProtectedUID != 0
 	}) && h.realProtectedDirectory(ProtectedRoot)
 	for _, account := range accounts {
@@ -121,7 +121,7 @@ func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState, wor
 
 func (h *Host) removeAccount(ctx context.Context, account protocol.Account, s protocol.DesiredState, work *accountApply) error {
 	slug := account.Slug
-	if account.ProtectedUID != 0 {
+	if account.ProtectedUID != 0 && machine.ProtectedAllowed(s.Accounts) {
 		if proceed, err := h.removeProtectedFolder(ctx, account, s.Backup, work); err != nil || !proceed {
 			return err
 		}
@@ -203,7 +203,7 @@ func (h *Host) removeAccountResidue(ctx context.Context, account protocol.Accoun
 	if err := h.dropGroup(ctx, slug); err != nil {
 		return err
 	}
-	if account.ProtectedUID != 0 {
+	if account.ProtectedUID != 0 && machine.ProtectedAllowed(s.Accounts) {
 		if ok, err := h.removeProtectedIdentity(ctx, account, s, work); err != nil || !ok {
 			return err
 		}
