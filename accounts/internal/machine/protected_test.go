@@ -13,7 +13,7 @@ import (
 )
 
 func TestMemoryProtectedAccounts(t *testing.T) {
-	// R-3ZDX-TJ0V R-O6ZS-E5TV R-O9FL-5PB9
+	// R-3ZDX-TJ0V R-ZJYE-49LK R-ZME6-VT2Y
 	m := fixedMachine()
 	s := backupState()
 	s.Accounts = []protocol.Account{
@@ -121,7 +121,7 @@ func TestMemoryProtectedAccounts(t *testing.T) {
 }
 
 func TestMemoryProgramGenerations(t *testing.T) {
-	// R-O87O-RXKK R-O9FL-5PB9
+	// R-ZL6A-I1C9 R-ZME6-VT2Y
 	m := fixedMachine()
 	s := backupState()
 	account := &s.Accounts[0]
@@ -236,7 +236,7 @@ func TestMemoryProgramGenerations(t *testing.T) {
 }
 
 func TestMemoryProgramHistoryUsesLastSuccessfulApply(t *testing.T) {
-	// R-O87O-RXKK R-O9FL-5PB9
+	// R-ZL6A-I1C9 R-ZME6-VT2Y
 	for _, tc := range []struct {
 		name   string
 		update func(protocol.Account) []protocol.Account
@@ -292,7 +292,7 @@ func TestMemoryProgramHistoryUsesLastSuccessfulApply(t *testing.T) {
 }
 
 func TestMemoryProgramRemovalRequiresUsableBackup(t *testing.T) {
-	// R-O87O-RXKK
+	// R-ZL6A-I1C9
 	for _, tc := range []struct {
 		name    string
 		disable func(*protocol.DesiredState)

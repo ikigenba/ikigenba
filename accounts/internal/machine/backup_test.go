@@ -102,7 +102,7 @@ func TestBackupCopy(t *testing.T) {
 }
 
 func TestWalkUnrecordedCopy(t *testing.T) {
-	// R-PZMG-O04O
+	// R-159O-3HG7
 	const text string = machine.WalkUnrecorded
 	if text == "" || strings.ContainsAny(text, "\r\n") {
 		t.Fatalf("invalid walk diagnostic %q", text)
@@ -135,7 +135,7 @@ func TestFolderErrors(t *testing.T) {
 }
 
 func TestSharedDisks(t *testing.T) {
-	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-QFH5-N0RP R-Y9A9-165I
+	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-YUCI-330Z R-Y9A9-165I
 	disks := machine.NewDisks()
 	now := fixtureTime
 	first := backupMachine(&now, disks, nil)
@@ -194,7 +194,7 @@ func putCounts(puts []putCall) map[putCall]int {
 }
 
 func TestMemoryStream(t *testing.T) {
-	// R-YJ1G-3C32 R-YGLN-BSLO R-YQCU-DYJ8
+	// R-ZCMZ-TN5E R-YGLN-BSLO R-YQCU-DYJ8
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond).In(time.FixedZone("test", -3600))
 	var puts []putCall
@@ -270,7 +270,7 @@ func TestMemoryStream(t *testing.T) {
 }
 
 func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
-	// R-OXTK-T455
+	// R-05WL-04Y2
 	for _, variant := range []string{
 		"removed in stream", "removed in backup", "absent in stream", "absent in backup",
 		"removed without backup settings", "removed during restore", "changed gid in backup", "changed gid in stream",
@@ -379,7 +379,7 @@ func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
 }
 
 func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
-	// R-OXTK-T455
+	// R-05WL-04Y2
 	s := backupState()
 	s.Accounts[0].GID = 20001
 	removed := s
@@ -412,7 +412,7 @@ func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
 }
 
 func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
-	// R-OXTK-T455
+	// R-05WL-04Y2
 	s := backupState()
 	const gid = 20001
 	s.Accounts[0].GID = gid
@@ -453,7 +453,7 @@ func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
 }
 
 func TestMemorySnapshotSchedule(t *testing.T) {
-	// R-8RX7-64FH R-QFH5-N0RP R-QE99-9910
+	// R-ZGAO-YYDH R-YUCI-330Z R-YT4L-PBAA
 	s := backupState()
 	now := fixtureTime.Add(time.Millisecond)
 	var puts []putCall
@@ -533,7 +533,7 @@ func TestMemorySnapshotSchedule(t *testing.T) {
 }
 
 func TestMemorySnapshotRetriesBeforeNextInterval(t *testing.T) {
-	// R-8RX7-64FH
+	// R-ZGAO-YYDH
 	for _, cause := range []string{"failing account", "missing account credentials", "missing backup settings"} {
 		t.Run(cause, func(t *testing.T) {
 			s := backupState()
@@ -589,7 +589,7 @@ func TestMemorySnapshotRetriesBeforeNextInterval(t *testing.T) {
 }
 
 func TestMemoryRestoredAccountDropsSnapshotRetry(t *testing.T) {
-	// R-8RX7-64FH
+	// R-ZGAO-YYDH
 	s := backupState()
 	now := fixtureTime
 	var snapshotPuts int
@@ -635,7 +635,7 @@ func TestMemoryRestoredAccountDropsSnapshotRetry(t *testing.T) {
 	}
 }
 
-// R-QE99-9910
+// R-YT4L-PBAA
 func TestMemoryInspectDatabaseAggregate(t *testing.T) {
 	s := backupState()
 	disks := machine.NewDisks()

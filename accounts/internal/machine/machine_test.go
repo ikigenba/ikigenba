@@ -100,7 +100,7 @@ func apply(t *testing.T, m *machine.Memory, s protocol.DesiredState) {
 }
 
 func TestMemoryApplyAndSnapshot(t *testing.T) {
-	// R-QFH5-N0RP R-BGLH-DLLB R-QGP2-0SIE R-QHWY-EK93
+	// R-YUCI-330Z R-BGLH-DLLB R-YVKE-GURO R-YWSA-UMID
 	m := fixedMachine()
 	if got := m.State().Hostname; got != "" {
 		t.Fatalf("initial hostname = %q", got)
@@ -180,7 +180,7 @@ func TestMemoryApplyAndSnapshot(t *testing.T) {
 	}
 }
 
-// R-QJ4U-SBZS R-QKCR-63QH
+// R-YY07-8E92 R-YZ83-M5ZR
 func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	m := fixedMachine()
 	s := protocol.DesiredState{Host: "host01", DataVolume: "volume-one", Accounts: []protocol.Account{
@@ -207,7 +207,7 @@ func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	}
 }
 
-// R-QLKN-JVH6
+// R-Z0FZ-ZXQG
 func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	now := fixtureTime
 	disks := machine.NewDisks()
@@ -373,7 +373,7 @@ func TestSeedMessage(t *testing.T) {
 	}
 }
 
-// R-TY96-2093 R-QFH5-N0RP
+// R-TY96-2093 R-YUCI-330Z
 func TestMemorySeeds(t *testing.T) {
 	const message = machine.SeedMessage
 	paths := machine.MemorySeedFiles()
@@ -531,7 +531,7 @@ func TestMemoryInspectReportsTemplateCommits(t *testing.T) {
 }
 
 func TestMemoryInspect(t *testing.T) {
-	// R-BE5O-M23X R-QE99-9910
+	// R-BE5O-M23X R-YT4L-PBAA
 	now := time.Unix(48, 1234).In(time.FixedZone("test", -3600))
 	m := backupMachine(&now, nil, nil)
 	s := protocol.DesiredState{Host: "host01", Domain: "hosts.example.com", RootGB: 20, DataGB: 30, DataVolume: "vol-00000001", Accounts: []protocol.Account{
@@ -642,7 +642,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 }
 
 func TestMemoryInstallDaemon(t *testing.T) {
-	// R-BLH2-WOK3 R-QFH5-N0RP
+	// R-BLH2-WOK3 R-YUCI-330Z
 	m := fixedMachine()
 	body := "\x7fELFpayload"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))

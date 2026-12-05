@@ -137,11 +137,12 @@ func credentialsFor(b *protocol.Backup, slug string) protocol.Credentials {
 
 func noCredentials(s protocol.DesiredState, backups map[string]*memoryBackup, withholdingSnapshot bool) {
 	for _, a := range s.Accounts {
-		if a.State == protocol.AccountActive {
-			backup := backups[a.Slug]
-			backup.facts.Error = NoCredentials
-			backup.retrySnapshot = backup.retrySnapshot || withholdingSnapshot
+		if a.State != protocol.AccountActive || (!withholdingSnapshot && ReleasingProtectedData(a)) {
+			continue
 		}
+		backup := backups[a.Slug]
+		backup.facts.Error = NoCredentials
+		backup.retrySnapshot = backup.retrySnapshot || withholdingSnapshot
 	}
 }
 
@@ -171,7 +172,7 @@ func (m *Memory) Stream(ctx context.Context, s protocol.DesiredState) error {
 	now := m.cfg.Now().UTC().Truncate(time.Second)
 	failing := m.passFailures()
 	for _, a := range s.Accounts {
-		if a.State != protocol.AccountActive {
+		if a.State != protocol.AccountActive || ReleasingProtectedData(a) {
 			continue
 		}
 		backup := backups[a.Slug]

@@ -14,7 +14,7 @@ import (
 )
 
 func TestMemoryCloseFinals(t *testing.T) {
-	// R-8T53-JW66 R-QE99-9910
+	// R-ZHIL-CQ46 R-YT4L-PBAA
 	s := backupState()
 	now := fixtureTime
 	var accountPuts int
@@ -96,7 +96,7 @@ func TestMemoryCloseFinals(t *testing.T) {
 }
 
 func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
-	// R-8RX7-64FH R-8T53-JW66
+	// R-ZGAO-YYDH R-ZHIL-CQ46
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	s := backupState()
@@ -154,7 +154,7 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-TY96-2093 R-QFH5-N0RP R-QJ4U-SBZS R-QE99-9910
+	// R-Z3RQ-LFOV R-TY96-2093 R-YUCI-330Z R-YY07-8E92 R-YT4L-PBAA
 	const restoredGID = 20000
 	s := backupState()
 	s.Accounts = nil
@@ -271,7 +271,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-O5RW-0E36 R-YQCU-DYJ8 R-QFH5-N0RP R-QE99-9910
+	// R-ZIQH-QHUV R-YQCU-DYJ8 R-YUCI-330Z R-YT4L-PBAA
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})
@@ -407,7 +407,7 @@ func TestMemoryPartialRestores(t *testing.T) {
 }
 
 func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
-	// R-O5RW-0E36
+	// R-ZIQH-QHUV
 	s := backupState()
 	now := fixtureTime
 	m := backupMachine(&now, nil, nil)
@@ -454,7 +454,7 @@ func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
 }
 
 func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
-	// R-O5RW-0E36
+	// R-ZIQH-QHUV
 	s := backupState()
 	disks := machine.NewDisks()
 	firstNow, secondNow := fixtureTime, fixtureTime
@@ -494,7 +494,7 @@ func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
 }
 
 func TestMemoryProtectedRestores(t *testing.T) {
-	// R-O5RW-0E36
+	// R-ZIQH-QHUV
 	s := backupState()
 	s.Accounts[0].ProtectedUID = 20002
 	now := fixtureTime

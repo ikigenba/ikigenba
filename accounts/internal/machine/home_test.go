@@ -108,7 +108,7 @@ func TestFillHomeBoundedAllocation(t *testing.T) {
 	}
 }
 
-// R-XJ31-1JYY R-QFH5-N0RP
+// R-XJ31-1JYY R-YUCI-330Z
 func TestMemoryHomes(t *testing.T) {
 	homeFor := func(user protocol.User) machine.Home {
 		return machine.Home{

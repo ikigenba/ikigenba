@@ -34,6 +34,22 @@ type programAction struct {
 	reason     string
 }
 
+// ReleasesProtectedData reports whether removing p releases its account's data.
+func ReleasesProtectedData(account protocol.Account, p protocol.Program) bool {
+	return account.State == protocol.AccountActive && account.ProtectedUID != 0 &&
+		p.State == protocol.ProgramRemoving && !p.Discard &&
+		!slices.ContainsFunc(account.Programs, func(other protocol.Program) bool {
+			return other.State != protocol.ProgramRemoving && other.Data == p.Data
+		})
+}
+
+// ReleasingProtectedData reports whether an account is awaiting a data final.
+func ReleasingProtectedData(account protocol.Account) bool {
+	return slices.ContainsFunc(account.Programs, func(p protocol.Program) bool {
+		return ReleasesProtectedData(account, p)
+	})
+}
+
 func (m *Memory) applyProtected(account protocol.Account, backup *protocol.Backup) {
 	state := m.protected[account.Slug]
 	if state == nil {

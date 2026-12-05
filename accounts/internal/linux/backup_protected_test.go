@@ -19,7 +19,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-OEB6-OSA1 R-DVE9-M8WZ R-GPTT-QZ7B R-Q9DN-Q628 R-OFJ3-2K0Q R-QALK-3XSX
+	// R-ZOTZ-NCKC R-DVE9-M8WZ R-ZBF3-FVEP R-YN13-SGKT R-ZQ1W-14B1 R-YO90-68BI
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -88,7 +88,7 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 }
 
 func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
-	// R-Q5PY-KUU5
+	// R-1BD6-0C5O
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	for i := range linux.MaxDatabasesPerAccount {
@@ -116,7 +116,6 @@ func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
 }
 
 func TestProtectedProgramFinal(t *testing.T) {
-	// R-OPAA-4PYA
 	for _, tc := range []struct {
 		name       string
 		stop       int
@@ -232,7 +231,6 @@ func TestProtectedProgramFinal(t *testing.T) {
 }
 
 func TestProtectedProgramFinalSkipsAccountWithoutProtectedUID(t *testing.T) {
-	// R-OPAA-4PYA
 	f := newBackupPassFixture(t)
 	const data = backupProtectedAcme + "/data/ledger/books.db"
 	f.put(data, walSQLite, 0o600)
@@ -250,7 +248,7 @@ func TestProtectedProgramFinalSkipsAccountWithoutProtectedUID(t *testing.T) {
 }
 
 func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
-	// R-P54Z-3QLB
+	// R-0AS6-J7WU
 	for _, tc := range []struct {
 		name       string
 		firstExit  int
@@ -313,7 +311,7 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 }
 
 func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
-	// R-OHYV-U3I4 R-QMSJ-XN7V R-PVYR-IOWL R-PYEK-A8DZ
+	// R-ZSHO-SNSF R-Z1NW-DPH5 R-11LY-Y684 R-141R-PPPI
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -382,7 +380,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 }
 
 func TestPartialRestoreUsesProtectedFolder(t *testing.T) {
-	// R-PYEK-A8DZ R-QBTG-HPJM R-QD1C-VHAB R-EDOR-CT1E R-OJ6S-7V8T
+	// R-141R-PPPI R-YPGW-K027 R-YRWP-BJJL R-EDOR-CT1E R-ZUXH-K79T
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()

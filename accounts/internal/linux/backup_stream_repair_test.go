@@ -9,7 +9,7 @@ import (
 )
 
 func TestLitestreamRestartsForNewGIDAndClearsOldMetadata(t *testing.T) {
-	// R-P09D-KNMJ
+	// R-YKLB-0X3F
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].GID = 20001
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
@@ -57,7 +57,7 @@ func TestLitestreamRestartsForNewGIDAndClearsOldMetadata(t *testing.T) {
 }
 
 func TestLitestreamRemovesLastRestartOnlyWhenCleaningStaleConfig(t *testing.T) {
-	// R-P09D-KNMJ
+	// R-YKLB-0X3F
 	for _, tc := range []struct {
 		name       string
 		configured bool
@@ -112,7 +112,7 @@ func TestLitestreamRemovesLastRestartOnlyWhenCleaningStaleConfig(t *testing.T) {
 }
 
 func TestLitestreamGIDChangeDoesNotFollowMetadataParentLink(t *testing.T) {
-	// R-P09D-KNMJ R-PDO9-S4S6
+	// R-YKLB-0X3F R-0KJD-LDUE
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

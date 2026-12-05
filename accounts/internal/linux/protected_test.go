@@ -161,7 +161,7 @@ func (f *protectedFixture) expectCalls(calls ...string) {
 }
 
 func TestApplyProtectedProfileAndAccountDirectory(t *testing.T) {
-	// R-47X8-HX7Q R-4CSU-106I R-OMUH-D6GW R-QQG9-2YFY R-QRO5-GQ6N
+	// R-47X8-HX7Q R-4CSU-106I R-ZXDA-BQR7 R-Z5BL-J0P8 R-Z6JH-WSFX
 	const profile = `if [ ! -w /srv/protected ]; then
   for _accountsd_bin in /srv/protected/*/bin; do
     if [ -x "$_accountsd_bin" ]; then
@@ -212,7 +212,7 @@ fi
 }
 
 func TestApplyProtectedFailureIsLocalAndReported(t *testing.T) {
-	// R-4954-VOYF R-OLMK-ZEQ7 R-QVBU-M1EQ R-OU5V-NSX2 R-OQI6-IHOZ
+	// R-4954-VOYF R-ZW5D-XZ0I R-Z8ZA-OBXB R-028V-UTPZ R-ZZT3-3A8L
 	if linux.DiagProtected == "" || strings.ContainsAny(linux.DiagProtected, "\r\n") {
 		t.Fatalf("invalid diagnostic name %q", linux.DiagProtected)
 	}
@@ -266,7 +266,7 @@ func TestApplyProtectedFailureIsLocalAndReported(t *testing.T) {
 }
 
 func TestApplyRefusesProtectedLinksAndForeignFolders(t *testing.T) {
-	// R-OMUH-D6GW R-QRO5-GQ6N R-YI8B-9RV7
+	// R-ZXDA-BQR7 R-Z6JH-WSFX R-YI8B-9RV7
 	for _, at := range []string{linux.ProtectedRoot, protectedAcme, protectedAcme + "/bin", protectedAcme + "/data"} {
 		t.Run(at, func(t *testing.T) {
 			f := newProtectedFixture(t)
@@ -333,7 +333,7 @@ func TestApplyRepairsOnlyNamedInstalledProgramPaths(t *testing.T) {
 }
 
 func TestApplyInstallsProgramAndRecordsGeneration(t *testing.T) {
-	// R-QU3Y-89O1 R-EIKC-VW06 R-4OZT-UPLG R-EONU-SQPN
+	// R-Z7RE-AK6M R-EIKC-VW06 R-4OZT-UPLG R-EONU-SQPN
 	f := newProtectedFixture(t)
 	p := f.install()
 	f.put(ledgerBinary, "old", 0o600)
@@ -383,7 +383,7 @@ func TestApplyInstallsProgramAndRecordsGeneration(t *testing.T) {
 }
 
 func TestApplyProtectedGroupsAndLegacyIsolation(t *testing.T) {
-	// R-OBVD-X8SN R-4IWB-XUVZ R-4K48-BMMO R-OO2D-QY7L R-OD3A-B0JC
+	// R-ZNM3-9KTN R-4IWB-XUVZ R-4K48-BMMO R-ZYL6-PIHW R-OD3A-B0JC
 	f := newProtectedFixture(t)
 	a := &f.state.Accounts[0]
 	alice := protocol.User{Name: "alice", UID: f.state.Users[0].UID + 1, Account: "acme", State: protocol.UserLocked}
@@ -439,7 +439,7 @@ func TestApplyProtectedGroupsAndLegacyIsolation(t *testing.T) {
 }
 
 func TestApplyLimitsStaleGroupRemovalAndRefusesGIDConflict(t *testing.T) {
-	// R-OO2D-QY7L R-4IWB-XUVZ
+	// R-ZYL6-PIHW R-4IWB-XUVZ
 	f := newProtectedFixture(t)
 	for i := protocol.MaxGroups + 2; i >= 1; i-- {
 		f.writeGroup(fmt.Sprintf("acme_old%02d", i), int64(12000+i), "")
@@ -471,7 +471,7 @@ func TestApplyLimitsStaleGroupRemovalAndRefusesGIDConflict(t *testing.T) {
 }
 
 func TestApplyProtectedProgramSourceFailures(t *testing.T) {
-	// R-EIKC-VW06 R-4OZT-UPLG R-EONU-SQPN R-OLMK-ZEQ7 R-QU3Y-89O1
+	// R-EIKC-VW06 R-4OZT-UPLG R-EONU-SQPN R-ZW5D-XZ0I R-Z7RE-AK6M
 	cases := []struct {
 		name, reason string
 		edit         func(*protocol.Program)
@@ -589,7 +589,7 @@ func TestApplyStreamsProgramAndInspectCachesStreamingDigest(t *testing.T) {
 }
 
 func TestApplyRemovesProgramOnlyWhenDataMayBeReleased(t *testing.T) {
-	// R-QO0G-BEYK
+	// R-Z2VS-RH7U
 	for _, condition := range []string{"shared", "discarded", "no backup", "no credentials", "held", "failed", "done", "symlink"} {
 		t.Run(condition, func(t *testing.T) {
 			f := newProtectedFixture(t)
@@ -666,7 +666,7 @@ func programSharingData(p protocol.Program) protocol.Program {
 }
 
 func TestApplyRemovesProtectedAccountAfterFinalAndBeforeOrdinaryFolder(t *testing.T) {
-	// R-2ZJ9-VD8J R-OSXZ-A16D
+	// R-ZDUW-7EW3 R-010Z-H1ZA
 	f := newRemovalApplyFixture(t)
 	a := &f.state.Accounts[0]
 	a.ProtectedUID = f.gid + 100
@@ -699,7 +699,7 @@ func TestApplyRemovesProtectedAccountAfterFinalAndBeforeOrdinaryFolder(t *testin
 }
 
 func TestApplyPreservesProtectedTreesForRemovedAccountWithoutProtectedUID(t *testing.T) {
-	// R-2ZJ9-VD8J R-OSXZ-A16D
+	// R-ZDUW-7EW3 R-010Z-H1ZA
 	f := newRemovalApplyFixture(t)
 	protectedUID := f.gid + 100
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n_acme:x:%d:%d::/srv/protected/acme:/usr/sbin/nologin\n",
@@ -726,7 +726,7 @@ func TestApplyPreservesProtectedTreesForRemovedAccountWithoutProtectedUID(t *tes
 }
 
 func TestApplyRemovesReleasedProtectedFolderAndPreservesForeignEntry(t *testing.T) {
-	// R-2ZJ9-VD8J
+	// R-ZDUW-7EW3
 	t.Run("backup settings absent", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Accounts[0].ProtectedUID = f.gid + 100
@@ -754,7 +754,7 @@ func TestApplyRemovesReleasedProtectedFolderAndPreservesForeignEntry(t *testing.
 }
 
 func TestApplyIgnoresOversizedAndMalformedProgramRecord(t *testing.T) {
-	// R-QU3Y-89O1
+	// R-Z7RE-AK6M
 	for _, input := range []string{
 		"ledger 7 - - - - -\n" + strings.Repeat("x", linux.MaxCapture),
 		"ledger 7 - - - - malformed\nwrong 9 - - - - -\n",
@@ -785,7 +785,7 @@ func TestApplyIgnoresOversizedAndMalformedProgramRecord(t *testing.T) {
 }
 
 func TestInspectDropsDigestsForProgramsItNoLongerReports(t *testing.T) {
-	// R-YOBT-6MKO R-OQI6-IHOZ
+	// R-YOBT-6MKO R-ZZT3-3A8L
 	f := newProtectedFixture(t)
 	f.install()
 	f.put(ledgerBinary, "aa", 0o750)
@@ -812,7 +812,7 @@ func TestInspectDropsDigestsForProgramsItNoLongerReports(t *testing.T) {
 }
 
 func TestInspectReadsProtectedProgramsInOrder(t *testing.T) {
-	// R-OQI6-IHOZ
+	// R-ZZT3-3A8L
 	f := newProtectedFixture(t)
 	a := f.state.Accounts[0]
 	a.Programs = []protocol.Program{{Name: "zulu"}, {Name: "ledger", Generation: 9}, {Name: "../invalid"}, {Name: "alpha"}}
@@ -862,7 +862,7 @@ func TestInspectReadsProtectedProgramsInOrder(t *testing.T) {
 }
 
 func TestApplyLeavesProtectedRootAbsentWithoutProtectedAccounts(t *testing.T) {
-	// R-OLMK-ZEQ7 R-OMUH-D6GW
+	// R-ZW5D-XZ0I R-ZXDA-BQR7
 	f := newProtectedFixture(t)
 	f.backupDirs("/etc/profile.d")
 	f.install()
@@ -882,7 +882,7 @@ func TestApplyLeavesProtectedRootAbsentWithoutProtectedAccounts(t *testing.T) {
 }
 
 func TestApplyContinuesProtectedProgramsAfterRecordWriteFailure(t *testing.T) {
-	// R-OLMK-ZEQ7 R-QU3Y-89O1
+	// R-ZW5D-XZ0I R-Z7RE-AK6M
 	for _, recoverTarget := range []bool{false, true} {
 		t.Run(fmt.Sprintf("target_recovers_%t", recoverTarget), func(t *testing.T) {
 			f := newProtectedFixture(t)
@@ -954,7 +954,7 @@ func TestApplyContinuesProtectedProgramsAfterRecordWriteFailure(t *testing.T) {
 }
 
 func TestApplyDoesNotRepairMetadataThroughHardLinkedProgram(t *testing.T) {
-	// R-YI8B-9RV7 R-OLMK-ZEQ7
+	// R-YI8B-9RV7 R-ZW5D-XZ0I
 	f := newProtectedFixture(t)
 	p := f.install()
 	p.State = protocol.ProgramInstalled

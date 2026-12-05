@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -36,10 +35,7 @@ func (h *Host) backupProtectedFinals(ctx context.Context, s protocol.DesiredStat
 			continue
 		}
 		for _, program := range account.Programs {
-			if program.State != protocol.ProgramRemoving || program.Discard || valid.ProgramName(program.Data) != nil ||
-				slices.ContainsFunc(account.Programs, func(other protocol.Program) bool {
-					return other.State != protocol.ProgramRemoving && other.Data == program.Data
-				}) {
+			if !machine.ReleasesProtectedData(account, program) || valid.ProgramName(program.Data) != nil {
 				continue
 			}
 			path := ProtectedRoot + "/" + account.Slug + "/data/" + program.Data

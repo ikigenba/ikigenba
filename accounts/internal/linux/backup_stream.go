@@ -126,13 +126,15 @@ func (h *Host) Stream(ctx context.Context, s protocol.DesiredState) error {
 		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, !protectedEnabled)
 		passErr = firstBackupError(passErr, firstBackupError(walkErr, saveErr))
 		creds, ok := accountBackupCredentials(b, slug)
-		paths := walPaths(walk)
-		retain[slug] = !ok || len(paths) != 0
-		if !ok {
-			continue
+		if ok {
+			accountErrors[slug] = walkErr
 		}
-		accountErrors[slug] = walkErr
-		if len(paths) == 0 {
+		releasing := machine.ReleasingProtectedData(account)
+		paths := walPaths(walk)
+		retain[slug] = releasing || !ok || len(paths) != 0
+		if releasing || !ok || len(paths) == 0 {
+			// The final needs the walk and owns the unit until the state folds
+			// the removal, so retain its configuration even on an empty walk.
 			continue
 		}
 		config := BackupDir + "/" + slug + ".yml"
@@ -248,7 +250,9 @@ func (h *Host) cleanStreamAccounts(ctx context.Context, retain map[string]bool, 
 		for _, entry := range entries {
 			slug, ok := strings.CutSuffix(entry.Name(), ".yml")
 			if ok && !retain[slug] && valid.Slug(slug) == nil && !entry.IsDir() {
-				accountErr, otherErr := h.removeStreamAccount(ctx, slug)
+				// The invalid-backup sweep has no retain set and keeps the
+				// last restart's gid for the next valid pass.
+				accountErr, otherErr := h.removeStreamAccount(ctx, slug, retain == nil)
 				if earlier, backedUp := accountErrors[slug]; backedUp {
 					accountErrors[slug] = firstBackupError(earlier, accountErr)
 				}
@@ -264,7 +268,7 @@ func (h *Host) cleanStreamAccounts(ctx context.Context, retain map[string]bool, 
 	}
 }
 
-func (h *Host) removeStreamAccount(ctx context.Context, slug string) (accountErr, otherErr error) {
+func (h *Host) removeStreamAccount(ctx context.Context, slug string, keepRestart bool) (accountErr, otherErr error) {
 	active, err := h.query(ctx, Command{Name: "systemctl", Args: []string{"is-active", streamInstance(slug)}})
 	if err != nil {
 		accountErr = streamCommandFailure("systemctl is-active", active, err)
@@ -275,8 +279,10 @@ func (h *Host) removeStreamAccount(ctx context.Context, slug string) (accountErr
 	_, ymlErr := h.remove(BackupDir + "/" + slug + ".yml")
 	_, envErr := h.remove(BackupDir + "/" + slug + ".env")
 	metaErr := h.removeStreamMeta(slug)
-	_, restartErr := h.remove(streamRestartPath(slug))
-	return firstBackupError(accountErr, firstBackupError(ymlErr, firstBackupError(envErr, metaErr))), restartErr
+	if !keepRestart {
+		_, otherErr = h.remove(streamRestartPath(slug))
+	}
+	return firstBackupError(accountErr, firstBackupError(ymlErr, firstBackupError(envErr, metaErr))), otherErr
 }
 
 func streamCommandFailure(label string, result Result, err error) error {

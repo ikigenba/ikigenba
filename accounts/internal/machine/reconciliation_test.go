@@ -11,7 +11,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
 
-// R-O6ZS-E5TV
+// R-ZJYE-49LK
 func TestMemoryProtectedSnapshotAfterFolderConflict(t *testing.T) {
 	m := fixedMachine()
 	state := protocol.DesiredState{
@@ -71,7 +71,7 @@ func TestMemoryProtectedSnapshotAfterFolderConflict(t *testing.T) {
 }
 
 func TestMemoryStreamUsesEachAccountsAccessKey(t *testing.T) {
-	// R-YJ1G-3C32
+	// R-ZCMZ-TN5E
 	s := backupState()
 	s.Accounts[0].ProtectedUID = 20001
 	s.Accounts = append(s.Accounts,
