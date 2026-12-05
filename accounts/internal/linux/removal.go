@@ -256,18 +256,14 @@ func (h *Host) removeProtectedIdentity(ctx context.Context, account protocol.Acc
 			return false, err
 		}
 	}
-	for _, residue := range []string{
-		filepath.Join(ProtectedDir, account.Slug),
-		filepath.Join(BackupDir, "protected", account.Slug),
-	} {
-		if err := h.backupDirectory(filepath.Dir(residue), "", false); err != nil {
-			return false, err
-		}
-		if ok, err := h.removeTreeIfPresent(ctx, residue, work); err != nil || !ok {
-			return false, err
-		}
+	record := filepath.Join(ProtectedDir, account.Slug)
+	if err := h.backupDirectory(ProtectedDir, "", false); err != nil {
+		return false, err
 	}
-	return true, nil
+	if ok, err := h.removeTreeIfPresent(ctx, record, work); err != nil || !ok {
+		return false, err
+	}
+	return h.removeProtectedBackupRecords(ctx, s.Version, account, work)
 }
 
 func (h *Host) removeTreeIfPresent(ctx context.Context, path string, work *accountApply) (bool, error) {

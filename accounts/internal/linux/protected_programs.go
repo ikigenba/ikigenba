@@ -189,12 +189,11 @@ func (h *Host) removeProgram(ctx context.Context, backup *protocol.Backup, a pro
 	if err != nil {
 		return programOutcome{}, err
 	}
-	recordPath := protectedBackupRecord(a.Slug, p.Data)
 	if !p.Discard && info != nil {
-		record, _ := h.readProtectedBackupRecord(a.Slug, p.Data)
+		record := h.readProtectedBackupRecord(a.Slug, p.Name)
 		if record != removalDone(p.Generation) {
 			_, hasCredentials := accountBackupCredentials(backup, a.Slug)
-			if !backupReady(backup) || !hasCredentials || strings.HasPrefix(record, "failed "+strconv.FormatInt(p.Generation, 10)+" ") {
+			if !backupReady(backup) || !hasCredentials || strings.HasPrefix(record, protectedFinalFailed(p.Generation)) {
 				return programOutcome{reason: protocol.ReasonNotBackedUp}, nil
 			}
 			return programOutcome{held: true}, nil
@@ -215,9 +214,5 @@ func (h *Host) removeProgram(ctx context.Context, backup *protocol.Backup, a pro
 			return programOutcome{}, err
 		}
 	}
-	if err := h.backupDirectory(filepath.Dir(recordPath), "", false); err != nil {
-		return programOutcome{}, err
-	}
-	_, err = h.remove(recordPath)
-	return programOutcome{}, err
+	return programOutcome{}, nil
 }

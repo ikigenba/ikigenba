@@ -1,7 +1,9 @@
 package linux_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/linux"
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
@@ -19,7 +22,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-ZOTZ-NCKC R-DVE9-M8WZ R-ZBF3-FVEP R-YN13-SGKT R-ZQ1W-14B1 R-YO90-68BI
+	// R-AAVE-2FRT R-DVE9-M8WZ R-9XGH-UYM6 R-9BIA-Z39O R-ADB6-TZ97 R-9CQ7-CV0D
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -88,7 +91,7 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 }
 
 func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
-	// R-1BD6-0C5O
+	// R-96MP-G0AW
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	for i := range linux.MaxDatabasesPerAccount {
@@ -116,6 +119,7 @@ func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
 }
 
 func TestProtectedProgramFinal(t *testing.T) {
+	// R-7SMT-REWF
 	for _, tc := range []struct {
 		name       string
 		stop       int
@@ -148,6 +152,7 @@ func TestProtectedProgramFinal(t *testing.T) {
 			}
 			f.state.Accounts[0].Programs = []protocol.Program{
 				{Name: "ledger", Data: "ledger", Generation: 1, State: protocol.ProgramRemoving},
+				{Name: "archive", Data: "ledger", Generation: 42, State: protocol.ProgramRemoving},
 				{Name: "other", Data: "other", Generation: 2, State: protocol.ProgramRemoving, Discard: true},
 			}
 			f.backupCommands = nil
@@ -189,14 +194,17 @@ func TestProtectedProgramFinal(t *testing.T) {
 			if (err == nil) != strings.HasPrefix(tc.wantRecord, "done ") {
 				t.Fatalf("program final returned %v", err)
 			}
-			const record = linux.BackupDir + "/protected/acme/ledger"
+			const finals = linux.BackupDir + "/data-final/acme"
+			const record = finals + "/ledger"
 			got, err := os.ReadFile(f.path(record))
 			if err != nil || !strings.HasPrefix(string(got), tc.wantRecord) || strings.HasSuffix(tc.wantRecord, "\n") && string(got) != tc.wantRecord {
 				t.Fatalf("record = %q, %v, want %q", got, err, tc.wantRecord)
 			}
 			f.expectMode(record, 0o600)
 			f.expectMode(filepath.Dir(record), 0o700)
-			f.expectAbsent(linux.BackupDir + "/protected/acme/other")
+			wantArchive := strings.Replace(string(got), " 1", " 42", 1)
+			f.expectFile(finals+"/archive", wantArchive, 0o600)
+			f.expectAbsent(finals + "/other")
 			var argv []string
 			for _, command := range f.backupCommands {
 				if command.Name == "systemctl" && !slices.Equal(command.Args[1:], []string{"accountsd-litestream@acme.service"}) {
@@ -226,6 +234,209 @@ func TestProtectedProgramFinal(t *testing.T) {
 			if len(f.backupCommands) != 0 {
 				t.Fatalf("repeated final for the same generation: %v", f.backupCommands)
 			}
+			f.state.Accounts[0].Programs[0].Generation++
+			checks = 0
+			err = f.host.Backup(t.Context(), f.state)
+			if (err == nil) != strings.HasPrefix(tc.wantRecord, "done ") || len(f.backupCommands) != len(want) {
+				t.Fatalf("new generation ran %d commands, want %d, err = %v", len(f.backupCommands), len(want), err)
+			}
+			f.expectFile(record, strings.Replace(string(got), " 1", " 2", 1), 0o600)
+			f.expectFile(finals+"/archive", wantArchive, 0o600)
+		})
+	}
+}
+
+func TestOlderProtectedFinalPublishesOnlyBeforeCleanup(t *testing.T) {
+	// R-7TUQ-56N4 R-7V2M-IYDT
+	for _, test := range []struct {
+		name           string
+		removeAccount  bool
+		cleanupPending bool
+	}{
+		{name: "program pruned"},
+		{name: "protected setup failed", cleanupPending: true},
+		{name: "account removed", removeAccount: true},
+		{name: "account removal pending", removeAccount: true, cleanupPending: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newBackupPassFixture(t)
+			gid := fixtureFolderID(t)
+			f.state.DataVolume = "vol-12345678"
+			f.state.Version = 40
+			account := &f.state.Accounts[0]
+			account.GID, account.ProtectedUID = gid, gid+100
+			account.Programs = []protocol.Program{
+				{Name: "ledger", Data: "ledger", Generation: 39, State: protocol.ProgramInstalled},
+				{Name: "archive", Data: "ledger", Generation: 40, State: protocol.ProgramInstalled},
+			}
+			f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n", gid, gid), 0o644)
+			f.put("/etc/group", fmt.Sprintf("shell:x:990:\nacme:x:%d:\n", gid), 0o644)
+			f.put("/srv/acme/.git/config", "", 0o600)
+			f.put(backupProtectedAcme+"/data/ledger/books.db", walSQLite, 0o600)
+			f.putPackageStamps(f.at)
+			f.apply(f.state)
+			f.stream()
+			f.backup()
+
+			f.state.Version = 41
+			account.Programs = []protocol.Program{
+				{Name: "ledger", Data: "ledger", Generation: 41, State: protocol.ProgramRemoving},
+				{Name: "archive", Data: "ledger", Generation: 42, State: protocol.ProgramRemoving},
+			}
+			f.apply(f.state)
+			const finals = linux.BackupDir + "/data-final/acme"
+			f.put(finals+"/ledger", "done 39\n", 0o600)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			f.execute = func(c linux.Command) (linux.Result, error) {
+				if c.Name == "systemctl" && c.Args[0] == "is-active" {
+					return linux.Result{ExitCode: 3, Stdout: []byte("inactive\n")}, nil
+				}
+				if c.Name == f.path(linux.ResticPath) && c.Args[3] == "backup" {
+					close(started)
+					select {
+					case <-release:
+						f.summary(c)
+					case <-ctx.Done():
+						return linux.Result{}, ctx.Err()
+					}
+				}
+				return linux.Result{}, nil
+			}
+			backupDone := make(chan error, 1)
+			go func() { backupDone <- f.host.Backup(ctx, f.state) }()
+			select {
+			case <-started:
+			case err := <-backupDone:
+				t.Fatalf("older Backup finished before the final snapshot: %v", err)
+			case <-ctx.Done():
+				t.Fatal("older Backup did not reach the final snapshot")
+			}
+			next := f.state
+			next.Accounts = slices.Clone(next.Accounts)
+			next.Version++
+			next.Accounts[0].Programs = nil
+			if test.removeAccount {
+				next.Accounts[0].State = protocol.AccountRemoved
+				if !test.cleanupPending {
+					next.Backup = nil
+				}
+			} else {
+				archive := account.Programs[1]
+				archive.State = protocol.ProgramInstalled
+				next.Accounts[0].Programs = []protocol.Program{archive}
+				if test.cleanupPending {
+					f.answer = func(call string) (linux.Result, bool) {
+						return linux.Result{ExitCode: 1}, strings.HasPrefix(call, "groupadd --system --gid ") && strings.HasSuffix(call, " _acme")
+					}
+				}
+			}
+			var wantErr error
+			if test.removeAccount && test.cleanupPending {
+				wantErr = machine.ErrRemovalPending
+			}
+			if err := f.host.Apply(ctx, next); !errors.Is(err, wantErr) {
+				t.Fatalf("newer Apply failed during the snapshot: %v", err)
+			}
+			if test.cleanupPending {
+				f.expectFile(finals+"/ledger", "done 39\n", 0o600)
+			} else {
+				f.expectAbsent(finals + "/ledger")
+			}
+			close(release)
+			select {
+			case err := <-backupDone:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("older Backup did not finish")
+			}
+			switch {
+			case test.cleanupPending:
+				f.expectFile(finals+"/ledger", "done 41\n", 0o600)
+				f.expectFile(finals+"/archive", "done 42\n", 0o600)
+			case test.removeAccount:
+				f.expectAbsent(finals)
+			default:
+				f.expectAbsent(finals + "/ledger")
+				f.expectFile(finals+"/archive", "done 42\n", 0o600)
+			}
+		})
+	}
+}
+
+func TestDelayedProtectedFinalCannotPublishForPriorAccount(t *testing.T) {
+	// R-7V2M-IYDT
+	for _, test := range []struct {
+		name  string
+		reuse bool
+	}{
+		{name: "account omitted"},
+		{name: "slug reused", reuse: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newBackupPassFixture(t)
+			gid := fixtureFolderID(t)
+			f.state.DataVolume = "vol-12345678"
+			f.state.Version = 41
+			account := &f.state.Accounts[0]
+			account.GID, account.ProtectedUID = gid, gid+100
+			account.Programs = []protocol.Program{
+				{Name: "ledger", Data: "ledger", Generation: 41, State: protocol.ProgramRemoving},
+			}
+			f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n", gid, gid), 0o644)
+			f.put("/etc/group", fmt.Sprintf("shell:x:990:\nacme:x:%d:\n", gid), 0o644)
+			f.put("/srv/acme/.git/config", "", 0o600)
+			const database = backupProtectedAcme + "/data/ledger/books.db"
+			f.put(database, walSQLite, 0o600)
+			f.putPackageStamps(f.at)
+			f.apply(f.state)
+
+			const finals = linux.BackupDir + "/data-final/acme"
+			f.put(finals+"/ledger", "done 39\n", 0o600)
+			removed := f.state
+			removed.Version++
+			removed.Backup = nil
+			removed.Accounts = []protocol.Account{{
+				Slug: "acme", GID: gid, ProtectedUID: gid + 100, State: protocol.AccountRemoved,
+			}}
+			f.apply(removed)
+			f.expectAbsent(finals)
+
+			next := removed
+			next.Accounts = nil
+			if test.reuse {
+				next.Version++
+				next.Accounts = []protocol.Account{{
+					Slug: "acme", GID: gid + 200, ProtectedUID: gid + 201, State: protocol.AccountActive,
+				}}
+				f.put("/etc/passwd", "", 0o644)
+				f.put("/etc/group", "shell:x:990:\n", 0o644)
+			}
+			f.apply(next)
+			// The old path holds data again, either foreign or a new owner's.
+			f.put(database, walSQLite, 0o600)
+			if test.reuse {
+				f.put(finals+"/ledger", "done 98\n", 0o600)
+			}
+			stopped := false
+			f.execute = func(c linux.Command) (linux.Result, error) {
+				if c.Name == "systemctl" && slices.Equal(c.Args, []string{"stop", "accountsd-litestream@acme.service"}) {
+					stopped = true
+					return linux.Result{ExitCode: 1}, nil
+				}
+				return linux.Result{}, nil
+			}
+			if err := f.host.Backup(t.Context(), f.state); err == nil || !stopped {
+				t.Fatalf("delayed Backup did not attempt the prior account's final: %v", err)
+			}
+			if test.reuse {
+				f.expectFile(finals+"/ledger", "done 98\n", 0o600)
+			} else {
+				f.expectAbsent(finals)
+			}
 		})
 	}
 }
@@ -244,11 +455,11 @@ func TestProtectedProgramFinalSkipsAccountWithoutProtectedUID(t *testing.T) {
 	if len(f.backupCommands) != 0 {
 		t.Fatalf("account without a protected UID ran backup commands: %v", f.backupCommands)
 	}
-	f.expectAbsent(linux.BackupDir + "/protected/acme/ledger")
+	f.expectAbsent(linux.BackupDir + "/data-final/acme/ledger")
 }
 
 func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
-	// R-0AS6-J7WU
+	// R-861P-YW22
 	for _, tc := range []struct {
 		name       string
 		firstExit  int
@@ -299,7 +510,7 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 			if !slices.Equal(verbs, tc.wantVerbs) {
 				t.Fatalf("restic commands = %v, want %v", verbs, tc.wantVerbs)
 			}
-			const directory = linux.BackupDir + "/protected/acme"
+			const directory = linux.BackupDir + "/data-final/acme"
 			if record, err := os.ReadFile(f.path(directory + "/first")); err != nil || !strings.HasPrefix(string(record), "failed 1 "+tc.firstError) {
 				t.Fatalf("first record = %q, %v", record, err)
 			}
@@ -311,7 +522,7 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 }
 
 func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
-	// R-ZSHO-SNSF R-Z1NW-DPH5 R-11LY-Y684 R-141R-PPPI
+	// R-AFQZ-LIQL R-9OX7-6KFB R-8VNM-02MN R-8Y3E-RM41
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -380,7 +591,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 }
 
 func TestPartialRestoreUsesProtectedFolder(t *testing.T) {
-	// R-141R-PPPI R-YPGW-K027 R-YRWP-BJJL R-EDOR-CT1E R-ZUXH-K79T
+	// R-8Y3E-RM41 R-9DY3-QMR2 R-9F60-4EHR R-EDOR-CT1E R-AGYV-ZAHA
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()

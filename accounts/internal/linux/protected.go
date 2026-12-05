@@ -65,6 +65,7 @@ func (h *Host) protectedDiagnostic(slug, name string, err error) {
 }
 
 func (h *Host) applyProtected(ctx context.Context, s protocol.DesiredState) {
+	h.trackProtectedFinalAccounts(s)
 	if err := h.writeProtectedFile(ctx, ProfilePath, []byte(protectedProfile), 0o644); err != nil {
 		h.protectedDiagnostic("", "", err)
 	}

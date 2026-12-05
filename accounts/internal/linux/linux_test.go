@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM R-Z43P-58YJ
+	// R-ZWIA-KLSM R-9RCZ-Y3WP
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -525,7 +525,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-Z43P-58YJ R-3ENQ-ECHG
+	// R-ZWIA-KLSM R-9RCZ-Y3WP R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"

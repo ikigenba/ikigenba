@@ -11,7 +11,7 @@ import (
 )
 
 func TestMemoryStreamPausesOnlyForReleasedProtectedData(t *testing.T) {
-	// R-ZCMZ-TN5E R-YJDE-N5CQ
+	// R-9YOE-8QCV R-97UL-TS1L
 	for _, tc := range []struct {
 		name      string
 		discard   bool

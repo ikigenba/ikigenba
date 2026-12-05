@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -14,17 +17,17 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
-func protectedBackupRecord(slug, data string) string {
-	return BackupDir + "/protected/" + slug + "/" + data
+func protectedBackupDirectory(slug string) string {
+	return BackupDir + "/data-final/" + slug
 }
 
-func (h *Host) readProtectedBackupRecord(slug, data string) (string, error) {
-	record := protectedBackupRecord(slug, data)
+func (h *Host) readProtectedBackupRecord(slug, program string) string {
+	record := filepath.Join(protectedBackupDirectory(slug), program)
 	if err := h.backupDirectory(filepath.Dir(record), "", false); err != nil {
-		return "", err
+		return ""
 	}
-	value, err := h.readBounded(record)
-	return string(value), err
+	value, _ := h.readBoundedStateFile(record, true)
+	return string(value)
 }
 
 func (h *Host) backupProtectedFinals(ctx context.Context, s protocol.DesiredState, accounts []protocol.Account) error {
@@ -34,38 +37,108 @@ func (h *Host) backupProtectedFinals(ctx context.Context, s protocol.DesiredStat
 		if !ok || account.ProtectedUID == 0 {
 			continue
 		}
-		for _, program := range account.Programs {
-			if !machine.ReleasesProtectedData(account, program) || valid.ProgramName(program.Data) != nil {
-				continue
-			}
-			path := ProtectedRoot + "/" + account.Slug + "/data/" + program.Data
-			stat, err := h.restoreEntry(path)
-			switch {
-			case err == nil && stat.Mode&unix.S_IFMT == unix.S_IFDIR:
-				err = h.backupProtectedFinal(ctx, s, account, credentials, program, path)
-			case missingBackupDirectory(err):
-				err = nil
-			}
+		pending := h.pendingProtectedFinals(account)
+		for _, data := range pending.order {
+			err := h.backupProtectedFinal(ctx, s, account, credentials, data, pending.programs[data])
 			passErr = firstBackupError(passErr, err)
 		}
 	}
 	return passErr
 }
 
-func (h *Host) backupProtectedFinal(ctx context.Context, s protocol.DesiredState, account protocol.Account, c protocol.Credentials, program protocol.Program, path string) error {
-	record := protectedBackupRecord(account.Slug, program.Data)
-	done := fmt.Sprintf("done %d\n", program.Generation)
-	failed := fmt.Sprintf("failed %d ", program.Generation)
-	current, err := h.readProtectedBackupRecord(account.Slug, program.Data)
-	if err == nil && (current == done || strings.HasPrefix(current, failed)) {
+type protectedFinals struct {
+	order    []string
+	programs map[string][]protocol.Program
+}
+
+func (h *Host) pendingProtectedFinals(account protocol.Account) protectedFinals {
+	pending := protectedFinals{programs: make(map[string][]protocol.Program)}
+	for _, program := range account.Programs {
+		if valid.ProgramName(program.Name) != nil || valid.ProgramName(program.Data) != nil ||
+			!machine.ReleasesProtectedData(account, program) {
+			continue
+		}
+		current := h.readProtectedBackupRecord(account.Slug, program.Name)
+		if current == removalDone(program.Generation) || strings.HasPrefix(current, protectedFinalFailed(program.Generation)) {
+			continue
+		}
+		if len(pending.programs[program.Data]) == 0 {
+			pending.order = append(pending.order, program.Data)
+		}
+		pending.programs[program.Data] = append(pending.programs[program.Data], program)
+	}
+	return pending
+}
+
+func (h *Host) backupProtectedFinal(ctx context.Context, s protocol.DesiredState, account protocol.Account, c protocol.Credentials, data string, programs []protocol.Program) error {
+	path := filepath.Join(ProtectedRoot, account.Slug, "data", data)
+	stat, err := h.restoreEntry(path)
+	if missingBackupDirectory(err) {
 		return nil
 	}
-	failure := h.snapshotProtectedFinal(ctx, s, account, c, path)
-	if failure != nil {
-		done = failed + strings.NewReplacer("\r", " ", "\n", " ").Replace(backupErrorPrefix(failure.Error())) + "\n"
+	if err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return err
 	}
-	_, err = h.writeBackupFile(record, []byte(done))
-	return errors.Join(failure, err)
+	failure := h.snapshotProtectedFinal(ctx, s, account, c, path)
+	return errors.Join(failure, h.publishProtectedBackupRecords(ctx, s.Version, account, programs, failure))
+}
+
+func protectedFinalFailed(generation int64) string {
+	return fmt.Sprintf("failed %d ", generation)
+}
+
+func (h *Host) writeProtectedBackupRecord(slug string, program protocol.Program, failure error) error {
+	record := filepath.Join(protectedBackupDirectory(slug), program.Name)
+	outcome := removalDone(program.Generation)
+	if failure != nil {
+		outcome = protectedFinalFailed(program.Generation) + strings.NewReplacer("\r", " ", "\n", " ").Replace(backupErrorPrefix(failure.Error())) + "\n"
+	}
+	_, err := h.writeBackupFile(record, []byte(outcome))
+	return err
+}
+
+func (h *Host) pruneProtectedBackupRecords(version int64, account protocol.Account) error {
+	h.protectedFinalMu.Lock()
+	defer h.protectedFinalMu.Unlock()
+	path := protectedBackupDirectory(account.Slug)
+	if err := h.sweepProtectedBackupRecords(path, account.Programs); err != nil {
+		return err
+	}
+	h.recordProtectedFinalPrune(version, account, account.Programs)
+	return nil
+}
+
+func (h *Host) sweepProtectedBackupRecords(path string, programs []protocol.Program) error {
+	if err := h.backupDirectory(path, "", false); err != nil {
+		return err
+	}
+	dir, err := openBackupDirectory(unix.AT_FDCWD, h.path(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return hostError(path, err)
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, err := dir.ReadDir(ReadBatch)
+		for _, entry := range entries {
+			if entry.IsDir() || slices.ContainsFunc(programs, func(program protocol.Program) bool {
+				return program.Name == entry.Name()
+			}) {
+				continue
+			}
+			if err := unix.Unlinkat(int(dir.Fd()), entry.Name(), 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return hostError(filepath.Join(path, entry.Name()), err)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return hostError(path, err)
+		}
+	}
 }
 
 func (h *Host) snapshotProtectedFinal(ctx context.Context, s protocol.DesiredState, account protocol.Account, c protocol.Credentials, path string) error {

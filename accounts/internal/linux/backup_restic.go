@@ -201,6 +201,8 @@ func backupCheckDue(facts backupAccountFacts, now time.Time, settings protocol.S
 
 // Backup takes due restic snapshots and checks, or executes a requested restore.
 func (h *Host) Backup(ctx context.Context, s protocol.DesiredState) (result error) {
+	h.trackProtectedFinalBackup(s.Accounts)
+	defer h.trackProtectedFinalBackup(nil)
 	ctx, pruneErr := h.beginBackupFacts(ctx, s)
 	b := s.Backup
 	dirErr := h.privateBackupDir(BackupDir)

@@ -11,7 +11,7 @@ import (
 )
 
 func TestStreamLeavesProtectedFinalInControlOfUnit(t *testing.T) {
-	// R-YJDE-N5CQ R-ZBF3-FVEP R-YKLB-0X3F
+	// R-97UL-TS1L R-9XGH-UYM6 R-992I-7JSA
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.ProtectedUID = 20100
@@ -78,7 +78,7 @@ func TestStreamLeavesProtectedFinalInControlOfUnit(t *testing.T) {
 	if !slices.Equal(events, []string{"stop", "is-active", "snapshot", "is-active"}) {
 		t.Fatalf("final events = %v", events)
 	}
-	f.expectFile(linux.BackupDir+"/protected/acme/ledger", "done 2\n", 0o600)
+	f.expectFile(linux.BackupDir+"/data-final/acme/ledger", "done 2\n", 0o600)
 	f.expectFile(config, string(configBefore), 0o600)
 	f.expectFile(env, string(envBefore), 0o600)
 	f.expectFile(meta, "replica state", 0o600)
@@ -100,7 +100,7 @@ func TestStreamLeavesProtectedFinalInControlOfUnit(t *testing.T) {
 }
 
 func TestStreamKeepsReleasingUnitOutOfValidBackupSweep(t *testing.T) {
-	// R-YJDE-N5CQ R-YKLB-0X3F
+	// R-97UL-TS1L R-992I-7JSA
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.ProtectedUID = 20100
@@ -147,7 +147,7 @@ func TestStreamKeepsReleasingUnitOutOfValidBackupSweep(t *testing.T) {
 }
 
 func TestStreamReconcilesOtherUnitsDuringProtectedRelease(t *testing.T) {
-	// R-YJDE-N5CQ R-ZBF3-FVEP R-YKLB-0X3F
+	// R-97UL-TS1L R-9XGH-UYM6 R-992I-7JSA
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	f.state.Accounts[0].Programs = []protocol.Program{

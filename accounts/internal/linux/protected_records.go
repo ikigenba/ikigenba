@@ -171,7 +171,7 @@ func (h *Host) reconcilePrograms(ctx context.Context, s protocol.DesiredState, a
 			h.protectedDiagnostic(a.Slug, program.Name, err)
 		}
 	}
-	return nil
+	return h.pruneProtectedBackupRecords(s.Version, a)
 }
 
 func (h *Host) inspectProtected(s protocol.DesiredState) []protocol.Protected {

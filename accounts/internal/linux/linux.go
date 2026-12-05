@@ -204,6 +204,8 @@ type Host struct {
 	pressureMu        sync.RWMutex
 	pressure          map[pressureUser]pressureState
 	protectedReasons  atomic.Pointer[map[string]string]
+	protectedFinalMu  sync.Mutex
+	protectedFinals   protectedFinalLifecycle
 	programDigests    map[string]programDigest
 
 	previousCPU     cpuTimes

@@ -59,6 +59,10 @@ func (h *Host) mkdir(hostPath string) error {
 
 // readBounded reads a protected state file without following its final entry.
 func (h *Host) readBounded(path string) ([]byte, error) {
+	return h.readBoundedStateFile(path, false)
+}
+
+func (h *Host) readBoundedStateFile(path string, allowLarger bool) ([]byte, error) {
 	full := h.path(path)
 	fd, err := unix.Open(full, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -73,7 +77,7 @@ func (h *Host) readBounded(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, hostError(path, fs.ErrInvalid)
 	}
-	if info.Size() > MaxCapture {
+	if !allowLarger && info.Size() > MaxCapture {
 		return nil, hostError(path, machine.ErrTooLarge)
 	}
 	value, err := io.ReadAll(io.LimitReader(f, MaxCapture))
