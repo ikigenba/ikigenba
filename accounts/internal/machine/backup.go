@@ -5,7 +5,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
@@ -188,13 +187,13 @@ func (m *Memory) Stream(ctx context.Context, s protocol.DesiredState) error {
 			backup.clearError()
 		}
 		if disk != nil {
-			m.streamAccount(disk, a.Slug, backup.gid, c, now, failing[a.Slug], a.ProtectedUID != 0)
+			m.streamAccount(disk, a.Slug, backup.gid, c, now, failing[a.Slug])
 		}
 	}
 	return nil
 }
 
-func (m *Memory) streamAccount(disk *memoryDisk, slug string, gid int64, c protocol.Credentials, now time.Time, failing, protectedEnabled bool) {
+func (m *Memory) streamAccount(disk *memoryDisk, slug string, gid int64, c protocol.Credentials, now time.Time, failing bool) {
 	disk.mu.Lock()
 	defer disk.mu.Unlock()
 	replicas := disk.replicas[slug]
@@ -202,14 +201,7 @@ func (m *Memory) streamAccount(disk *memoryDisk, slug string, gid int64, c proto
 		replicas = &memoryReplicas{gid: gid, databases: make(map[string]*memoryReplica)}
 		disk.replicas[slug] = replicas
 	}
-	var paths []string
-	for path := range disk.databases[slug] {
-		if protectedEnabled || !strings.HasPrefix(path, "protected/") {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
-	for _, path := range paths {
+	for _, path := range slices.Sorted(maps.Keys(disk.databases[slug])) {
 		db := disk.databases[slug][path]
 		replica := replicas.databases[path]
 		if replica == nil {

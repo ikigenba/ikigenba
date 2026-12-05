@@ -20,17 +20,11 @@ import (
 )
 
 func TestApplyInvalidStateDoesNothing(t *testing.T) {
-	// R-OANH-JH1Y
+	// R-2X3H-3TR5 R-2YBD-HLHU
 	acct := protocol.Account{Slug: "citron", GID: 20000, State: protocol.AccountActive}
 	user := protocol.User{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}
 	cases := map[string]func(*protocol.DesiredState){
-		"slug": func(s *protocol.DesiredState) { s.Accounts[0].Slug = "invalid/name" },
-		"protected active account": func(s *protocol.DesiredState) {
-			s.Accounts = append(s.Accounts, protocol.Account{Slug: "protected", GID: 20002, State: protocol.AccountActive})
-		},
-		"protected removed account": func(s *protocol.DesiredState) {
-			s.Accounts = append(s.Accounts, protocol.Account{Slug: "protected", GID: 20002, State: protocol.AccountRemoved})
-		},
+		"slug":           func(s *protocol.DesiredState) { s.Accounts[0].Slug = "invalid/name" },
 		"name":           func(s *protocol.DesiredState) { s.Users[0].Name = "shell" },
 		"account absent": func(s *protocol.DesiredState) { s.Users[0].Account = "absent" },
 		"small gid":      func(s *protocol.DesiredState) { s.Accounts[0].GID = 999 },

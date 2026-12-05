@@ -156,12 +156,24 @@ func deleteProtectedGroup(q query, name string) error {
 }
 
 func bumpAccount(w *writing, account string) error {
-	var host string
-	if err := w.row("SELECT host FROM accounts WHERE slug = ?", account).Scan(&host); err != nil {
+	var h Host
+	if err := w.row(`SELECT h.name, h.seq, h.operation, h.version
+		FROM hosts h JOIN accounts a ON a.host = h.name WHERE a.slug = ?`, account).
+		Scan(&h.Name, &h.Seq, &h.Operation, &h.Version); err != nil {
 		return err
 	}
-	_, err := w.bump(host)
+	_, err := w.bumpPublishedAccounts(h)
 	return err
+}
+
+// bumpPublishedAccounts changes the version only if Desired includes the
+// host's accounts. Admission publishes withheld changes with its own bump.
+func (w *writing) bumpPublishedAccounts(h Host) (int64, error) {
+	withheld, _, err := replacementState(w.query, h)
+	if err != nil || withheld {
+		return h.Version, err
+	}
+	return w.bump(h.Name)
 }
 
 // DeleteGroupAs deletes a manual group in an active admin's account.
@@ -239,7 +251,12 @@ func (s *Store) changeGroupMembership(ctx context.Context, actor, group, user st
 		if err := applyGroupMembership(w.query, &g, user, index, add); err != nil {
 			return groupChange{}, err
 		}
-		return groupChange{group: g, changed: true}, bumpAccount(w, u.Account)
+		out := groupChange{group: g, changed: true}
+		if state == UserRemoving {
+			// Desired already omits this member.
+			return out, nil
+		}
+		return out, bumpAccount(w, u.Account)
 	})
 	return out.group, out.changed, err
 }

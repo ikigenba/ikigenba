@@ -71,6 +71,7 @@ func TestMemoryProtectedSnapshotAfterFolderConflict(t *testing.T) {
 }
 
 func TestMemoryStreamUsesEachAccountsAccessKey(t *testing.T) {
+	// R-YJ1G-3C32
 	s := backupState()
 	s.Accounts[0].ProtectedUID = 20001
 	s.Accounts = append(s.Accounts,
@@ -101,18 +102,28 @@ func TestMemoryStreamUsesEachAccountsAccessKey(t *testing.T) {
 		m.AddDatabase(account.Slug, path, true)
 	}
 	m.AddDatabase("acme", protectedPath, true)
+	m.AddDatabase("beta", protectedPath, true)
 	s.Accounts[3].State = protocol.AccountRemoved
 	runPass(t, m.Stream, s)
 	want := []putCall{
 		{acme, protocol.AccountPrefix("acme") + path},
 		{acme, protocol.AccountPrefix("acme") + protectedPath},
 		{beta, protocol.AccountPrefix("beta") + path},
+		{beta, protocol.AccountPrefix("beta") + protectedPath},
 	}
 	if !maps.Equal(putCounts(calls), putCounts(want)) {
 		t.Fatalf("Put calls = %+v, want %+v", calls, want)
 	}
-	backups := m.State().Backups
-	if len(backups) != 3 || backups[2].Account != "cedar" || backups[2].Error != machine.NoCredentials {
-		t.Fatalf("backups = %+v, want NoCredentials for cedar", backups)
+	databases := []protocol.Database{
+		{Path: path, Oldest: now, Written: now, Synced: now},
+		{Path: protectedPath, Oldest: now, Written: now, Synced: now},
+	}
+	wantBackups := []protocol.AccountBackup{
+		{Account: "acme", Databases: databases, DatabaseTotal: 2, Written: now, Synced: now},
+		{Account: "beta", Databases: databases, DatabaseTotal: 2, Written: now, Synced: now},
+		{Account: "cedar", Error: machine.NoCredentials, Databases: []protocol.Database{{Path: path}}, DatabaseTotal: 1},
+	}
+	if got := inspect(t, m, s).Backups; !reflect.DeepEqual(got, wantBackups) {
+		t.Fatalf("backups = %+v, want %+v", got, wantBackups)
 	}
 }

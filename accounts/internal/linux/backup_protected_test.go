@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,7 +19,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-DVE9-M8WZ R-GPTT-QZ7B R-Q9DN-Q628 R-OFJ3-2K0Q R-QALK-3XSX
+	// R-OEB6-OSA1 R-DVE9-M8WZ R-GPTT-QZ7B R-Q9DN-Q628 R-OFJ3-2K0Q R-QALK-3XSX
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -32,7 +33,13 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 	if err := os.Symlink(f.path(protected), f.path(backupProtectedAcme+"/data/linked.db")); err != nil {
 		t.Fatal(err)
 	}
+	ordinaryBefore := snapshotApplyHost(t, f.path("/srv/acme"))
+	protectedBefore := snapshotApplyHost(t, f.path(backupProtectedAcme))
 	f.stream()
+	if !reflect.DeepEqual(ordinaryBefore, snapshotApplyHost(t, f.path("/srv/acme"))) ||
+		!reflect.DeepEqual(protectedBefore, snapshotApplyHost(t, f.path(backupProtectedAcme))) {
+		t.Fatal("Stream changed the account or protected tree")
+	}
 	report := f.report().Backups[0]
 	if report.DatabaseTotal != 3 || report.DatabaseErrors != 1 || len(report.Databases) != 3 ||
 		report.Databases[0].Path != "data/books.db" || report.Databases[1].Path != "protected/data/ledger/books.db" ||

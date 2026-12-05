@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -211,7 +212,7 @@ fi
 }
 
 func TestApplyProtectedFailureIsLocalAndReported(t *testing.T) {
-	// R-4954-VOYF R-OLMK-ZEQ7 R-QVBU-M1EQ R-OU5V-NSX2
+	// R-4954-VOYF R-OLMK-ZEQ7 R-QVBU-M1EQ R-OU5V-NSX2 R-OQI6-IHOZ
 	if linux.DiagProtected == "" || strings.ContainsAny(linux.DiagProtected, "\r\n") {
 		t.Fatalf("invalid diagnostic name %q", linux.DiagProtected)
 	}
@@ -665,7 +666,7 @@ func programSharingData(p protocol.Program) protocol.Program {
 }
 
 func TestApplyRemovesProtectedAccountAfterFinalAndBeforeOrdinaryFolder(t *testing.T) {
-	// R-ORQ2-W9FO R-OSXZ-A16D
+	// R-2ZJ9-VD8J R-OSXZ-A16D
 	f := newRemovalApplyFixture(t)
 	a := &f.state.Accounts[0]
 	a.ProtectedUID = f.gid + 100
@@ -677,7 +678,7 @@ func TestApplyRemovesProtectedAccountAfterFinalAndBeforeOrdinaryFolder(t *testin
 	f.put(removalFolder+"/keep", "ordinary", 0o600)
 	f.put(protectedRecord, "old record", 0o600)
 	f.put(finalRecord, "done 7\n", 0o600)
-	if err := f.host.Apply(t.Context(), f.state); !errors.Is(err, machine.ErrRemovalPending) {
+	if err := f.host.Apply(t.Context(), f.state); !errors.Is(err, machine.ErrRemovalPending) || !strings.Contains(err.Error(), a.Slug) {
 		t.Fatalf("expected pending removal, got %v", err)
 	}
 	f.expectFile(protectedAcme+"/data/books/keep", "protected", 0o600)
@@ -698,7 +699,7 @@ func TestApplyRemovesProtectedAccountAfterFinalAndBeforeOrdinaryFolder(t *testin
 }
 
 func TestApplyPreservesProtectedTreesForRemovedAccountWithoutProtectedUID(t *testing.T) {
-	// R-ORQ2-W9FO R-OSXZ-A16D
+	// R-2ZJ9-VD8J R-OSXZ-A16D
 	f := newRemovalApplyFixture(t)
 	protectedUID := f.gid + 100
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n_acme:x:%d:%d::/srv/protected/acme:/usr/sbin/nologin\n",
@@ -722,6 +723,34 @@ func TestApplyPreservesProtectedTreesForRemovedAccountWithoutProtectedUID(t *tes
 	}
 	f.expectAbsent(removalFolder)
 	f.expectSelected(isAccountCleanup, f.rmCall(removalTree), "userdel acme", "groupdel acme")
+}
+
+func TestApplyRemovesReleasedProtectedFolderAndPreservesForeignEntry(t *testing.T) {
+	// R-2ZJ9-VD8J
+	t.Run("backup settings absent", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Accounts[0].ProtectedUID = f.gid + 100
+		f.put(protectedAcme+"/keep", "protected", 0o600)
+		f.put(removalFolder+"/keep", "ordinary", 0o600)
+		f.apply(f.state)
+		f.expectAbsent(protectedAcme)
+		f.expectAbsent(removalFolder)
+	})
+	t.Run("foreign entry with backup configured", func(t *testing.T) {
+		f := newRemovalApplyFixture(t)
+		f.state.Accounts[0].ProtectedUID = f.gid + 100
+		f.state.Backup = installTestState().Backup
+		f.put(linux.ProtectedRoot+"/outside/keep", "foreign", 0o600)
+		if err := os.Symlink(f.path(linux.ProtectedRoot+"/outside"), f.path(protectedAcme)); err != nil {
+			t.Fatal(err)
+		}
+		f.apply(f.state)
+		if got, err := os.Readlink(f.path(protectedAcme)); err != nil || got != f.path(linux.ProtectedRoot+"/outside") {
+			t.Fatalf("foreign protected entry = %q, %v", got, err)
+		}
+		f.expectFile(linux.ProtectedRoot+"/outside/keep", "foreign", 0o600)
+		f.expectSelected(isAccountCleanup, "userdel acme", "groupdel acme")
+	})
 }
 
 func TestApplyIgnoresOversizedAndMalformedProgramRecord(t *testing.T) {
@@ -756,7 +785,7 @@ func TestApplyIgnoresOversizedAndMalformedProgramRecord(t *testing.T) {
 }
 
 func TestInspectDropsDigestsForProgramsItNoLongerReports(t *testing.T) {
-	// R-YOBT-6MKO
+	// R-YOBT-6MKO R-OQI6-IHOZ
 	f := newProtectedFixture(t)
 	f.install()
 	f.put(ledgerBinary, "aa", 0o750)
@@ -779,6 +808,56 @@ func TestInspectDropsDigestsForProgramsItNoLongerReports(t *testing.T) {
 	next := fmt.Sprintf("%x", sha256.Sum256([]byte("bb")))
 	if got := f.report()[0].Programs[0].SHA256; got != next {
 		t.Fatalf("digest after eviction = %s, want %s", got, next)
+	}
+}
+
+func TestInspectReadsProtectedProgramsInOrder(t *testing.T) {
+	// R-OQI6-IHOZ
+	f := newProtectedFixture(t)
+	a := f.state.Accounts[0]
+	a.Programs = []protocol.Program{{Name: "zulu"}, {Name: "ledger", Generation: 9}, {Name: "../invalid"}, {Name: "alpha"}}
+	const ledgerBytes = "installed program"
+	f.put(ledgerBinary, ledgerBytes, 0o750)
+	info := f.stat(ledgerBinary)
+	recorded := fmt.Sprintf("%x", sha256.Sum256([]byte("recorded content")))
+	f.put(protectedRecord, fmt.Sprintf("ledger 7 %s %d %d %d %s\n",
+		protocol.ReasonNoSource, info.Size(), info.ModTime().UnixNano(), info.Sys().(*syscall.Stat_t).Ino, recorded), 0o600)
+	if err := os.Symlink(f.path(ledgerBinary), f.path(protectedAcme+"/bin/alpha")); err != nil {
+		t.Fatal(err)
+	}
+	f.state.Accounts = []protocol.Account{
+		{Slug: "zebra", GID: a.GID + 1, State: protocol.AccountActive, ProtectedUID: a.ProtectedUID + 1},
+		{Slug: "legacy", GID: a.GID + 2, State: protocol.AccountActive},
+		{Slug: "removed", GID: a.GID + 3, State: protocol.AccountRemoved, ProtectedUID: a.ProtectedUID + 3},
+		a,
+	}
+	withoutAccounts := f.state
+	withoutAccounts.Accounts = nil
+	if _, err := linux.New(f.env).Inspect(t.Context(), withoutAccounts); err != nil {
+		t.Fatal(err)
+	}
+	commandsWithoutProtected := f.commands
+	f.commands = nil
+	before := snapshotApplyHost(t, f.root)
+	want := []protocol.Protected{
+		{GID: a.GID, Programs: []protocol.ProgramReport{
+			{Name: "alpha"},
+			{Name: "ledger", Generation: 7, Reason: protocol.ReasonNoSource, SHA256: recorded},
+			{Name: "zulu"},
+		}},
+		{GID: a.GID + 1},
+	}
+	if got := f.report(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("protected report = %+v, want %+v", got, want)
+	}
+	if !slices.Equal(f.commands, commandsWithoutProtected) || !reflect.DeepEqual(snapshotApplyHost(t, f.root), before) {
+		t.Fatal("Inspect performed commands or changed host files for protected programs")
+	}
+	const changed = "updated program with a different size"
+	f.put(ledgerBinary, changed, 0o750)
+	want[0].Programs[1].SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(changed)))
+	if got := f.report(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("protected report after metadata changed = %+v, want %+v", got, want)
 	}
 }
 

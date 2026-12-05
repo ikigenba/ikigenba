@@ -552,7 +552,7 @@ func TestBackupPassResticInstallRetry(t *testing.T) {
 }
 
 func TestStreamPassLitestreamInstallRetry(t *testing.T) {
-	// R-Q0UD-1RVD
+	// R-Q0UD-1RVD R-PA0K-MTK3
 	f := newHardeningFixture(t)
 	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	now := start

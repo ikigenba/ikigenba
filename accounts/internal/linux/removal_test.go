@@ -666,7 +666,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-PPV9-LU74
+	// R-30R6-94Z8
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup

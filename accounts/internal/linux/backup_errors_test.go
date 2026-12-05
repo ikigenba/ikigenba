@@ -406,6 +406,7 @@ func TestStreamPassErrorNamesUnreadableDatabasePath(t *testing.T) {
 }
 
 func TestBackupInspectErrorPrecedence(t *testing.T) {
+	// R-PA0K-MTK3
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

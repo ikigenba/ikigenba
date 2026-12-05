@@ -247,10 +247,11 @@ func TestAccountResticWaitsForItsWalk(t *testing.T) {
 }
 
 func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
+	// R-OEB6-OSA1
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/z.db", plainSQLite, 0o660)
 	f.put("/srv/acme/data/mixed.db", "SQLite format 3\x00\x00\x00\x02\x01", 0o600)
-	f.put("/srv/acme/data/a.db", walSQLite, 0o640)
+	f.put("/srv/acme/data/a.db", walSQLite, 0o440)
 	f.put("/srv/acme/data/b.db", "not a database", 0o600)
 	f.put("/srv/acme/data/invalid\x01name", walSQLite, 0o600)
 	f.put("/srv/acme/data/invalid\xffname", walSQLite, 0o600)
@@ -274,7 +275,7 @@ func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
 		t.Fatalf("config = %s, %v", config, err)
 	}
 	assertUnchanged(t, f.path("/srv/acme/data/a.db"), before)
-	f.expectFile("/srv/acme/data/a.db", walSQLite, 0o640)
+	f.expectFile("/srv/acme/data/a.db", walSQLite, 0o440)
 	f.expectFile("/srv/acme/data/z.db", plainSQLite, 0o660)
 	if err := os.Rename(f.path("/srv/acme/data"), f.path("/outside/original")); err != nil {
 		t.Fatal(err)
@@ -714,7 +715,7 @@ TimeoutStopSec=60
 }
 
 func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
-	// R-Q9DN-Q628
+	// R-Q9DN-Q628 R-PA0K-MTK3
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/one.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/two.db", walSQLite, 0o600)
@@ -814,8 +815,25 @@ func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
 	}
 }
 
+func TestBackupInspectListsActiveAccountsWithoutFactsInSlugOrder(t *testing.T) {
+	// R-PA0K-MTK3
+	f := newBackupPassFixture(t)
+	f.state.Accounts = []protocol.Account{
+		{Slug: "zulu", GID: 20002, State: protocol.AccountActive},
+		{Slug: "removed", GID: 20003, State: protocol.AccountRemoved},
+		{Slug: "acme", GID: 20001, State: protocol.AccountActive},
+	}
+	want := []protocol.AccountBackup{
+		{Account: "acme"},
+		{Account: "zulu", Error: machine.NoCredentials},
+	}
+	if got := f.report().Backups; !reflect.DeepEqual(got, want) {
+		t.Fatalf("backup report = %+v, want %+v", got, want)
+	}
+}
+
 func TestResticAccountCommandsAndReports(t *testing.T) {
-	// R-P1H9-YFD8 R-OFJ3-2K0Q R-6J73-AXEW R-P2P6-C73X R-PCGD-ED1H
+	// R-P1H9-YFD8 R-OFJ3-2K0Q R-6J73-AXEW R-P2P6-C73X R-PCGD-ED1H R-PA0K-MTK3
 	f := newBackupPassFixture(t)
 	f.state.Host = "host01"
 	f.state.Backup.Settings.CheckDays = 2

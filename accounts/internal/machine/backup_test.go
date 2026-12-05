@@ -194,7 +194,7 @@ func putCounts(puts []putCall) map[putCall]int {
 }
 
 func TestMemoryStream(t *testing.T) {
-	// R-YGLN-BSLO R-YQCU-DYJ8
+	// R-YJ1G-3C32 R-YGLN-BSLO R-YQCU-DYJ8
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond).In(time.FixedZone("test", -3600))
 	var puts []putCall
@@ -453,7 +453,7 @@ func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
 }
 
 func TestMemorySnapshotSchedule(t *testing.T) {
-	// R-8RX7-64FH R-QFH5-N0RP
+	// R-8RX7-64FH R-QFH5-N0RP R-QE99-9910
 	s := backupState()
 	now := fixtureTime.Add(time.Millisecond)
 	var puts []putCall
@@ -635,6 +635,7 @@ func TestMemoryRestoredAccountDropsSnapshotRetry(t *testing.T) {
 	}
 }
 
+// R-QE99-9910
 func TestMemoryInspectDatabaseAggregate(t *testing.T) {
 	s := backupState()
 	disks := machine.NewDisks()

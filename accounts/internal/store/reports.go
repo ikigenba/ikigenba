@@ -330,7 +330,7 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 			return Transition{}, err
 		}
 		if settled {
-			version, err = w.bump(host)
+			version, err = w.bumpPublishedAccounts(h)
 			if err != nil {
 				return Transition{}, err
 			}

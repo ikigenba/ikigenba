@@ -134,7 +134,7 @@ func TestProtectedProgramsWalkthrough(t *testing.T) {
 	}
 }
 
-// R-G432-K140 R-G5AY-XSUP R-G6IV-BKLE R-G7QR-PCC3 R-G1N9-SHMM
+// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-G1N9-SHMM
 func TestProtectedGroupChanges(t *testing.T) {
 	f := setupProtectedBox(t)
 	ctx := t.Context()
@@ -202,8 +202,12 @@ func TestProtectedGroupChanges(t *testing.T) {
 	must(t, err)
 	f.refuseUnchanged(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: bugs}, tools.UserRemoving)
 	before = f.version()
+	projected := f.desiredAccount()
 	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, box.MemberArgs{Group: booksGroup, User: bugs})), booksGroup, false, daffy)
-	f.advanced(before, 1)
+	f.advanced(before, 0)
+	if got := f.desiredAccount(); !reflect.DeepEqual(got, projected) {
+		t.Fatalf("removing a deleted user's membership changed desired account from %+v to %+v", projected, got)
+	}
 	before = f.version()
 	checkGroup(t, answer[tools.Group](t, f.call(box.ToolDeleteGroup, box.GroupArgs{Name: booksGroup})), booksGroup, false, daffy)
 	f.advanced(before, 1)
@@ -226,7 +230,7 @@ func TestProtectedGroupChanges(t *testing.T) {
 	f.refuseUnchanged(box.ToolCreateGroup, box.GroupArgs{Name: "acme_over"}, box.GroupLimit)
 }
 
-// R-PW5I-428G R-GA6K-GVTH R-G2V6-69DB
+// R-RF41-O0VZ R-RGBY-1SMO R-G2V6-69DB
 func TestProtectedProgramChanges(t *testing.T) {
 	f := setupProtectedBox(t)
 	ctx := t.Context()
@@ -389,7 +393,80 @@ func TestProtectedProgramChanges(t *testing.T) {
 	}
 }
 
-// R-PW5I-428G
+// R-R90J-R66I R-RA8G-4XX7 R-RBGC-IPNW R-RF41-O0VZ R-RGBY-1SMO
+func TestProtectedBoxChangesPublishAtAdmission(t *testing.T) {
+	f := setupProtectedBox(t)
+	ctx := t.Context()
+	h, err := f.st.Host(ctx, f.host)
+	must(t, err)
+	must(t, f.st.Finish(ctx, h.Operation, store.Update{
+		InstanceID: "original-instance", DataVolume: "data-volume", AllocationID: "elastic-address",
+	}))
+
+	const oldGroup = "acme_old"
+	_, err = f.st.CreateGroupAs(ctx, daffy, "old")
+	must(t, err)
+	_, err = f.st.AddGroupMemberAs(ctx, daffy, oldGroup, bugs)
+	must(t, err)
+	_, err = f.st.InstallProgramAs(ctx, daffy, viewer, "", ledgerFile)
+	must(t, err)
+	_, replacement, _, err := f.st.ReplaceHost(ctx, f.host, store.ReplaceVolume, store.Target{}, identity.Caller{UserID: "central-creator"})
+	must(t, err)
+	must(t, f.st.Retire(ctx, replacement.ID))
+	withheld, err := f.st.Desired(ctx, f.host)
+	must(t, err)
+	if len(withheld.Accounts) != 0 || len(withheld.Users) != 0 {
+		t.Fatalf("retired host still received accounts or users: %+v", withheld)
+	}
+	stillWithheld := func(tool string) {
+		t.Helper()
+		got, err := f.st.Desired(ctx, f.host)
+		must(t, err)
+		if !reflect.DeepEqual(got, withheld) {
+			t.Errorf("%s changed withheld desired state from %+v to %+v", tool, withheld, got)
+		}
+	}
+
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolCreateGroup, box.GroupArgs{Name: booksGroup})), booksGroup, false)
+	stillWithheld(box.ToolCreateGroup)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: bugs})), booksGroup, false, bugs)
+	stillWithheld(box.ToolAddGroupMember)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolAddGroupMember, box.MemberArgs{Group: booksGroup, User: daffy})), booksGroup, false, bugs, daffy)
+	stillWithheld(box.ToolAddGroupMember)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolRemoveGroupMember, box.MemberArgs{Group: booksGroup, User: daffy})), booksGroup, false, bugs)
+	stillWithheld(box.ToolRemoveGroupMember)
+	checkGroup(t, answer[tools.Group](t, f.call(box.ToolDeleteGroup, box.GroupArgs{Name: oldGroup})), oldGroup, false, bugs)
+	stillWithheld(box.ToolDeleteGroup)
+
+	installed := answer[tools.Program](t, f.call(box.ToolInstallProgram, box.InstallArgs{Path: ledgerFile, Name: ledger}))
+	if installed.Name != ledger || installed.Data != ledger || installed.Group != "acme_ledger" || installed.State != protocol.ProgramInstalling {
+		t.Fatalf("install while withheld answered %+v", installed)
+	}
+	stillWithheld(box.ToolInstallProgram)
+	discard := true
+	removed := answer[tools.Program](t, f.call(box.ToolRemoveProgram, box.RemoveProgramArgs{Name: viewer, Discard: &discard}))
+	if removed.Name != viewer || removed.State != protocol.ProgramRemoving {
+		t.Fatalf("removal while withheld answered %+v", removed)
+	}
+	stillWithheld(box.ToolRemoveProgram)
+
+	must(t, f.st.Admit(ctx, replacement.ID))
+	f.advanced(withheld.Version, 1)
+	a := f.desiredAccount()
+	if len(a.Groups) != 3 || a.Groups[0].Name != booksGroup || !slices.Equal(a.Groups[0].Members, []string{bugs}) ||
+		a.Groups[1].Name != installed.Group || a.Groups[2].Name != removed.Group {
+		t.Fatalf("admitted groups = %+v", a.Groups)
+	}
+	admin, err := f.st.UserNamed(ctx, daffy)
+	must(t, err)
+	if len(a.Programs) != 2 || a.Programs[0].Name != installed.Name || a.Programs[0].State != installed.State ||
+		a.Programs[0].SourceUID != admin.UID || a.Programs[0].SourcePath != ledgerFile ||
+		a.Programs[1].Name != removed.Name || a.Programs[1].State != removed.State || !a.Programs[1].Discard {
+		t.Fatalf("admitted programs = %+v", a.Programs)
+	}
+}
+
+// R-RF41-O0VZ
 func TestProgramInstallRecordsBoxTime(t *testing.T) {
 	eventNow := time.Date(2026, 11, 25, 17, 30, 1, 234567890, time.FixedZone("event", 2*60*60))
 	f := setupWithTelemetryClock(t, func() time.Time { return eventNow })

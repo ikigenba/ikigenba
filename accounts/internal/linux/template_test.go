@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,7 +92,7 @@ func TestTemplateContract(t *testing.T) {
 }
 
 func TestApplyTemplateCommandSequence(t *testing.T) {
-	// R-WUP1-E552 R-3TAI-ZLDS R-3ENQ-ECHG R-39S4-V9IO
+	// R-WUP1-E552 R-3TAI-ZLDS R-3ENQ-ECHG R-39S4-V9IO R-2YBD-HLHU
 	for _, setting := range []struct{ url, ref string }{
 		{}, {"https://example.test/my/team", "refs/branch"}, {"", "custom"}, {"https://example.test/other", ""},
 	} {
@@ -206,7 +207,7 @@ func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
 }
 
 func TestApplyTemplateGitFailureReportsDiagnostic(t *testing.T) {
-	// R-3LZ4-OYXM
+	// R-3LZ4-OYXM R-2YBD-HLHU
 	for _, step := range []string{"clone", "rev-parse", "ls-tree", "checkout"} {
 		t.Run(step, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -444,19 +445,32 @@ func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
 }
 
 func TestApplyRemovesUnusedCloneWithoutFollowingLinks(t *testing.T) {
+	// R-2YBD-HLHU
 	f := newHardeningFixture(t)
 	f.put(linux.CloneDir+"/residue", "abandoned", 0o600)
-	f.put("/outside/keep", "retained", 0o600)
-	if err := os.Symlink(f.path("/outside/keep"), f.path(linux.CloneDir+"/link")); err != nil {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "keep")
+	if err := os.WriteFile(outside, []byte("retained"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, f.path(linux.CloneDir+"/link")); err != nil {
 		t.Fatal(err)
 	}
 	f.apply(protocol.DesiredState{})
 	f.forbidCalls("runuser -u " + linux.CloneUser + " ")
 	f.expectAbsent(linux.CloneDir)
-	f.expectFile("/outside/keep", "retained", 0o600)
+	outsideRoot, err := os.OpenRoot(outsideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = outsideRoot.Close() }()
+	if content, err := outsideRoot.ReadFile("keep"); err != nil || string(content) != "retained" {
+		t.Fatalf("file outside Root = %q, %v", content, err)
+	}
 }
 
 func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
+	// R-2YBD-HLHU
 	for _, pending := range []bool{false, true} {
 		f := newHardeningFixture(t)
 		f.put("/outside/clone/keep", "retained", 0o600)
@@ -472,10 +486,10 @@ func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
 		err := f.host.Apply(t.Context(), protocol.DesiredState{})
 		if pending {
 			var command *linux.CommandError
-			if !errors.As(err, &command) {
-				t.Fatalf("cleanup replaced Apply's command failure: %v", err)
+			if !errors.As(err, &command) || errors.Is(err, fs.ErrInvalid) {
+				t.Fatalf("Apply did not return only its command failure: %v", err)
 			}
-		} else if err == nil || !strings.Contains(err.Error(), linux.CloneDir) {
+		} else if !errors.Is(err, fs.ErrInvalid) || !strings.Contains(err.Error(), linux.CloneDir) {
 			t.Fatalf("Apply did not return the clone cleanup failure: %v", err)
 		}
 		f.expectFile("/outside/clone/keep", "retained", 0o600)

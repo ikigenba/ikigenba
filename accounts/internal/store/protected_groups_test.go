@@ -124,7 +124,7 @@ func TestProtectedReadsAndWritesRespectActorAccountAndState(t *testing.T) {
 	}
 }
 
-// R-OAOD-W83O R-6KNV-FPES R-6H06-AE6P R-O88L-4OMA
+// R-QZ9C-P08Y R-R0H9-2RZN R-6H06-AE6P R-O88L-4OMA
 func TestManualGroupsClaimNamesAndHaveTheirOwnQuota(t *testing.T) {
 	d, s, _, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -168,7 +168,7 @@ func TestManualGroupsClaimNamesAndHaveTheirOwnQuota(t *testing.T) {
 	value(t, result(s.AddUser(ctx, b.Slug, books.Name, firstKey, caller)))
 }
 
-// R-9TOW-NG7C R-9UWT-17Y1 R-9W4P-EZOQ R-AR78-HA45
+// R-R1P5-GJQC R-9W4P-EZOQ R-AR78-HA45
 func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -210,10 +210,52 @@ func TestGroupMembershipUpdatesAndPurges(t *testing.T) {
 		{Name: audit.Name, GID: audit.GID, Members: wantMembers},
 		{Name: g.Name, GID: g.GID, Members: []string{}},
 	})
+	audit = value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, audit.Name, user.Name)))
+	eq(t, audit.Members, wantMembers)
+	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: u.Version}, *now)))
 	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, desired.Version)
-	audit.Members, g.Members = wantMembers, []string{}
+	g.Members = []string{}
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, g})
+}
+
+// R-QZ9C-P08Y R-R0H9-2RZN R-R1P5-GJQC
+func TestGroupChangesArePublishedAtReplacementAdmission(t *testing.T) {
+	db, s, _, reopen := protectedFixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	admin := addAdmin(t, s, a.Slug, "bugs")
+	member := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+	books := value(t, result(s.CreateGroupAs(ctx, admin.Name, "books")))
+	books = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, books.Name, member.Name)))
+	old := value(t, result(s.CreateGroupAs(ctx, admin.Name, "old")))
+	_, op, _ := replaceHost(t, s, h.Name, store.ReplaceBackup, store.Target{})
+	checkErr(t, s.Retire(ctx, op.ID), nil)
+	withheld := value(t, result(s.Desired(ctx, h.Name)))
+
+	audit := value(t, result(s.CreateGroupAs(ctx, admin.Name, "audit")))
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	eq(t, value(t, result(s.DeleteGroupAs(ctx, admin.Name, old.Name))), old)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	audit = value(t, result(s.AddGroupMemberAs(ctx, admin.Name, audit.Name, member.Name)))
+	eq(t, audit.Members, []string{member.Name})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	books = value(t, result(s.RemoveGroupMemberAs(ctx, admin.Name, books.Name, member.Name)))
+	eq(t, books.Members, []string{})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+
+	s = reopen(db)
+	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{audit, books})
+	eq(t, value(t, result(s.NameHeld(ctx, old.Name))), false)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	checkErr(t, s.Admit(ctx, op.ID), nil)
+	published := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, published.Version, withheld.Version+1)
+	eq(t, published.Accounts[0].Groups, []protocol.Group{
+		{Name: audit.Name, GID: audit.GID, Members: []string{member.Name}},
+		{Name: books.Name, GID: books.GID, Members: []string{}},
+	})
 }
 
 // R-9IPT-7IJ3 R-9L5L-Z20H

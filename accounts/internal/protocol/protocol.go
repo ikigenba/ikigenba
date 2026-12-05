@@ -208,6 +208,11 @@ func DecodeState(r io.Reader) (DesiredState, error) {
 	if state.Host == "" || state.Version < 1 {
 		return DesiredState{}, ErrMalformed
 	}
+	for _, account := range state.Accounts {
+		if account.Slug == "protected" {
+			return DesiredState{}, ErrMalformed
+		}
+	}
 	return state, nil
 }
 

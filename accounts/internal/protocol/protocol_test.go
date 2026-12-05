@@ -271,7 +271,7 @@ func TestDecoderInputBounds(t *testing.T) {
 	}
 }
 
-// R-G1G6-0R83, R-G3VY-SAPH.
+// R-AWBD-GFWD, R-AXJ9-U7N2.
 func TestDecodeState(t *testing.T) {
 	for _, tt := range []struct {
 		json string
@@ -287,9 +287,15 @@ func TestDecodeState(t *testing.T) {
 		{json: `{"protocol":"1","host":"host01","version":1}`, err: ErrMalformed},
 		{json: `{"protocol":1,"host":"host01","version":1,"unban":"192.0.2.7"}`, err: ErrMalformed},
 		{json: `{"protocol":1,"host":"host01","version":1,"backup":{"restore":{"accounts":[{"gid":"bad"}]}}}`, err: ErrMalformed},
+		{json: `{"protocol":1,"host":"host01","version":1,"accounts":[{"slug":"protected","gid":20000,"state":"active"}]}`, err: ErrMalformed},
+		{json: `{"protocol":1,"host":"host01","version":1,"accounts":[{"slug":"acme"},{"slug":"protected","state":"removed"}]}`, err: ErrMalformed},
+		{json: `{"protocol":1,"host":"host01","version":1,"accounts":[{"slug":"acme","SLUG":"protected","state":"future"}]}`, err: ErrMalformed},
+		{json: `{"protocol":1,"host":"host01","version":1,"accounts":[{"slug":"protected","SLUG":null}]}`, want: DesiredState{Protocol: 1, Host: "host01", Version: 1, Accounts: []Account{{}}}},
+		{json: `{"protocol":1,"host":"host01","version":1,"accounts":[{"slug":"Protected"}]}`, want: DesiredState{Protocol: 1, Host: "host01", Version: 1, Accounts: []Account{{Slug: "Protected"}}}},
 		{json: `{"protocol":1,"host":"host01","version":1,"backup":{"restore":{"id":"replace","ID":null},"host":{"expires":"2026-11-18T12:00:00Z","EXPIRES":null}}}`, want: DesiredState{Protocol: 1, Host: "host01", Version: 1, Backup: &Backup{Restore: &HostRestore{}}}},
 		{json: `{"protocol":1,"host":"host01","version":1,"allowlist":["192.0.2.0/24"],"unban":["198.51.100.7"],"domain":"hosts.example.com"}`, want: DesiredState{Protocol: 1, Host: "host01", Version: 1, Allowlist: []string{"192.0.2.0/24"}, Unban: []string{"198.51.100.7"}, Domain: "hosts.example.com"}},
 		{json: `{"protocol":2,"host":"","version":0}`, err: ErrVersion},
+		{json: `{"protocol":2,"host":"host01","version":1,"accounts":[{"slug":"protected"}]}`, err: ErrVersion},
 		{json: `{"host":"host01","version":1}`, err: ErrVersion},
 		{json: `{"protocol":null,"host":"host01","version":1}`, err: ErrVersion},
 		{json: `{"protocol":1,"Protocol":null,"host":"host01","version":1}`, err: ErrVersion},

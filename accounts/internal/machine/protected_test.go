@@ -13,7 +13,7 @@ import (
 )
 
 func TestMemoryProtectedAccounts(t *testing.T) {
-	// R-3ZDX-TJ0V R-O6ZS-E5TV
+	// R-3ZDX-TJ0V R-O6ZS-E5TV R-O9FL-5PB9
 	m := fixedMachine()
 	s := backupState()
 	s.Accounts = []protocol.Account{
@@ -67,6 +67,19 @@ func TestMemoryProtectedAccounts(t *testing.T) {
 	if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, wantReport) {
 		t.Fatalf("protected report = %+v, want %+v", got, wantReport)
 	}
+	reportState := s
+	reportState.Accounts = slices.Clone(s.Accounts)
+	reportState.Accounts[0].GID = 20020
+	reportState.Accounts[2].State = protocol.AccountRemoved
+	wantEntry := wantReport[1]
+	wantEntry.GID = reportState.Accounts[0].GID
+	if got := inspect(t, m, reportState).Protected; !reflect.DeepEqual(got, []protocol.Protected{wantEntry}) {
+		t.Fatalf("protected report for supplied state = %+v, want %+v", got, wantEntry)
+	}
+	reportState.Accounts[0].State = protocol.AccountRemoved
+	if got := inspect(t, m, reportState).Protected; len(got) != 0 {
+		t.Fatalf("protected report without an active protected account = %+v", got)
+	}
 
 	mutable := m.State()
 	mutable.Groups[0].Members[0], mutable.Groups[1].Name, mutable.Programs[0].SHA256 = "", "", ""
@@ -108,7 +121,7 @@ func TestMemoryProtectedAccounts(t *testing.T) {
 }
 
 func TestMemoryProgramGenerations(t *testing.T) {
-	// R-O87O-RXKK
+	// R-O87O-RXKK R-O9FL-5PB9
 	m := fixedMachine()
 	s := backupState()
 	account := &s.Accounts[0]
@@ -223,7 +236,7 @@ func TestMemoryProgramGenerations(t *testing.T) {
 }
 
 func TestMemoryProgramHistoryUsesLastSuccessfulApply(t *testing.T) {
-	// R-O87O-RXKK
+	// R-O87O-RXKK R-O9FL-5PB9
 	for _, tc := range []struct {
 		name   string
 		update func(protocol.Account) []protocol.Account

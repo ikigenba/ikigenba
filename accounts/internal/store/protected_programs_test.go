@@ -10,7 +10,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
 )
 
-// R-6LVR-TH5H R-ATN1-8TLJ R-AR78-HA45
+// R-6LVR-TH5H R-R44Y-837Q R-AR78-HA45
 func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -34,7 +34,8 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	groups := value(t, result(s.Groups(ctx, a.Slug)))
 	eq(t, groups, []store.Group{{Name: first.Group, Account: a.Slug, GID: g.GID + 1, Program: true, Members: []string{}}})
 	group := value(t, result(s.AddGroupMemberAs(ctx, admin.Name, first.Group, daffy.Name)))
-	desired := value(t, result(s.Desired(ctx, h.Name))).Accounts[0]
+	beforeReplacement := value(t, result(s.Desired(ctx, h.Name)))
+	desired := beforeReplacement.Accounts[0]
 	eq(t, desired.Groups, []protocol.Group{{Name: group.Name, GID: group.GID, Members: []string{daffy.Name}}})
 	eq(t, desired.Programs, []protocol.Program{{Name: first.Name, Group: first.Group, Data: first.Data, Generation: first.Generation,
 		State: protocol.ProgramInstalling, SourceUID: admin.UID, SourcePath: ledgerSource}})
@@ -47,7 +48,9 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	eq(t, newer.Group, first.Group)
 	eq(t, newer.Installed, now.UTC().Truncate(time.Second))
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{group})
-	eq(t, value(t, result(s.Desired(ctx, h.Name))).Accounts[0].Programs[0].SourcePath, newerSource)
+	afterReplacement := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, afterReplacement.Version, beforeReplacement.Version+1)
+	eq(t, afterReplacement.Accounts[0].Programs[0].SourcePath, newerSource)
 
 	viewer := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger-viewer", "ledger", ledgerSource)))
 	eq(t, viewer.Data, first.Data)
@@ -61,7 +64,7 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	observe(s.DeleteGroupAs(ctx, admin.Name, removing.Group)).assertZero(t, store.ErrProgramGroup)
 }
 
-// R-OGRV-T2T5 R-9ZSE-KAWT R-AR78-HA45
+// R-OGRV-T2T5 R-9ZSE-KAWT R-AR78-HA45 R-R5CU-LUYF
 func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -104,7 +107,7 @@ func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	})
 }
 
-// R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45
+// R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45 R-R6KQ-ZMP4 R-R7SN-DEFT
 func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -194,6 +197,7 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{reinstalled})
 }
 
+// R-R6KQ-ZMP4 R-R7SN-DEFT
 func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -244,6 +248,51 @@ func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), after)
 }
 
+// R-R44Y-837Q R-R5CU-LUYF R-R6KQ-ZMP4 R-R7SN-DEFT
+func TestProgramChangesArePublishedAtReplacementAdmission(t *testing.T) {
+	db, s, now, reopen := protectedFixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	admin := addAdmin(t, s, a.Slug, "bugs")
+	old := value(t, result(s.InstallProgramAs(ctx, admin.Name, "old", "", ledgerSource)))
+	retiring := value(t, result(s.InstallProgramAs(ctx, admin.Name, "retiring", "", ledgerSource)))
+	sharing := value(t, result(s.InstallProgramAs(ctx, admin.Name, "sharing", retiring.Data, ledgerSource)))
+	sharing = value(t, result(s.RemoveProgramAs(ctx, admin.Name, sharing.Name, false)))
+	_, op, _ := replaceHost(t, s, h.Name, store.ReplaceBackup, store.Target{})
+	checkErr(t, s.Retire(ctx, op.ID), nil)
+	withheld := value(t, result(s.Desired(ctx, h.Name)))
+
+	ledger := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	digest := strings.Repeat("a", 64)
+	settleProgram(t, s, h, a, protocol.ProgramReport{Name: ledger.Name, Generation: ledger.Generation, SHA256: digest}, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	old = value(t, result(s.RemoveProgramAs(ctx, admin.Name, old.Name, true)))
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	settleProgram(t, s, h, a, protocol.ProgramReport{Name: old.Name, Generation: old.Generation}, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	settleProgram(t, s, h, a, protocol.ProgramReport{Name: sharing.Name, Generation: sharing.Generation,
+		SHA256: digest, Reason: protocol.ReasonNotBackedUp}, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	retiring = value(t, result(s.RemoveProgramAs(ctx, admin.Name, retiring.Name, true)))
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+
+	s = reopen(db)
+	ledger.State, ledger.SHA256 = protocol.ProgramInstalled, digest
+	sharing.State, sharing.SHA256, sharing.Reason = protocol.ProgramInstalled, digest, protocol.ReasonNotBackedUp
+	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{ledger, retiring, sharing})
+	eq(t, value(t, result(s.NameHeld(ctx, old.Group))), false)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), withheld)
+	checkErr(t, s.Admit(ctx, op.ID), nil)
+	published := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, published.Version, withheld.Version+1)
+	eq(t, published.Accounts[0].Programs, []protocol.Program{
+		{Name: ledger.Name, Group: ledger.Group, Data: ledger.Data, State: ledger.State, Generation: ledger.Generation},
+		{Name: retiring.Name, Group: retiring.Group, Data: retiring.Data, State: protocol.ProgramRemoving, Generation: retiring.Generation, Discard: true},
+		{Name: sharing.Name, Group: sharing.Group, Data: sharing.Data, State: sharing.State, Generation: sharing.Generation},
+	})
+}
+
 func settleProgram(t *testing.T, s *store.Store, h store.Host, a store.Account, p protocol.ProgramReport, when time.Time) {
 	t.Helper()
 	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Protected: []protocol.Protected{
@@ -251,6 +300,7 @@ func settleProgram(t *testing.T, s *store.Store, h store.Host, a store.Account, 
 	}}, when)))
 }
 
+// R-R6KQ-ZMP4 R-R7SN-DEFT
 func TestReportKeepsButDoesNotFoldProgramsOfRemovingAccount(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
