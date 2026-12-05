@@ -130,6 +130,28 @@
      as the host reported it; empty when it has reported none, as for a
      user made before the host cloned the template or whose home was
      already there).
+     .Protected (a slice, one per account placed on the host, sorted by
+     slug; empty when none is), each with .Account (string, the slug),
+     .Reason (string, why the host last failed to set up the account's
+     protected user, protected folder or groups, one of the protocol's
+     reason codes, as the host reported it; empty when none), .Groups (a
+     slice, the account's groups sorted by name; empty when none), each
+     with .Name (string, the group's full name, "<account>-<short>") and
+     .Members ([]string, its members' user names, sorted; empty when
+     none), and .Programs (a slice, the account's protected programs
+     sorted by name; empty when none), each with .Name (string, the
+     program's name), .Group (string, the group that may run it: one of
+     the account's groups or the account's own group, its slug), .Data
+     (string, its data name), .SHA256 (string, the installed file's
+     sha256 in 64 lowercase hex digits, as the host reported it; empty
+     until it has), .InstalledBy (string, the user name of the admin who
+     asked for the install), .Installed and .InstalledText (string, when
+     the install was asked, in the two forms of .Created), .State
+     (string, as stored: "installing" the host has not yet installed the
+     latest install asked for, "installed", "removing" the host has not
+     yet removed it) and .Reason (string, why the last install or removal
+     failed on the host, one of the protocol's reason codes; empty when
+     none).
      Bytes and counts are shown as the plain integer, never a humanised
      size; load averages to two decimals and percents to one, by printf
      here; .Pressure10 and .Pressure60 to one decimal. Kinds and words for
@@ -303,6 +325,38 @@
      element), td.home-account (.Account in a code element) and
      td.home-commit (.Commit in a code element; when empty,
      td.home-commit.muted with text "none").
+     section#protected.card with h2 "Protected programs" and a p in its
+     header (text "Each account's groups and the programs only a group's
+     members may run, as accounts holds them. Linux runs a protected
+     program as the account's protected user, so only the program reaches
+     its data. A change is made on the host at its next cycle."), then
+     either, when .Protected is empty, p#no-protected.muted (text "No
+     account is placed on this host."), or one
+     div.protected-account[data-account=<.Account>] per element of
+     .Protected, in its order, holding h3 (.Account in a code element),
+     then, when .Reason is set, p.protected-reason holding
+     span.badge[data-kind=err] (text "failed") then a space and .Reason in
+     a code element; then, when .Groups is empty,
+     p.no-groups.muted (text "No groups."), or div.table-scroll holding
+     table.group-list whose th read Group, Members, with one
+     tr[data-group=<.Name>] per group, in its order, holding td.group-name
+     (.Name in a code element) and td.group-members (one
+     code[data-user=<user>] per member, separated by ", "; when empty,
+     td.group-members.muted with text "none"); then, when .Programs is
+     empty, p.no-programs.muted (text "No protected programs."), or
+     div.table-scroll holding table.program-list whose th read Program,
+     Group, Data, Checksum (sha256), Installed by, Installed, with one
+     tr[data-program=<.Name>] per program, in its order, holding
+     td.program-name (.Name in a code element and, when .State is
+     "installing" or "removing", a space and
+     span.badge.program-state[data-kind=info] (text "installing" or
+     "removing"), and, when .Reason is set, a space,
+     span.badge.program-failed[data-kind=err] (text "failed"), a space
+     and .Reason in a code element), td.program-group (code),
+     td.program-data (code), td.program-sha256 (code; when .SHA256 is
+     empty, td.program-sha256.muted with text "not reported"),
+     td.program-by (code) and td.program-installed
+     (time[datetime=<.Installed>], text .InstalledText).
      section#report.card with h2 "Latest report" and a p in its header
      (text "What the host's daemon reported at the end of its last cycle.
      Reports are kept as the latest only."), then, when .Report is nil,
@@ -531,6 +585,42 @@
 </div>
 {{else}}<p id="no-homes" class="muted">No user in these accounts.</p>
 {{end}}{{else}}<p id="no-seeds" class="muted">No account is placed on this host.</p>
+{{end}}</section>
+<section id="protected" class="card" aria-labelledby="protected-title">
+<header><div><h2 id="protected-title">Protected programs</h2><p>Each account's groups and the programs only a group's members may run, as accounts holds them. Linux runs a protected program as the account's protected user, so only the program reaches its data. A change is made on the host at its next cycle.</p></div></header>
+{{range .Protected}}<div class="protected-account" data-account="{{.Account}}">
+<h3><code>{{.Account}}</code></h3>
+{{if .Reason}}<p class="protected-reason"><span class="badge" data-kind="err">failed</span> <code>{{.Reason}}</code></p>
+{{end}}{{if .Groups}}<div class="table-scroll">
+<table class="group-list">
+<thead><tr><th>Group</th><th>Members</th></tr></thead>
+<tbody>
+{{range .Groups}}<tr data-group="{{.Name}}">
+<td class="group-name"><code>{{.Name}}</code></td>
+{{if .Members}}<td class="group-members">{{range $i, $m := .Members}}{{if $i}}, {{end}}<code data-user="{{$m}}">{{$m}}</code>{{end}}</td>{{else}}<td class="group-members muted">none</td>{{end}}
+</tr>
+{{end}}</tbody>
+</table>
+</div>
+{{else}}<p class="no-groups muted">No groups.</p>
+{{end}}{{if .Programs}}<div class="table-scroll">
+<table class="program-list">
+<thead><tr><th>Program</th><th>Group</th><th>Data</th><th>Checksum (sha256)</th><th>Installed by</th><th>Installed</th></tr></thead>
+<tbody>
+{{range .Programs}}<tr data-program="{{.Name}}">
+<td class="program-name"><code>{{.Name}}</code>{{if eq .State "installing"}} <span class="badge program-state" data-kind="info">installing</span>{{else if eq .State "removing"}} <span class="badge program-state" data-kind="info">removing</span>{{end}}{{if .Reason}} <span class="badge program-failed" data-kind="err">failed</span> <code>{{.Reason}}</code>{{end}}</td>
+<td class="program-group"><code>{{.Group}}</code></td>
+<td class="program-data"><code>{{.Data}}</code></td>
+{{if .SHA256}}<td class="program-sha256"><code>{{.SHA256}}</code></td>{{else}}<td class="program-sha256 muted">not reported</td>{{end}}
+<td class="program-by"><code>{{.InstalledBy}}</code></td>
+<td class="program-installed"><time datetime="{{.Installed}}">{{.InstalledText}}</time></td>
+</tr>
+{{end}}</tbody>
+</table>
+</div>
+{{else}}<p class="no-programs muted">No protected programs.</p>
+{{end}}</div>
+{{else}}<p id="no-protected" class="muted">No account is placed on this host.</p>
 {{end}}</section>
 <section id="report" class="card" aria-labelledby="report-title">
 <header><div><h2 id="report-title">Latest report</h2><p>What the host's daemon reported at the end of its last cycle. Reports are kept as the latest only.</p></div></header>
