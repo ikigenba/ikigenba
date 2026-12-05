@@ -136,12 +136,14 @@
      protected user, protected folder or groups, one of the protocol's
      reason codes, as the host reported it; empty when none), .Groups (a
      slice, the account's groups sorted by name; empty when none), each
-     with .Name (string, the group's full name, "<account>-<short>") and
-     .Members ([]string, its members' user names, sorted; empty when
-     none), and .Programs (a slice, the account's protected programs
+     with .Name (string, the group's full name, "<account>_<short>"),
+     .Program (bool, the group is a program's own group, named
+     "<account>_<program>", made and removed with the program; false for
+     a group an admin made by hand) and .Members ([]string, its members'
+     user names, sorted; empty when none), and .Programs (a slice, the account's protected programs
      sorted by name; empty when none), each with .Name (string, the
-     program's name), .Group (string, the group that may run it: one of
-     the account's groups or the account's own group, its slug), .Data
+     program's name), .Group (string, the program's own group, whose
+     members may run it, "<account>_<program>"), .Data
      (string, its data name), .SHA256 (string, the installed file's
      sha256 in 64 lowercase hex digits, as the host reported it; empty
      until it has), .InstalledBy (string, the user name of the admin who
@@ -340,7 +342,8 @@
      p.no-groups.muted (text "No groups."), or div.table-scroll holding
      table.group-list whose th read Group, Members, with one
      tr[data-group=<.Name>] per group, in its order, holding td.group-name
-     (.Name in a code element) and td.group-members (one
+     (.Name in a code element and, when .Program, a space and
+     span.badge.group-program[data-kind=accent], text "program") and td.group-members (one
      code[data-user=<user>] per member, separated by ", "; when empty,
      td.group-members.muted with text "none"); then, when .Programs is
      empty, p.no-programs.muted (text "No protected programs."), or
@@ -596,7 +599,7 @@
 <thead><tr><th>Group</th><th>Members</th></tr></thead>
 <tbody>
 {{range .Groups}}<tr data-group="{{.Name}}">
-<td class="group-name"><code>{{.Name}}</code></td>
+<td class="group-name"><code>{{.Name}}</code>{{if .Program}} <span class="badge group-program" data-kind="accent">program</span>{{end}}</td>
 {{if .Members}}<td class="group-members">{{range $i, $m := .Members}}{{if $i}}, {{end}}<code data-user="{{$m}}">{{$m}}</code>{{end}}</td>{{else}}<td class="group-members muted">none</td>{{end}}
 </tr>
 {{end}}</tbody>
