@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
@@ -77,7 +78,9 @@ func (h *Host) removalPending(account protocol.Account, backup *protocol.Backup)
 
 // Identify foreign folders before a deleted user's files can be reassigned.
 func (h *Host) identifyForeignRemovedFolders(accounts []protocol.Account, work *accountApply) error {
-	inspectProtected := !protectedRootReserved(accounts) && h.realProtectedDirectory(ProtectedRoot)
+	inspectProtected := slices.ContainsFunc(accounts, func(a protocol.Account) bool {
+		return a.ProtectedUID != 0
+	}) && h.realProtectedDirectory(ProtectedRoot)
 	for _, account := range accounts {
 		if account.ProtectedUID != 0 && inspectProtected {
 			path := filepath.Join(ProtectedRoot, account.Slug)
@@ -118,7 +121,7 @@ func (h *Host) removedAccounts(ctx context.Context, s protocol.DesiredState, wor
 
 func (h *Host) removeAccount(ctx context.Context, account protocol.Account, s protocol.DesiredState, work *accountApply) error {
 	slug := account.Slug
-	if account.ProtectedUID != 0 && !protectedRootReserved(s.Accounts) {
+	if account.ProtectedUID != 0 {
 		if proceed, err := h.removeProtectedFolder(ctx, account, s.Backup, work); err != nil || !proceed {
 			return err
 		}

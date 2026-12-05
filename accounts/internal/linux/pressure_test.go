@@ -503,6 +503,27 @@ func TestInspectReportsPressureForActiveAndLockedUsers(t *testing.T) {
 	expect()
 }
 
+func TestPressureUsesLegacyProtectedAccountSlice(t *testing.T) {
+	// R-IB2S-ZBNV R-ICAP-D3EK R-IFYE-IEMN
+	f := newPressureFixture(t)
+	f.user.Account = "protected"
+	f.state.Accounts[0].Slug = f.user.Account
+	f.state.Users[0] = f.user
+	f.psi(highPSI)
+	f.put(personCgroup(f.user)+"/cgroup.procs", "10\n", 0o600)
+	f.put("/proc/10/status", "Name: job\nVmRSS: 80 kB\n", 0o600)
+
+	f.relieve()
+	f.expectCommands()
+	f.now = f.now.Add(linux.StuckAfter)
+	f.relieve()
+	f.expectCommands("kill -s KILL 10")
+	want := protocol.Kill{At: f.now.UTC().Truncate(time.Second), Command: "job", Bytes: 80 * 1024}
+	if got := f.reportUser(); got.FullAvg10 != 50 || got.FullAvg60 != 6.5 || !got.Stuck || got.Kill != want {
+		t.Fatalf("legacy account's user pressure = %+v, want sustained pressure and kill %+v", got, want)
+	}
+}
+
 func TestPressureReturnsContextError(t *testing.T) {
 	// R-IEQI-4MVY
 	f := newPressureFixture(t)

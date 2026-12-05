@@ -59,7 +59,7 @@ func validHostRestore(r *protocol.HostRestore) bool {
 	}
 	seen := make(map[string]bool, len(r.Accounts))
 	for _, account := range r.Accounts {
-		if account.GID < 1000 || valid.Slug(account.Slug) != nil || seen[account.Slug] {
+		if account.GID < 1000 || !validPlacedSlug(account.Slug) || seen[account.Slug] {
 			return false
 		}
 		seen[account.Slug] = true
@@ -106,7 +106,9 @@ func (h *Host) backupWholeRestore(ctx context.Context, s protocol.DesiredState) 
 		}
 	}
 	var passErr error
-	protectedReserved := backupProtectedRootReserved(s)
+	protectedReserved := slices.ContainsFunc(restore.Accounts, func(account protocol.RestoreAccount) bool {
+		return account.Slug == legacyProtectedSlug
+	})
 	for _, account := range restore.Accounts {
 		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account, protectedReserved))
 	}

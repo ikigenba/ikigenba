@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
@@ -72,13 +73,14 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 	if err != nil {
 		return err
 	}
+	legacyProtected := slices.ContainsFunc(accounts, func(a Account) bool { return a.Slug == "protected" })
 	for _, a := range accounts {
 		state := protocol.AccountActive
 		if a.State == AccountRemoving {
 			state = protocol.AccountRemoved
 		}
 		entry := protocol.Account{Slug: a.Slug, GID: a.GID, State: state, Groups: []protocol.Group{}, Programs: []protocol.Program{}}
-		if err := desiredProtectedAccount(q, &entry); err != nil {
+		if err := desiredProtectedAccount(q, &entry, legacyProtected); err != nil {
 			return err
 		}
 		d.Accounts = append(d.Accounts, entry)
@@ -100,7 +102,7 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 	return nil
 }
 
-func desiredProtectedAccount(q query, entry *protocol.Account) error {
+func desiredProtectedAccount(q query, entry *protocol.Account, legacyProtected bool) error {
 	var uid int64
 	if err := q.row("SELECT protected_uid FROM accounts WHERE slug = ?", entry.Slug).Scan(&uid); err != nil {
 		return err
@@ -115,7 +117,7 @@ func desiredProtectedAccount(q query, entry *protocol.Account) error {
 			return err
 		}
 	}
-	if len(entry.Slug) > valid.MaxNewSlug {
+	if legacyProtected || len(entry.Slug) > valid.MaxNewSlug {
 		return nil
 	}
 	entry.ProtectedUID = uid
@@ -243,7 +245,7 @@ func purgeUsers(q query, host string, applied int64) error {
 	return nil
 }
 
-func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool) Transition {
+func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool, version int64) Transition {
 	tr := Transition{Before: Health(*h, now)}
 	h.Reported, h.ReportError, h.Attempted = cleanTime(now), r.Error != "", r.Attempted
 	h.Stuck = stuck
@@ -251,12 +253,14 @@ func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool) Transitio
 		tr.ApplyFailed = h.Alarm != AlarmError
 		h.Alarm = AlarmError
 	} else {
+		// A report can acknowledge only versions that preceded it.
 		h.Applied = max(h.Applied, min(r.Applied, h.Version))
-		if h.Applied == h.Version && (h.Alarm == AlarmSilent || h.Alarm == AlarmError) {
+		if h.Applied == version && (h.Alarm == AlarmSilent || h.Alarm == AlarmError) {
 			tr.Synced = true
 			h.Alarm = AlarmNone
 		}
 	}
+	h.Version = version
 	tr.After, tr.Applied, tr.Attempted = Health(*h, now), h.Applied, h.Attempted
 	return tr
 }
@@ -321,16 +325,24 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 			return Transition{}, err
 		}
 		r.Slices = entries
-		tr := foldReport(&h, r, now, stuck)
+		version := h.Version
+		var settled bool
+		r.Protected, settled, err = foldProtectedReport(w.query, h.Name, r.Protected)
+		if err != nil {
+			return Transition{}, err
+		}
+		if settled {
+			version, err = w.bump(host)
+			if err != nil {
+				return Transition{}, err
+			}
+		}
+		tr := foldReport(&h, r, now, stuck, version)
 		r.SignIns, err = reportSignIns(w.query, h, r.SignIns, now)
 		if err != nil {
 			return Transition{}, err
 		}
 		if err := recordBackupReport(w.query, h, &r); err != nil {
-			return Transition{}, err
-		}
-		r.Protected, err = foldProtectedReport(w.query, h.Name, r.Protected)
-		if err != nil {
 			return Transition{}, err
 		}
 		body, err := json.Marshal(r)

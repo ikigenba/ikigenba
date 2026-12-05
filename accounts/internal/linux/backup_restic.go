@@ -344,7 +344,7 @@ func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState
 		if final != nil && !facts.syncedAfter(final.at) {
 			return nil, errResticFinalNotSynced
 		}
-		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk, backupProtectedRootReserved(s))
+		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk, account.ProtectedUID == 0)
 		if err != nil {
 			if !errors.Is(err, errResticWalkUnavailable) {
 				err = hostError(BackupDir+"/manifest/"+slug, err)
@@ -395,12 +395,12 @@ func (h *Host) backupAccountSnapshot(ctx context.Context, s protocol.DesiredStat
 	return partial, err
 }
 
-func (h *Host) backupManifest(ctx context.Context, slug string, walk backupWalk, protectedReserved bool) (string, []string, error) {
+func (h *Host) backupManifest(ctx context.Context, slug string, walk backupWalk, omitProtected bool) (string, []string, error) {
 	manifest := BackupDir + "/manifest/" + slug
 	var body strings.Builder
 	var paths []string
 	for _, p := range walPaths(walk) {
-		if protectedReserved && strings.HasPrefix(p, protectedDatabasePrefix) {
+		if omitProtected && strings.HasPrefix(p, protectedDatabasePrefix) {
 			continue
 		}
 		info, err := os.Lstat(h.path(backupDatabaseHostPath(slug, p)))
@@ -458,7 +458,7 @@ func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Accou
 		}
 	}
 	args = append(args, h.path("/srv/"+slug))
-	if account.ProtectedUID != 0 && !backupProtectedRootReserved(s) {
+	if account.ProtectedUID != 0 {
 		protected := ProtectedRoot + "/" + slug
 		if stat, err := h.restoreEntry(protected); err == nil && stat.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 			args = append(args, h.path(protected))

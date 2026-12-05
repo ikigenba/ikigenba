@@ -311,6 +311,7 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 			}
 		}
 	}
+	m.pruneProgramActions(s.Accounts)
 	named := make(map[string]struct{}, len(s.Users))
 	for _, user := range s.Users {
 		named[user.Name] = struct{}{}

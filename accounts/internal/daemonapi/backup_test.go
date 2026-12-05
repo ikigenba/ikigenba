@@ -382,6 +382,7 @@ func TestBackupCredentialsStayInSuccessfulStateBodies(t *testing.T) {
 	reject("standard logger", logs.String())
 }
 
+// R-4P4O-GNL0.
 func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 	_, st, host := fixtureStore(t)
 	ctx := t.Context()
@@ -491,6 +492,7 @@ func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 		Access: access.New(access.Config{STS: fake, Hosts: hosts, Now: func() time.Time { return fixtureNow }}),
 	})
 	res := invoke(s, stamps.signed(ctx, http.MethodGet, protocol.StatePath, nil))
+	t.Logf("state body: %d bytes of %d", res.Body.Len(), protocol.MaxStateBytes)
 	if res.Body.Len() > protocol.MaxStateBytes {
 		t.Fatalf("state body has %d bytes, maximum %d", res.Body.Len(), protocol.MaxStateBytes)
 	}
@@ -552,8 +554,11 @@ func fillProtectedBudget(t *testing.T, st *store.Store, slug string, members []s
 		t.Fatal(err)
 	}
 	const data = "dddddddddddddddddddddddddddddddd"
-	prefix := "/home/" + actor + "/a"
-	source := prefix + strings.Repeat(`"`, (valid.MaxSourcePath-len(prefix)-2)/2)
+	// The home prefix uses an odd number of bytes. A separator between two
+	// quote-only components lets the JSON string reach the even limit exactly.
+	home := "/home/" + actor + "/"
+	quotes := (valid.MaxSourcePath - len(home) - 1 - 2) / 2 // separator and JSON delimiters
+	source := home + strings.Repeat(`"`, quotes-1) + `/"`
 	encoded, err := json.Marshal(source)
 	if err != nil || len(encoded) != valid.MaxSourcePath || valid.SourcePath(actor, source) != nil {
 		t.Fatalf("worst-case source path has encoded length %d, marshal error %v", len(encoded), err)

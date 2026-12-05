@@ -29,9 +29,6 @@ func (h *Host) readProtectedBackupRecord(slug, data string) (string, error) {
 }
 
 func (h *Host) backupProtectedFinals(ctx context.Context, s protocol.DesiredState, accounts []protocol.Account) error {
-	if backupProtectedRootReserved(s) {
-		return nil
-	}
 	var passErr error
 	for _, account := range accounts {
 		credentials, ok := accountBackupCredentials(s.Backup, account.Slug)

@@ -10,7 +10,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
 )
 
-// R-6LVR-TH5H R-OFJZ-FB2G R-OD46-NRL2
+// R-6LVR-TH5H R-SLIG-FRVP
 func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -61,7 +61,7 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	observe(s.DeleteGroupAs(ctx, admin.Name, removing.Group)).assertZero(t, store.ErrProgramGroup)
 }
 
-// R-OGRV-T2T5 R-JOW6-S100 R-9ZSE-KAWT
+// R-OGRV-T2T5 R-SJ2N-O8EB R-9ZSE-KAWT
 func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -104,7 +104,7 @@ func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	})
 }
 
-// R-A4O0-3DVL R-6OBK-L0MV R-A73S-UXCZ R-9ZSE-KAWT R-OD46-NRL2
+// R-SGMU-WOWX R-SHUR-AGNM R-A73S-UXCZ R-9ZSE-KAWT
 func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -132,52 +132,116 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, storedReport.Body.Protected, []protocol.Protected{kept, stale})
 	eq(t, value(t, result(s.Programs(ctx, b.Slug))), []store.Program{foreign})
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{p})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 	settleProgram(t, s, h, a, protocol.ProgramReport{Name: "unknown", Generation: p.Generation + 1, SHA256: digest}, *now)
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{p})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 	entry.Generation = p.Generation + 1
 	entry.Reason = protocol.ReasonNoSource
 	settleProgram(t, s, h, a, entry, *now)
 	p.State, p.SHA256, p.Reason = protocol.ProgramInstalled, digest, entry.Reason
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{p})
 	got := value(t, result(s.Desired(ctx, h.Name)))
-	eq(t, got.Version, desired.Version)
+	eq(t, got.Version, desired.Version+1)
 	eq(t, got.Accounts[0].Programs, []protocol.Program{{Name: p.Name, Group: p.Group,
 		Data: p.Data, Generation: p.Generation, State: p.State}})
 	entry.Generation, entry.SHA256, entry.Reason = p.Generation, digest2, ""
 	settleProgram(t, s, h, a, entry, *now)
 	p.SHA256 = digest2
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{p})
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), got)
 
 	replacing := value(t, result(s.InstallProgramAs(ctx, "bugs", p.Name, "", ledgerSource)))
 	eq(t, replacing.SHA256, digest2)
 	eq(t, replacing.Reason, "")
 	r := value(t, result(s.RemoveProgramAs(ctx, "bugs", p.Name, true)))
 	eq(t, r.Reason, "")
-	eq(t, value(t, result(s.Desired(ctx, h.Name))).Accounts[0].Programs[0].Discard, true)
+	removing := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, removing.Accounts[0].Programs[0].Discard, true)
+	entry.Generation, entry.Reason = r.Generation-1, ""
+	settleProgram(t, s, h, a, entry, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), removing)
 	entry.Generation, entry.Reason = r.Generation, protocol.ReasonNotBackedUp
 	settleProgram(t, s, h, a, entry, *now)
 	r.State, r.Reason = protocol.ProgramInstalled, entry.Reason
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{r})
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{member})
-	eq(t, value(t, result(s.Desired(ctx, h.Name))).Accounts[0].Programs[0].Discard, false)
+	refused := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, refused.Version, removing.Version+1)
+	eq(t, refused.Accounts[0].Programs[0].Discard, false)
+	settleProgram(t, s, h, a, entry, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), refused)
 
 	r = value(t, result(s.RemoveProgramAs(ctx, "bugs", p.Name, true)))
 	entry.Generation, entry.Reason = r.Generation, ""
 	before := value(t, result(s.Host(ctx, h.Name))).Version
 	settleProgram(t, s, h, a, entry, *now)
-	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, before)
+	eq(t, value(t, result(s.Host(ctx, h.Name))).Version, before+1)
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{})
 	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{})
 	eq(t, value(t, result(s.NameHeld(ctx, p.Group))), false)
 	got = value(t, result(s.Desired(ctx, h.Name)))
 	eq(t, got.Accounts[0].Groups, []protocol.Group{})
 	eq(t, got.Accounts[0].Programs, []protocol.Program{})
+	settleProgram(t, s, h, a, entry, *now)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), got)
 	reinstalled := value(t, result(s.InstallProgramAs(ctx, "bugs", p.Name, "", ledgerSource)))
 	if reinstalled.Generation <= r.Generation {
 		t.Fatalf("reinstallation generation %d must exceed removal %d", reinstalled.Generation, r.Generation)
 	}
 	settleProgram(t, s, h, a, entry, *now)
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{reinstalled})
+}
+
+// R-SGMU-WOWX R-SHUR-AGNM
+func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
+	d, s, now, reopen := protectedFixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	admin := addAdmin(t, s, a.Slug, "bugs")
+	var installed []store.Program
+	var removedGroups []string
+	report := protocol.Report{Protected: []protocol.Protected{{GID: a.GID}}}
+	digest := strings.Repeat("a", 64)
+	for _, name := range []string{"books", "ledger"} {
+		p := value(t, result(s.InstallProgramAs(ctx, admin.Name, name, "", ledgerSource)))
+		report.Protected[0].Programs = append(report.Protected[0].Programs, protocol.ProgramReport{
+			Name: p.Name, Generation: p.Generation, SHA256: digest,
+		})
+		p.State, p.SHA256 = protocol.ProgramInstalled, digest
+		installed = append(installed, p)
+	}
+	for _, name := range []string{"old-books", "old-ledger"} {
+		value(t, result(s.InstallProgramAs(ctx, admin.Name, name, "", ledgerSource)))
+		p := value(t, result(s.RemoveProgramAs(ctx, admin.Name, name, true)))
+		report.Protected[0].Programs = append(report.Protected[0].Programs, protocol.ProgramReport{Name: name, Generation: p.Generation})
+		removedGroups = append(removedGroups, p.Group)
+	}
+	before := value(t, result(s.Desired(ctx, h.Name)))
+	report.Applied = before.Version
+	watch, release := s.Watch(h.Name)
+	defer release()
+	tooLarge := report
+	tooLarge.Error = strings.Repeat("x", protocol.MaxReportBytes)
+	observe(s.RecordReport(ctx, h.Name, tooLarge, *now)).assertZero(t, store.ErrUnreachable)
+	closed(t, watch, false)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), before)
+	eq(t, value(t, result(s.Report(ctx, h.Name))), (*store.Report)(nil))
+
+	transition := value(t, result(s.RecordReport(ctx, h.Name, report, *now)))
+	closed(t, watch, true)
+	eq(t, transition.Applied, before.Version)
+	eq(t, transition.After, store.HealthPending)
+	s = reopen(d)
+	eq(t, value(t, result(s.Report(ctx, h.Name))).Body, report)
+	eq(t, value(t, result(s.Programs(ctx, a.Slug))), installed)
+	after := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, after.Version, before.Version+1)
+	for _, group := range removedGroups {
+		eq(t, value(t, result(s.NameHeld(ctx, group))), false)
+	}
+	value(t, result(s.RecordReport(ctx, h.Name, report, *now)))
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), after)
 }
 
 func settleProgram(t *testing.T, s *store.Store, h store.Host, a store.Account, p protocol.ProgramReport, when time.Time) {

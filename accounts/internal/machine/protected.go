@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"maps"
 	"slices"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
@@ -51,9 +50,7 @@ func (m *Memory) applyProtected(account protocol.Account, backup *protocol.Backu
 	}
 	canSave := backup != nil && backup.Bucket != "" && backup.Settings.EveryMinutes > 0 &&
 		credentialsFor(backup, account.Slug).AccessKeyID != "" && !m.failing[account.Slug]
-	desired := make(map[string]struct{}, len(account.Programs))
 	for _, p := range account.Programs {
-		desired[p.Name] = struct{}{}
 		if p.Generation <= state.acted[p.Name].generation {
 			continue
 		}
@@ -68,11 +65,34 @@ func (m *Memory) applyProtected(account protocol.Account, backup *protocol.Backu
 		}
 		state.acted[p.Name] = programAction{generation: p.Generation, reason: reason}
 	}
-	maps.DeleteFunc(state.acted, func(name string, _ programAction) bool {
-		_, wanted := desired[name]
-		_, installed := state.installed[name]
-		return !wanted && !installed
-	})
+}
+
+func (m *Memory) pruneProgramActions(accounts []protocol.Account) {
+	if len(m.protected) == 0 {
+		return
+	}
+	programs := make(map[string][]protocol.Program, len(accounts))
+	for _, account := range accounts {
+		programs[account.Slug] = account.Programs
+	}
+	for slug, state := range m.protected {
+		if len(state.acted) != 0 {
+			desired := programs[slug]
+			retained := make(map[string]programAction, len(desired)+len(state.installed))
+			for _, program := range desired {
+				if action, ok := state.acted[program.Name]; ok {
+					retained[program.Name] = action
+				}
+			}
+			for name := range state.installed {
+				retained[name] = state.acted[name]
+			}
+			state.acted = retained
+		}
+		if len(state.groups) == 0 && len(state.acted) == 0 && len(state.installed) == 0 {
+			delete(m.protected, slug)
+		}
+	}
 }
 
 func (s *memoryProtected) install(account protocol.Account, p protocol.Program) string {

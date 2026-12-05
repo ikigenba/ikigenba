@@ -29,7 +29,7 @@ func (f *hardeningFixture) applyCloseLock(state protocol.DesiredState) {
 }
 
 func TestCloseFinalsWaitForNewSyncAndKeepVersionedResults(t *testing.T) {
-	// R-FRON-1EFV R-FSWJ-F66K R-FVCC-6PNY
+	// R-PE04-9ATE R-PF80-N2K3 R-PHNT-EM1H
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	f.put(dataPrivateKey, "private", 0o600)
@@ -179,7 +179,7 @@ func TestCloseFinalsWaitForNewSyncAndKeepVersionedResults(t *testing.T) {
 }
 
 func TestCloseFinalRunsForAccountWithoutStreamedDatabases(t *testing.T) {
-	// R-FRON-1EFV
+	// R-PE04-9ATE
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	f.put("/srv/acme/document.txt", "plain text", 0o600)
@@ -223,7 +223,7 @@ func TestCloseFinalRunsForAccountWithoutStreamedDatabases(t *testing.T) {
 }
 
 func TestCloseFinalWithUnkeptWalkTimesOutFromLock(t *testing.T) {
-	// R-GHAJ-2L0G
+	// R-Q3M0-AHDZ
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "private", 0o600)
 	f.put(dataPublicKey, "public", 0o644)
@@ -284,7 +284,7 @@ func TestCloseFinalWithUnkeptWalkTimesOutFromLock(t *testing.T) {
 }
 
 func TestCloseFinalKeepsWaitingForKnownUnsyncedDatabase(t *testing.T) {
-	// R-GHAJ-2L0G
+	// R-Q3M0-AHDZ
 	f := newBackupPassFixture(t)
 	f.state.Backup.Host = protocol.Credentials{}
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
@@ -317,7 +317,7 @@ func TestCloseFinalKeepsWaitingForKnownUnsyncedDatabase(t *testing.T) {
 }
 
 func TestCloseFinalDiscardsPreviousPlacementsReadiness(t *testing.T) {
-	// R-FRON-1EFV R-GG2M-OT9R
+	// R-PE04-9ATE R-Q2E3-WPNA
 	for _, restarted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restarted %t", restarted), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -351,7 +351,7 @@ func TestCloseFinalDiscardsPreviousPlacementsReadiness(t *testing.T) {
 }
 
 func TestCloseFinalDoesNotUseHealthFromAnOlderWalkAfterFailedPublication(t *testing.T) {
-	// R-GR1Q-4QY0 R-GHAJ-2L0G R-FRON-1EFV
+	// R-Q9PI-7C3G R-Q3M0-AHDZ R-PE04-9ATE
 	f := newBackupPassFixture(t)
 	f.state.Backup.Host = protocol.Credentials{}
 	f.stream()
@@ -392,7 +392,7 @@ func TestCloseFinalDoesNotUseHealthFromAnOlderWalkAfterFailedPublication(t *test
 }
 
 func TestCloseFinalIsWithheldWhenLimitedWalkHasNoReadablePriorStatus(t *testing.T) {
-	// R-GHAJ-2L0G R-GM64-LNZ8 R-FRON-1EFV
+	// R-Q3M0-AHDZ R-Q79P-FSM2 R-PE04-9ATE
 	f := newBackupPassFixture(t)
 	f.state.Backup.Host = protocol.Credentials{}
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
@@ -446,7 +446,7 @@ func TestCloseFinalIsWithheldWhenLimitedWalkHasNoReadablePriorStatus(t *testing.
 }
 
 func TestCloseFinalUsesLatestWalkReadinessWhenReadbackFails(t *testing.T) {
-	// R-GHAJ-2L0G
+	// R-Q3M0-AHDZ
 	for _, latestSynced := range []bool{true, false} {
 		t.Run(fmt.Sprintf("latest synced %t", latestSynced), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -524,7 +524,7 @@ func TestCloseFinalUsesLatestWalkReadinessWhenReadbackFails(t *testing.T) {
 }
 
 func TestCloseFinalRechecksReadinessAfterCatConfig(t *testing.T) {
-	// R-GHAJ-2L0G
+	// R-Q3M0-AHDZ
 	f := newBackupPassFixture(t)
 	f.state.Backup.Host = protocol.Credentials{}
 	f.stream()
@@ -565,7 +565,7 @@ func TestCloseFinalRechecksReadinessAfterCatConfig(t *testing.T) {
 }
 
 func TestCloseFinalPreservesResticErrorWhenNoCommandRuns(t *testing.T) {
-	// R-GHAJ-2L0G
+	// R-Q3M0-AHDZ
 	f := newBackupPassFixture(t)
 	f.state.Backup.Host = protocol.Credentials{}
 	f.state.Backup.Settings.CheckDays = 1
@@ -622,7 +622,7 @@ func TestCloseFinalPreservesResticErrorWhenNoCommandRuns(t *testing.T) {
 }
 
 func TestCloseHostFinalWithoutActiveAccountsRetriesOnlyGreaterLockVersion(t *testing.T) {
-	// R-FSWJ-F66K R-FVCC-6PNY
+	// R-PF80-N2K3 R-PHNT-EM1H
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	f.put(dataPrivateKey, "private", 0o600)
@@ -696,7 +696,7 @@ func TestCloseHostFinalWithoutActiveAccountsRetriesOnlyGreaterLockVersion(t *tes
 }
 
 func TestCloseFinalTimeoutCountsFromLock(t *testing.T) {
-	// R-FRON-1EFV R-FSWJ-F66K R-FVCC-6PNY
+	// R-PE04-9ATE R-PF80-N2K3 R-PHNT-EM1H
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	f.put("/srv/acme/data/app.db", "SQLite format 3\x00\x00\x00\x02\x02", 0o600)

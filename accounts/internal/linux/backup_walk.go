@@ -164,7 +164,7 @@ func backupDBHeader(fd int, name string) (database, wal bool, err error) {
 	return true, n == len(header) && header[18] == 2 && header[19] == 2, nil
 }
 
-func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady, protectedReserved bool) (backupWalk, error) {
+func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady, omitProtected bool) (backupWalk, error) {
 	h.backupFactsMu.Lock()
 	defer h.backupFactsMu.Unlock()
 
@@ -194,7 +194,7 @@ func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWal
 			(err == nil || errors.Is(err, fs.ErrNotExist))
 		if retained {
 			walk = facts.Walk
-			if protectedReserved {
+			if omitProtected {
 				previousCount := len(walk.Databases)
 				walk.Databases = slices.DeleteFunc(walk.Databases, func(db backupDatabase) bool {
 					return strings.HasPrefix(db.Path, protectedDatabasePrefix)

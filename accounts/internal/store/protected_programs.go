@@ -224,11 +224,12 @@ func (s *Store) RemoveProgramChangeAs(ctx context.Context, actor, name string, d
 	return out.program, out.changed, err
 }
 
-func foldProtectedReport(q query, host string, report []protocol.Protected) ([]protocol.Protected, error) {
+func foldProtectedReport(q query, host string, report []protocol.Protected) ([]protocol.Protected, bool, error) {
 	var kept []protocol.Protected
 	if report != nil {
 		kept = make([]protocol.Protected, 0, len(report))
 	}
+	var settled bool
 	for _, entry := range report {
 		var account string
 		err := q.row("SELECT slug FROM accounts WHERE host = ? AND gid = ?", host, entry.GID).Scan(&account)
@@ -236,37 +237,40 @@ func foldProtectedReport(q query, host string, report []protocol.Protected) ([]p
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, p := range entry.Programs {
-			if err := foldProgramReport(q, account, p); err != nil {
-				return nil, err
+			changed, err := foldProgramReport(q, account, p)
+			if err != nil {
+				return nil, false, err
 			}
+			settled = settled || changed
 		}
 		kept = append(kept, entry)
 	}
-	return kept, nil
+	return kept, settled, nil
 }
 
-func foldProgramReport(q query, account string, reported protocol.ProgramReport) error {
+func foldProgramReport(q query, account string, reported protocol.ProgramReport) (bool, error) {
 	p, err := scanProgram(q.row(programSelect+" WHERE account = ? AND name = ?", account, reported.Name))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil
+		return false, nil
 	case err != nil:
-		return err
+		return false, err
 	case reported.Generation < p.Generation:
-		return nil
+		return false, nil
 	case p.State == protocol.ProgramRemoving && reported.Reason == "":
 		if err := q.exec("DELETE FROM protected_programs WHERE account = ? AND name = ?", account, p.Name); err != nil {
-			return err
+			return false, err
 		}
-		return deleteProtectedGroup(q, p.Group)
+		return true, deleteProtectedGroup(q, p.Group)
 	}
 	p.SHA256 = reported.SHA256
-	if p.State != protocol.ProgramInstalled {
+	settled := p.State != protocol.ProgramInstalled
+	if settled {
 		p.State, p.Reason = protocol.ProgramInstalled, reported.Reason
 		p.sourceUID, p.sourcePath, p.discard = 0, "", false
 	}
-	return writeProgram(q, p)
+	return settled, writeProgram(q, p)
 }

@@ -125,7 +125,7 @@ func TestProtectedMigrationAllocatesAfterPreviousReleaseRecords(t *testing.T) {
 	eq(t, value(t, result(s.AddUser(ctx, acme.Slug, "worker", firstKey, caller))).UID, int64(store.FirstID+5))
 }
 
-// R-9HHW-TQSE R-OD46-NRL2
+// R-SNY9-7BD3
 func TestDesiredAllocatesForAccountsPlacedByPreviousRelease(t *testing.T) {
 	d, s, _, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -146,6 +146,53 @@ func TestDesiredAllocatesForAccountsPlacedByPreviousRelease(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), got)
 	u := value(t, result(s.AddUser(ctx, "beta", "bugs", firstKey, caller)))
 	eq(t, u.UID, int64(store.FirstID+6))
+}
+
+// R-SNY9-7BD3
+func TestLegacyProtectedAccountDisablesProtectedWorkUntilUnplaceFinishes(t *testing.T) {
+	d, s, _, reopen := protectedFixture(t)
+	h, other := readyHost(t, s), readyHost(t, s)
+	legacy := activeAccount(t, s, "protected", h.Name)
+	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE accounts SET protected_uid = 0 WHERE slug = ?", legacy.Slug)
+		return err
+	}), nil)
+	a := activeAccount(t, s, "acme", h.Name)
+	admin := addAdmin(t, s, a.Slug, "bugs")
+	p := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
+	g := value(t, result(s.AddGroupMemberAs(ctx, admin.Name, p.Group, admin.Name)))
+	independent := activeAccount(t, s, "elsewhere", other.Name)
+	independentState := value(t, result(s.Desired(ctx, other.Name)))
+	eq(t, independentState.Accounts[0].ProtectedUID, independent.GID+1)
+
+	before := value(t, result(s.Host(ctx, h.Name))).Version
+	disabled := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, disabled.Version, before)
+	eq(t, disabled.Accounts, []protocol.Account{
+		{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: legacy.Slug, GID: legacy.GID, State: protocol.AccountActive, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+	})
+	next := value(t, result(s.AddUser(ctx, independent.Slug, "daffy", firstKey, caller)))
+	eq(t, next.UID, independent.GID+3)
+	s = reopen(d)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), disabled)
+
+	_, op := remove(t, s, legacy.Slug)
+	removing := value(t, result(s.Desired(ctx, h.Name)))
+	disabled.Accounts[1].State = protocol.AccountRemoved
+	eq(t, removing.Accounts, disabled.Accounts)
+	otherBefore := value(t, result(s.Desired(ctx, other.Name)))
+	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
+	after := value(t, result(s.Desired(ctx, h.Name)))
+	eq(t, after.Accounts, []protocol.Account{{
+		Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1,
+		Groups: []protocol.Group{{Name: g.Name, GID: g.GID, Members: []string{admin.Name}}},
+		Programs: []protocol.Program{{Name: p.Name, Group: p.Group, Data: p.Data,
+			State: p.State, Generation: p.Generation, SourceUID: admin.UID, SourcePath: ledgerSource}},
+	}})
+	observe(s.Account(ctx, legacy.Slug)).assertZero(t, store.ErrNotFound)
+	eq(t, value(t, result(s.NameHeld(ctx, legacy.Slug))), false)
+	eq(t, value(t, result(s.Desired(ctx, other.Name))), otherBefore)
 }
 
 // R-ZALY-O582

@@ -51,7 +51,7 @@ type pressureUser struct {
 }
 
 func (u pressureUser) path() string {
-	if valid.Slug(u.account) != nil || valid.Name(u.name) != nil {
+	if !validPlacedSlug(u.account) || valid.Name(u.name) != nil {
 		return ""
 	}
 	return filepath.Join(cgroupPool, AccountSlice(u.account), PersonSlice(u.account, u.name))

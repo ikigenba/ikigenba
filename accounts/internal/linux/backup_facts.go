@@ -21,7 +21,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 const backupStatusDir = BackupDir + "/status"
@@ -181,7 +180,7 @@ func loadBackupFacts[T any](h *Host, path string) (T, error) {
 func accountBackupStatusPath(slug string) string { return backupStatusDir + "/" + slug + ".json" }
 
 func (h *Host) loadAccountBackup(account protocol.Account) (backupAccountFacts, error) {
-	if valid.Slug(account.Slug) != nil {
+	if !validPlacedSlug(account.Slug) {
 		return backupAccountFacts{}, machine.ErrInvalidState
 	}
 	facts, err := loadBackupFacts[backupAccountFacts](h, accountBackupStatusPath(account.Slug))
@@ -225,14 +224,14 @@ func backupFactAccounts(s protocol.DesiredState) map[string]protocol.Account {
 	accounts := make(map[string]protocol.Account)
 	if s.Backup != nil && s.Backup.Restore != nil {
 		for _, restore := range s.Backup.Restore.Accounts {
-			if valid.Slug(restore.Slug) == nil {
+			if validPlacedSlug(restore.Slug) {
 				accounts[restore.Slug] = protocol.Account{Slug: restore.Slug, GID: restore.GID}
 			}
 		}
 	}
 	for _, account := range s.Accounts {
 		_, restoring := accounts[account.Slug]
-		if valid.Slug(account.Slug) == nil && (account.State == protocol.AccountActive || restoring) {
+		if validPlacedSlug(account.Slug) && (account.State == protocol.AccountActive || restoring) {
 			accounts[account.Slug] = account
 		}
 	}
@@ -301,7 +300,7 @@ func (h *Host) pruneBackupFactDirectory(path, suffix string, placements map[stri
 		names, err := dir.Readdirnames(ReadBatch)
 		for _, name := range names {
 			slug, ok := strings.CutSuffix(name, suffix)
-			if ok && valid.Slug(slug) == nil && placements[slug] == nil {
+			if ok && validPlacedSlug(slug) && placements[slug] == nil {
 				removeErr := unix.Unlinkat(int(dir.Fd()), name, 0)
 				if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) && removalErr == nil {
 					removalErr = hostError(filepath.Join(path, name), removeErr)
@@ -441,7 +440,7 @@ func (h *Host) readAccountBackupForPass(ctx context.Context, slug string) backup
 }
 
 func (h *Host) updateAccountBackup(ctx context.Context, slug string, update func(*backupAccountFacts)) error {
-	if valid.Slug(slug) != nil {
+	if !validPlacedSlug(slug) {
 		return machine.ErrInvalidState
 	}
 	h.backupFactsMu.Lock()
@@ -548,7 +547,7 @@ func backupCommandFailure(label string, result Result, err error) error {
 func backupActiveAccounts(s protocol.DesiredState) []protocol.Account {
 	var accounts []protocol.Account
 	for _, account := range s.Accounts {
-		if account.State == protocol.AccountActive && valid.Slug(account.Slug) == nil {
+		if account.State == protocol.AccountActive && validPlacedSlug(account.Slug) {
 			accounts = append(accounts, account)
 		}
 	}

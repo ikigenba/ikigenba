@@ -68,7 +68,10 @@ func (h *Host) applyProtected(ctx context.Context, s protocol.DesiredState) {
 	if err := h.writeProtectedFile(ctx, ProfilePath, []byte(protectedProfile), 0o644); err != nil {
 		h.protectedDiagnostic("", "", err)
 	}
-	rootErr := h.ensureProtectedRoot(ctx, s.Accounts)
+	var rootErr error
+	if slices.ContainsFunc(s.Accounts, hasProtectedPrograms) {
+		rootErr = h.ensureProtectedRoot(ctx)
+	}
 	reasons := make(map[string]string)
 	accounts := slices.SortedFunc(slices.Values(s.Accounts), func(a, b protocol.Account) int {
 		return cmp.Compare(a.Slug, b.Slug)
@@ -86,9 +89,6 @@ func (h *Host) applyProtected(ctx context.Context, s protocol.DesiredState) {
 			reasons[account.Slug] = protocol.ReasonFailed
 		}
 	}
-	if rootErr != nil && len(reasons) == 0 {
-		h.protectedDiagnostic("", "", rootErr)
-	}
 	h.protectedReasons.Store(&reasons)
 }
 
@@ -103,7 +103,7 @@ func (h *Host) writeProtectedFile(ctx context.Context, name string, value []byte
 	return h.chownRoot(ctx, name, info)
 }
 
-func (h *Host) ensureProtectedRoot(ctx context.Context, accounts []protocol.Account) error {
+func (h *Host) ensureProtectedRoot(ctx context.Context) error {
 	info, err := h.protectedEntry(ProtectedRoot)
 	if err != nil {
 		return err
@@ -112,19 +112,13 @@ func (h *Host) ensureProtectedRoot(ctx context.Context, accounts []protocol.Acco
 		_, err := h.dir(ProtectedRoot, 0o755)
 		return err
 	}
-	if !info.IsDir() || protectedRootReserved(accounts) {
+	if !info.IsDir() {
 		return hostError(ProtectedRoot, fs.ErrInvalid)
 	}
 	if err := h.mode(ProtectedRoot, 0o755); err != nil {
 		return err
 	}
 	return h.chownRoot(ctx, ProtectedRoot, info)
-}
-
-func protectedRootReserved(accounts []protocol.Account) bool {
-	return slices.ContainsFunc(accounts, func(account protocol.Account) bool {
-		return account.Slug == filepath.Base(ProtectedRoot)
-	})
 }
 
 func checkProtectedIDs(s protocol.DesiredState, a protocol.Account) error {

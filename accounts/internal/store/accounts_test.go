@@ -14,7 +14,7 @@ import (
 
 // R-HL2O-Z08H R-0MPJ-YPN7
 // R-IFK6-J9RU R-IGS2-X1IJ R-I5SZ-H3UA
-// R-I3D6-PKCW R-IU6Z-4IO6 R-I4L3-3C3L R-NNM2-IYVY R-NOTY-WQMN R-PLSC-ZG5U
+// R-IU6Z-4IO6 R-I4L3-3C3L R-NNM2-IYVY R-NOTY-WQMN R-PLSC-ZG5U
 func TestAccountLifecycle(t *testing.T) {
 	_, s, now := fixture(t)
 	h, c := create(t, s)

@@ -2,9 +2,9 @@ package linux_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +15,7 @@ import (
 )
 
 func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
+	// R-Q4TW-O94O R-Q61T-20VD R-QC5A-YVKU R-QT7W-BNYK
 	f := newBackupPassFixture(t)
 	account := &f.state.Accounts[0]
 	account.GID = fixtureFolderID(t)
@@ -23,9 +24,7 @@ func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
 	f.put(backupProtectedAcme+"/data/ledger/app.db", walSQLite, 0o600)
 	f.stream()
 
-	account.Programs = []protocol.Program{
-		{Name: "ledger", Data: "ledger", Generation: 1, State: protocol.ProgramRemoving},
-	}
+	account.ProtectedUID = 0
 	f.state.Accounts = append(f.state.Accounts, protocol.Account{
 		Slug: "protected", GID: account.GID + 1, State: protocol.AccountActive,
 	})
@@ -84,62 +83,101 @@ func TestBackupUsesOnlyOrdinaryPathsWithLegacyProtectedRoot(t *testing.T) {
 	f.expectFile(backupProtectedAcme+"/data/ledger/app.db", walSQLite, 0o600)
 }
 
-func TestWholeRestorePreservesLegacyProtectedRoot(t *testing.T) {
-	for _, legacyInRestore := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy in restore %t", legacyInRestore), func(t *testing.T) {
-			f := newHardeningFixture(t)
-			f.putBackupProgramStamps()
-			state := wholeRestoreState()
-			var restored bool
-			f.executeBackupFixtures(func(c linux.Command) (linux.Result, error) {
-				if legacyInRestore {
-					t.Fatalf("invalid restore list ran a backup program: %v", c.Args)
-				}
-				if c.Name == f.path(linux.LitestreamPath) {
-					t.Fatalf("legacy root was used for a protected replica: %v", c.Args)
-				}
-				switch args := c.Args[3:]; args[0] {
-				case "snapshots":
-					if len(args) == 2 {
-						return linux.Result{ExitCode: 10}, nil
-					}
-					row := map[string]any{"id": "snapshot", "time": restoreAsOf, "paths": []string{f.path(backupProtectedAcme)}}
-					if err := json.NewEncoder(c.Stdout).Encode([]any{row}); err != nil {
-						t.Fatal(err)
-					}
-				case "restore":
-					if args[1] != "snapshot:"+f.path("/srv") {
-						t.Fatalf("legacy root was passed to restic: %v", args)
-					}
-					restored = true
-					f.put("/srv/.accountsd-restore-acme/acme/notes", "ordinary account", 0o600)
-				default:
-					t.Fatalf("unexpected restic command: %v", args)
-				}
-				return linux.Result{}, nil
-			})
-			f.prepareWholeRestore(state)
-			f.put(backupProtectedAcme+"/legacy", "legacy account", 0o600)
-			f.setMode(linux.ProtectedRoot, 0o770)
-			if legacyInRestore {
-				state.Backup.Restore.Accounts = append(state.Backup.Restore.Accounts, protocol.RestoreAccount{Slug: "protected", GID: 20200})
-			} else {
-				state.Accounts = []protocol.Account{{Slug: "protected", GID: 20200, State: protocol.AccountActive}}
-				if err := f.host.Apply(t.Context(), state); !errors.Is(err, machine.ErrInvalidState) {
-					t.Fatalf("state with legacy slug returned %v", err)
-				}
+func TestBackupOfLegacyProtectedAccount(t *testing.T) {
+	// R-Q61T-20VD R-Q4TW-O94O R-QT7W-BNYK
+	f := newBackupPassFixture(t)
+	gid := fixtureFolderID(t)
+	f.state.Accounts[0] = protocol.Account{Slug: "protected", GID: gid, State: protocol.AccountActive}
+	f.state.Backup.Accounts[0].Account = "protected"
+	f.put(linux.ProtectedRoot+"/data/app.db", walSQLite, 0o600)
+	f.stream()
+	if got := f.report().Backups; len(got) != 1 || got[0].Account != "protected" ||
+		len(got[0].Databases) != 1 || got[0].Databases[0].Path != "data/app.db" {
+		t.Fatalf("ordinary account backup report = %+v", got)
+	}
+	f.backup()
+	program := f.path(linux.ResticPath)
+	if commands := f.commandsFor(program); !slices.ContainsFunc(commands, func(c linux.Command) bool {
+		return len(c.Args) >= 7 && slices.Equal(c.Args[3:7], []string{"backup", "--json", "--host", "protected"}) &&
+			slices.Contains(c.Args[7:], f.path(linux.ProtectedRoot))
+	}) {
+		t.Fatalf("ordinary snapshot of protected did not run: %v", commands)
+	}
+
+	f.state.Accounts[0].State = protocol.AccountRemoved
+	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+		if c.Name == "systemctl" {
+			return linux.Result{ExitCode: 3}, nil
+		}
+		return linux.Result{}, nil
+	})
+	f.backup()
+	if !slices.ContainsFunc(*calls, func(c linux.Command) bool {
+		return c.Name == program && slices.Equal(c.Args[3:], []string{"backup", "--json", "--host", "protected", f.path(linux.ProtectedRoot)})
+	}) {
+		t.Fatalf("ordinary removal final of protected did not run: %v", *calls)
+	}
+	f.expectFile(linux.BackupDir+"/removed/protected", fmt.Sprintf("done %d\n", gid), 0o600)
+}
+
+func TestWholeRestoreRestoresLegacyProtectedAsAnOrdinaryAccount(t *testing.T) {
+	// R-QUFS-PFP9 R-QVNP-37FY
+	f := newHardeningFixture(t)
+	f.putBackupProgramStamps()
+	state := wholeRestoreState()
+	state.Backup.Restore.Accounts = append(state.Backup.Restore.Accounts, protocol.RestoreAccount{Slug: "protected", GID: 20200})
+	state.Backup.Accounts = append(state.Backup.Accounts, protocol.AccountCredentials{
+		Account: "protected", Credentials: state.Backup.Accounts[0].Credentials,
+	})
+	manifest := f.path(linux.BackupDir + "/manifest/acme")
+	var restored []string
+	f.executeBackupFixtures(func(c linux.Command) (linux.Result, error) {
+		if c.Name == f.path(linux.LitestreamPath) {
+			t.Fatalf("restore used a protected replica: %v", c.Args)
+		}
+		switch args := c.Args[3:]; args[0] {
+		case "snapshots":
+			if len(args) == 2 {
+				return linux.Result{ExitCode: 10}, nil
 			}
-			f.backup(state)
-			f.expectMode(linux.ProtectedRoot, 0o770)
-			f.expectFile(backupProtectedAcme+"/legacy", "legacy account", 0o600)
-			f.expectAbsent(linux.ProtectedRoot + "/.accountsd-restore-acme")
-			if legacyInRestore {
-				if status := f.backupReport(state).HostBackup; status.Restored.State != protocol.StepFailed || status.Error != machine.ErrInvalidState.Error() {
-					t.Fatalf("invalid restore report = %+v", status)
-				}
-			} else if !restored {
-				t.Fatal("ordinary account was not restored")
+			slug := args[2]
+			paths := []string{f.path("/srv/" + slug)}
+			if slug == "acme" {
+				paths = append(paths, f.path(backupProtectedAcme), manifest)
 			}
-		})
+			row := map[string]any{"id": "snapshot", "time": restoreAsOf, "paths": paths}
+			if err := json.NewEncoder(c.Stdout).Encode([]any{row}); err != nil {
+				t.Fatal(err)
+			}
+		case "restore":
+			if args[1] != "snapshot:"+f.path("/srv") {
+				t.Fatalf("restic restored a subordinate protected folder: %v", args)
+			}
+			slug := filepath.Base(args[5])
+			restored = append(restored, slug)
+			f.put("/srv/.accountsd-restore-"+slug+"/"+slug+"/notes", slug, 0o600)
+		case "dump":
+			if args[2] != manifest {
+				t.Fatalf("unexpected manifest: %v", args)
+			}
+			restoreStdout(t, c, "20001 20001 0600 protected/data/ledger/books.db\n")
+		default:
+			t.Fatalf("unexpected restic command: %v", args)
+		}
+		return linux.Result{}, nil
+	})
+	f.prepareWholeRestore(state)
+	f.backup(state)
+	if !slices.Equal(restored, []string{"acme", "protected"}) {
+		t.Fatalf("ordinary account restores = %v", restored)
+	}
+	f.expectFile("/srv/acme/notes", "acme", 0o600)
+	f.expectFile(linux.ProtectedRoot+"/notes", "protected", 0o600)
+	f.expectAbsent(backupProtectedAcme)
+	f.expectAbsent(linux.ProtectedRoot + "/.accountsd-restore-acme")
+	report := f.backupReport(state)
+	if report.HostBackup.Restored.State != protocol.StepDone || len(report.Backups) != 2 ||
+		report.Backups[0].Restored.State != protocol.StepDone || report.Backups[1].Restored.State != protocol.StepDone {
+		t.Fatalf("restore report = %+v", report)
 	}
 }

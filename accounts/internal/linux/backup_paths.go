@@ -10,20 +10,6 @@ import (
 
 const protectedDatabasePrefix = "protected/"
 
-func backupProtectedRootReserved(s protocol.DesiredState) bool {
-	if protectedRootReserved(s.Accounts) {
-		return true
-	}
-	if s.Backup != nil && s.Backup.Restore != nil {
-		for _, account := range s.Backup.Restore.Accounts {
-			if account.Slug == "protected" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func validBackupDatabasePath(path string) bool {
 	if relative, protected := strings.CutPrefix(path, protectedDatabasePrefix); protected {
 		if len(path) > protocol.MaxDatabasePath-2 || valid.DatabasePath(relative) != nil {
