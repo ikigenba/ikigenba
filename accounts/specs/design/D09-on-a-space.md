@@ -453,6 +453,15 @@ The account removal release (`D15-machine`'s Removing an account and Creating ov
 3. After `delete_account_backups`, `create_account` of the same slug on the same host makes a new folder seeded from the template, its `AGENTS.md` the template's, owned by the new gid.
 4. A directory made by hand at `/srv/<slug>` with another owner, then `create_account` of that slug: the account stays `pending`, the host's error names `/srv/<slug>` and the owner's ids, the directory and its files are unchanged, and a user added to the account is not created; removing the directory by hand lets the next cycle place the account.
 
+The host toolchain release (`D15-machine`'s The gcc toolchain, The shell startup files and Git trust for an account's repositories) adds no precondition, no migration and no change to the state or the report. Hosts take it at the cycle after the daemon updates itself. Its checks run on `us` after the next suite release is deployed, on a host made before the deploy, where all four were done by hand, and on a throwaway host and account, as root through SSM where a check reads the host:
+
+1. Within a few cycles, on both hosts: `rpm -q sqlite gcc gcc-c++ make` finds all four; on the host made before, `dnf history` gains no transaction from accountsd over the next hour.
+2. `getent passwd` and `getent group` on the throwaway host list no name the `Development Tools` group added that `D17-names-keys-sizes`'s reserved names lack.
+3. A user added after the deploy has `~/.bashrc`, `~/.bash_profile` and `~/.bash_logout`, owned by the user, matching `/etc/skel`; a user made before has them too, and one whose `~/.bashrc` was edited keeps the edit.
+4. Remove `~/.bash_logout` from a home; within a cycle it is back, owned by the user; a dangling link put at `~/.bash_profile` is left as it is.
+5. `/var/lib/accountsd/skel` on the host made before is still there, as it was.
+6. `git config --file /etc/gitconfig --get-all safe.directory` lists `/srv/<account>` and `/srv/<account>/repos/*` once each for every active account, the host made before included; a user running `git status` in a repository under `/srv/<account>/repos/` that another member made gets no "dubious ownership" refusal. After `remove_account` of the throwaway account, neither value is listed.
+
 No test can make the following checks, so they are made here:
 
 - an SSH session's processes sit in `acct-<account>-<user>.slice` with the slice's properties: on `host01`, `/proc/<pid>/cgroup` of a signed-in session's shell, and of a background child it started, names a cgroup at or below `/acct.slice/<AccountSlice(a)>/<PersonSlice(a, u)>/`, `a` the account and `u` the user, in every one of at least 30 sign-ins with and without a terminal, with no process of theirs left in a logind `session-<n>.scope`, so the limits of the account's and the person's slice files bound it (`D15-machine`; the PAM mechanism is unproven until here, coordinator decision Q2; the seam requirements prove only the files, the link and `Session`'s command)
