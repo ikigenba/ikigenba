@@ -191,6 +191,7 @@ func TestBackupsPreserveUncredentialedAccounts(t *testing.T) {
 }
 
 func TestAccountResticWaitsForItsWalk(t *testing.T) {
+	// R-Q3A5-TBCR
 	f := newBackupPassFixture(t)
 	f.stream()
 	f.host = linux.New(f.env)
@@ -246,7 +247,6 @@ func TestAccountResticWaitsForItsWalk(t *testing.T) {
 }
 
 func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
-	// R-0K18-YQ8O
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/z.db", plainSQLite, 0o660)
 	f.put("/srv/acme/data/mixed.db", "SQLite format 3\x00\x00\x00\x02\x01", 0o600)
@@ -289,7 +289,7 @@ func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
 }
 
 func TestDatabaseWalkBoundsKeepPriorCompletedFacts(t *testing.T) {
-	// R-2GBM-DVRK
+	// R-Q5PY-KUU5
 	f := newBackupPassFixture(t)
 	for i := range linux.MaxDatabasesPerAccount + 1 {
 		f.put(fmt.Sprintf("/srv/acme/data/db%03d", i), walSQLite, 0o600)
@@ -312,7 +312,7 @@ func TestDatabaseWalkBoundsKeepPriorCompletedFacts(t *testing.T) {
 }
 
 func TestDepthLimitedWalkRejectsUnreadableFallback(t *testing.T) {
-	// R-2GBM-DVRK R-1N21-7DYW
+	// R-Q5PY-KUU5 R-PCGD-ED1H
 	for _, corruption := range []string{"oversized", "missing", "stale"} {
 		t.Run(corruption, func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -360,7 +360,7 @@ func TestDepthLimitedWalkRejectsUnreadableFallback(t *testing.T) {
 }
 
 func TestDepthLimitedWalkUsesOnlyKeptFacts(t *testing.T) {
-	// R-2GBM-DVRK
+	// R-Q5PY-KUU5
 	for _, dir := range []string{linux.BackupDir, linux.BackupDir + "/status"} {
 		t.Run(dir, func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -441,7 +441,7 @@ func TestCompleteWalkRestoresEligibilityAfterLimitedWalk(t *testing.T) {
 }
 
 func TestDepthLimitedWalkUsesSavedStatusAfterRestart(t *testing.T) {
-	// R-2GBM-DVRK R-1N21-7DYW
+	// R-Q5PY-KUU5 R-PCGD-ED1H
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -456,7 +456,7 @@ func TestDepthLimitedWalkUsesSavedStatusAfterRestart(t *testing.T) {
 }
 
 func TestObstructedWalkFromPreviousPlacementIsNotReused(t *testing.T) {
-	// R-2GBM-DVRK R-1KM8-FUHI
+	// R-Q5PY-KUU5
 	for _, omitted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("previous placement omitted %t", omitted), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -496,7 +496,7 @@ func TestObstructedWalkFromPreviousPlacementIsNotReused(t *testing.T) {
 }
 
 func TestNewPlacementCannotUsePreviousPlacementsWalk(t *testing.T) {
-	// R-2GBM-DVRK R-1KM8-FUHI
+	// R-Q5PY-KUU5
 	for _, restarted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restarted %t", restarted), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -565,7 +565,7 @@ func TestWithholdingSurvivesAStreamPassWithNoBackupMember(t *testing.T) {
 }
 
 func TestDatabaseWalkStopsAtVisitLimit(t *testing.T) {
-	// R-2GBM-DVRK
+	// R-Q5PY-KUU5
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/legacy.db", plainSQLite, 0o600)
 	data := f.path("/srv/acme/data")
@@ -592,7 +592,7 @@ func TestDatabaseWalkStopsAtVisitLimit(t *testing.T) {
 }
 
 func TestLitestreamWritesExactProtectedConfigAndRestartsOnSchedule(t *testing.T) {
-	// R-GPTT-QZ7B R-19N4-ZWT9 R-YLEK-ESZ4 R-1AV1-DOJY
+	// R-GPTT-QZ7B R-OZ1H-6VVU R-YLEK-ESZ4 R-P09D-KNMJ
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/z.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/a\".db", walSQLite, 0o600)
@@ -714,7 +714,7 @@ TimeoutStopSec=60
 }
 
 func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
-	// R-2IRF-5F8Y R-1KM8-FUHI
+	// R-Q9DN-Q628
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/one.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/two.db", walSQLite, 0o600)
@@ -815,7 +815,7 @@ func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
 }
 
 func TestResticAccountCommandsAndReports(t *testing.T) {
-	// R-1C2X-RGAN R-0L95-CHZD R-6J73-AXEW R-1DAU-581C R-1KM8-FUHI R-1N21-7DYW
+	// R-P1H9-YFD8 R-OFJ3-2K0Q R-6J73-AXEW R-P2P6-C73X R-PCGD-ED1H
 	f := newBackupPassFixture(t)
 	f.state.Host = "host01"
 	f.state.Backup.Settings.CheckDays = 2
@@ -936,7 +936,7 @@ func TestResticAccountCommandsAndReports(t *testing.T) {
 }
 
 func TestResticRetentionForAccountsAndHost(t *testing.T) {
-	// R-6J73-AXEW R-1I6F-OB04
+	// R-6J73-AXEW R-P8SO-91TE
 	for _, tc := range []struct {
 		name     string
 		settings string
@@ -983,7 +983,7 @@ func TestResticRetentionForAccountsAndHost(t *testing.T) {
 }
 
 func TestResticErrorContinuesOtherAccountsAndUnlocksOnce(t *testing.T) {
-	// R-1EIQ-IZS1 R-1FQM-WRIQ R-1KM8-FUHI R-0L95-CHZD
+	// R-P54Z-3QLB R-P6CV-HIC0 R-OFJ3-2K0Q
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "host private", 0o600)
 	f.put(dataPublicKey, "host public", 0o644)
@@ -1057,7 +1057,7 @@ func TestResticErrorContinuesOtherAccountsAndUnlocksOnce(t *testing.T) {
 }
 
 func TestBackupRetriesOnlyWhenNoSnapshotWasRecorded(t *testing.T) {
-	// R-1C2X-RGAN R-6J73-AXEW R-1FQM-WRIQ
+	// R-P1H9-YFD8 R-6J73-AXEW R-P6CV-HIC0
 	for _, tc := range []struct {
 		verb string
 		code int
@@ -1156,7 +1156,7 @@ func (f *backupPassFixture) resticVerbs() []string {
 }
 
 func TestHostBackupDetectsChangedKeysAndReportsFacts(t *testing.T) {
-	// R-1I6F-OB04 R-1LU4-TM87 R-1N21-7DYW
+	// R-P8SO-91TE R-PB8H-0LAS R-PCGD-ED1H
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "key one", 0o600)
 	f.backup()
@@ -1355,7 +1355,7 @@ func assertPrivateBackupWrites(t *testing.T, before, after map[string]applyHostF
 }
 
 func TestBackupPassesLeaveUnrelatedFilesAndOnlyRunBackupCommands(t *testing.T) {
-	// R-1O9X-L5PL
+	// R-PDO9-S4S6
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.put("/home/user/.bashrc", "fixture", 0o644)
@@ -1386,7 +1386,7 @@ func TestBackupPassesLeaveUnrelatedFilesAndOnlyRunBackupCommands(t *testing.T) {
 }
 
 func TestBackupPassesDoNotWriteThroughLinksToOtherHostPaths(t *testing.T) {
-	// R-1O9X-L5PL
+	// R-PDO9-S4S6
 	for _, tc := range []struct {
 		path string
 		run  func(*linux.Host, context.Context, protocol.DesiredState) error
@@ -1421,7 +1421,7 @@ func TestBackupPassesDoNotWriteThroughLinksToOtherHostPaths(t *testing.T) {
 }
 
 func TestStreamModeCorrectionLeavesUnrelatedHardLinkUntouched(t *testing.T) {
-	// R-1O9X-L5PL
+	// R-PDO9-S4S6
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -1475,7 +1475,7 @@ func (f *backupPassFixture) requireResticConfig(slug string) {
 }
 
 func TestBackupWithholdsUnkeptWalkAndRetries(t *testing.T) {
-	// R-2F3Q-040V
+	// R-Q3A5-TBCR R-Q4I2-733G
 	for _, tc := range []struct {
 		name  string
 		dir   string
@@ -1554,7 +1554,7 @@ func TestBackupWithholdsUnkeptWalkAndRetries(t *testing.T) {
 }
 
 func TestAccountResticRechecksWalkAfterCommand(t *testing.T) {
-	// R-2F3Q-040V
+	// R-Q4I2-733G
 	for _, kept := range []bool{true, false} {
 		name := "kept"
 		if !kept {
@@ -1639,7 +1639,7 @@ func TestAccountResticRechecksWalkAfterCommand(t *testing.T) {
 }
 
 func TestBackupReadsBackLatestKeptWalk(t *testing.T) {
-	// R-2F3Q-040V
+	// R-Q3A5-TBCR R-Q4I2-733G
 	f := newBackupPassFixture(t)
 	const status = linux.BackupDir + "/status"
 	f.put("/srv/acme/data/old.db", walSQLite, 0o660)
@@ -1788,7 +1788,7 @@ func assertBackupPassCommands(t *testing.T, f *backupPassFixture, allowed map[st
 }
 
 func TestBackupRunsDueCheckIndependentlyOfSnapshot(t *testing.T) {
-	// R-1DAU-581C R-1C2X-RGAN
+	// R-P2P6-C73X R-P1H9-YFD8
 	f := newBackupPassFixture(t)
 	f.state.Backup.Settings.EveryMinutes = 7 * 24 * 60
 	f.state.Backup.Settings.CheckDays = 1
@@ -1815,7 +1815,7 @@ func TestBackupRunsDueCheckIndependentlyOfSnapshot(t *testing.T) {
 }
 
 func TestBackupWithholdsDueCheckAndContinuesWithNextAccount(t *testing.T) {
-	// R-2F3Q-040V
+	// R-Q4I2-733G
 	f := newBackupPassFixture(t)
 	f.state.Backup.Settings.EveryMinutes = 7 * 24 * 60
 	f.state.Backup.Settings.CheckDays = 1
@@ -1868,7 +1868,7 @@ func TestBackupWithholdsDueCheckAndContinuesWithNextAccount(t *testing.T) {
 }
 
 func TestBackupReportPreservesInstallErrorsAcrossRestart(t *testing.T) {
-	// R-1KM8-FUHI R-1N21-7DYW
+	// R-PCGD-ED1H
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	for _, path := range []string{linux.ResticPath, linux.LitestreamPath} {
@@ -1903,7 +1903,7 @@ func TestBackupReportPreservesInstallErrorsAcrossRestart(t *testing.T) {
 }
 
 func TestResticRejectsInvalidEndOfLastSummary(t *testing.T) {
-	// R-1FQM-WRIQ
+	// R-P6CV-HIC0
 	for _, tc := range []struct{ name, end string }{
 		{"numeric end", `17`}, {"null end", `null`}, {"invalid timestamp", `"not a timestamp"`}, {"no summary", ""},
 	} {

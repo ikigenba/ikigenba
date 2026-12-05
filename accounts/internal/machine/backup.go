@@ -171,7 +171,6 @@ func (m *Memory) Stream(ctx context.Context, s protocol.DesiredState) error {
 	disk := m.disk
 	now := m.cfg.Now().UTC().Truncate(time.Second)
 	failing := m.passFailures()
-	allowed := ProtectedAllowed(s.Accounts)
 	for _, a := range s.Accounts {
 		if a.State != protocol.AccountActive {
 			continue
@@ -189,7 +188,7 @@ func (m *Memory) Stream(ctx context.Context, s protocol.DesiredState) error {
 			backup.clearError()
 		}
 		if disk != nil {
-			m.streamAccount(disk, a.Slug, backup.gid, c, now, failing[a.Slug], allowed && a.ProtectedUID != 0)
+			m.streamAccount(disk, a.Slug, backup.gid, c, now, failing[a.Slug], a.ProtectedUID != 0)
 		}
 	}
 	return nil

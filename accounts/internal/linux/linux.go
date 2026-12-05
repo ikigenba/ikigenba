@@ -231,6 +231,9 @@ func New(env Env) *Host {
 
 // Apply brings the host to the desired state in fail-fast order.
 func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr error) {
+	if err := validateState(s); err != nil {
+		return err
+	}
 	h.protectedReasons.Store(nil)
 	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
 	work := accountApply{clone: cloneFor(s), refusedFolders: make(map[string]bool), accounts: s.Accounts}
@@ -242,9 +245,6 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 			applyErr = cmp.Or(work.clone.failed, cleanup)
 		}
 	}()
-	if err := validateState(s); err != nil {
-		return err
-	}
 	h.pruneTemplateCommits(s)
 	h.rememberLegacyBackupGIDs(s)
 	defer h.clearBackups()

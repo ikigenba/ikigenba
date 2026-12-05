@@ -38,7 +38,7 @@ func (d *backupWalkEntries) ReadDir(count int) ([]fs.DirEntry, error) {
 }
 
 func TestBackupWalkReadsOnlyOneEntryOverVisitLimit(t *testing.T) {
-	// R-2GBM-DVRK
+	// R-Q5PY-KUU5
 	for _, count := range []int{MaxVisit, MaxVisit + ReadBatch} {
 		dir := backupWalkEntries{remaining: count}
 		for i := range dir.batch {

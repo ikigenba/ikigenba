@@ -18,7 +18,7 @@ import (
 const backupProtectedAcme = linux.ProtectedRoot + "/acme"
 
 func TestProtectedDatabaseBackupPaths(t *testing.T) {
-	// R-DVE9-M8WZ R-GPTT-QZ7B R-2IRF-5F8Y R-0K18-YQ8O R-0L95-CHZD
+	// R-DVE9-M8WZ R-GPTT-QZ7B R-Q9DN-Q628 R-OFJ3-2K0Q R-QALK-3XSX
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	const team = "/srv/acme/data/books.db"
@@ -81,7 +81,7 @@ func TestProtectedDatabaseBackupPaths(t *testing.T) {
 }
 
 func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
-	// R-2GBM-DVRK
+	// R-Q5PY-KUU5
 	f := newBackupPassFixture(t)
 	f.state.Accounts[0].ProtectedUID = 20100
 	for i := range linux.MaxDatabasesPerAccount {
@@ -109,7 +109,7 @@ func TestProtectedDatabaseWalkSharesBounds(t *testing.T) {
 }
 
 func TestProtectedProgramFinal(t *testing.T) {
-	// R-0SKJ-N4FJ
+	// R-OPAA-4PYA
 	for _, tc := range []struct {
 		name       string
 		stop       int
@@ -224,8 +224,26 @@ func TestProtectedProgramFinal(t *testing.T) {
 	}
 }
 
+func TestProtectedProgramFinalSkipsAccountWithoutProtectedUID(t *testing.T) {
+	// R-OPAA-4PYA
+	f := newBackupPassFixture(t)
+	const data = backupProtectedAcme + "/data/ledger/books.db"
+	f.put(data, walSQLite, 0o600)
+	f.stream()
+	f.backup()
+	f.state.Accounts[0].Programs = []protocol.Program{
+		{Name: "ledger", Data: "ledger", Generation: 1, State: protocol.ProgramRemoving},
+	}
+	f.backupCommands = nil
+	f.backup()
+	if len(f.backupCommands) != 0 {
+		t.Fatalf("account without a protected UID ran backup commands: %v", f.backupCommands)
+	}
+	f.expectAbsent(linux.BackupDir + "/protected/acme/ledger")
+}
+
 func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
-	// R-1EIQ-IZS1
+	// R-P54Z-3QLB
 	for _, tc := range []struct {
 		name       string
 		firstExit  int
@@ -288,7 +306,7 @@ func TestProtectedProgramFinalContinuesAfterAnotherFinalFails(t *testing.T) {
 }
 
 func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
-	// R-2YM4-4FVZ R-26KF-BPU0 R-2908-39BE
+	// R-OHYV-U3I4 R-QMSJ-XN7V R-PVYR-IOWL R-PYEK-A8DZ
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -357,7 +375,7 @@ func TestWholeRestoreUsesProtectedTargetAndManifest(t *testing.T) {
 }
 
 func TestPartialRestoreUsesProtectedFolder(t *testing.T) {
-	// R-2908-39BE R-2L77-WYQC R-2NN0-OI7Q R-EDOR-CT1E R-0NOY-41GR
+	// R-PYEK-A8DZ R-QBTG-HPJM R-QD1C-VHAB R-EDOR-CT1E R-OJ6S-7V8T
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()

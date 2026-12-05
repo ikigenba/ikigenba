@@ -17,6 +17,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 	"golang.org/x/sys/unix"
 )
 
@@ -118,10 +119,9 @@ func (h *Host) Stream(ctx context.Context, s protocol.DesiredState) error {
 	var unitWritten bool
 	var unitErr error
 	accounts := backupActiveAccounts(s)
-	allowed := machine.ProtectedAllowed(s.Accounts)
 	for _, account := range accounts {
 		slug := account.Slug
-		protectedEnabled := allowed && account.ProtectedUID != 0
+		protectedEnabled := account.ProtectedUID != 0
 		walk, walkErr := h.walkBackupDatabases(slug, protectedEnabled)
 		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, !protectedEnabled)
 		passErr = firstBackupError(passErr, firstBackupError(walkErr, saveErr))
@@ -247,7 +247,7 @@ func (h *Host) cleanStreamAccounts(ctx context.Context, retain map[string]bool, 
 		entries, err := dir.ReadDir(ReadBatch)
 		for _, entry := range entries {
 			slug, ok := strings.CutSuffix(entry.Name(), ".yml")
-			if ok && !retain[slug] && validPlacedSlug(slug) && !entry.IsDir() {
+			if ok && !retain[slug] && valid.Slug(slug) == nil && !entry.IsDir() {
 				accountErr, otherErr := h.removeStreamAccount(ctx, slug)
 				if earlier, backedUp := accountErrors[slug]; backedUp {
 					accountErrors[slug] = firstBackupError(earlier, accountErr)

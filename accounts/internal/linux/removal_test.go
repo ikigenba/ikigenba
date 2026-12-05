@@ -168,7 +168,7 @@ func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
 }
 
 func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
-	// R-1RXM-QGXO R-27SB-PHKP
+	// R-PHBY-XG09 R-PX6N-WGNA
 	f := newRemovalApplyFixture(t)
 	f.state.Users = []protocol.User{{Name: "bob", Account: "acme", UID: f.gid + 1, State: protocol.UserDeleted}}
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
@@ -218,7 +218,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 }
 
 func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
-	// R-1RXM-QGXO
+	// R-PHBY-XG09
 	for _, kind := range []string{"file", "directory", "link"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)
@@ -269,7 +269,7 @@ func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
 }
 
 func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T) {
-	// R-1RXM-QGXO
+	// R-PHBY-XG09
 	f := newRemovalApplyFixture(t)
 	f.state.Accounts[0].GID = f.gid + 1
 	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid, State: protocol.UserDeleted}}
@@ -316,7 +316,7 @@ func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T
 }
 
 func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
-	// R-1RXM-QGXO
+	// R-PHBY-XG09
 	f := newRemovalApplyFixture(t)
 	if err := os.Remove(f.path("/srv")); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
-	// R-1RXM-QGXO R-25CI-XY3B
+	// R-PHBY-XG09 R-PUQV-4X5W
 	launchErr := errors.New("could not start fake rm")
 	for _, tc := range []struct {
 		name   string
@@ -407,7 +407,7 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 }
 
 func TestApplyRemovalFinalRecord(t *testing.T) {
-	// R-1WT8-9JWG
+	// R-PM7K-GIZ1
 	for _, kind := range []string{
 		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "parent symlink", "extra bytes", "no newline",
 		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
@@ -509,7 +509,7 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 }
 
 func TestApplyRemovalSafeDirectories(t *testing.T) {
-	// R-1GYJ-AJ9F
+	// R-P7KR-VA2P
 	t.Run("one lookup for all accounts", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -666,7 +666,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-1Z91-13DU
+	// R-PPV9-LU74
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup

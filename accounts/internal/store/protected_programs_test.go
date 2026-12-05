@@ -61,7 +61,7 @@ func TestProgramInstallMaintainsOwnGroupAndKeepsData(t *testing.T) {
 	observe(s.DeleteGroupAs(ctx, admin.Name, removing.Group)).assertZero(t, store.ErrProgramGroup)
 }
 
-// R-OGRV-T2T5 R-B0YF-JG1P R-9ZSE-KAWT R-AR78-HA45
+// R-OGRV-T2T5 R-9ZSE-KAWT R-AR78-HA45
 func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -104,7 +104,7 @@ func TestProgramRemovalRequiresBackupOnlyForLastUserOfData(t *testing.T) {
 	})
 }
 
-// R-AYIM-RWKB R-AZQJ-5OB0 R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45 R-B0YF-JG1P
+// R-A73S-UXCZ R-9ZSE-KAWT R-AR78-HA45
 func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -194,7 +194,6 @@ func TestProgramReportsSettleMatchingGenerationsAndRetainOwnHostOnly(t *testing.
 	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{reinstalled})
 }
 
-// R-AYIM-RWKB R-AZQJ-5OB0
 func TestReportSettlesInstallsAndRemovalsWithOneVersionBump(t *testing.T) {
 	d, s, now, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -250,6 +249,43 @@ func settleProgram(t *testing.T, s *store.Store, h store.Host, a store.Account, 
 	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Protected: []protocol.Protected{
 		{GID: a.GID, Programs: []protocol.ProgramReport{p}},
 	}}, when)))
+}
+
+func TestReportKeepsButDoesNotFoldProgramsOfRemovingAccount(t *testing.T) {
+	_, s, now := fixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	admin := addAdmin(t, s, a.Slug, "bugs")
+	installing := value(t, result(s.InstallProgramAs(ctx, admin.Name, "books", "", ledgerSource)))
+	installed := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
+	installed.SHA256 = strings.Repeat("a", 64)
+	settleProgram(t, s, h, a, protocol.ProgramReport{Name: installed.Name, Generation: installed.Generation, SHA256: installed.SHA256}, *now)
+	installed.State = protocol.ProgramInstalled
+	confirmed := value(t, result(s.InstallProgramAs(ctx, admin.Name, "old-books", "", ledgerSource)))
+	confirmed = value(t, result(s.RemoveProgramAs(ctx, admin.Name, confirmed.Name, true)))
+	refused := value(t, result(s.InstallProgramAs(ctx, admin.Name, "old-ledger", "", ledgerSource)))
+	refused = value(t, result(s.RemoveProgramAs(ctx, admin.Name, refused.Name, true)))
+	value(t, result(s.Lock(ctx, a.Slug, admin.Name)))
+	u := value(t, result(s.Delete(ctx, a.Slug, admin.Name)))
+	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: u.Version}, *now)))
+	removing, _ := remove(t, s, a.Slug)
+	eq(t, removing.State, store.AccountRemoving)
+
+	before := value(t, result(s.Desired(ctx, h.Name)))
+	groups := value(t, result(s.Groups(ctx, a.Slug)))
+	digest := strings.Repeat("b", 64)
+	report := protocol.Report{Protected: []protocol.Protected{{GID: a.GID, Programs: []protocol.ProgramReport{
+		{Name: installing.Name, Generation: installing.Generation, SHA256: digest},
+		{Name: installed.Name, Generation: installed.Generation, SHA256: digest},
+		{Name: confirmed.Name, Generation: confirmed.Generation},
+		{Name: refused.Name, Generation: refused.Generation, SHA256: digest, Reason: protocol.ReasonNotBackedUp},
+	}}}}
+	value(t, result(s.RecordReport(ctx, h.Name, report, *now)))
+	eq(t, value(t, result(s.Report(ctx, h.Name))).Body.Protected, report.Protected)
+	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{installing, installed, confirmed, refused})
+	eq(t, value(t, result(s.Groups(ctx, a.Slug))), groups)
+	eq(t, value(t, result(s.NameHeld(ctx, confirmed.Group))), true)
+	eq(t, value(t, result(s.Desired(ctx, h.Name))), before)
 }
 
 // R-L2HJ-MJUR

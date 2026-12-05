@@ -68,9 +68,8 @@ func (h *Host) applyProtected(ctx context.Context, s protocol.DesiredState) {
 	if err := h.writeProtectedFile(ctx, ProfilePath, []byte(protectedProfile), 0o644); err != nil {
 		h.protectedDiagnostic("", "", err)
 	}
-	allowed := machine.ProtectedAllowed(s.Accounts)
 	var rootErr error
-	if allowed && slices.ContainsFunc(s.Accounts, hasProtectedPrograms) {
+	if slices.ContainsFunc(s.Accounts, hasProtectedPrograms) {
 		rootErr = h.ensureProtectedRoot(ctx)
 	}
 	reasons := make(map[string]string)
@@ -79,10 +78,6 @@ func (h *Host) applyProtected(ctx context.Context, s protocol.DesiredState) {
 	})
 	for _, account := range accounts {
 		if !hasProtectedPrograms(account) {
-			continue
-		}
-		if !allowed {
-			reasons[account.Slug] = protocol.ReasonFailed
 			continue
 		}
 		err := rootErr

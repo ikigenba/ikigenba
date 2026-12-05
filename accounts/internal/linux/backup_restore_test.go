@@ -101,7 +101,7 @@ func (f *hardeningFixture) prepareWholeRestore(state protocol.DesiredState) {
 }
 
 func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
-	// R-1UDF-I0F2 R-Z2JU-7NY6
+	// R-PJRR-OZHN R-Z2JU-7NY6
 	for _, tc := range []struct {
 		name string
 		edit func(*hardeningFixture, *protocol.DesiredState)
@@ -153,6 +153,9 @@ func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
 		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
 		{"invalid slug", func(_ *hardeningFixture, s *protocol.DesiredState) {
 			s.Backup.Restore.Accounts[0].Slug = "../../outside"
+		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
+		{"protected slug", func(_ *hardeningFixture, s *protocol.DesiredState) {
+			s.Backup.Restore.Accounts[0].Slug = "protected"
 		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
 		{"too many accounts", func(_ *hardeningFixture, s *protocol.DesiredState) {
 			s.Backup.Restore.Accounts = nil
@@ -227,7 +230,7 @@ func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
 }
 
 func TestBackupClearsRestoreMarkerWithoutFollowingLinks(t *testing.T) {
-	// R-ZKUB-Y82L R-1O9X-L5PL
+	// R-ZKUB-Y82L R-PDO9-S4S6
 	t.Run("linked data directory", func(t *testing.T) {
 		f := newBackupPassFixture(t)
 		unrelated := "/unrelated-restore/" + filepath.Base(linux.RestoreMarker)
@@ -260,7 +263,7 @@ func TestBackupClearsRestoreMarkerWithoutFollowingLinks(t *testing.T) {
 }
 
 func TestWholeRestoreSelectsNewestTargetsAndRecoversAfterRestart(t *testing.T) {
-	// R-1VLB-VS5R R-2YM4-4FVZ R-26KF-BPU0 R-2908-39BE R-ZJMF-KGBW R-ZKUB-Y82L R-2XE7-QO5A
+	// R-PKZO-2R8C R-QMSJ-XN7V R-PVYR-IOWL R-PYEK-A8DZ R-ZJMF-KGBW R-ZKUB-Y82L R-OHYV-U3I4
 	// R-56WT-T1S0
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
@@ -425,7 +428,7 @@ func TestWholeRestoreSelectsNewestTargetsAndRecoversAfterRestart(t *testing.T) {
 }
 
 func TestWholeRestoreRemovesLitestreamConfigOnFailure(t *testing.T) {
-	// R-2908-39BE
+	// R-PYEK-A8DZ
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -479,7 +482,7 @@ func TestWholeRestoreRemovesLitestreamConfigOnFailure(t *testing.T) {
 }
 
 func TestWholeRestoreWithNoSnapshots(t *testing.T) {
-	// R-1UDF-I0F2 R-1VLB-VS5R R-2YM4-4FVZ R-1O9X-L5PL
+	// R-PJRR-OZHN R-PKZO-2R8C R-QMSJ-XN7V R-PDO9-S4S6
 	for _, status := range []int{0, 10} {
 		t.Run(fmt.Sprintf("exit %d", status), func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -619,7 +622,7 @@ func (f *hardeningFixture) checkRestoreLitestream(c linux.Command, state protoco
 }
 
 func TestWholeRestoreRetriesUnexpectedExitThreeTimes(t *testing.T) {
-	// R-20GX-EV4J
+	// R-PR35-ZLXT
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -677,7 +680,7 @@ func TestWholeRestoreRetriesUnexpectedExitThreeTimes(t *testing.T) {
 }
 
 func TestWholeRestoreBoundsManifest(t *testing.T) {
-	// R-244M-K6CM
+	// R-PTIY-R5F7
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()
@@ -765,7 +768,7 @@ func writeOlderRestoreSnapshots(f *hardeningFixture, c linux.Command) {
 }
 
 func TestWholeRestoreRefusesOccupiedTargetsAndRetriesRemainingMoves(t *testing.T) {
-	// R-2YM4-4FVZ R-2XE7-QO5A
+	// R-QMSJ-XN7V R-OHYV-U3I4
 	for _, occupiedInitially := range []bool{true, false} {
 		t.Run(fmt.Sprintf("occupied initially %t", occupiedInitially), func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -842,7 +845,7 @@ func partialRestoreState() protocol.DesiredState {
 }
 
 func TestPartialDatabaseRestoreNamesCopiesAndKeepsResults(t *testing.T) {
-	// R-ZB34-W251 R-2L77-WYQC R-2908-39BE R-ZIEJ-6OL7 R-0NOY-41GR
+	// R-ZB34-W251 R-QBTG-HPJM R-PYEK-A8DZ R-ZIEJ-6OL7 R-OJ6S-7V8T
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()
@@ -975,7 +978,7 @@ func (f *hardeningFixture) forbidRestoreWork() {
 }
 
 func TestPartialDatabaseRestoreRefusesSymlinkAndCollision(t *testing.T) {
-	// R-2L77-WYQC R-EDOR-CT1E
+	// R-QBTG-HPJM R-EDOR-CT1E
 	for _, linked := range []bool{true, false} {
 		t.Run(fmt.Sprintf("linked data directory %t", linked), func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -1028,7 +1031,7 @@ func TestPartialDatabaseRestoreRefusesSymlinkAndCollision(t *testing.T) {
 }
 
 func TestPartialRestoresRemoveWorkResidue(t *testing.T) {
-	// R-2L77-WYQC R-2NN0-OI7Q
+	// R-QBTG-HPJM R-QD1C-VHAB
 	for _, tc := range []struct {
 		kind   string
 		path   string
@@ -1124,7 +1127,7 @@ func TestPartialRestoresRemoveWorkResidue(t *testing.T) {
 }
 
 func TestPartialFilesRestoreEscapesPatternAndCopiesIntoHome(t *testing.T) {
-	// R-2NN0-OI7Q R-2908-39BE R-26KF-BPU0 R-ZB34-W251
+	// R-QD1C-VHAB R-PYEK-A8DZ R-PVYR-IOWL R-ZB34-W251
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()
@@ -1175,7 +1178,7 @@ func TestPartialFilesRestoreEscapesPatternAndCopiesIntoHome(t *testing.T) {
 }
 
 func TestPartialFilesRestoreSkipsOccupiedTimestampDirectory(t *testing.T) {
-	// R-2NN0-OI7Q
+	// R-QD1C-VHAB
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()
@@ -1288,7 +1291,7 @@ func TestWholeRestoreStatePrunesAbsentPartialRequest(t *testing.T) {
 }
 
 func TestWholeRestoreRetriesTargetThatWasNeverMoved(t *testing.T) {
-	// R-2YM4-4FVZ
+	// R-QMSJ-XN7V
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := wholeRestoreState()

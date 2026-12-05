@@ -20,11 +20,17 @@ import (
 )
 
 func TestApplyInvalidStateDoesNothing(t *testing.T) {
-	// R-0GDJ-TF0L
+	// R-OANH-JH1Y
 	acct := protocol.Account{Slug: "citron", GID: 20000, State: protocol.AccountActive}
 	user := protocol.User{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}
 	cases := map[string]func(*protocol.DesiredState){
-		"slug":           func(s *protocol.DesiredState) { s.Accounts[0].Slug = "invalid/name" },
+		"slug": func(s *protocol.DesiredState) { s.Accounts[0].Slug = "invalid/name" },
+		"protected active account": func(s *protocol.DesiredState) {
+			s.Accounts = append(s.Accounts, protocol.Account{Slug: "protected", GID: 20002, State: protocol.AccountActive})
+		},
+		"protected removed account": func(s *protocol.DesiredState) {
+			s.Accounts = append(s.Accounts, protocol.Account{Slug: "protected", GID: 20002, State: protocol.AccountRemoved})
+		},
 		"name":           func(s *protocol.DesiredState) { s.Users[0].Name = "shell" },
 		"account absent": func(s *protocol.DesiredState) { s.Users[0].Account = "absent" },
 		"small gid":      func(s *protocol.DesiredState) { s.Accounts[0].GID = 999 },
@@ -51,6 +57,8 @@ func TestApplyInvalidStateDoesNothing(t *testing.T) {
 			f := newHardeningFixture(t)
 			s := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{acct}, Users: []protocol.User{user}}
 			change(&s)
+			f.put(linux.CloneDir+"/keep", "existing clone", 0o600)
+			f.put(linux.ProtectedRoot+"/acme/keep", "existing protected file", 0o600)
 			before := snapshotHost(t, f.root)
 			if err := f.host.Apply(t.Context(), s); !errors.Is(err, machine.ErrInvalidState) {
 				t.Fatalf("invalid Apply = %v", err)
@@ -191,7 +199,7 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-0HLG-76RA R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
+	// R-OBVD-X8SN R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
@@ -581,7 +589,7 @@ func TestApplyLeavesGroupAlreadyRemovedByUserdel(t *testing.T) {
 }
 
 func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
-	// R-431Q-1RBC R-14RJ-GTUH R-KWQG-UW9Z R-KXYD-8O0O
+	// R-431Q-1RBC R-OU5V-NSX2 R-KWQG-UW9Z R-KXYD-8O0O
 	f := newHardeningFixture(t)
 	const passwd = "retained:x:25001:25001::/home/retained:/bin/bash\nforeign:x:25002:25002::/srv/foreign:/usr/sbin/nologin\n"
 	const group = "shell:x:990:retained\nforeign:x:25002:\nretained:x:25001:\n"

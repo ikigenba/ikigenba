@@ -18,6 +18,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/linux"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 func TestPressureConstants(t *testing.T) {
@@ -503,10 +504,10 @@ func TestInspectReportsPressureForActiveAndLockedUsers(t *testing.T) {
 	expect()
 }
 
-func TestPressureUsesLegacyProtectedAccountSlice(t *testing.T) {
+func TestPressureUsesMaximumLengthAccountSlug(t *testing.T) {
 	// R-IB2S-ZBNV R-ICAP-D3EK R-IFYE-IEMN
 	f := newPressureFixture(t)
-	f.user.Account = "protected"
+	f.user.Account = strings.Repeat("a", valid.MaxNewSlug+1)
 	f.state.Accounts[0].Slug = f.user.Account
 	f.state.Users[0] = f.user
 	f.psi(highPSI)
@@ -520,7 +521,7 @@ func TestPressureUsesLegacyProtectedAccountSlice(t *testing.T) {
 	f.expectCommands("kill -s KILL 10")
 	want := protocol.Kill{At: f.now.UTC().Truncate(time.Second), Command: "job", Bytes: 80 * 1024}
 	if got := f.reportUser(); got.FullAvg10 != 50 || got.FullAvg60 != 6.5 || !got.Stuck || got.Kill != want {
-		t.Fatalf("legacy account's user pressure = %+v, want sustained pressure and kill %+v", got, want)
+		t.Fatalf("maximum-length account slug user pressure = %+v, want sustained pressure and kill %+v", got, want)
 	}
 }
 

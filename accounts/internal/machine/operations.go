@@ -159,10 +159,9 @@ type memoryRequest struct {
 
 func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backups map[string]*memoryBackup, failing map[string]bool, now time.Time) {
 	active := make(map[string]bool)
-	allowed := ProtectedAllowed(s.Accounts)
 	for _, account := range s.Accounts {
 		if account.State == protocol.AccountActive {
-			active[account.Slug] = allowed && account.ProtectedUID != 0
+			active[account.Slug] = account.ProtectedUID != 0
 		}
 	}
 	for _, q := range s.Backup.Restores {

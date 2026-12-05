@@ -59,7 +59,7 @@ func validHostRestore(r *protocol.HostRestore) bool {
 	}
 	seen := make(map[string]bool, len(r.Accounts))
 	for _, account := range r.Accounts {
-		if account.GID < 1000 || !validPlacedSlug(account.Slug) || seen[account.Slug] {
+		if account.GID < 1000 || valid.Slug(account.Slug) != nil || seen[account.Slug] {
 			return false
 		}
 		seen[account.Slug] = true
@@ -106,11 +106,8 @@ func (h *Host) backupWholeRestore(ctx context.Context, s protocol.DesiredState) 
 		}
 	}
 	var passErr error
-	protectedReserved := slices.ContainsFunc(restore.Accounts, func(account protocol.RestoreAccount) bool {
-		return account.Slug == machine.LegacyProtectedSlug
-	})
 	for _, account := range restore.Accounts {
-		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account, protectedReserved))
+		passErr = errors.Join(passErr, h.runWholeAccountRestore(ctx, s.Backup, account))
 	}
 	return passErr
 }
@@ -144,7 +141,7 @@ func (h *Host) restoreHostKeys(ctx context.Context, repo backupRestic) error {
 	return err
 }
 
-func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, protectedReserved bool) error {
+func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount) error {
 	attempt := restoreAttemptFor(h.readAccountBackupForPass(ctx, account.Slug).Operation.Restore, b.Restore.ID)
 	if restoreFinished(attempt.Step) {
 		return nil
@@ -157,7 +154,7 @@ func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, a
 
 	repo := h.resticCommand(b, credentials, protocol.FilesPrefix(account.Slug), account.Slug)
 	repo.restoreOnly = true
-	err := h.restoreWholeAccount(ctx, b, account, credentials, repo, &attempt, protectedReserved)
+	err := h.restoreWholeAccount(ctx, b, account, credentials, repo, &attempt)
 	h.finishRestoreAttempt(&attempt, err)
 	if errors.Is(err, errRestoreTargetOccupied) {
 		err = nil
@@ -238,12 +235,11 @@ func wholeRestoreTargets(slug string, snapshot restoreSnapshot) []wholeRestoreTa
 	return targets
 }
 
-func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, repo backupRestic, attempt *backupRestoreAttempt, protectedReserved bool) error {
+func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, repo backupRestic, attempt *backupRestoreAttempt) error {
 	snapshot, err := h.findRestoreSnapshot(ctx, repo, account.Slug, nil)
 	if err != nil {
 		return err
 	}
-	snapshot.protected = snapshot.protected && !protectedReserved
 	targets := wholeRestoreTargets(account.Slug, snapshot)
 	if !attempt.Checked {
 		for _, target := range targets {

@@ -138,15 +138,11 @@ func (m *Memory) snapshotProtected(out *Snapshot) {
 
 func (m *Memory) protectedReport(accounts []protocol.Account) []protocol.Protected {
 	var report []protocol.Protected
-	allowed := ProtectedAllowed(accounts)
 	for _, account := range accounts {
 		if account.State != protocol.AccountActive || account.ProtectedUID == 0 {
 			continue
 		}
 		entry := protocol.Protected{GID: account.GID}
-		if !allowed {
-			entry.Reason = protocol.ReasonFailed
-		}
 		state := m.protected[account.Slug]
 		for _, p := range account.Programs {
 			program := protocol.ProgramReport{Name: p.Name}

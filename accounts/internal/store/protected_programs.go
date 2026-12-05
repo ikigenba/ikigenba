@@ -231,13 +231,17 @@ func foldProtectedReport(q query, host string, report []protocol.Protected) ([]p
 	}
 	var settled bool
 	for _, entry := range report {
-		var account string
-		err := q.row("SELECT slug FROM accounts WHERE host = ? AND gid = ?", host, entry.GID).Scan(&account)
+		var account, state string
+		err := q.row("SELECT slug, state FROM accounts WHERE host = ? AND gid = ?", host, entry.GID).Scan(&account, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return nil, false, err
+		}
+		kept = append(kept, entry)
+		if state == AccountRemoving {
+			continue
 		}
 		for _, p := range entry.Programs {
 			changed, err := foldProgramReport(q, account, p)
@@ -246,7 +250,6 @@ func foldProtectedReport(q query, host string, report []protocol.Protected) ([]p
 			}
 			settled = settled || changed
 		}
-		kept = append(kept, entry)
 	}
 	return kept, settled, nil
 }

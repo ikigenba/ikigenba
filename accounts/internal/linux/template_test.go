@@ -378,7 +378,7 @@ func TestApplyTemplateRejectsInvalidCheckedOutFiles(t *testing.T) {
 }
 
 func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
-	// R-7M1Z-1GQN R-7QXK-KJPF R-14RJ-GTUH R-XYXQ-0KLZ
+	// R-7M1Z-1GQN R-7QXK-KJPF R-OU5V-NSX2 R-XYXQ-0KLZ
 	f, state := newHomeFixture(t)
 	state.TemplateURL, state.TemplateRef = "https://example.test/team", "feature"
 	state.Accounts = append([]protocol.Account{
@@ -444,7 +444,6 @@ func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
 }
 
 func TestApplyRemovesUnusedCloneWithoutFollowingLinks(t *testing.T) {
-	// R-X20F-ORL8
 	f := newHardeningFixture(t)
 	f.put(linux.CloneDir+"/residue", "abandoned", 0o600)
 	f.put("/outside/keep", "retained", 0o600)
@@ -458,7 +457,6 @@ func TestApplyRemovesUnusedCloneWithoutFollowingLinks(t *testing.T) {
 }
 
 func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
-	// R-X20F-ORL8
 	for _, pending := range []bool{false, true} {
 		f := newHardeningFixture(t)
 		f.put("/outside/clone/keep", "retained", 0o600)
@@ -629,7 +627,7 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 }
 
 func TestApplyRefusesACloneAncestorSymlink(t *testing.T) {
-	// R-X20F-ORL8 R-3ENQ-ECHG
+	// R-3ENQ-ECHG
 	for _, needed := range []bool{false, true} {
 		f, state := newHomeFixture(t)
 		if !needed {

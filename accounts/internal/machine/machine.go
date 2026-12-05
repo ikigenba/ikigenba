@@ -7,20 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"slices"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
-
-// LegacyProtectedSlug is an account name older releases could place.
-const LegacyProtectedSlug = "protected"
-
-// ProtectedAllowed reports whether the host can use the protected namespace.
-func ProtectedAllowed(accounts []protocol.Account) bool {
-	return !slices.ContainsFunc(accounts, func(account protocol.Account) bool {
-		return account.Slug == LegacyProtectedSlug
-	})
-}
 
 // Machine reconciles the host, reports its state and replaces the daemon binary.
 type Machine interface {

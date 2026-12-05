@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 type cpuTimes struct{ total, idle uint64 }
@@ -224,7 +225,7 @@ func (h *Host) sliceFacts(s protocol.DesiredState, now time.Time) (out []protoco
 			continue
 		}
 		info := protocol.Slice{Account: a.Slug, Users: h.sliceUsers(s, a.Slug)}
-		if !validPlacedSlug(a.Slug) {
+		if valid.Slug(a.Slug) != nil {
 			out = append(out, info)
 			continue
 		}

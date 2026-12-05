@@ -379,7 +379,7 @@ func TestPackageStampEligibility(t *testing.T) {
 }
 
 func TestApplyPackageValidationRunsFirst(t *testing.T) {
-	// R-311W-VZDD
+	// R-QP8C-P6P9
 	f := newPackageFixture(t)
 	f.put("/etc/group", "shell:x:990:alice\n", 0o644)
 	f.put("/etc/passwd", "alice:x:24001:24001::/home/alice:/bin/bash\n", 0o644)

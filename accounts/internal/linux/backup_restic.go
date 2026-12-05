@@ -333,7 +333,7 @@ func (h *Host) backupAccount(ctx context.Context, s protocol.DesiredState, accou
 
 func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState, account protocol.Account, args []string, final *backupCloseLock, includeDatabasesUnder string) ([]string, error) {
 	slug := account.Slug
-	protectedEnabled := account.ProtectedUID != 0 && machine.ProtectedAllowed(s.Accounts)
+	protectedEnabled := account.ProtectedUID != 0
 	for {
 		facts, walk, readiness := h.accountBackupForPass(ctx, account)
 		if walk != walkKept {

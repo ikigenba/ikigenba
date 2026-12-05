@@ -182,7 +182,7 @@ func TestBackupRedactsWrappedExecutionFailures(t *testing.T) {
 }
 
 func TestStreamPassErrorsPersistByMethod(t *testing.T) {
-	// R-2HJI-RNI9 R-1N21-7DYW R-1KM8-FUHI
+	// R-Q6XU-YMKU R-PCGD-ED1H
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "bravo", GID: 20002, State: protocol.AccountActive})
@@ -244,7 +244,7 @@ func TestStreamPassErrorsPersistByMethod(t *testing.T) {
 }
 
 func TestStreamCleanupFailuresOnlyReportForBackedUpAccounts(t *testing.T) {
-	// R-2HJI-RNI9 R-1FQM-WRIQ
+	// R-Q6XU-YMKU R-P6CV-HIC0
 	for _, tc := range []struct {
 		name   string
 		gate   bool
@@ -298,7 +298,7 @@ func TestStreamCleanupFailuresOnlyReportForBackedUpAccounts(t *testing.T) {
 }
 
 func TestBackupPassErrorRequiresAnAccountFilesystemFailure(t *testing.T) {
-	// R-2HJI-RNI9 R-1KM8-FUHI
+	// R-Q6XU-YMKU
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.put(dataPrivateKey, "host private", 0o600)
@@ -357,7 +357,7 @@ func TestBackupPassErrorRequiresAnAccountFilesystemFailure(t *testing.T) {
 }
 
 func TestFilesRestoreSharesBackupPassError(t *testing.T) {
-	// R-2HJI-RNI9
+	// R-Q6XU-YMKU
 	f := newBackupPassFixture(t)
 	const cache = linux.ResticCache + "/acme"
 	f.put(cache, "blocked cache", 0o600)
@@ -386,7 +386,7 @@ func TestFilesRestoreSharesBackupPassError(t *testing.T) {
 }
 
 func TestStreamPassErrorNamesUnreadableDatabasePath(t *testing.T) {
-	// R-2HJI-RNI9
+	// R-Q6XU-YMKU
 	f := newBackupPassFixture(t)
 	const blocked = "/srv/acme/data/app.db"
 	f.put(blocked, walSQLite, 0o000)
@@ -406,7 +406,6 @@ func TestStreamPassErrorNamesUnreadableDatabasePath(t *testing.T) {
 }
 
 func TestBackupInspectErrorPrecedence(t *testing.T) {
-	// R-1KM8-FUHI
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()
@@ -453,7 +452,7 @@ func TestBackupInspectErrorPrecedence(t *testing.T) {
 }
 
 func TestBackupCommandErrorKeepsBoundedUTF8Prefix(t *testing.T) {
-	// R-1FQM-WRIQ R-2HJI-RNI9
+	// R-P6CV-HIC0 R-Q6XU-YMKU
 	for _, stream := range []bool{false, true} {
 		label := "restic forget"
 		if stream {

@@ -176,7 +176,6 @@ func (h *Host) reconcilePrograms(ctx context.Context, s protocol.DesiredState, a
 
 func (h *Host) inspectProtected(s protocol.DesiredState) []protocol.Protected {
 	reasons := h.protectedReasons.Load()
-	allowed := machine.ProtectedAllowed(s.Accounts)
 	digests := make(map[string]programDigest)
 	var result []protocol.Protected
 	for _, account := range s.Accounts {
@@ -192,7 +191,7 @@ func (h *Host) inspectProtected(s protocol.DesiredState) []protocol.Protected {
 		bin := filepath.Join(ProtectedRoot, account.Slug, "bin")
 		if valid.Slug(account.Slug) == nil {
 			records, _ = h.programRecords(account.Slug)
-			accessible = allowed && h.realProtectedDirectory(bin)
+			accessible = h.realProtectedDirectory(bin)
 		}
 		for _, program := range sortedPrograms(account.Programs) {
 			if valid.ProgramName(program.Name) != nil {

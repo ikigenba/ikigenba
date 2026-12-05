@@ -9,16 +9,16 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 func (h *Host) backupRemovalFinals(ctx context.Context, s protocol.DesiredState) error {
-	allowed := machine.ProtectedAllowed(s.Accounts)
 	var passErr error
 	for _, account := range s.Accounts {
-		if account.State != protocol.AccountRemoved || !validPlacedSlug(account.Slug) {
+		if account.State != protocol.AccountRemoved || valid.Slug(account.Slug) != nil {
 			continue
 		}
-		paths, err := h.removalSnapshotPaths(account, allowed && account.ProtectedUID != 0)
+		paths, err := h.removalSnapshotPaths(account, account.ProtectedUID != 0)
 		if err == nil && len(paths) != 0 {
 			err = h.backupRemovalFinal(ctx, s.Backup, account, paths)
 		}
