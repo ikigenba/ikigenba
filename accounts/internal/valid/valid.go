@@ -80,7 +80,7 @@ func Slug(s string) error {
 	if len(s) > 32 || !slugPattern.MatchString(s) {
 		return ErrSlug
 	}
-	if Reserved(s) {
+	if s != "protected" && Reserved(s) {
 		return ErrReserved
 	}
 	return nil

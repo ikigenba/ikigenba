@@ -236,7 +236,7 @@ func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
 }
 
 func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
-	// R-P332-OEST
+	// R-6EPL-39YY
 	for _, kind := range []string{"foreign directory", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -247,7 +247,7 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 			case "foreign directory":
 				f.put(path+"/AGENTS.md", protected, 0o640)
 				f.setMode(path, 0o750)
-				gid = 21000
+				gid++
 			case "file":
 				f.put(path, protected, 0o640)
 			case "symlink":
@@ -263,7 +263,7 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.put("/etc/passwd", "daffy:x:22001:22001::/home/daffy:/bin/bash\n", 0o644)
+			localIdentities := "daffy:x:22001:22001::/home/daffy:/bin/bash\n"
 			f.put("/etc/group", "shell:x:990:daffy\nmg:x:"+strconv.FormatInt(gid, 10)+":daffy\n", 0o644)
 			f.put(linux.KeysDir+"/bob", "stale key", 0o666)
 			f.put("/home/other/keep", "existing home", 0o600)
@@ -280,6 +280,13 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 					{Name: "other", Account: "acme", UID: 22003, State: protocol.UserActive},
 				},
 			}
+			if kind == "foreign directory" {
+				// Reassigning this user's files would change the refused folder and its contents.
+				uid := fixtureFolderID(t)
+				localIdentities += fmt.Sprintf("retired:x:%d:%d::/home/retired:/bin/bash\n", uid, uid)
+				state.Users = append(state.Users, protocol.User{Name: "retired", Account: "acme", UID: uid, State: protocol.UserDeleted})
+			}
+			f.put("/etc/passwd", localIdentities, 0o644)
 			f.observe = func(c linux.Command) {
 				for _, arg := range c.Args {
 					if arg == "bob" || arg == f.path(linux.KeysDir+"/bob") {

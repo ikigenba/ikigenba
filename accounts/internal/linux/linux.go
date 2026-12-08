@@ -238,12 +238,16 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	}
 	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
 	work := accountApply{clone: cloneFor(s), refusedFolders: make(map[string]bool), accounts: s.Accounts}
+	var restoreID string
 	defer func() {
 		cleanup := h.removeClone()
 		if len(work.deferredErrors) != 0 {
 			applyErr = errors.Join(append(work.deferredErrors, work.clone.failed, applyErr, cleanup)...)
 		} else if applyErr == nil {
 			applyErr = cmp.Or(work.clone.failed, cleanup)
+		}
+		if applyErr == nil && restoreID != "" {
+			h.appliedRestore.Store(&restoreID)
 		}
 	}()
 	h.pruneTemplateCommits(s)
@@ -290,8 +294,7 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 		if err := h.slices(ctx, s); err != nil {
 			return err
 		}
-		id := s.Backup.Restore.ID
-		h.appliedRestore.Store(&id)
+		restoreID = s.Backup.Restore.ID
 		return nil
 	}
 	if err := h.hostKey(ctx); err != nil {

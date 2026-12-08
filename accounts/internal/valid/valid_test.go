@@ -11,7 +11,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
-// R-J4IF-828R R-J5QB-LTZG R-JGPF-1RNP R-JHXB-FJEE R-JJ57-TB53
+// R-J4IF-828R R-J5QB-LTZG R-JGPF-1RNP R-JHXB-FJEE R-O66W-0L9H
 func TestNames(t *testing.T) {
 	sentinels := []error{valid.ErrName, valid.ErrSlug, valid.ErrReserved, valid.ErrKey, valid.ErrType, valid.ErrSize}
 	for i, err := range sentinels {
@@ -30,11 +30,20 @@ func TestNames(t *testing.T) {
 		userErr, accountErr error
 	}{
 		{"", false, valid.ErrName, valid.ErrSlug},
+		{"acme", false, nil, nil},
 		{"daffy", false, nil, nil},
 		{"d_uck-2", false, nil, valid.ErrSlug},
 		{"a", false, nil, nil},
 		{"acme-2", false, nil, nil},
+		{"a1b2", false, nil, nil},
+		{"protected", true, valid.ErrReserved, nil},
 		{"acme-", false, nil, valid.ErrSlug},
+		{"-acme", false, valid.ErrName, valid.ErrSlug},
+		{"ac_me", false, nil, valid.ErrSlug},
+		{"_acme", true, valid.ErrReserved, valid.ErrSlug},
+		{"2acme", false, valid.ErrName, valid.ErrSlug},
+		{"Acme", false, valid.ErrName, valid.ErrSlug},
+		{"ac.me", false, valid.ErrName, valid.ErrSlug},
 		{"2daffy", false, valid.ErrName, valid.ErrSlug},
 		{"Daffy", false, valid.ErrName, valid.ErrSlug},
 		{"daf fy", false, valid.ErrName, valid.ErrSlug},
@@ -43,19 +52,35 @@ func TestNames(t *testing.T) {
 		{"_svc", true, valid.ErrReserved, valid.ErrSlug},
 		{"host01", true, valid.ErrReserved, valid.ErrReserved},
 		{"host7", true, valid.ErrReserved, valid.ErrReserved},
+		{"host12", true, valid.ErrReserved, valid.ErrReserved},
 		{"host100", true, valid.ErrReserved, valid.ErrReserved},
 		{"hostel", false, nil, nil},
 		{"host-01", false, nil, nil},
 		{"myhost01", false, nil, nil},
 		{"hosts1", false, nil, nil},
+		{"www", true, valid.ErrReserved, valid.ErrReserved},
+		{"dnd", true, valid.ErrReserved, valid.ErrReserved},
+		{"eastmark", true, valid.ErrReserved, valid.ErrReserved},
+		{"ec2-user", true, valid.ErrReserved, valid.ErrReserved},
 		{"WWW", false, valid.ErrName, valid.ErrSlug},
 		{strings.Repeat("a", 32), false, nil, nil},
 		{strings.Repeat("a", 33), false, valid.ErrName, valid.ErrSlug},
 	} {
-		if valid.Reserved(tc.name) != tc.reserved || !errors.Is(valid.Name(tc.name), tc.userErr) || !errors.Is(valid.Slug(tc.name), tc.accountErr) {
-			t.Fatalf("validation for %q", tc.name)
+		if got := valid.Reserved(tc.name); got != tc.reserved {
+			t.Errorf("Reserved(%q) = %v, want %v", tc.name, got, tc.reserved)
+		}
+		if got := valid.Name(tc.name); !errors.Is(got, tc.userErr) {
+			t.Errorf("Name(%q) = %v, want %v", tc.name, got, tc.userErr)
+		}
+		if got := valid.Slug(tc.name); !sameError(got, tc.accountErr) {
+			t.Errorf("Slug(%q) = %v, want %v", tc.name, got, tc.accountErr)
 		}
 	}
+}
+
+// sameError compares sentinel identity, including nil.
+func sameError(got, want error) bool {
+	return [1]error{got} == [1]error{want}
 }
 
 // R-J6Y7-ZLQ5 R-JD1P-WGFM R-8Z7F-36NZ R-JMSW-YMD6

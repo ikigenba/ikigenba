@@ -271,7 +271,6 @@ func testCreateAccountDNS(t *testing.T) {
 	for _, c := range []callCase{
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "bad name", Host: host.Name}, tools.InvalidName},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "www", Host: host.Name}, tools.ReservedName},
-		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "protected", Host: host.Name}, tools.ReservedName},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: legacySlug, Host: host.Name}, tools.InvalidName},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "held", Host: "missing"}, tools.NoHost},
 		{tools.ToolCreateAccount, tools.CreateAccountArgs{Account: "held", Host: deleting.Name}, tools.HostGone},
@@ -319,7 +318,7 @@ func testCreateAccountDNS(t *testing.T) {
 		t.Fatal(f.cloud.lookups)
 	}
 	f.cloud.find = nil
-	place.Account = "fresh"
+	place.Account = "protected"
 	good := answer[tools.Account](t, f.call(tools.ToolCreateAccount, place))
 	a, err := f.st.Account(ctx, place.Account)
 	if err != nil {
@@ -483,6 +482,7 @@ func TestUserAndKeyChanges(t *testing.T) {
 	for _, c := range []callCase{
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "bad name", Key: "invalid"}, tools.InvalidName},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "root", Key: "invalid"}, tools.ReservedName},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "protected", Key: key(1)}, tools.ReservedName},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: groupName, Key: "invalid"}, tools.InvalidKey},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: groupName, Key: key(1)}, tools.NoAccount},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "leaving", User: groupName, Key: key(1)}, tools.AccountRemoving},

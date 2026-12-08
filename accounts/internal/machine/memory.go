@@ -261,7 +261,7 @@ func (m *Memory) Apply(ctx context.Context, s protocol.DesiredState) error {
 		return ErrNoDataVolume
 	}
 	for _, account := range s.Accounts {
-		if !ValidAccountSlug(account.Slug) {
+		if valid.Slug(account.Slug) != nil {
 			return ErrInvalidState
 		}
 	}

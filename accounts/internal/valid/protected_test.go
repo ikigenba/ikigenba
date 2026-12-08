@@ -8,8 +8,8 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
-// R-91N7-UQ5D R-92V4-8HW2
-func TestNewSlugValidatesLegacyBoundary(t *testing.T) {
+// R-91N7-UQ5D R-75JD-I8A8
+func TestNewSlug(t *testing.T) {
 	_ = [1]func(string) error{valid.NewSlug}
 	const limit uint16 = valid.MaxNewSlug
 	if limit != 31 {
@@ -25,10 +25,10 @@ func TestNewSlugValidatesLegacyBoundary(t *testing.T) {
 	}{
 		{"acme", nil}, {strings.Repeat("a", 31), nil}, {legacy, valid.ErrSlug},
 		{strings.Repeat("a", 33), valid.ErrSlug}, {"", valid.ErrSlug}, {"Acme", valid.ErrSlug},
-		{"acme-", valid.ErrSlug}, {"www", valid.ErrReserved}, {"protected", valid.ErrReserved},
+		{"acme-", valid.ErrSlug}, {"www", valid.ErrReserved}, {"protected", nil},
 		{"host" + strings.Repeat("1", 28), valid.ErrReserved},
 	} {
-		if got := valid.NewSlug(tc.slug); !errors.Is(got, tc.err) {
+		if got := valid.NewSlug(tc.slug); !sameError(got, tc.err) {
 			t.Errorf("NewSlug(%q) = %v, want %v", tc.slug, got, tc.err)
 		}
 	}

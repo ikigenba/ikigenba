@@ -192,7 +192,7 @@ func (h *Host) removeProtectedIdentity(ctx context.Context, account protocol.Acc
 		}
 	}
 	var groupMatches bool
-	if err := h.groups(func(group string, gid int64, _ []string) {
+	if err := h.groups(func(group string, gid int64, _ string) {
 		groupMatches = groupMatches || (group == name && gid == account.ProtectedUID)
 	}); err != nil || !groupMatches {
 		return err

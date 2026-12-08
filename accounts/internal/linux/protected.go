@@ -108,7 +108,7 @@ const openProtectDirectory = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_
 
 // Protect gives the account's protected identity ownership of one program.
 func (h *Host) Protect(_ context.Context, a protocol.Account, name string) string {
-	if !machine.ValidAccountSlug(a.Slug) || valid.FileName(name) != nil || a.GID < 1000 || a.ProtectedUID < 1000 {
+	if valid.Slug(a.Slug) != nil || valid.FileName(name) != nil || a.GID < 1000 || a.ProtectedUID < 1000 {
 		return protocol.ProtectFailed
 	}
 	root, err := syscall.Open(h.env.Root, openProtectDirectory, 0)

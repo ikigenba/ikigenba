@@ -355,7 +355,7 @@ func (h *Host) isolation(ctx context.Context, s protocol.DesiredState, work *acc
 
 func (h *Host) removeOtherGroups(ctx context.Context, state protocol.DesiredState, skippedUsers map[string]bool) error {
 	var commandErr error
-	err := h.groups(func(group string, _ int64, members []string) {
+	err := h.groups(func(group string, _ int64, members string) {
 		if group == ShellGroup || commandErr != nil {
 			return
 		}
@@ -363,13 +363,10 @@ func (h *Host) removeOtherGroups(ctx context.Context, state protocol.DesiredStat
 			if skippedUsers[user.Name] || group == user.Account || group == user.Name {
 				continue
 			}
-			for _, member := range members {
-				if member == user.Name {
-					_, commandErr = h.run(ctx, "gpasswd", "--delete", user.Name, group)
-					if commandErr != nil {
-						return
-					}
-					break
+			if groupHasMember(members, user.Name) {
+				_, commandErr = h.run(ctx, "gpasswd", "--delete", user.Name, group)
+				if commandErr != nil {
+					return
 				}
 			}
 		}

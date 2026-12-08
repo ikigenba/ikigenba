@@ -70,7 +70,7 @@ func (h *Host) backupPartialRestores(ctx context.Context, s protocol.DesiredStat
 }
 
 func partialRestoreTarget(s protocol.DesiredState, q protocol.RestoreRequest) (protocol.User, bool) {
-	if !validBackupID(q.ID) || !machine.ValidAccountSlug(q.Account) {
+	if !validBackupID(q.ID) || valid.Slug(q.Account) != nil {
 		return protocol.User{}, false
 	}
 	switch q.Kind {

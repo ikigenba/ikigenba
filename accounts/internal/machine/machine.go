@@ -9,7 +9,6 @@ import (
 	"io"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 // Machine reconciles the host, reports its state and replaces the daemon binary.
@@ -21,11 +20,6 @@ type Machine interface {
 	Backup(ctx context.Context, s protocol.DesiredState) error
 	Relieve(ctx context.Context, s protocol.DesiredState) error
 	Protect(ctx context.Context, a protocol.Account, name string) string
-}
-
-// ValidAccountSlug accepts protected on the daemon while it is still reserved for new accounts.
-func ValidAccountSlug(slug string) bool {
-	return slug == "protected" || valid.Slug(slug) == nil
 }
 
 // SeedMessage is the first commit's message in a new account folder.

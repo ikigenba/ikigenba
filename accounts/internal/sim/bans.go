@@ -114,7 +114,7 @@ func applyBackupLine(line []byte, machines map[string]*machine.Memory) {
 		return
 	}
 	m, slug := machines[string(fields[0])], string(fields[1])
-	if m == nil || !machine.ValidAccountSlug(slug) {
+	if m == nil || valid.Slug(slug) != nil {
 		return
 	}
 	switch command := string(fields[2]); command {

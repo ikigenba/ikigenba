@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +53,7 @@ func validateState(s protocol.DesiredState) error {
 	ids := make(map[int64]bool)
 	accounts := make(map[string]bool)
 	for _, a := range s.Accounts {
-		if !machine.ValidAccountSlug(a.Slug) || a.GID < 1000 || ids[a.GID] {
+		if valid.Slug(a.Slug) != nil || a.GID < 1000 || ids[a.GID] {
 			return machine.ErrInvalidState
 		}
 		ids[a.GID], accounts[a.Slug] = true, true
@@ -89,16 +88,25 @@ func (h *Host) recordCloseLock(s protocol.DesiredState) error {
 	return err
 }
 
-func (h *Host) groups(visit func(name string, gid int64, members []string)) error {
+func (h *Host) groups(visit func(name string, gid int64, members string)) error {
 	return h.scan(groupPath, func(line string) {
 		fields := strings.SplitN(line, ":", 4)
 		if len(fields) != 4 {
 			return
 		}
 		if gid, err := strconv.ParseInt(fields[2], 10, 64); err == nil {
-			visit(fields[0], gid, strings.Split(fields[3], ","))
+			visit(fields[0], gid, fields[3])
 		}
 	})
+}
+
+func groupHasMember(members, name string) bool {
+	for member := range strings.SplitSeq(members, ",") {
+		if member == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Host) passwd(visit func(name string, uid, gid int64, home string)) error {
@@ -136,11 +144,11 @@ func (h *Host) locks(ctx context.Context, s protocol.DesiredState) error {
 			targets[u.Name] = struct{}{}
 		}
 	}
-	if err := h.groups(func(name string, _ int64, members []string) {
+	if err := h.groups(func(name string, _ int64, members string) {
 		if name != ShellGroup {
 			return
 		}
-		for _, member := range members {
+		for member := range strings.SplitSeq(members, ",") {
 			if member != "" && !listed[member] {
 				targets[member] = struct{}{}
 			}
@@ -211,17 +219,17 @@ type identity struct {
 func (h *Host) identity(name string, id int64, account string) (identity, error) {
 	var local identity
 	var conflict bool
-	if err := h.groups(func(group string, gid int64, members []string) {
+	if err := h.groups(func(group string, gid int64, members string) {
 		if group == name {
 			local.group = true
 			conflict = conflict || gid != id
 		} else {
 			conflict = conflict || gid == id
 		}
-		if group == ShellGroup && slices.Contains(members, name) {
+		if group == ShellGroup && groupHasMember(members, name) {
 			local.inShell = true
 		}
-		if group == account && slices.Contains(members, name) {
+		if group == account && groupHasMember(members, name) {
 			local.groupOfAccount = true
 		}
 	}); err != nil {
@@ -261,7 +269,7 @@ func (h *Host) accountUID(name string) (int64, bool, error) {
 
 func (h *Host) dropGroup(ctx context.Context, name string) error {
 	var found bool
-	if err := h.groups(func(group string, _ int64, _ []string) {
+	if err := h.groups(func(group string, _ int64, _ string) {
 		found = found || group == name
 	}); err != nil {
 		return err

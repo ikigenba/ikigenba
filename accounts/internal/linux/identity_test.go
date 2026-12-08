@@ -21,17 +21,31 @@ import (
 )
 
 func TestApplyInvalidStateDoesNothing(t *testing.T) {
-	// R-OM0H-BMF3 R-OS3Z-8H4K
+	// R-2X3H-3TR5 R-2YBD-HLHU
 	acct := protocol.Account{Slug: "citron", GID: 20000, State: protocol.AccountActive}
 	user := protocol.User{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}
 	cases := map[string]func(*protocol.DesiredState){
-		"slug":           func(s *protocol.DesiredState) { s.Accounts[0].Slug = "invalid/name" },
-		"name":           func(s *protocol.DesiredState) { s.Users[0].Name = "shell" },
-		"account absent": func(s *protocol.DesiredState) { s.Users[0].Account = "absent" },
-		"small gid":      func(s *protocol.DesiredState) { s.Accounts[0].GID = 999 },
-		"small uid":      func(s *protocol.DesiredState) { s.Users[0].UID = 999 },
-		"duplicate id":   func(s *protocol.DesiredState) { s.Users[0].UID = acct.GID },
-		"invalid key":    func(s *protocol.DesiredState) { s.Users[0].Keys = []string{"invalid SSH key"} },
+		"slug": func(s *protocol.DesiredState) {
+			s.Accounts[0].Slug = "invalid/name"
+			s.Users[0].Account = s.Accounts[0].Slug
+		},
+		"reserved slug": func(s *protocol.DesiredState) {
+			s.Accounts[0].Slug = "shell"
+			s.Users[0].Account = s.Accounts[0].Slug
+		},
+		"reserved user":      func(s *protocol.DesiredState) { s.Users[0].Name = "protected" },
+		"name":               func(s *protocol.DesiredState) { s.Users[0].Name = "invalid/name" },
+		"account absent":     func(s *protocol.DesiredState) { s.Users[0].Account = "absent" },
+		"small gid":          func(s *protocol.DesiredState) { s.Accounts[0].GID = 999 },
+		"small uid":          func(s *protocol.DesiredState) { s.Users[0].UID = 999 },
+		"shared gid and uid": func(s *protocol.DesiredState) { s.Users[0].UID = acct.GID },
+		"shared gid": func(s *protocol.DesiredState) {
+			s.Accounts = append(s.Accounts, protocol.Account{Slug: "acme", GID: acct.GID, State: protocol.AccountActive})
+		},
+		"shared uid": func(s *protocol.DesiredState) {
+			s.Users = append(s.Users, protocol.User{Name: "bob", Account: acct.Slug, UID: user.UID, State: protocol.UserActive})
+		},
+		"invalid key": func(s *protocol.DesiredState) { s.Users[0].Keys = []string{"invalid SSH key"} },
 		"multiline key": func(s *protocol.DesiredState) {
 			s.Users[0].Keys = []string{fixtureKey("first") + "\r\n" + fixtureKey("second")}
 		},
@@ -64,6 +78,14 @@ func TestApplyInvalidStateDoesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyAcceptsDeletedUserOfAbsentAccount(t *testing.T) {
+	// R-2X3H-3TR5
+	f := newHardeningFixture(t)
+	f.apply(protocol.DesiredState{DataVolume: "vol-12345678", Users: []protocol.User{
+		{Name: "alice", Account: "absent", UID: 20001, State: protocol.UserDeleted},
+	}})
 }
 
 func TestApplyValidatesBackupIDs(t *testing.T) {
@@ -194,11 +216,15 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyStreamsLocalIdentityFiles(t *testing.T) {
-	// R-P96K-L9IA
+	// R-6C9S-BQHK
 	gid := fixtureFolderID(t)
 	const protected = "_acme:x:21001:21001::/srv/acme:/usr/sbin/nologin\n"
 	const alice = "alice:x:21002:21002::/home/alice:/bin/bash\n"
 	var passwd, group, shadow strings.Builder
+	// Long lists in unrelated groups must not be materialized while scanning identities.
+	for i := range 32 {
+		fmt.Fprintf(&group, "unmanaged-group-%d:x:999:%s\n", i, strings.Repeat("other,", 4096))
+	}
 	for i := range 25_000 {
 		name := fmt.Sprintf("unmanaged-local-identity-for-streaming-fixture-%05d", i)
 		fmt.Fprintf(&passwd, "%s:x:999:999:Unmanaged local account:/nonexistent:/usr/sbin/nologin\n", name)
