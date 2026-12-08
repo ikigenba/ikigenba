@@ -159,7 +159,7 @@ func TestInviteListSortsByCreatedBeforeID(t *testing.T) {
 	observe(s.Invites(ctx, "missing")).assertZero(t, store.ErrNotFound)
 }
 
-// R-RFEO-QSEE R-CLM9-WP86 R-23QB-GJ8E R-PGHY-VVYG
+// R-RFEO-QSEE R-CLM9-WP86 R-23QB-GJ8E
 func TestInviteCapsAndAccountRemoval(t *testing.T) {
 	d, s, now := fixture(t)
 	h, _ := create(t, s)
@@ -275,20 +275,23 @@ func TestInviteRandomDrawsAndRollback(t *testing.T) {
 	observe(s.InviteByToken(ctx, secondToken)).assertZero(t, store.ErrNotFound)
 }
 
-// R-PHPV-9NP5 R-CGQO-DM9E R-PGHY-VVYG
+// R-6Y7Z-7LU2 R-CGQO-DM9E
 func TestEnrollCreatesOnlyAfterRefusals(t *testing.T) {
-	_, s, now := fixture(t)
+	d, s, now := fixture(t)
 	h, _ := create(t, s)
 	a, _ := place(t, s, "acme", h.Name)
 	b, _ := place(t, s, "bravo", h.Name)
+	const held = "acme_books"
+	holdOrphanName(t, d, held)
 	first, token := invite(t, s, a.Slug, true)
 	eq(t, value(t, result(s.NameHeld(ctx, a.Slug))), true)
 	eq(t, value(t, result(s.NameHeld(ctx, "new-user"))), false)
-	observe2(s.Enroll(ctx, "not-a-token", a.Slug, firstKey)).assertZero(t, store.ErrNotFound)
-	observe2(s.Enroll(ctx, token, b.Slug, firstKey)).assertZero(t, store.ErrTaken)
-	eq(t, value(t, result(s.InviteByToken(ctx, token))), first)
-
 	before := value(t, result(s.Host(ctx, h.Name)))
+	observe2(s.Enroll(ctx, "not-a-token", held, firstKey)).assertZero(t, store.ErrNotFound)
+	observe2(s.Enroll(ctx, token, held, firstKey)).assertZero(t, store.ErrTaken)
+	eq(t, value(t, result(s.InviteByToken(ctx, token))), first)
+	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
+
 	i, u, err := s.Enroll(ctx, token, "new-user", firstKey)
 	checkErr(t, err, nil)
 	eq(t, i, first)
@@ -308,8 +311,8 @@ func TestEnrollCreatesOnlyAfterRefusals(t *testing.T) {
 		value(t, result(s.AddUser(ctx, b.Slug, fmt.Sprintf("member-%d", i), firstKey, caller)))
 	}
 	before = value(t, result(s.Host(ctx, h.Name)))
-	observe2(s.Enroll(ctx, consumedToken, u.Name, firstKey)).assertZero(t, store.ErrNotFound)
-	observe2(s.Enroll(ctx, token, u.Name, firstKey)).assertZero(t, store.ErrTaken)
+	observe2(s.Enroll(ctx, consumedToken, held, firstKey)).assertZero(t, store.ErrNotFound)
+	observe2(s.Enroll(ctx, token, held, firstKey)).assertZero(t, store.ErrTaken)
 	observe2(s.Enroll(ctx, token, "overflow", firstKey)).assertZero(t, store.ErrAccountFull)
 	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
 	eq(t, value(t, result(s.NameHeld(ctx, "overflow"))), false)
@@ -436,7 +439,7 @@ func TestInviteTokensStayOutOfStoreAnswers(t *testing.T) {
 	})
 }
 
-// R-759B-PGTT R-PCU9-QKQD R-PFA2-I47R R-RFEO-QSEE
+// R-759B-PGTT R-6UKA-2ALZ R-6X02-TU3D R-RFEO-QSEE
 func TestRecordedCallersAreLimitedByBytes(t *testing.T) {
 	d, s, _ := fixture(t)
 	h, op := create(t, s)
@@ -465,4 +468,7 @@ func TestRecordedCallersAreLimitedByBytes(t *testing.T) {
 	eq(t, value(t, result(s.Invites(ctx, a.Slug))), []store.Invite{})
 	atLimit := identity.Caller{UserID: strings.Repeat("é", valid.MaxUserIDBytes/2)}
 	eq(t, value(t, result(s.AddUser(ctx, a.Slug, "user", firstKey, atLimit))).CreatedBy, atLimit.UserID)
+	account, _, err := s.PlaceAccount(ctx, "other", h.Name, atLimit)
+	checkErr(t, err, nil)
+	eq(t, account.CreatedBy, atLimit.UserID)
 }

@@ -205,7 +205,7 @@ func TestAccountBackupStepsUseReportTimeWhenTheOperationStartedBeforePlacement(t
 }
 
 // R-6ZFW-ELV6 R-NL69-RFEK R-70NS-SDLV R-71VP-65CK R-733L-JX39 R-GS0T-HQVC
-// R-AOH7-FU0Q R-PE26-4CH2 R-535I-ZGCA
+// R-AOH7-FU0Q R-6VS6-G2CO R-535I-ZGCA
 func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	rand := new(counterRandom)
 	now := baseTime
@@ -249,6 +249,8 @@ func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	eq(t, value(t, result(s.DeleteAccountBackups(ctx, "alpha", identity.Caller{UserID: "second"}))), b)
 	eq(t, value(t, result(s.BackupsDeleteOf(ctx, "alpha"))), b)
 	eq(t, value(t, result(s.NextTry(ctx))), b.NextTry)
+	longCaller := identity.Caller{UserID: strings.Repeat("x", valid.MaxUserIDBytes+1)}
+	observe2(s.PlaceAccount(ctx, "alpha", "missing", longCaller)).assertZero(t, store.ErrUnreachable)
 	observe2(s.PlaceAccount(ctx, "alpha", "missing", caller)).assertZero(t, store.ErrNotFound)
 	observe2(s.PlaceAccount(ctx, "alpha", h.Name, caller)).assertZero(t, store.ErrHostGone)
 	before := value(t, result(s.Host(ctx, other.Name)))
@@ -297,9 +299,9 @@ func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	place(t, s, a.Slug, other.Name)
 }
 
-// R-PE26-4CH2
+// R-6VS6-G2CO
 func TestPlacementChecksNamespaceAndCapacityBeforeBackupDeletion(t *testing.T) {
-	_, s, _ := fixture(t)
+	d, s, _ := fixture(t)
 	h, _ := create(t, s)
 	for i := range valid.MaxAccountsPerHost {
 		place(t, s, fmt.Sprintf("account-%03d", i), h.Name)
@@ -310,8 +312,7 @@ func TestPlacementChecksNamespaceAndCapacityBeforeBackupDeletion(t *testing.T) {
 	observe2(s.PlaceAccount(ctx, slug, h.Name, caller)).assertZero(t, store.ErrHostFull)
 	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
 	eq(t, value(t, result(s.NameHeld(ctx, slug))), false)
-	value(t, result(s.AddUser(ctx, "account-000", slug, firstKey, caller)))
-	before = value(t, result(s.Host(ctx, h.Name)))
+	holdOrphanName(t, d, slug)
 	observe2(s.PlaceAccount(ctx, slug, h.Name, caller)).assertZero(t, store.ErrTaken)
 	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
 	eq(t, value(t, result(s.BackupsDeleteOf(ctx, slug))), deletion)

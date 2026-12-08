@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
 	"github.com/ikigenba/ikigenba/accounts/internal/valid"
+	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 )
 
@@ -122,38 +124,94 @@ func TestAccountLifecycle(t *testing.T) {
 	place(t, s, "on-failed-host", h.Name)
 }
 
-// R-PCU9-QKQD R-PFA2-I47R
+// R-6UKA-2ALZ R-6X02-TU3D
 func TestPlacementCapsAndPrecedence(t *testing.T) {
-	_, s, _ := fixture(t)
+	d, s, _ := fixture(t)
 	h, _ := create(t, s)
 	other, _ := create(t, s)
 	gone := readyHost(t, s)
+	const held = "acme_books"
+	holdOrphanName(t, d, held)
 	for i := range valid.MaxAccountsPerHost {
 		place(t, s, fmt.Sprintf("account-%03d", i), h.Name)
 	}
 	full := value(t, result(s.Host(ctx, h.Name)))
 	_, deleteOp := deleteHost(t, s, gone.Name, false)
-	observe2(s.PlaceAccount(ctx, "account-000", "missing", caller)).assertZero(t, store.ErrNotFound)
-	observe2(s.PlaceAccount(ctx, "account-000", gone.Name, caller)).assertZero(t, store.ErrHostGone)
+	observe2(s.PlaceAccount(ctx, held, "missing", caller)).assertZero(t, store.ErrNotFound)
+	observe2(s.PlaceAccount(ctx, held, gone.Name, caller)).assertZero(t, store.ErrHostGone)
 	checkErr(t, s.Finish(ctx, deleteOp.ID, store.Update{}), nil)
-	observe2(s.PlaceAccount(ctx, "account-000", gone.Name, caller)).assertZero(t, store.ErrHostGone)
-	observe2(s.PlaceAccount(ctx, "account-000", h.Name, caller)).assertZero(t, store.ErrTaken)
+	observe2(s.PlaceAccount(ctx, held, gone.Name, caller)).assertZero(t, store.ErrHostGone)
+	observe2(s.PlaceAccount(ctx, held, h.Name, caller)).assertZero(t, store.ErrTaken)
 	observe2(s.PlaceAccount(ctx, "overflow", h.Name, caller)).assertZero(t, store.ErrHostFull)
 	eq(t, value(t, result(s.Host(ctx, h.Name))), full)
 	a, _ := place(t, s, "overflow", other.Name)
 	remove(t, s, a.Slug)
 	removing := value(t, result(s.Host(ctx, other.Name)))
-	observe(s.AddUser(ctx, a.Slug, "account-000", firstKey, caller)).assertZero(t, store.ErrAccountRemoving)
-	observe(s.AddUser(ctx, "missing", "account-000", firstKey, caller)).assertZero(t, store.ErrNotFound)
+	observe(s.AddUser(ctx, a.Slug, held, firstKey, caller)).assertZero(t, store.ErrAccountRemoving)
+	observe(s.AddUser(ctx, "missing", held, firstKey, caller)).assertZero(t, store.ErrNotFound)
 	eq(t, value(t, result(s.Host(ctx, other.Name))), removing)
 	for i := range valid.MaxUsersPerHost {
 		value(t, result(s.AddUser(ctx, fmt.Sprintf("account-%03d", i%valid.MaxAccountsPerHost), fmt.Sprintf("user-%03d", i), firstKey, caller)))
 	}
 	full = value(t, result(s.Host(ctx, h.Name)))
-	observe(s.AddUser(ctx, "account-000", "user-000", firstKey, caller)).assertZero(t, store.ErrTaken)
+	observe(s.AddUser(ctx, "account-000", held, firstKey, caller)).assertZero(t, store.ErrTaken)
 	observe(s.AddUser(ctx, "account-000", "one-more-user", firstKey, caller)).assertZero(t, store.ErrAccountFull)
 	eq(t, value(t, result(s.Host(ctx, h.Name))), full)
 	eq(t, value(t, result(s.NameHeld(ctx, "one-more-user"))), false)
+}
+
+func holdOrphanName(t *testing.T, d *db.DB, name string) {
+	t.Helper()
+	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO names (name) VALUES (?)", name)
+		return err
+	}), nil)
+}
+
+// R-6QWK-WZDW
+func TestOrphanNameStaysHeldAfterAccountUnplace(t *testing.T) {
+	d, s, _ := fixture(t)
+	h, other := readyHost(t, s), readyHost(t, s)
+	acme := activeAccount(t, s, "acme", h.Name)
+	elsewhere := activeAccount(t, s, "elsewhere", other.Name)
+	const name = "acme_books"
+	holdOrphanName(t, d, name)
+	i, token := invite(t, s, elsewhere.Slug, false)
+	assertHeld := func() {
+		t.Helper()
+		eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+		observe(s.AddUser(ctx, elsewhere.Slug, name, firstKey, caller)).assertZero(t, store.ErrTaken)
+		observe2(s.Enroll(ctx, token, name, firstKey)).assertZero(t, store.ErrTaken)
+		eq(t, value(t, result(s.InviteByToken(ctx, token))), i)
+	}
+	observe(s.AddUser(ctx, acme.Slug, name, firstKey, caller)).assertZero(t, store.ErrTaken)
+	assertHeld()
+	_, unplace := remove(t, s, acme.Slug)
+	checkErr(t, s.Finish(ctx, unplace.ID, store.Update{}), nil)
+	assertHeld()
+}
+
+// R-6S4H-AR4L
+func TestNameHeldAcrossRemoval(t *testing.T) {
+	d, s, now := fixture(t)
+	h := readyHost(t, s)
+	a := activeAccount(t, s, "acme", h.Name)
+	u := value(t, result(s.AddUser(ctx, a.Slug, "alice", firstKey, caller)))
+	value(t, result(s.Lock(ctx, a.Slug, u.Name)))
+	removed := value(t, result(s.Delete(ctx, a.Slug, u.Name)))
+	const orphan = "acme_books"
+	holdOrphanName(t, d, orphan)
+	before := value(t, result(s.Host(ctx, h.Name)))
+	for _, name := range []string{a.Slug, removed.Name, orphan} {
+		eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+	}
+	eq(t, value(t, result(s.NameHeld(ctx, "unused"))), false)
+	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
+	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: removed.Version}, *now)))
+	eq(t, value(t, result(s.NameHeld(ctx, removed.Name))), false)
+	_, unplace := remove(t, s, a.Slug)
+	checkErr(t, s.Finish(ctx, unplace.ID, store.Update{}), nil)
+	eq(t, value(t, result(s.NameHeld(ctx, a.Slug))), false)
 }
 
 // R-HA3L-J2K8 R-IJ7V-OKZX R-IKFS-2CQM R-ILNO-G4HB R-IMVK-TW80
