@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,7 +21,7 @@ import (
 )
 
 func TestApplyInvalidStateDoesNothing(t *testing.T) {
-	// R-2X3H-3TR5 R-2YBD-HLHU
+	// R-OM0H-BMF3 R-OS3Z-8H4K
 	acct := protocol.Account{Slug: "citron", GID: 20000, State: protocol.AccountActive}
 	user := protocol.User{Name: "alice", Account: "citron", UID: 20001, State: protocol.UserActive}
 	cases := map[string]func(*protocol.DesiredState){
@@ -192,8 +193,84 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 	f.expectCalls("systemctl is-active user-20001.slice", stop)
 }
 
+func TestApplyStreamsLocalIdentityFiles(t *testing.T) {
+	// R-P96K-L9IA
+	gid := fixtureFolderID(t)
+	const protected = "_acme:x:21001:21001::/srv/acme:/usr/sbin/nologin\n"
+	const alice = "alice:x:21002:21002::/home/alice:/bin/bash\n"
+	var passwd, group, shadow strings.Builder
+	for i := range 25_000 {
+		name := fmt.Sprintf("unmanaged-local-identity-for-streaming-fixture-%05d", i)
+		fmt.Fprintf(&passwd, "%s:x:999:999:Unmanaged local account:/nonexistent:/usr/sbin/nologin\n", name)
+		fmt.Fprintf(&group, "%s:x:999:\n", name)
+		fmt.Fprintf(&shadow, "%s:!:1::::::\n", name)
+	}
+	for _, accountState := range []string{protocol.AccountActive, protocol.AccountRemoved} {
+		t.Run(accountState, func(t *testing.T) {
+			f := newHardeningFixture(t)
+			f.put("/srv/acme/.git/config", "existing account repository", 0o600)
+			f.put("/home/alice/pad", "existing home", 0o600)
+			f.put("/etc/passwd", passwd.String()+protected+alice, 0o644)
+			f.put("/etc/group", group.String()+fmt.Sprintf("shell:x:989:alice\nacme:x:%d:alice\n_acme:x:21001:\nalice:x:21002:\n", gid), 0o644)
+			f.put("/etc/shadow", shadow.String()+"alice:!:1:::::1:\n", 0o600)
+			s := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
+				{Slug: "acme", GID: gid, ProtectedUID: 21001, State: accountState},
+			}, Users: []protocol.User{{Name: "alice", Account: "acme", UID: 21002, State: protocol.UserActive}}}
+			if accountState == protocol.AccountRemoved {
+				s.Users[0].State = protocol.UserLocked
+				f.put("/etc/passwd-after-userdel", passwd.String()+alice, 0o644)
+				f.answer = func(call string) (linux.Result, bool) {
+					if call == "userdel _acme" {
+						if err := os.Rename(f.path("/etc/passwd-after-userdel"), f.path("/etc/passwd")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return linux.Result{}, false
+				}
+			}
+			// Use cumulative allocation bytes so even a whole-file buffer freed before
+			// Apply returns counts against the budget.
+			before := largeIdentityAllocationBytes()
+			f.apply(s)
+			if got := largeIdentityAllocationBytes() - before; got >= 1<<20 {
+				t.Errorf("Apply allocated %d bytes in objects above the largest small-object size class", got)
+			}
+			f.forbidCalls("getent", "id ", "groups ")
+			want := []string{"usermod --expiredate  alice"}
+			if accountState == protocol.AccountRemoved {
+				want = []string{"userdel _acme", "groupdel _acme"}
+			} else {
+				f.forbidCalls("groupadd --system --gid 21001 ", "useradd --system --uid 21001 ", "useradd --uid 21002 ", "usermod --append --groups ")
+			}
+			last := -1
+			for _, call := range want {
+				if index := slices.Index(f.commands, call); index <= last {
+					t.Fatalf("Apply missed or misordered %q", call)
+				} else {
+					last = index
+				}
+			}
+		})
+	}
+}
+
+func largeIdentityAllocationBytes() uint64 {
+	samples := []metrics.Sample{
+		{Name: "/gc/heap/allocs:bytes"},
+		{Name: "/gc/heap/allocs-by-size:bytes"},
+	}
+	metrics.Read(samples)
+	large := samples[0].Value.Uint64()
+	bySize := samples[1].Value.Float64Histogram()
+	for i, count := range bySize.Counts[:len(bySize.Counts)-1] {
+		// Go accounts for each small object's allocation as its size class.
+		large -= count * uint64(bySize.Buckets[i+1]-1)
+	}
+	return large
+}
+
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-J34M-5SP1 R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
+	// R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\nperry_legacy:x:21010:maia\n", gid)

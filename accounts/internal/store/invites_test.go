@@ -159,7 +159,7 @@ func TestInviteListSortsByCreatedBeforeID(t *testing.T) {
 	observe(s.Invites(ctx, "missing")).assertZero(t, store.ErrNotFound)
 }
 
-// R-RFEO-QSEE R-CLM9-WP86 R-23QB-GJ8E R-CEAV-M2S0
+// R-RFEO-QSEE R-CLM9-WP86 R-23QB-GJ8E R-PGHY-VVYG
 func TestInviteCapsAndAccountRemoval(t *testing.T) {
 	d, s, now := fixture(t)
 	h, _ := create(t, s)
@@ -275,7 +275,7 @@ func TestInviteRandomDrawsAndRollback(t *testing.T) {
 	observe(s.InviteByToken(ctx, secondToken)).assertZero(t, store.ErrNotFound)
 }
 
-// R-CFIR-ZUIP R-CGQO-DM9E R-CEAV-M2S0
+// R-PHPV-9NP5 R-CGQO-DM9E R-PGHY-VVYG
 func TestEnrollCreatesOnlyAfterRefusals(t *testing.T) {
 	_, s, now := fixture(t)
 	h, _ := create(t, s)
@@ -302,12 +302,16 @@ func TestEnrollCreatesOnlyAfterRefusals(t *testing.T) {
 	observe(s.RevokeInvite(ctx, i.ID)).assertZero(t, store.ErrNotFound)
 	eq(t, value(t, result(s.User(ctx, a.Slug, u.Name))), u)
 
+	consumedToken := token
 	next, token := invite(t, s, a.Slug, false)
 	for i := range valid.MaxUsersPerHost - 1 {
 		value(t, result(s.AddUser(ctx, b.Slug, fmt.Sprintf("member-%d", i), firstKey, caller)))
 	}
+	before = value(t, result(s.Host(ctx, h.Name)))
+	observe2(s.Enroll(ctx, consumedToken, u.Name, firstKey)).assertZero(t, store.ErrNotFound)
 	observe2(s.Enroll(ctx, token, u.Name, firstKey)).assertZero(t, store.ErrTaken)
 	observe2(s.Enroll(ctx, token, "overflow", firstKey)).assertZero(t, store.ErrAccountFull)
+	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
 	eq(t, value(t, result(s.NameHeld(ctx, "overflow"))), false)
 	eq(t, value(t, result(s.InviteByToken(ctx, token))), next)
 	value(t, result(s.Lock(ctx, a.Slug, u.Name)))
@@ -432,7 +436,7 @@ func TestInviteTokensStayOutOfStoreAnswers(t *testing.T) {
 	})
 }
 
-// R-759B-PGTT R-RBQZ-LH6B R-RE6S-D0NP R-RFEO-QSEE
+// R-759B-PGTT R-PCU9-QKQD R-PFA2-I47R R-RFEO-QSEE
 func TestRecordedCallersAreLimitedByBytes(t *testing.T) {
 	d, s, _ := fixture(t)
 	h, op := create(t, s)

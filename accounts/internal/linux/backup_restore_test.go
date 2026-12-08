@@ -107,7 +107,7 @@ func wholeRestoreDatabaseBoundaryPath() string {
 }
 
 func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
-	// R-3T6I-MBXI R-3UEF-03O7
+	// R-OUJS-00LY R-ON8D-PE5S
 	for _, tc := range []struct {
 		name string
 		edit func(*hardeningFixture, *protocol.DesiredState)
@@ -168,9 +168,6 @@ func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
 		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
 		{"invalid slug", func(_ *hardeningFixture, s *protocol.DesiredState) {
 			s.Backup.Restore.Accounts[0].Slug = "../../outside"
-		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
-		{"protected slug", func(_ *hardeningFixture, s *protocol.DesiredState) {
-			s.Backup.Restore.Accounts[0].Slug = "protected"
 		}, protocol.CodeFailed, machine.ErrInvalidState.Error()},
 		{"too many accounts", func(_ *hardeningFixture, s *protocol.DesiredState) {
 			s.Backup.Restore.Accounts = nil
@@ -244,8 +241,62 @@ func TestWholeRestoreWaitsForApplyAndChecksInputs(t *testing.T) {
 	}
 }
 
+func TestWholeRestoreAcceptsProtectedAccount(t *testing.T) {
+	// R-ON8D-PE5S R-3Y24-5EWA R-ZJMF-KGBW R-ZKUB-Y82L
+	f := newHardeningFixture(t)
+	f.putBackupProgramStamps()
+	state := wholeRestoreState()
+	state.Backup.Restore.Accounts[0].Slug = "protected"
+	state.Backup.Accounts[0].Account = "protected"
+	const work = "/srv/.accountsd-restore-protected"
+	var commands []string
+	f.executeBackupFixtures(func(c linux.Command) (linux.Result, error) {
+		args := c.Args[3:]
+		commands = append(commands, args[0])
+		switch {
+		case slices.Equal(args, []string{"snapshots", "--json"}):
+			f.checkRestoreRestic(c, state, "")
+			return linux.Result{ExitCode: 10}, nil
+		case slices.Equal(args, []string{"snapshots", "--host", "protected", "--json"}):
+			f.checkRestoreRestic(c, state, "protected")
+			restoreStdout(t, c, `[{"id":"copy","time":"2026-11-18T12:00:00Z"}]`)
+		case slices.Equal(args, []string{"restore", "copy:" + f.path("/srv"), "--target", f.path(work),
+			"--include", "/protected", "--overwrite", "if-changed"}):
+			f.checkRestoreRestic(c, state, "protected")
+			f.put(work+"/protected/data/file", "restored", 0o600)
+		default:
+			t.Fatalf("unexpected command %v", c.Args)
+		}
+		return linux.Result{}, nil
+	})
+	f.prepareWholeRestore(state)
+	f.backup(state)
+	f.backup(state)
+	if want := []string{"snapshots", "snapshots", "restore"}; !slices.Equal(commands, want) {
+		t.Fatalf("restore commands = %v, want %v", commands, want)
+	}
+	f.expectFile("/srv/protected/data/file", "restored", 0o600)
+	f.host = linux.New(f.env)
+	report := f.backupReport(state)
+	if len(report.Backups) != 1 || report.Backups[0].Account != "protected" ||
+		report.HostBackup.Restored.State != protocol.StepDone || report.Backups[0].Restored != report.HostBackup.Restored {
+		t.Fatalf("protected restore report = %+v/%+v", report.HostBackup, report.Backups)
+	}
+	ordinary := state
+	ordinary.Accounts = []protocol.Account{{Slug: "protected", State: protocol.AccountActive, GID: state.Backup.Restore.Accounts[0].GID}}
+	backup := *state.Backup
+	backup.Restore, backup.Host = nil, protocol.Credentials{}
+	ordinary.Backup = &backup
+	f.backup(ordinary)
+	report = f.backupReport(state)
+	pending := protocol.Step{ID: state.Backup.Restore.ID, State: protocol.StepPending}
+	if len(report.Backups) != 1 || report.HostBackup.Restored != pending || report.Backups[0].Restored != pending {
+		t.Fatalf("protected restore report after clearing = %+v/%+v", report.HostBackup, report.Backups)
+	}
+}
+
 func TestBackupClearsRestoreMarkerWithoutFollowingLinks(t *testing.T) {
-	// R-ZKUB-Y82L R-3LV4-BPHC
+	// R-ZKUB-Y82L R-OVRO-DSCN
 	t.Run("linked data directory", func(t *testing.T) {
 		f := newBackupPassFixture(t)
 		unrelated := "/unrelated-restore/" + filepath.Base(linux.RestoreMarker)
@@ -529,7 +580,7 @@ func TestWholeRestoreRemovesLitestreamConfigOnFailure(t *testing.T) {
 }
 
 func TestWholeRestoreWithNoSnapshots(t *testing.T) {
-	// R-3T6I-MBXI R-3VMB-DVEW R-3Y24-5EWA R-3LV4-BPHC
+	// R-OUJS-00LY R-3VMB-DVEW R-3Y24-5EWA R-OVRO-DSCN
 	for _, status := range []int{0, 10} {
 		t.Run(fmt.Sprintf("exit %d", status), func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -884,8 +935,40 @@ func partialRestoreState() protocol.DesiredState {
 	return state
 }
 
+func TestPartialRestoreAcceptsProtectedAccount(t *testing.T) {
+	// R-OPO6-GXN6 R-46LE-TT35 R-ZIEJ-6OL7
+	f := newHardeningFixture(t)
+	f.putBackupProgramStamps()
+	state := partialRestoreState()
+	state.Accounts[0].Slug = "protected"
+	state.Backup.Accounts[0].Account = "protected"
+	state.Backup.Restores = []protocol.RestoreRequest{{
+		ID: "db_copy", Account: "protected", Kind: protocol.RestoreDatabase, Path: "data/app.db", AsOf: restoreAsOf,
+	}}
+	f.put("/srv/protected/data/app.db", "original", 0o640)
+	calls := 0
+	f.executeBackupFixtures(func(c linux.Command) (linux.Result, error) {
+		calls++
+		if c.Name != f.path(linux.LitestreamPath) || len(c.Args) != 9 || c.Args[0] != "restore" ||
+			c.Args[8] != f.path("/srv/protected/data/app.db") {
+			t.Fatalf("unexpected command %v", c)
+		}
+		f.put(strings.TrimPrefix(c.Args[7], f.root), "restored", 0o600)
+		return linux.Result{}, nil
+	})
+	f.backup(state)
+	f.host = linux.New(f.env)
+	f.backup(state)
+	want := []protocol.RestoreResult{{ID: "db_copy", State: protocol.StepDone, Copy: "data/app.restored-20261118T120000Z.db"}}
+	if got := f.backupReport(state).Restores; !slices.Equal(got, want) || calls != 1 {
+		t.Fatalf("results = %+v, restore commands = %d", got, calls)
+	}
+	f.expectFile("/srv/protected/data/app.db", "original", 0o640)
+	f.expectFile("/srv/protected/"+want[0].Copy, "restored", 0o640)
+}
+
 func TestPartialDatabaseRestoreNamesCopiesAndKeepsResults(t *testing.T) {
-	// R-ZB34-W251 R-46LE-TT35 R-45DI-G1CG R-ZIEJ-6OL7 R-445M-29LR
+	// R-ZB34-W251 R-46LE-TT35 R-45DI-G1CG R-ZIEJ-6OL7 R-OPO6-GXN6
 	f := newHardeningFixture(t)
 	f.putBackupProgramStamps()
 	state := partialRestoreState()

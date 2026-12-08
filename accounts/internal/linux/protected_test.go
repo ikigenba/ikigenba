@@ -17,7 +17,9 @@ import (
 	"testing"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/linux"
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 )
 
 func TestApplyCreatesProtectedIdentitiesInOrderAndCleansLegacy(t *testing.T) {
-	// R-J6SB-B3X4 R-J807-OVNT R-J984-2NEI R-J34M-5SP1
+	// R-J6SB-B3X4 R-J807-OVNT R-J984-2NEI R-JAG0-GF57
 	f := newHardeningFixture(t)
 	state := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
 		{Slug: "bravo", GID: 20002, ProtectedUID: 20003, State: protocol.AccountActive},
@@ -169,7 +171,7 @@ func TestApplyIsolatesProtectedIdentityFailure(t *testing.T) {
 }
 
 func TestApplyLeavesIneligibleLegacyProtectedEntries(t *testing.T) {
-	// R-J984-2NEI
+	// R-J984-2NEI R-JAG0-GF57
 	for _, tc := range []struct {
 		name     string
 		stat     string
@@ -231,6 +233,92 @@ func TestApplyLeavesIneligibleLegacyProtectedEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyKeepsLegacyDirectoryWhenStateNamesProtected(t *testing.T) {
+	// R-OM0H-BMF3 R-JAG0-GF57
+	if err := valid.Slug("protected"); !errors.Is(err, valid.ErrReserved) {
+		t.Fatalf("service slug validation = %v, want ErrReserved", err)
+	}
+	for _, state := range []string{protocol.AccountActive, protocol.AccountRemoved} {
+		t.Run(state, func(t *testing.T) {
+			f := newHardeningFixture(t)
+			f.put(protectedFolderPath+"/legacy", "keep", 0o600)
+			f.put(protectedProfilePath, "remove", 0o600)
+			f.answer = func(call string) (linux.Result, bool) {
+				return hostAnswer("0:0"), call == "stat --printf=%u:%g -- "+f.path(protectedFolderPath)
+			}
+			s := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
+				{Slug: "protected", GID: fixtureFolderID(t) + 1, State: state},
+			}}
+			err := f.host.Apply(t.Context(), s)
+			if state == protocol.AccountActive {
+				if !errors.Is(err, machine.ErrFolderTaken) {
+					t.Fatalf("Apply = %v, want ErrFolderTaken for the foreign folder", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			f.forbidCalls("stat --printf=%u:%g -- "+f.path(protectedFolderPath), "rm -r -f --one-file-system -- "+f.path(protectedFolderPath))
+			f.expectFile(protectedFolderPath+"/legacy", "keep", 0o600)
+			f.expectAbsent(protectedProfilePath)
+		})
+	}
+}
+
+func TestApplyUsesProtectedAsAnAccountDirectory(t *testing.T) {
+	// R-OM0H-BMF3 R-JAG0-GF57
+	f := newHardeningFixture(t)
+	f.put(protectedFolderPath+"/.git/config", "existing account repository", 0o600)
+	f.put(protectedFolderPath+"/bin/ledger", "program", 0o755)
+	s := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
+		{Slug: "protected", GID: fixtureFolderID(t), ProtectedUID: 22001, State: protocol.AccountActive},
+	}}
+	f.apply(s)
+	f.expectMode(protectedFolderPath, 0o770)
+	f.expectFile(protectedFolderPath+"/bin/ledger", "program", 0o755)
+	f.forbidCalls("stat --printf=%u:%g -- "+f.path(protectedFolderPath), "rm -r -f --one-file-system -- "+f.path(protectedFolderPath))
+	for _, call := range []string{
+		"useradd --system --uid 22001 --gid _protected --home-dir /srv/protected --no-create-home --shell /usr/sbin/nologin _protected",
+		"git config --file " + f.path("/etc/gitconfig") + " --add safe.directory /srv/protected",
+		"git config --file " + f.path("/etc/gitconfig") + " --add safe.directory /srv/protected/repos/*",
+	} {
+		if !slices.Contains(f.commands, call) {
+			t.Errorf("Apply missed %q", call)
+		}
+	}
+}
+
+func TestProtectUsesOrdinaryBinForProtectedSlug(t *testing.T) {
+	// R-OQW2-UPDV
+	f := newHardeningFixture(t)
+	const ledger = "/srv/protected/bin/ledger"
+	f.put(ledger, "account program", 0o755)
+	f.put("/srv/protected/protected/bin/ledger", "legacy program", 0o755)
+	initial := f.stat(ledger).Sys().(*syscall.Stat_t)
+	var calls int
+	f.env.Fchown = func(fd, uid, gid int) error {
+		calls++
+		var info syscall.Stat_t
+		if err := syscall.Fstat(fd, &info); err != nil {
+			return err
+		}
+		if info.Dev != initial.Dev || info.Ino != initial.Ino || uid != 22001 || gid != 22000 {
+			t.Fatalf("Fchown saw inode %d:%d with %d:%d, want %d:%d with 22001:22000",
+				info.Dev, info.Ino, uid, gid, initial.Dev, initial.Ino)
+		}
+		return nil
+	}
+	host := linux.New(f.env)
+	account := protocol.Account{Slug: "protected", GID: 22000, ProtectedUID: 22001}
+	if code := host.Protect(t.Context(), account, "ledger"); code != protocol.ProtectDone || calls != 1 {
+		t.Fatalf("Protect = %q with %d calls to Fchown", code, calls)
+	}
+	f.expectFile(ledger, "account program", 0o750)
+	if f.stat(ledger).Mode()&os.ModeSetuid == 0 {
+		t.Fatal("Protect did not set set-user-ID on the account program")
+	}
+	f.expectFile("/srv/protected/protected/bin/ledger", "legacy program", 0o755)
 }
 
 func TestProtectSetsOwnerThenModeOnTheOpenedInode(t *testing.T) {
@@ -302,7 +390,7 @@ func TestProtectSetsOwnerThenModeOnTheOpenedInode(t *testing.T) {
 }
 
 func TestProtectRefusesUnsafeEntries(t *testing.T) {
-	// R-JE3P-LQDA R-JFBL-ZI3Z R-JGJI-D9UO
+	// R-OQW2-UPDV R-JFBL-ZI3Z R-JGJI-D9UO
 	const dir = "/srv/acme/bin"
 	cases := []struct {
 		name, code, fixture string

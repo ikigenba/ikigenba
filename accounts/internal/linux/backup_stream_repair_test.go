@@ -112,7 +112,7 @@ func TestLitestreamRemovesLastRestartOnlyWhenCleaningStaleConfig(t *testing.T) {
 }
 
 func TestLitestreamGIDChangeDoesNotFollowMetadataParentLink(t *testing.T) {
-	// R-32CQ-7DM8 R-3LV4-BPHC
+	// R-32CQ-7DM8 R-OVRO-DSCN
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

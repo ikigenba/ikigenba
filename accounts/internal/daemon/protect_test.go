@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/boxmcp"
@@ -314,6 +315,62 @@ func TestProtectTimeoutAnswersBeforeMachineReturns(t *testing.T) {
 	waitBox(t, s.done)
 	if got := strings.Count(s.diagnostics.String(), "accountsd: "+daemon.DiagForward+": "); got != 1 {
 		t.Errorf("timed-out Protect call wrote %d diagnostics, want one", got)
+	}
+}
+
+// R-PBMD-CSZO
+func TestBoxKeepsSlotsUntilTimedOutProtectCallsReturn(t *testing.T) {
+	synctest.Test(t, testBoxKeepsSlotsUntilTimedOutProtectCallsReturn)
+}
+
+func testBoxKeepsSlotsUntilTimedOutProtectCallsReturn(t *testing.T) {
+	s := newBoxScenario(t)
+	started := make(chan chan struct{}, daemon.MaxBoxConns)
+	abort := make(chan struct{})
+	defer close(abort)
+	s.cfg.Machine = machineProbe{Machine: s.cfg.Machine, protect: func(context.Context, protocol.Account, string) string {
+		release := make(chan struct{})
+		started <- release
+		select {
+		case <-release:
+		case <-abort:
+		}
+		return protocol.ProtectDone
+	}}
+	body := protectBody(jsonProtect(t, instruction()))
+	const ordinary = `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`
+	var requests atomic.Int64
+	s.onBox = func(*http.Request) (*http.Response, error) {
+		if requests.Add(1) <= daemon.MaxBoxConns {
+			return boxHTTPReply(http.StatusOK, body), nil
+		}
+		return boxHTTPReply(http.StatusOK, ordinary), nil
+	}
+	primeProtect(t, s)
+
+	releases := make([]chan struct{}, daemon.MaxBoxConns)
+	for i := range releases {
+		client, timer := sendProtect(t, s)
+		releases[i] = waitBox(t, started)
+		timer <- s.cfg.Now()
+		expectBoxAnswer(t, client, boxmcp.Answer{Refusal: daemon.CannotReach})
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Wait()
+	extra, _ := s.dial(t, nil)
+	expectBoxAnswer(t, extra, boxmcp.Answer{Refusal: daemon.CannotReach})
+	if requests.Load() != daemon.MaxBoxConns || s.peers.Load() != daemon.MaxBoxConns {
+		t.Fatalf("at capacity: requests = %d, uid lookups = %d, want each %d", requests.Load(), s.peers.Load(), daemon.MaxBoxConns)
+	}
+
+	close(releases[0])
+	synctest.Wait() // Let the completed call's connection release its slot.
+	next, _ := sendProtect(t, s)
+	expectBoxAnswer(t, next, boxmcp.Answer{Message: json.RawMessage(ordinary)})
+	if requests.Load() != daemon.MaxBoxConns+1 || s.peers.Load() != daemon.MaxBoxConns+1 {
+		t.Fatalf("after one call returned: requests = %d, uid lookups = %d, want each %d", requests.Load(), s.peers.Load(), daemon.MaxBoxConns+1)
 	}
 }
 

@@ -75,9 +75,9 @@ func (r *reconciler) serveBox(acceptCtx, ctx context.Context) {
 			r.cfg.Sleep(acceptCtx, MinBackoff)
 			continue
 		}
-		timeout := r.cfg.After(BoxTimeout)
 		select {
 		case slots <- struct{}{}:
+			timeout := r.cfg.After(BoxTimeout)
 			connections.Add(1)
 			go func() {
 				pending := r.serveBoxConn(ctx, conn, timeout, false)
@@ -90,7 +90,7 @@ func (r *reconciler) serveBox(acceptCtx, ctx context.Context) {
 				<-slots
 			}()
 		default:
-			_ = r.serveBoxConn(ctx, conn, timeout, true)
+			_ = r.serveBoxConn(ctx, conn, r.cfg.After(BoxTimeout), true)
 		}
 	}
 }

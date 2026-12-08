@@ -17,7 +17,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 	"golang.org/x/sys/unix"
 )
 
@@ -245,7 +244,7 @@ func (h *Host) cleanStreamAccounts(ctx context.Context, retain map[string]bool, 
 		entries, err := dir.ReadDir(ReadBatch)
 		for _, entry := range entries {
 			slug, ok := strings.CutSuffix(entry.Name(), ".yml")
-			if ok && !retain[slug] && valid.Slug(slug) == nil && !entry.IsDir() {
+			if ok && !retain[slug] && machine.ValidAccountSlug(slug) && !entry.IsDir() {
 				// The invalid-backup sweep has no retain set and keeps the
 				// last restart's gid for the next valid pass.
 				accountErr, otherErr := h.removeStreamAccount(ctx, slug, retain == nil)

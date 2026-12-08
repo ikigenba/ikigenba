@@ -217,12 +217,13 @@ func TestStoreWorksWithRetiredProtectionSchemaDropped(t *testing.T) {
 	eq(t, run(contracted), run(baseline))
 }
 
-// R-RE6S-D0NP R-CEAV-M2S0 R-CFIR-ZUIP R-IU6Z-4IO6
-func TestLegacyGroupDoesNotHoldAUserName(t *testing.T) {
-	d, s, now := fixture(t)
+// R-PK5O-176J R-PGHY-VVYG
+func TestLegacyGroupNameStaysHeldAfterUnplace(t *testing.T) {
+	d, s, _ := fixture(t)
 	h := readyHost(t, s)
 	a := activeAccount(t, s, "acme", h.Name)
-	b := activeAccount(t, s, "elsewhere", h.Name)
+	other := readyHost(t, s)
+	b := activeAccount(t, s, "elsewhere", other.Name)
 	const name = "acme_books"
 	checkErr(t, valid.Name(name), nil)
 	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
@@ -236,23 +237,24 @@ func TestLegacyGroupDoesNotHoldAUserName(t *testing.T) {
 		}
 		return advanceEarlierIDs(tx, gid)
 	}), nil)
-	eq(t, value(t, result(s.NameHeld(ctx, name))), false)
-	u := value(t, result(s.AddUser(ctx, b.Slug, name, firstKey, caller)))
-	eq(t, u.Name, name)
-	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
-	observe(s.AddUser(ctx, a.Slug, name, firstKey, caller)).assertZero(t, store.ErrTaken)
-
-	_, token, err := s.CreateInvite(ctx, b.Slug, false, caller)
+	i, token := invite(t, s, b.Slug, false)
+	assertHeld := func() {
+		t.Helper()
+		before := value(t, result(s.Host(ctx, other.Name)))
+		eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+		observe2(s.PlaceAccount(ctx, name, other.Name, caller)).assertZero(t, store.ErrTaken)
+		observe(s.AddUser(ctx, b.Slug, name, firstKey, caller)).assertZero(t, store.ErrTaken)
+		observe2(s.Enroll(ctx, token, name, firstKey)).assertZero(t, store.ErrTaken)
+		eq(t, value(t, result(s.InviteByToken(ctx, token))), i)
+		eq(t, value(t, result(s.Host(ctx, other.Name))), before)
+	}
+	assertHeld()
+	_, unplace := remove(t, s, a.Slug)
+	checkErr(t, s.Finish(ctx, unplace.ID, store.Update{}), nil)
+	observe(s.Account(ctx, a.Slug)).assertZero(t, store.ErrNotFound)
+	eq(t, value(t, result(s.NameHeld(ctx, a.Slug))), false)
+	assertHeld()
+	_, enrolled, err := s.Enroll(ctx, token, "free-user", firstKey)
 	checkErr(t, err, nil)
-	observe2(s.Enroll(ctx, token, name, firstKey)).assertZero(t, store.ErrTaken)
-	value(t, result(s.Lock(ctx, b.Slug, name)))
-	removed := value(t, result(s.Delete(ctx, b.Slug, name)))
-	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
-	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: removed.Version}, *now)))
-	eq(t, value(t, result(s.NameHeld(ctx, name))), false)
-
-	_, enrolled, err := s.Enroll(ctx, token, name, firstKey)
-	checkErr(t, err, nil)
-	eq(t, enrolled.Name, name)
-	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+	eq(t, enrolled.Name, "free-user")
 }

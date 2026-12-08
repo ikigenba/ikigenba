@@ -54,7 +54,7 @@ func validateState(s protocol.DesiredState) error {
 	ids := make(map[int64]bool)
 	accounts := make(map[string]bool)
 	for _, a := range s.Accounts {
-		if valid.Slug(a.Slug) != nil || a.GID < 1000 || ids[a.GID] {
+		if !machine.ValidAccountSlug(a.Slug) || a.GID < 1000 || ids[a.GID] {
 			return machine.ErrInvalidState
 		}
 		ids[a.GID], accounts[a.Slug] = true, true

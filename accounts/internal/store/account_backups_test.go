@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -204,7 +205,7 @@ func TestAccountBackupStepsUseReportTimeWhenTheOperationStartedBeforePlacement(t
 }
 
 // R-6ZFW-ELV6 R-NL69-RFEK R-70NS-SDLV R-71VP-65CK R-733L-JX39 R-GS0T-HQVC
-// R-AOH7-FU0Q R-74BH-XOTY R-535I-ZGCA
+// R-AOH7-FU0Q R-PE26-4CH2 R-535I-ZGCA
 func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	rand := new(counterRandom)
 	now := baseTime
@@ -248,7 +249,11 @@ func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	eq(t, value(t, result(s.DeleteAccountBackups(ctx, "alpha", identity.Caller{UserID: "second"}))), b)
 	eq(t, value(t, result(s.BackupsDeleteOf(ctx, "alpha"))), b)
 	eq(t, value(t, result(s.NextTry(ctx))), b.NextTry)
+	observe2(s.PlaceAccount(ctx, "alpha", "missing", caller)).assertZero(t, store.ErrNotFound)
+	observe2(s.PlaceAccount(ctx, "alpha", h.Name, caller)).assertZero(t, store.ErrHostGone)
+	before := value(t, result(s.Host(ctx, other.Name)))
 	observe2(s.PlaceAccount(ctx, "alpha", other.Name, caller)).assertZero(t, store.ErrBackupsDeleting)
+	eq(t, value(t, result(s.Host(ctx, other.Name))), before)
 	eq(t, value(t, result(s.NameHeld(ctx, "alpha"))), false)
 	expected.Delete = store.DeleteBackupsDeleting
 	eq(t, value(t, result(s.ListBackups(ctx, "", "", 1))), []store.AccountBackup{expected})
@@ -290,4 +295,24 @@ func TestRemovedBackupsPageAndDeleteLifecycle(t *testing.T) {
 	checkErr(t, s.DeferBackupDelete(ctx, a.Slug, next, 1), store.ErrNotFound)
 	checkErr(t, s.FailBackupDelete(ctx, a.Slug, "different"), store.ErrNotFound)
 	place(t, s, a.Slug, other.Name)
+}
+
+// R-PE26-4CH2
+func TestPlacementChecksNamespaceAndCapacityBeforeBackupDeletion(t *testing.T) {
+	_, s, _ := fixture(t)
+	h, _ := create(t, s)
+	for i := range valid.MaxAccountsPerHost {
+		place(t, s, fmt.Sprintf("account-%03d", i), h.Name)
+	}
+	const slug = "backups-deleting"
+	deletion := value(t, result(s.DeleteAccountBackups(ctx, slug, caller)))
+	before := value(t, result(s.Host(ctx, h.Name)))
+	observe2(s.PlaceAccount(ctx, slug, h.Name, caller)).assertZero(t, store.ErrHostFull)
+	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
+	eq(t, value(t, result(s.NameHeld(ctx, slug))), false)
+	value(t, result(s.AddUser(ctx, "account-000", slug, firstKey, caller)))
+	before = value(t, result(s.Host(ctx, h.Name)))
+	observe2(s.PlaceAccount(ctx, slug, h.Name, caller)).assertZero(t, store.ErrTaken)
+	eq(t, value(t, result(s.Host(ctx, h.Name))), before)
+	eq(t, value(t, result(s.BackupsDeleteOf(ctx, slug))), deletion)
 }

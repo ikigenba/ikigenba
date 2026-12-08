@@ -7,13 +7,12 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 func (h *Host) backupRemovalFinals(ctx context.Context, s protocol.DesiredState) error {
 	var passErr error
 	for _, account := range s.Accounts {
-		if account.State != protocol.AccountRemoved || valid.Slug(account.Slug) != nil {
+		if account.State != protocol.AccountRemoved || !machine.ValidAccountSlug(account.Slug) {
 			continue
 		}
 		folder := "/srv/" + account.Slug

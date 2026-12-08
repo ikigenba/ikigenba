@@ -52,6 +52,51 @@ func TestProtectWireObjects(t *testing.T) {
 	}
 }
 
+func TestProtectAnswersRoundTripAsJSONValues(t *testing.T) {
+	input := Protect{
+		Account: "é<tag&>", GID: 20000, UID: 20010, Name: "ledger\u2029",
+		Answers: ProtectAnswers{
+			Done:       json.RawMessage("{\x22\x22:\x22\u2028\x22}"),
+			NoFile:     json.RawMessage(`{"t":"<&>"}`),
+			NotRegular: json.RawMessage(" { \n \"items\": [ \"é\", true, null, 2 ] } "),
+			HardLinked: json.RawMessage(`{"t":"\u003c\u0026\u003e","done":false}`),
+			Failed:     json.RawMessage(`{"content":[],"isError":true}`),
+		},
+	}
+	wire, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Protect
+	if err := json.Unmarshal(wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Account != input.Account || got.GID != input.GID || got.UID != input.UID || got.Name != input.Name {
+		t.Fatalf("Protect fields changed after round trip: %+v", got)
+	}
+	for _, answer := range []struct {
+		name      string
+		got, want json.RawMessage
+	}{
+		{"done", got.Answers.Done, input.Answers.Done},
+		{"no_file", got.Answers.NoFile, input.Answers.NoFile},
+		{"not_regular", got.Answers.NotRegular, input.Answers.NotRegular},
+		{"hard_linked", got.Answers.HardLinked, input.Answers.HardLinked},
+		{"failed", got.Answers.Failed, input.Answers.Failed},
+	} {
+		var gotValue, wantValue any
+		if err := json.Unmarshal(answer.want, &wantValue); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(answer.got, &gotValue); err != nil {
+			t.Fatalf("%s: decode %s: %v", answer.name, answer.got, err)
+		}
+		if !reflect.DeepEqual(gotValue, wantValue) {
+			t.Errorf("%s: round trip changed JSON value from %s to %s", answer.name, answer.want, answer.got)
+		}
+	}
+}
+
 // R-QIK3-14O0.
 func TestDecodeStateWithLegacyProtectMembers(t *testing.T) {
 	const raw = `{"protocol":1,"host":"host01","version":5,"accounts":[{"slug":"protected","gid":20000,"state":"active","protected_uid":20010,"groups":[{"name":"protected_books","gid":20011,"members":["daffy"]}],"programs":[]}],"backup":{"restores":[{"id":"op_1","account":"protected","kind":"files","path":"notes.txt","user":"","as_of":"2026-11-18T12:00:00Z","protected":true}]}}`

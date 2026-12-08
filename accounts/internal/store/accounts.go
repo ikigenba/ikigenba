@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -42,17 +43,13 @@ func collectAccounts(q query, stamp time.Time, stmt string, args ...any) ([]Acco
 		accountSelectWithInvites+stmt, append([]any{stamp.Unix()}, args...)...)
 }
 
-// NameHeld reports whether a user or an account currently holds the name.
+// NameHeld reports whether the name is reserved in the namespace.
 func (s *Store) NameHeld(ctx context.Context, name string) (bool, error) {
 	return read(ctx, &s.recordReader, name != "", func(q query) (bool, error) {
-		return nameHeld(q, name)
+		var held bool
+		err := q.row("SELECT EXISTS (SELECT 1 FROM names WHERE name = ?)", name).Scan(&held)
+		return held, err
 	})
-}
-
-func nameHeld(q query, name string) (held bool, err error) {
-	err = q.row("SELECT EXISTS (SELECT 1 FROM accounts WHERE slug = ? UNION ALL SELECT 1 FROM ssh_users WHERE name = ?)",
-		name, name).Scan(&held)
-	return held, err
 }
 
 func claimName(q query, name string) error {
@@ -64,26 +61,11 @@ func claimName(q query, name string) error {
 	if err != nil || n != 0 {
 		return err
 	}
-	held, err := nameHeld(q, name)
-	if err == nil && held {
-		return ErrTaken
-	}
-	return err
+	return ErrTaken
 }
 
 func releaseName(q query, name string) error {
-	err := q.exec("DELETE FROM names WHERE name = ?", name)
-	// A group recorded by an earlier release can still reference this row.
-	// Leave its foreign key intact. Only accounts and users hold the name.
-	const sqliteConstraintForeignKey = 787
-	type codedError interface {
-		error
-		Code() int
-	}
-	if code, ok := errors.AsType[codedError](err); ok && code.Code() == sqliteConstraintForeignKey {
-		return nil
-	}
-	return err
+	return q.exec("DELETE FROM names WHERE name = ?", name)
 }
 
 func purgeAccount(q query, slug string, stamp time.Time) error {
@@ -93,10 +75,15 @@ func purgeAccount(q query, slug string, stamp time.Time) error {
 	if err := deleteAccountInvites(q, slug); err != nil {
 		return err
 	}
-	if err := q.exec("DELETE FROM accounts WHERE slug = ?", slug); err != nil {
+	var removed string
+	err := q.row("DELETE FROM accounts WHERE slug = ? RETURNING slug", slug).Scan(&removed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return releaseName(q, slug)
+	return releaseName(q, removed)
 }
 
 type accountOp struct {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 type backupOperationFacts struct {
@@ -237,7 +236,7 @@ func (h *Host) clearWholeRestoreFacts() error {
 		names, err := status.Readdirnames(ReadBatch)
 		for _, name := range names {
 			slug, ok := strings.CutSuffix(name, ".json")
-			if !ok || valid.Slug(slug) != nil {
+			if !ok || !machine.ValidAccountSlug(slug) {
 				continue
 			}
 			path := accountBackupStatusPath(slug)

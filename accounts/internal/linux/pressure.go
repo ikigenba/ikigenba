@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
@@ -51,7 +52,7 @@ type pressureUser struct {
 }
 
 func (u pressureUser) path() string {
-	if valid.Slug(u.account) != nil || valid.Name(u.name) != nil {
+	if !machine.ValidAccountSlug(u.account) || valid.Name(u.name) != nil {
 		return ""
 	}
 	return filepath.Join(cgroupPool, AccountSlice(u.account), PersonSlice(u.account, u.name))

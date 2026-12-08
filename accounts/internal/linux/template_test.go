@@ -92,7 +92,7 @@ func TestTemplateContract(t *testing.T) {
 }
 
 func TestApplyTemplateCommandSequence(t *testing.T) {
-	// R-WUP1-E552 R-3TAI-ZLDS R-3ENQ-ECHG R-39S4-V9IO R-2YBD-HLHU
+	// R-WUP1-E552 R-3TAI-ZLDS R-3ENQ-ECHG R-39S4-V9IO R-OS3Z-8H4K
 	for _, setting := range []struct{ url, ref string }{
 		{}, {"https://example.test/my/team", "refs/branch"}, {"", "custom"}, {"https://example.test/other", ""},
 	} {
@@ -207,7 +207,7 @@ func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
 }
 
 func TestApplyTemplateGitFailureReportsDiagnostic(t *testing.T) {
-	// R-3LZ4-OYXM R-2YBD-HLHU
+	// R-3LZ4-OYXM R-OS3Z-8H4K
 	for _, step := range []string{"clone", "rev-parse", "ls-tree", "checkout"} {
 		t.Run(step, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -445,7 +445,7 @@ func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
 }
 
 func TestApplyRemovesUnusedCloneWithoutFollowingLinks(t *testing.T) {
-	// R-2YBD-HLHU
+	// R-OS3Z-8H4K
 	f := newHardeningFixture(t)
 	f.put(linux.CloneDir+"/residue", "abandoned", 0o600)
 	outsideDir := t.TempDir()
@@ -470,7 +470,7 @@ func TestApplyRemovesUnusedCloneWithoutFollowingLinks(t *testing.T) {
 }
 
 func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
-	// R-2YBD-HLHU
+	// R-OS3Z-8H4K
 	for _, pending := range []bool{false, true} {
 		f := newHardeningFixture(t)
 		f.put("/outside/clone/keep", "retained", 0o600)

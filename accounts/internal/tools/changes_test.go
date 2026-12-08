@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -462,7 +463,7 @@ func testRemoveAccountWithUsers(t *testing.T) {
 	refusal(t, f.call(tools.ToolRemoveAccount, unplace), tools.AccountHasUsers)
 }
 
-// R-10YJ-LGBT R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
+// R-PIXR-NFFU R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
 func TestUserAndKeyChanges(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(true)
@@ -470,15 +471,28 @@ func TestUserAndKeyChanges(t *testing.T) {
 	f.seedAccount("beta", h.Name)
 	f.seedAccount("leaving", h.Name)
 	answer[tools.Account](t, f.call(tools.ToolRemoveAccount, tools.AccountArgs{Account: "leaving"}))
+	const groupName = "acme_books"
+	if err := f.d.Write(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO names (name) VALUES (?)", groupName); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(t.Context(), "INSERT INTO protected_groups (name, account, gid, program) VALUES (?, ?, ?, 0)",
+			groupName, a.Slug, a.GID+100)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	arg := tools.UserArgs{Account: a.Slug, User: "daffy"}
 	add := tools.UserKeyArgs{Account: arg.Account, User: arg.User, Key: "  " + strings.Replace(key(1), " ", "\t", 1) + "\t  "}
 	for _, c := range []callCase{
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "bad name", Key: "invalid"}, tools.InvalidName},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "root", Key: "invalid"}, tools.ReservedName},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "protected", Key: "invalid"}, tools.ReservedName},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "daffy", Key: "invalid"}, tools.InvalidKey},
-		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "daffy", Key: key(1)}, tools.NoAccount},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "acme", Key: key(1)}, tools.NoAccount},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "leaving", User: "acme", Key: key(1)}, tools.AccountRemoving},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "acme", Key: key(1)}, tools.NameTaken},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: groupName, Key: key(1)}, tools.NameTaken},
 	} {
 		refusal(t, f.call(c.name, c.args), c.want)
 	}
@@ -575,7 +589,7 @@ func TestUserAndKeyChanges(t *testing.T) {
 	}
 }
 
-// R-10YJ-LGBT
+// R-PIXR-NFFU
 func TestAccountUserCapacity(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(false)
@@ -591,6 +605,7 @@ func TestAccountUserCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	refusal(t, f.call(tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "person-000", Key: k.Line}), tools.NameTaken)
 	refusal(t, f.call(tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "overflow", Key: k.Line}), tools.AccountFull)
 }
 

@@ -60,10 +60,11 @@ func assertRemovalCommands(t *testing.T, f *backupPassFixture, calls []linux.Com
 		if len(c.Args) < 4 || c.Name != f.path(linux.ResticPath) {
 			t.Fatalf("unexpected command: %+v", c)
 		}
-		repo := "s3:s3." + b.Region + ".amazonaws.com/" + b.Bucket + "/" + protocol.FilesPrefix("acme")
+		slug := b.Accounts[0].Account
+		repo := "s3:s3." + b.Region + ".amazonaws.com/" + b.Bucket + "/" + protocol.FilesPrefix(slug)
 		creds := b.Accounts[0].Credentials
 		env := []string{"AWS_ACCESS_KEY_ID=" + creds.AccessKeyID, "AWS_SECRET_ACCESS_KEY=" + creds.SecretAccessKey,
-			"AWS_SESSION_TOKEN=" + creds.SessionToken, "AWS_DEFAULT_REGION=" + b.Region, "RESTIC_CACHE_DIR=" + f.path(linux.ResticCache+"/acme")}
+			"AWS_SESSION_TOKEN=" + creds.SessionToken, "AWS_DEFAULT_REGION=" + b.Region, "RESTIC_CACHE_DIR=" + f.path(linux.ResticCache+"/"+slug)}
 		if !slices.Equal(c.Args[:3], []string{"-r", repo, "--insecure-no-password"}) || !slices.Equal(c.Env, env) || c.Stdout == nil {
 			t.Fatalf("invalid restic invocation: %+v", c)
 		}
@@ -87,7 +88,7 @@ func stoppedRemovalUnit(c linux.Command) linux.Result {
 }
 
 func TestRemovalFinalUsesOnlyAccountFolder(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	for _, includeTeam := range []bool{true, false} {
 		t.Run(fmt.Sprintf("team folder %t", includeTeam), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -121,8 +122,45 @@ func TestRemovalFinalUsesOnlyAccountFolder(t *testing.T) {
 	}
 }
 
+func TestProtectedAccountBacksUpThroughRemoval(t *testing.T) {
+	// R-OWZK-RK3C R-3EJQ-1316 R-32CQ-7DM8 R-3JFB-K5ZY
+	f := newBackupPassFixture(t)
+	gid := fixtureFolderID(t)
+	f.state.Accounts[0].Slug = "protected"
+	f.state.Accounts[0].GID = gid
+	f.state.Backup.Accounts[0].Account = "protected"
+	f.put("/srv/protected/data/app.db", walSQLite, 0o600)
+	f.stream()
+	f.backup()
+	if got := f.report().Backups; len(got) != 1 || got[0].Account != "protected" ||
+		got[0].Snapshot.IsZero() || len(got[0].Databases) != 1 || got[0].Databases[0].Path != "data/app.db" {
+		t.Fatalf("active backup report = %+v", got)
+	}
+	const config = linux.BackupDir + "/protected.yml"
+	const manifest = linux.BackupDir + "/manifest/protected"
+	f.stat(config)
+	f.stat(manifest)
+
+	f.state.Accounts[0].State = protocol.AccountRemoved
+	f.stream()
+	f.expectAbsent(config)
+	f.expectAbsent(manifest)
+	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
+		if c.Name == "systemctl" {
+			return linux.Result{ExitCode: 3}, nil
+		}
+		return linux.Result{}, nil
+	})
+	f.backup()
+	slice := []string{"systemctl", "is-active", linux.AccountSlice("protected")}
+	unit := []string{"systemctl", "is-active", "accountsd-litestream@protected.service"}
+	assertRemovalCommands(t, f, *calls, slice, unit, []string{"cat", "config"},
+		[]string{"backup", "--json", "--host", "protected", f.path("/srv/protected")}, slice, unit)
+	f.expectFile(linux.BackupDir+"/removed/protected", fmt.Sprintf("done %d\n", gid), 0o600)
+}
+
 func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	for _, status := range []int{0, 3} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -181,7 +219,7 @@ func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsIfEitherUnitAnswersZero(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	for _, unit := range acmeRemovalUnitChecks {
 		t.Run(unit[2], func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -251,7 +289,7 @@ func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
 }
 
 func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	for _, tc := range []struct {
 		name             string
 		firstRestart     string
@@ -308,7 +346,7 @@ func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
 }
 
 func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	f, gid := newRemovalBackupFixture(t)
 	failing := true
 	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
@@ -367,7 +405,7 @@ func TestRemovalFinalStopsResticAfterInitOrBackupFailure(t *testing.T) {
 }
 
 func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -409,7 +447,7 @@ func TestRemovalFinalRequiresBackupConfiguration(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
-	// R-3QQP-USG4
+	// R-OWZK-RK3C
 	f, gid := newRemovalBackupFixture(t)
 	f.state.DataVolume = "vol-12345678"
 	f.state.Backup.Restore = &protocol.HostRestore{ID: "replacement"}
@@ -459,7 +497,7 @@ func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
 }
 
 func TestBackupPassesPreserveRemovalRecordsAndInspectIgnoresThem(t *testing.T) {
-	// R-3RYM-8K6T
+	// R-OZFD-J3KQ
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/boxmcp"
@@ -396,7 +397,7 @@ func TestForwardPassesVerbatimWhileStatePollIsHeld(t *testing.T) {
 	expectBoxAnswer(t, client, boxmcp.Answer{Message: json.RawMessage(message)})
 }
 
-// R-G3H7-GDUM R-PT7L-W7VD
+// R-PBMD-CSZO R-PT7L-W7VD
 func TestBoxUsesLatestSuccessfulStateBeforeForwarding(t *testing.T) {
 	s := newBoxScenario(t)
 	memory := s.cfg.Machine
@@ -575,8 +576,12 @@ func (r *countingAnswer) Close() error {
 	return nil
 }
 
-// R-G3H7-GDUM
+// R-PBMD-CSZO
 func TestBoxRejectsExtraClientWhileAllSlotsAreHeld(t *testing.T) {
+	synctest.Test(t, testBoxRejectsExtraClientWhileAllSlotsAreHeld)
+}
+
+func testBoxRejectsExtraClientWhileAllSlotsAreHeld(t *testing.T) {
 	s := newBoxScenario(t)
 	held := make(chan *http.Request, daemon.MaxBoxConns+1)
 	release := make(chan struct{})
@@ -593,19 +598,35 @@ func TestBoxRejectsExtraClientWhileAllSlotsAreHeld(t *testing.T) {
 	s.start(t)
 	s.prime(t)
 	clients := make([]net.Conn, daemon.MaxBoxConns)
+	writing := make([]chan struct{}, len(clients))
 	for i := range clients {
-		clients[i], _ = s.dial(t, nil)
+		started := make(chan struct{})
+		writing[i] = started
+		clients[i], _ = s.dial(t, func(conn net.Conn) net.Conn {
+			return &observedWrite{Conn: conn, started: started}
+		})
 		socketLine(t, clients[i], boxRequest(protocol.MethodToolsList, "1")+"\n")
 	}
 	for range daemon.MaxBoxConns {
 		waitBox(t, held)
 	}
-	extra, _ := s.dial(t, nil)
-	expectBoxAnswer(t, extra, boxmcp.Answer{Refusal: daemon.CannotReach})
-	if peers := s.peers.Load(); peers != daemon.MaxBoxConns || len(held) != 0 {
-		t.Errorf("uid lookups = %d, extra requests = %d", peers, len(held))
+	expectSaturation := func(phase string) {
+		extra, _ := s.dial(t, nil)
+		expectBoxAnswer(t, extra, boxmcp.Answer{Refusal: daemon.CannotReach})
+		if peers := s.peers.Load(); peers != daemon.MaxBoxConns || len(held) != 0 {
+			t.Errorf("%s: uid lookups = %d, extra requests = %d", phase, peers, len(held))
+		}
 	}
+	expectSaturation("while waiting for accounts")
+
 	close(release)
+	for _, started := range writing {
+		waitBox(t, started)
+	}
+	synctest.Wait()
+	// None of the clients has read its answer, so each pipe write is pending.
+	expectSaturation("while writing answers")
+
 	for _, client := range clients {
 		expectBoxAnswer(t, client, boxmcp.Answer{Message: json.RawMessage(message)})
 	}
