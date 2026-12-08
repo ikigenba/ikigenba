@@ -18,7 +18,7 @@ func TestProtectConstants(t *testing.T) {
 	}
 }
 
-// R-QM7S-6FW3.
+// R-QM7S-6FW3, R-CI4X-1CBZ.
 func TestProtectWireObjects(t *testing.T) {
 	// Struct conversion checks the ordered Go fields independently of their JSON tags.
 	_ = struct {
@@ -52,7 +52,10 @@ func TestProtectWireObjects(t *testing.T) {
 	}
 }
 
+// R-CI4X-1CBZ.
 func TestProtectAnswersRoundTripAsJSONValues(t *testing.T) {
+	// Fifteen object/array pairs enclose an object and its array at level 32.
+	deep := strings.Repeat(`{"items":[`, 15) + `{"values":[true,null,2]}` + strings.Repeat(`]}`, 15)
 	input := Protect{
 		Account: "é<tag&>", GID: 20000, UID: 20010, Name: "ledger\u2029",
 		Answers: ProtectAnswers{
@@ -60,7 +63,7 @@ func TestProtectAnswersRoundTripAsJSONValues(t *testing.T) {
 			NoFile:     json.RawMessage(`{"t":"<&>"}`),
 			NotRegular: json.RawMessage(" { \n \"items\": [ \"é\", true, null, 2 ] } "),
 			HardLinked: json.RawMessage(`{"t":"\u003c\u0026\u003e","done":false}`),
-			Failed:     json.RawMessage(`{"content":[],"isError":true}`),
+			Failed:     json.RawMessage(deep),
 		},
 	}
 	wire, err := json.Marshal(input)
@@ -73,6 +76,12 @@ func TestProtectAnswersRoundTripAsJSONValues(t *testing.T) {
 	}
 	if got.Account != input.Account || got.GID != input.GID || got.UID != input.UID || got.Name != input.Name {
 		t.Fatalf("Protect fields changed after round trip: %+v", got)
+	}
+	var encoded struct {
+		Answers map[string]any `json:"answers"`
+	}
+	if err := json.Unmarshal(wire, &encoded); err != nil {
+		t.Fatal(err)
 	}
 	for _, answer := range []struct {
 		name      string
@@ -88,12 +97,36 @@ func TestProtectAnswersRoundTripAsJSONValues(t *testing.T) {
 		if err := json.Unmarshal(answer.want, &wantValue); err != nil {
 			t.Fatal(err)
 		}
+		if !reflect.DeepEqual(encoded.Answers[answer.name], wantValue) {
+			t.Errorf("%s: marshalled JSON value = %v, want %v", answer.name, encoded.Answers[answer.name], wantValue)
+		}
 		if err := json.Unmarshal(answer.got, &gotValue); err != nil {
 			t.Fatalf("%s: decode %s: %v", answer.name, answer.got, err)
 		}
 		if !reflect.DeepEqual(gotValue, wantValue) {
 			t.Errorf("%s: round trip changed JSON value from %s to %s", answer.name, answer.want, answer.got)
 		}
+	}
+}
+
+// R-CI4X-1CBZ.
+func TestProtectMarshalsZeroValuedFields(t *testing.T) {
+	wire, err := json.Marshal(Protect{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"account": "", "gid": float64(0), "uid": float64(0), "name": "",
+		"answers": map[string]any{
+			"done": nil, "no_file": nil, "not_regular": nil, "hard_linked": nil, "failed": nil,
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("marshal Protect with zero-valued fields = %s, want %v", wire, want)
 	}
 }
 
