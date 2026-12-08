@@ -45,6 +45,7 @@ type machineProbe struct {
 	stream  func(context.Context, protocol.DesiredState) error
 	backup  func(context.Context, protocol.DesiredState) error
 	relieve func(context.Context, protocol.DesiredState) error
+	protect func(context.Context, protocol.Account, string) string
 }
 
 func (m machineProbe) Apply(ctx context.Context, s protocol.DesiredState) error {
@@ -87,6 +88,13 @@ func (m machineProbe) Relieve(ctx context.Context, s protocol.DesiredState) erro
 		return m.relieve(ctx, s)
 	}
 	return nil
+}
+
+func (m machineProbe) Protect(ctx context.Context, account protocol.Account, name string) string {
+	if m.protect != nil {
+		return m.protect(ctx, account, name)
+	}
+	return m.Machine.Protect(ctx, account, name)
 }
 
 type transportFunc func(*http.Request) (*http.Response, error)

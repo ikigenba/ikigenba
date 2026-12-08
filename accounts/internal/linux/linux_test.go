@@ -27,7 +27,7 @@ import (
 var _ machine.Machine = (*linux.Host)(nil)
 
 func TestLinuxSeam(t *testing.T) {
-	// R-XUKR-ZUNU R-BNWV-O81H R-6U0A-8QOO R-BQCO-FRIV
+	// R-J0OT-E97N R-BNWV-O81H R-6U0A-8QOO R-BQCO-FRIV
 	var host machine.Machine = linux.New(linux.Env{
 		Root:    t.TempDir(),
 		Execute: func(context.Context, linux.Command) (linux.Result, error) { return linux.Result{}, nil },
@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM R-L7DV-X60Y
+	// R-ZWIA-KLSM R-J1WP-S0YC
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -525,7 +525,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-L7DV-X60Y R-3ENQ-ECHG
+	// R-ZWIA-KLSM R-J1WP-S0YC R-3ENQ-ECHG
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
@@ -578,8 +578,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
 		[]string{"/var/log/journal", "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
 			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
-			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit,
-			filepath.Dir(linux.ProfilePath), linux.ProfilePath, linux.ProtectedRoot}, claudeFilePaths())
+			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)
 
 	dataDevice := f.path("/dev/nvme1n1")
@@ -603,7 +602,6 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 		[]string{"sshd", "-t", "-f", f.path("/etc/ssh/sshd_config")}, []string{"systemctl", "reload", "sshd.service"}, []string{"systemctl", "daemon-reload"})
 	want = appendSecureCommands(f, want, after, linux.MCPHelper)
 	want = append(want, gitQuery, []string{"usermod", "--expiredate", "", "alice"})
-	want = appendSecureCommands(f, want, after, linux.ProfilePath)
 	want = append(want, []string{"userdel", "pear"}, []string{"groupdel", "pear"})
 	secureLater := slices.Concat(hardeningPaths(), volumeFiles, []string{dataPrivateKey, dataPublicKey, sharedPAMPath, hostnameDropIn})
 	slices.Sort(secureLater)

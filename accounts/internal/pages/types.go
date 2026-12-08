@@ -109,26 +109,6 @@ type HostData struct {
 	RestoreTotal  int
 	Seeds         []SeedRow
 	Homes         []HomeRow
-	Protected     []ProtectedRow
-}
-
-// ProtectedRow describes one account's protected setup.
-type ProtectedRow struct {
-	Account, Reason string
-	Groups          []GroupRow
-	Programs        []ProgramRow
-}
-
-// GroupRow describes one group and its members.
-type GroupRow struct {
-	Name    string
-	Program bool
-	Members []string
-}
-
-// ProgramRow describes the latest install or removal of a protected program.
-type ProgramRow struct {
-	Name, Group, Data, SHA256, InstalledBy, Installed, InstalledText, State, Reason string
 }
 
 // SeedRow identifies the template commit an account folder was seeded from.

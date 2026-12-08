@@ -3,7 +3,6 @@ package box
 
 import (
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
-	"github.com/ikigenba/ikigenba/accounts/internal/tools"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 )
 
@@ -12,14 +11,7 @@ const (
 	ActorPrefix = "ssh:"
 	ToolKeys    = "keys"
 
-	ToolGroups            = "groups"
-	ToolPrograms          = "programs"
-	ToolCreateGroup       = "create_group"
-	ToolDeleteGroup       = "delete_group"
-	ToolAddGroupMember    = "add_group_member"
-	ToolRemoveGroupMember = "remove_group_member"
-	ToolInstallProgram    = "install_program"
-	ToolRemoveProgram     = "remove_program"
+	ToolProtect = "protect"
 )
 
 // Box tool and argument descriptions.
@@ -37,19 +29,8 @@ const (
 	DescribeSetAdmin     string = "Make a user of your account an admin or an ordinary user."
 	ArgUser              string = "SSH user name in your account."
 
-	DescribeGroups            string = "List your account's groups and their members."
-	DescribePrograms          string = "List your account's protected programs."
-	DescribeCreateGroup       string = "Create a group in your account."
-	DescribeDeleteGroup       string = "Delete a hand-made group in your account."
-	DescribeAddGroupMember    string = "Add a user to a group in your account."
-	DescribeRemoveGroupMember string = "Remove a user from a group in your account."
-	DescribeInstallProgram    string = "Install or upgrade a protected program from a file in your home directory."
-	DescribeRemoveProgram     string = "Remove a protected program from your account."
-	ArgGroup                  string = "Full group name, including the account prefix."
-	ArgSourcePath             string = "Absolute source path under your home directory."
-	ArgProgram                string = "Protected program name."
-	ArgData                   string = "Data directory name shared by programs that use the same data."
-	ArgDiscard                string = "Allow removal without a healthy backup when this is the last program using the data."
+	DescribeProtect string = "Make a program in your account's bin run as the account's protected user."
+	ArgFile         string = "Bare file name in your account's bin."
 )
 
 // Box-specific refusals.
@@ -58,15 +39,14 @@ const (
 	NotSelf   string = "you cannot lock, delete or demote yourself"
 	OnlyAdmin string = "only an admin of your account can do that"
 
-	NoGroup         string = "your account has no group by that name"
-	ProgramGroup    string = "remove the program to delete its group"
-	GroupLimit      string = "your account has reached its limit for hand-made groups"
-	ProgramLimit    string = "your account has reached its limit for protected programs"
-	NoProgram       string = "your account has no program by that name"
-	ProgramRemoving string = "the program is being removed"
-	DataChange      string = "an installed program keeps its data directory name"
-	BackupUnhealthy string = "removing the last program using this data requires a healthy backup or discard"
-	InvalidSource   string = "the source must be a file path under your home directory"
+	InvalidFile       string = "the name must be a bare file name"
+	NoProtectedUser   string = "your account has no protected user"
+	HostCannotProtect string = "this host cannot protect programs yet"
+	ProtectDone       string = "the program now runs as your account's protected user"
+	NoFile            string = "there is no such file in your account's bin"
+	NotRegular        string = "the name does not identify a regular file"
+	HardLinked        string = "the file has another hard link"
+	ProtectFailed     string = "the host could not protect the program"
 )
 
 // Config supplies the record, event writer, and invite link base.
@@ -95,28 +75,9 @@ type SetAdminArgs struct {
 	Admin bool   `json:"admin" description:"Whether the user has account admin rights." mcp:"required"`
 }
 
-// GroupArgs identifies a group by its full name.
-type GroupArgs struct {
-	Name string `json:"name" description:"Full group name, including the account prefix." mcp:"required"`
-}
-
-// MemberArgs identifies a user and the group whose membership changes.
-type MemberArgs struct {
-	Group string `json:"group" description:"Full group name, including the account prefix." mcp:"required"`
-	User  string `json:"user" description:"SSH user name in your account." mcp:"required"`
-}
-
-// InstallArgs identifies the source file, program, and optional data directory.
-type InstallArgs struct {
-	Path string  `json:"path" description:"Absolute source path under your home directory." mcp:"required"`
-	Name string  `json:"name" description:"Protected program name." mcp:"required"`
-	Data *string `json:"data" description:"Data directory name shared by programs that use the same data."`
-}
-
-// RemoveProgramArgs identifies a program and optionally permits discarding data.
-type RemoveProgramArgs struct {
-	Name    string `json:"name" description:"Protected program name." mcp:"required"`
-	Discard *bool  `json:"discard" description:"Allow removal without a healthy backup when this is the last program using the data."`
+// ProtectArgs identifies a file within the caller's account bin.
+type ProtectArgs struct {
+	Name string `json:"name" description:"Bare file name in your account's bin." mcp:"required"`
 }
 
 // KeyList contains the caller's own public keys.
@@ -139,14 +100,4 @@ type User struct {
 // UserList contains the users of the caller's account.
 type UserList struct {
 	Users []User `json:"users" mcp:"required"`
-}
-
-// GroupList contains the groups of the caller's account.
-type GroupList struct {
-	Groups []tools.Group `json:"groups" mcp:"required"`
-}
-
-// ProgramList contains the protected programs of the caller's account.
-type ProgramList struct {
-	Programs []tools.Program `json:"programs" mcp:"required"`
 }

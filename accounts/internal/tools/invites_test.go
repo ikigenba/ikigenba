@@ -368,7 +368,7 @@ func TestCentralUserAndKeyChangesTreatAdminsLikeUsers(t *testing.T) {
 	}
 }
 
-// R-CMCC-18Z3 R-FWKR-WYP6 R-FXSO-AQFV R-FZ0K-OI6K
+// R-0XAU-G53Q R-FWKR-WYP6 R-FXSO-AQFV R-FZ0K-OI6K
 func TestAdminInviteTrail(t *testing.T) {
 	base := accountsURL
 	f := setupWithURL(t, true, func() (string, error) {
@@ -402,12 +402,36 @@ func TestAdminInviteTrail(t *testing.T) {
 	admin := true
 	makeArgs := tools.CreateInviteArgs{Account: user.Account, Admin: &admin}
 	made := answer[tools.InviteMade](t, f.call(tools.ToolCreateInvite, makeArgs))
+	type inviteState struct {
+		user    store.User
+		host    store.Host
+		invites []store.Invite
+	}
+	readState := func() inviteState {
+		t.Helper()
+		invites, err := f.st.Invites(t.Context(), user.Account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inviteState{user: f.user(user.Account, user.User), host: f.host(h.Name), invites: invites}
+	}
+	checkUnchanged := func(before inviteState) {
+		t.Helper()
+		if after := readState(); !reflect.DeepEqual(after, before) {
+			t.Fatalf("user, host or invites changed: before %+v, after %+v", before, after)
+		}
+	}
+	beforeList := readState()
 	answer[tools.InviteList](t, f.call(tools.ToolListInvites, tools.AccountArgs{Account: user.Account}))
+	checkUnchanged(beforeList)
 	revoke := tools.InviteArgs{Invite: made.Invite}
 	answer[tools.Invite](t, f.call(tools.ToolRevokeInvite, revoke))
+	beforeRefusals := readState()
 	refusal(t, f.call(tools.ToolRevokeInvite, revoke), tools.NoInvite)
+	checkUnchanged(beforeRefusals)
 	base = ""
 	refusal(t, f.call(tools.ToolCreateInvite, makeArgs), tools.NoLink)
+	checkUnchanged(beforeRefusals)
 	wants = append(wants,
 		telemetry.Event{Name: trail.EventInviteCreated, Attrs: telemetry.Attrs{"invite": made.Invite, "account": user.Account, "host": h.Name, "admin": true}},
 		change(tools.ToolCreateInvite, h.Name, user.Account, "", trail.ResultOK),
@@ -416,9 +440,11 @@ func TestAdminInviteTrail(t *testing.T) {
 		change(tools.ToolRevokeInvite, "", "", "", trail.ResultRefused),
 		change(tools.ToolCreateInvite, "", user.Account, "", trail.ResultRefused))
 
+	args.Admin = false
 	f.d.SetFailing(true)
 	refusal(t, f.call(tools.ToolSetAdmin, args), store.Unreachable)
 	f.d.SetFailing(false)
+	checkUnchanged(beforeRefusals)
 	wants = append(wants, change(tools.ToolSetAdmin, "", user.Account, user.User, trail.ResultFailed))
 	if f.wakes != 0 || len(f.cloud.lookups) != 0 {
 		t.Fatal(f.wakes, f.cloud.lookups)

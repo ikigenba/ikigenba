@@ -14,6 +14,7 @@ import (
 
 	accounts "github.com/ikigenba/ikigenba/accounts"
 	"github.com/ikigenba/ikigenba/accounts/internal/cloud"
+	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 	"github.com/ikigenba/ikigenba/accounts/internal/store"
 	"github.com/ikigenba/ikigenba/accounts/internal/tools"
 	"github.com/ikigenba/ikigenba/accounts/internal/trail"
@@ -28,7 +29,7 @@ type callCase struct {
 	want string
 }
 
-// R-ESC3-AJ89 R-Z1SS-ZWHY R-ZOFG-PH5V R-CL4F-NH8E R-D1GS-WBBJ
+// R-ESC3-AJ89 R-Z1SS-ZWHY R-ZOFG-PH5V R-0UV1-OLMC R-D1GS-WBBJ
 func TestDisabledAndUnavailableTools(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
@@ -244,7 +245,7 @@ func checkRetryHost(t *testing.T, f *fixture, id, state string) tools.HostChange
 	return got
 }
 
-// R-CF0X-QMIX R-CG8U-4E9M R-CHGQ-I60B
+// R-0PZG-5INK R-0R7C-JAE9 R-0SF8-X24Y
 func TestCreateAccountDNS(t *testing.T) {
 	synctest.Test(t, testCreateAccountDNS)
 }
@@ -461,10 +462,10 @@ func testRemoveAccountWithUsers(t *testing.T) {
 	refusal(t, f.call(tools.ToolRemoveAccount, unplace), tools.AccountHasUsers)
 }
 
-// R-GF25-ZYS9 R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
+// R-10YJ-LGBT R-YAZ0-KY6O R-1ISA-BG5R R-1K06-P7WG
 func TestUserAndKeyChanges(t *testing.T) {
 	f := setup(t)
-	h, _ := f.seedHost(false)
+	h, _ := f.seedHost(true)
 	a, _ := f.seedAccount("acme", h.Name)
 	f.seedAccount("beta", h.Name)
 	f.seedAccount("leaving", h.Name)
@@ -472,20 +473,40 @@ func TestUserAndKeyChanges(t *testing.T) {
 	arg := tools.UserArgs{Account: a.Slug, User: "daffy"}
 	add := tools.UserKeyArgs{Account: arg.Account, User: arg.User, Key: "  " + strings.Replace(key(1), " ", "\t", 1) + "\t  "}
 	for _, c := range []callCase{
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "bad name", Key: "invalid"}, tools.InvalidName},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "root", Key: "invalid"}, tools.ReservedName},
+		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "daffy", Key: "invalid"}, tools.InvalidKey},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "missing", User: "daffy", Key: key(1)}, tools.NoAccount},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "leaving", User: "acme", Key: key(1)}, tools.AccountRemoving},
 		{tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "acme", Key: key(1)}, tools.NameTaken},
 	} {
 		refusal(t, f.call(c.name, c.args), c.want)
 	}
+	before := f.host(h.Name)
+	if _, err := f.st.RecordReport(t.Context(), h.Name, protocol.Report{
+		InstanceID: before.InstanceID, Protocol: protocol.Version, Attempted: before.Version, Applied: before.Version,
+	}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if applied := f.host(h.Name).Applied; applied != before.Version {
+		t.Fatalf("host applied version %d, want %d", applied, before.Version)
+	}
 	active := tools.UserChange{Account: a.Slug, User: arg.User, State: store.UserActive, Pending: true}
 	if actual := answer[tools.UserChange](t, f.call(tools.ToolAddUser, add)); actual != active {
 		t.Fatalf("add user %+v", actual)
 	}
 	created := f.user(arg.Account, arg.User)
-	if created.Version != f.host(h.Name).Version || created.CreatedBy != f.caller.UserID ||
-		len(created.Keys) != 1 || created.Keys[0].Line != key(1) {
+	canonical, err := valid.ParseKey(key(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Version != before.Version+1 || created.Version != f.host(h.Name).Version || created.CreatedBy != f.caller.UserID ||
+		!slices.Equal(created.Keys, []store.Key{{Type: canonical.Type, Body: canonical.Body, Line: canonical.Line()}}) {
 		t.Fatal(created)
+	}
+	listed := answer[tools.UserList](t, f.call(tools.ToolUsers, tools.UsersArgs{Account: &arg.Account}))
+	if len(listed.Users) != 1 || listed.Users[0].User != arg.User || !slices.Equal(listed.Users[0].Keys, []string{canonical.Line()}) {
+		t.Fatalf("user listing did not return the canonical key: %+v", listed)
 	}
 	refusal(t, f.call(tools.ToolAddUser, tools.UserKeyArgs{Account: "beta", User: "daffy", Key: key(1)}), tools.NameTaken)
 
@@ -554,7 +575,7 @@ func TestUserAndKeyChanges(t *testing.T) {
 	}
 }
 
-// R-GF25-ZYS9
+// R-10YJ-LGBT
 func TestAccountUserCapacity(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(false)

@@ -382,14 +382,14 @@ func TestBackupCredentialsStayInSuccessfulStateBodies(t *testing.T) {
 	reject("standard logger", logs.String())
 }
 
-// R-4P4O-GNL0.
+// R-4ZLO-IAFZ.
 func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 	_, st, host := fixtureStore(t)
 	ctx := t.Context()
 	owner := identity.Caller{UserID: "owner"}
 	slugs := make([]string, valid.MaxAccountsPerHost)
 	for i := range slugs {
-		slugs[i] = fmt.Sprintf("a%028d", i)
+		slugs[i] = fmt.Sprintf("a%0*d", valid.MaxNewSlug-1, i)
 		if err := valid.NewSlug(slugs[i]); err != nil {
 			t.Fatal(err)
 		}
@@ -403,10 +403,8 @@ func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 			t.Fatalf("worst-case key has length %d, validation %v", len(keys[i].Line), err)
 		}
 	}
-	members := make(map[string][]string, len(slugs))
 	for i := range valid.MaxUsersPerHost {
 		slug, name := slugs[i%len(slugs)], fmt.Sprintf("u%031d", i)
-		members[slug] = append(members[slug], name)
 		if err := valid.Name(name); err != nil {
 			t.Fatal(err)
 		}
@@ -418,10 +416,6 @@ func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-	}
-	protected := make(map[string]protectedBudgetFixture, len(slugs))
-	for _, slug := range slugs {
-		protected[slug] = fillProtectedBudget(t, st, slug, members[slug])
 	}
 	allowlist := make([]string, valid.MaxAllowlistPerHost)
 	for i := range allowlist {
@@ -534,80 +528,8 @@ func TestLargestStateAnswerFitsWireBudget(t *testing.T) {
 		if a.Slug != slugs[i] || a.State != protocol.AccountActive || entry.Account != slugs[i] || entry.Credentials != wantGrant {
 			t.Fatalf("state did not carry the boundary-size grant for %q", slugs[i])
 		}
-		assertProtectedBudget(t, a, protected[a.Slug], members[a.Slug])
-	}
-}
-
-type protectedBudgetFixture struct {
-	admin  int64
-	path   string
-	data   string
-	groups []string
-}
-
-func fillProtectedBudget(t *testing.T, st *store.Store, slug string, members []string) protectedBudgetFixture {
-	t.Helper()
-	ctx := t.Context()
-	actor := members[0]
-	admin, _, err := st.SetAdmin(ctx, slug, actor, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const data = "dddddddddddddddddddddddddddddddd"
-	// The home prefix uses an odd number of bytes. A separator between two
-	// quote-only components lets the JSON string reach the even limit exactly.
-	home := "/home/" + actor + "/"
-	quotes := (valid.MaxSourcePath - len(home) - 1 - 2) / 2 // separator and JSON delimiters
-	source := home + strings.Repeat(`"`, quotes-1) + `/"`
-	encoded, err := json.Marshal(source)
-	if err != nil || len(encoded) != valid.MaxSourcePath || valid.SourcePath(actor, source) != nil {
-		t.Fatalf("worst-case source path has encoded length %d, marshal error %v", len(encoded), err)
-	}
-	var want protectedBudgetFixture
-	want.admin, want.path, want.data = admin.UID, source, data
-	// Two-byte names allow each group to reach 32 bytes and all 40 groups to
-	// use distinct names in the account's shared user and group namespace.
-	for i := range store.MaxHandGroups {
-		group, err := st.CreateGroupAs(ctx, actor, fmt.Sprintf("%02d", i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want.groups = append(want.groups, group.Name)
-	}
-	for i := range protocol.MaxPrograms {
-		program, err := st.InstallProgramAs(ctx, actor, fmt.Sprintf("%02d", store.MaxHandGroups+i), data, source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want.groups = append(want.groups, program.Group)
-	}
-	for _, group := range want.groups {
-		for _, user := range members {
-			if _, err := st.AddGroupMemberAs(ctx, actor, group, user); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	return want
-}
-
-func assertProtectedBudget(t *testing.T, account protocol.Account, want protectedBudgetFixture, users []string) {
-	t.Helper()
-	if account.ProtectedUID == 0 || len(account.Groups) != len(want.groups) || len(account.Programs) != protocol.MaxPrograms {
-		t.Fatalf("%q did not carry every boundary-sized group and program: uid %d, groups %d, programs %d",
-			account.Slug, account.ProtectedUID, len(account.Groups), len(account.Programs))
-	}
-	for i, group := range account.Groups {
-		if group.Name != want.groups[i] || len(group.Name) != 32 || !slices.Equal(group.Members, users) {
-			t.Fatalf("%q did not carry group %q with all members", account.Slug, want.groups[i])
-		}
-	}
-	for i, program := range account.Programs {
-		group := want.groups[store.MaxHandGroups+i]
-		if program.Name != strings.TrimPrefix(group, account.Slug+"_") || program.Group != group ||
-			program.Data != want.data || program.SourceUID != want.admin || program.SourcePath != want.path ||
-			program.State != protocol.ProgramInstalling {
-			t.Fatalf("%q did not carry the full boundary-sized install for %s", account.Slug, program.Name)
+		if a.ProtectedUID == 0 {
+			t.Fatalf("state did not carry the protected uid for %q", a.Slug)
 		}
 	}
 }

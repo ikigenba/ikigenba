@@ -19,6 +19,7 @@ type Machine interface {
 	Stream(ctx context.Context, s protocol.DesiredState) error
 	Backup(ctx context.Context, s protocol.DesiredState) error
 	Relieve(ctx context.Context, s protocol.DesiredState) error
+	Protect(ctx context.Context, a protocol.Account, name string) string
 }
 
 // SeedMessage is the first commit's message in a new account folder.

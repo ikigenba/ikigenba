@@ -98,13 +98,12 @@ type RestoreAccount struct {
 
 // RestoreRequest describes one partial restore.
 type RestoreRequest struct {
-	ID        string    `json:"id"`
-	Account   string    `json:"account"`
-	Kind      string    `json:"kind"`
-	Path      string    `json:"path"`
-	User      string    `json:"user"`
-	AsOf      time.Time `json:"as_of"`
-	Protected bool      `json:"protected"`
+	ID      string    `json:"id"`
+	Account string    `json:"account"`
+	Kind    string    `json:"kind"`
+	Path    string    `json:"path"`
+	User    string    `json:"user"`
+	AsOf    time.Time `json:"as_of"`
 }
 
 // AccountBackup reports the health and available history of one account's backups.

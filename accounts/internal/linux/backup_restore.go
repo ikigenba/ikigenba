@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,7 +63,7 @@ func validHostRestore(r *protocol.HostRestore) bool {
 		}
 		seen[account.Slug] = true
 		for _, path := range account.Databases {
-			if !validBackupDatabasePath(path) {
+			if valid.DatabasePath(path) != nil {
 				return false
 			}
 		}
@@ -163,11 +162,10 @@ func (h *Host) runWholeAccountRestore(ctx context.Context, b *protocol.Backup, a
 }
 
 type restoreSnapshot struct {
-	id        string
-	at        time.Time
-	homes     []string
-	manifest  bool
-	protected bool
+	id       string
+	at       time.Time
+	homes    []string
+	manifest bool
 }
 
 func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug string, asOf *time.Time) (restoreSnapshot, error) {
@@ -179,7 +177,6 @@ func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug 
 	var result, current restoreSnapshot
 	homePrefix := h.path("/home") + "/"
 	manifest := h.path(BackupDir + "/manifest/" + slug)
-	protected := h.path(ProtectedRoot + "/" + slug)
 	fields := []string{"time", "id"}
 	emit := func(fields map[string]string) {
 		at, err := time.Parse(time.RFC3339Nano, fields["time"])
@@ -196,9 +193,6 @@ func (h *Host) findRestoreSnapshot(ctx context.Context, repo backupRestic, slug 
 		listing = newBackupJSONArrayWithStrings(fields, "paths", func(value string) {
 			if value == manifest {
 				current.manifest = true
-			}
-			if value == protected {
-				current.protected = true
 			}
 			if home, ok := strings.CutPrefix(value, homePrefix); ok && valid.Name(home) == nil {
 				// Repository snapshots carry paths from a state's bounded user set.
@@ -224,11 +218,8 @@ type wholeRestoreTarget struct {
 }
 
 func wholeRestoreTargets(slug string, snapshot restoreSnapshot) []wholeRestoreTarget {
-	targets := make([]wholeRestoreTarget, 0, len(snapshot.homes)+2)
+	targets := make([]wholeRestoreTarget, 0, len(snapshot.homes)+1)
 	targets = append(targets, wholeRestoreTarget{path: "/srv/" + slug, work: "/srv/" + restoreWorkPrefix + slug})
-	if snapshot.protected {
-		targets = append(targets, wholeRestoreTarget{path: ProtectedRoot + "/" + slug, work: ProtectedRoot + "/" + restoreWorkPrefix + slug})
-	}
 	for _, home := range snapshot.homes {
 		targets = append(targets, wholeRestoreTarget{path: "/home/" + home, work: "/home/" + restoreWorkPrefix + home})
 	}
@@ -263,13 +254,12 @@ func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, acco
 		}
 	}
 
-	if !slices.Contains(attempt.Moved, targets[0].path) ||
-		snapshot.protected && !slices.Contains(attempt.Moved, targets[1].path) {
+	if team := targets[0]; !slices.Contains(attempt.Moved, team.path) {
 		manifest, err := h.restoreManifest(ctx, repo, snapshot, account.Slug)
 		if err != nil {
 			return err
 		}
-		if err := h.restoreWholeDatabases(ctx, b, account, credentials, manifest, targets, attempt.Moved); err != nil {
+		if err := h.restoreWholeDatabases(ctx, b, account, credentials, manifest, team.work); err != nil {
 			return err
 		}
 	}
@@ -297,11 +287,6 @@ func (h *Host) restoreWholeAccount(ctx context.Context, b *protocol.Backup, acco
 }
 
 func (h *Host) restoreTargetToWork(ctx context.Context, repo backupRestic, snapshot string, target wholeRestoreTarget) error {
-	if filepath.Dir(target.path) == ProtectedRoot {
-		if err := h.prepareProtectedRestoreRoot(ctx); err != nil {
-			return err
-		}
-	}
 	if err := h.prepareRestoreWork(ctx, target.work); err != nil {
 		return err
 	}
@@ -311,26 +296,6 @@ func (h *Host) restoreTargetToWork(ctx context.Context, repo backupRestic, snaps
 	}
 	_, err := repo.run(ctx, args, io.Discard, 0)
 	return err
-}
-
-func (h *Host) prepareProtectedRestoreRoot(ctx context.Context) error {
-	stat, err := h.restoreEntry(ProtectedRoot)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(h.path(ProtectedRoot), 0o700); err != nil {
-			return hostError(ProtectedRoot, err)
-		}
-		stat, err = h.restoreEntry(ProtectedRoot)
-	}
-	if err != nil {
-		return err
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return hostError(ProtectedRoot, fs.ErrInvalid)
-	}
-	if stat.Uid != 0 || stat.Gid != 0 {
-		return h.setRestorePermissions(ctx, ProtectedRoot, "root:root", 0o755)
-	}
-	return h.mode(ProtectedRoot, 0o755)
 }
 
 func (h *Host) moveWholeRestoreTarget(target wholeRestoreTarget) (bool, error) {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
-	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 // Desired builds the host's versioned reconciliation document.
@@ -77,7 +76,7 @@ func desiredAccountsAndUsers(q query, h Host, d *protocol.DesiredState) error {
 		if a.State == AccountRemoving {
 			state = protocol.AccountRemoved
 		}
-		entry := protocol.Account{Slug: a.Slug, GID: a.GID, State: state, Groups: []protocol.Group{}, Programs: []protocol.Program{}}
+		entry := protocol.Account{Slug: a.Slug, GID: a.GID, State: state}
 		if err := desiredProtectedAccount(q, &entry); err != nil {
 			return err
 		}
@@ -115,26 +114,8 @@ func desiredProtectedAccount(q query, entry *protocol.Account) error {
 			return err
 		}
 	}
-	if len(entry.Slug) > valid.MaxNewSlug {
-		return nil
-	}
-	entry.ProtectedUID = uid
-	if entry.State != protocol.AccountActive {
-		return nil
-	}
-	groups, err := loadGroups(q, entry.Slug, true)
-	if err != nil {
-		return err
-	}
-	for _, g := range groups {
-		entry.Groups = append(entry.Groups, protocol.Group{Name: g.Name, GID: g.GID, Members: g.Members})
-	}
-	entry.Programs, err = collect(q, func(r scanner) (protocol.Program, error) {
-		p, err := scanProgram(r)
-		return protocol.Program{Name: p.Name, Group: p.Group, Data: p.Data, Generation: p.Generation,
-			State: p.State, SourceUID: p.sourceUID, SourcePath: p.sourcePath, Discard: p.discard}, err
-	}, programSelect+" WHERE account = ? ORDER BY name", entry.Slug)
-	return err
+	entry.ProtectedUID = usableProtectedUID(entry.Slug, uid)
+	return nil
 }
 
 func desiredHostRestore(q query, h Host, opID string) (*protocol.HostRestore, error) {
@@ -236,14 +217,14 @@ func purgeUsers(q query, host string, applied int64) error {
 		return err
 	}
 	for _, name := range names {
-		if err := q.exec("DELETE FROM names WHERE name = ?", name); err != nil {
+		if err := releaseName(q, name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool, version int64) Transition {
+func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool) Transition {
 	tr := Transition{Before: Health(*h, now)}
 	h.Reported, h.ReportError, h.Attempted = cleanTime(now), r.Error != "", r.Attempted
 	h.Stuck = stuck
@@ -253,12 +234,11 @@ func foldReport(h *Host, r protocol.Report, now time.Time, stuck bool, version i
 	} else {
 		// A report can acknowledge only versions that preceded it.
 		h.Applied = max(h.Applied, min(r.Applied, h.Version))
-		if h.Applied == version && (h.Alarm == AlarmSilent || h.Alarm == AlarmError) {
+		if h.Applied == h.Version && (h.Alarm == AlarmSilent || h.Alarm == AlarmError) {
 			tr.Synced = true
 			h.Alarm = AlarmNone
 		}
 	}
-	h.Version = version
 	tr.After, tr.Applied, tr.Attempted = Health(*h, now), h.Applied, h.Attempted
 	return tr
 }
@@ -323,19 +303,7 @@ func (s *Store) RecordReport(ctx context.Context, host string, r protocol.Report
 			return Transition{}, err
 		}
 		r.Slices = entries
-		version := h.Version
-		var settled bool
-		r.Protected, settled, err = foldProtectedReport(w.query, h.Name, r.Protected)
-		if err != nil {
-			return Transition{}, err
-		}
-		if settled {
-			version, err = w.bumpPublishedAccounts(h)
-			if err != nil {
-				return Transition{}, err
-			}
-		}
-		tr := foldReport(&h, r, now, stuck, version)
+		tr := foldReport(&h, r, now, stuck)
 		r.SignIns, err = reportSignIns(w.query, h, r.SignIns, now)
 		if err != nil {
 			return Transition{}, err

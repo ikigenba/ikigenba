@@ -47,9 +47,8 @@ type memoryReplica struct {
 }
 
 type copyScope struct {
-	account   string
-	user      string
-	protected bool
+	account string
+	user    string
 }
 
 type memoryCopies struct {

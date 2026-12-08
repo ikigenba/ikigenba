@@ -57,7 +57,7 @@ func TestDecodeStateWithoutTemplateSettings(t *testing.T) {
 	}
 }
 
-// R-ISJN-OMQK, R-V85V-15JQ.
+// R-QG4A-9L6M, R-V85V-15JQ.
 func TestBoundedTemplateEntries(t *testing.T) {
 	a := strings.Repeat("a", 40)
 	b := strings.Repeat("b", 40)

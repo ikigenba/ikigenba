@@ -434,11 +434,16 @@ func TestJoinNameClaimedDuringEnrollment(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	_, link := f.mint(t, f.acct.Slug, true)
-	// Give the write transaction a competing claim that the earlier read
-	// cannot see. The trigger runs inside the test-owned database only.
+	// Add a competing user inside the enrollment transaction after the join
+	// handler's name check. A namespace row alone does not hold a login.
 	if err := f.db.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `CREATE TRIGGER join_name_claim BEFORE INSERT ON names
-			WHEN NEW.name = 'bugs' BEGIN INSERT INTO names (name) VALUES (NEW.name); END`)
+			WHEN NEW.name = 'bugs' BEGIN
+				INSERT INTO names (name) VALUES (NEW.name);
+				INSERT INTO ssh_users (name, account, state, uid, version, last_sign_in, created, created_by)
+				SELECT NEW.name, accounts.slug, 'active', counters.value + 1, accounts.version, 0, accounts.created, accounts.created_by
+				FROM accounts, counters WHERE accounts.slug = 'acme' AND counters.name = 'uid_gid';
+			END`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

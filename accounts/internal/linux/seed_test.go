@@ -236,7 +236,7 @@ func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
 }
 
 func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
-	// R-K80S-TTIT
+	// R-91DG-5FBO
 	for _, kind := range []string{"foreign directory", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -271,7 +271,7 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 			state := protocol.DesiredState{
 				DataVolume: "vol-12345678",
 				Accounts: []protocol.Account{
-					{Slug: "mg", GID: gid, State: protocol.AccountActive},
+					{Slug: "mg", GID: gid, ProtectedUID: 22004, State: protocol.AccountActive},
 					{Slug: "acme", GID: 22000, State: protocol.AccountActive},
 				},
 				Users: []protocol.User{
@@ -285,7 +285,7 @@ func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
 					if arg == "bob" || arg == f.path(linux.KeysDir+"/bob") {
 						t.Fatalf("command named a skipped user: %s %q", c.Name, c.Args)
 					}
-					if arg == path && c.Name == "useradd" && slices.Contains(c.Args, "--no-create-home") {
+					if arg == path && c.Name == "useradd" && c.Args[len(c.Args)-1] == "mg" && slices.Contains(c.Args, "--no-create-home") {
 						continue
 					}
 					for _, protectedPath := range []string{path, f.path(path)} {

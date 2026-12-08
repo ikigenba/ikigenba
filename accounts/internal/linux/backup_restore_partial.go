@@ -73,11 +73,6 @@ func partialRestoreTarget(s protocol.DesiredState, q protocol.RestoreRequest) (p
 	if !validBackupID(q.ID) || valid.Slug(q.Account) != nil {
 		return protocol.User{}, false
 	}
-	if q.Protected && (q.User != "" || !slices.ContainsFunc(s.Accounts, func(a protocol.Account) bool {
-		return a.Slug == q.Account && a.ProtectedUID != 0
-	})) {
-		return protocol.User{}, false
-	}
 	switch q.Kind {
 	case protocol.RestoreDatabase:
 		return protocol.User{}, valid.DatabasePath(q.Path) == nil
@@ -135,11 +130,6 @@ func (h *Host) partialDatabaseRestore(ctx context.Context, b *protocol.Backup, q
 	base := "/srv/" + q.Account
 	path := q.Path
 	permissions := restorePermissions{account.GID, account.GID, 0o660}
-	if q.Protected {
-		base = ProtectedRoot + "/" + q.Account
-		path = protectedDatabasePrefix + path
-		permissions = restorePermissions{account.ProtectedUID, account.ProtectedUID, 0o600}
-	}
 	source := backupDatabaseHostPath(q.Account, path)
 	stat, err := h.restoreEntry(source)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -224,9 +214,6 @@ func (h *Host) partialFilesRestore(ctx context.Context, repo backupRestic, q pro
 	if user.Name != "" {
 		base = "/home/" + user.Name
 		permissions = restorePermissions{user.UID, user.UID, 0o700}
-	} else if q.Protected {
-		base = ProtectedRoot + "/" + q.Account
-		permissions = restorePermissions{0, gid, 0o750}
 	}
 	dir, err := h.openRestoreDir(base, false)
 	if err != nil {

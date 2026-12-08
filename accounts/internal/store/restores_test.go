@@ -22,7 +22,7 @@ func requestRestore(t *testing.T, s *store.Store, r store.RestoreRequest) (store
 	return restore, operation
 }
 
-// R-AEF7-5JT5 R-6QRD-CK49 R-5NVT-HJY3
+// R-V84B-VW0P R-V9C8-9NRE R-5NVT-HJY3
 func TestRestoreChecksArgumentsAndTheLatestReportBeforeRecording(t *testing.T) {
 	_, s, now := fixture(t)
 	h, other := readyHost(t, s), readyHost(t, s)
@@ -164,7 +164,7 @@ func TestRestoreResultsStayWithTheirHostAndLeavePendingDesired(t *testing.T) {
 	eq(t, value(t, result(s.Operation(ctx, directOp.ID))).Status, store.OpFailed)
 }
 
-// R-6QRD-CK49 R-6RZ9-QBUY
+// R-V9C8-9NRE R-VAK4-NFI3
 func TestUnfinishedRestoresBoundCancellation(t *testing.T) {
 	for _, cancel := range []string{"remove account", "replace host"} {
 		t.Run(cancel, func(t *testing.T) {
@@ -207,7 +207,7 @@ func TestUnfinishedRestoresBoundCancellation(t *testing.T) {
 	}
 }
 
-// R-6QRD-CK49
+// R-V9C8-9NRE
 func TestPendingRestoresCountAfterOperationsFinish(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -226,7 +226,7 @@ func TestPendingRestoresCountAfterOperationsFinish(t *testing.T) {
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
 }
 
-// R-6QRD-CK49
+// R-V9C8-9NRE
 func TestRestoreCapCountsPendingAndRunningTogether(t *testing.T) {
 	_, s, now := fixture(t)
 	h := readyHost(t, s)
@@ -332,46 +332,4 @@ func TestRestoresOnOrdersByTimeThenDescendingIDAndCountsBeyondLimit(t *testing.T
 	eq(t, total, 0)
 	eq(t, got, []store.Restore{})
 	observe2(s.RestoresOn(ctx, "unknown", 25)).assertZero(t, store.ErrNotFound)
-}
-
-// R-AEF7-5JT5 R-6QRD-CK49 R-ZALY-O582
-func TestProtectedRestoresKeepTheirScopeAndCheckTheProtectedDatabase(t *testing.T) {
-	d, s, now, reopen := protectedFixture(t)
-	h := readyHost(t, s)
-	a := activeAccount(t, s, "acme", h.Name)
-	when := now.Add(-time.Minute).UTC().Truncate(time.Second)
-	files := store.RestoreRequest{Account: a.Slug, Kind: protocol.RestoreFiles, Path: "data/ledger", AsOf: when, Protected: true}
-	namedUser := files
-	namedUser.User = "staff"
-	observe2(s.RequestRestore(ctx, namedUser, caller)).assertZero(t, store.ErrUnreachable)
-	database := store.RestoreRequest{Account: a.Slug, Kind: protocol.RestoreDatabase, Path: "data/ledger/books.db", AsOf: when, Protected: true}
-	info := protocol.AccountBackup{Account: a.Slug, Snapshots: []int64{when.Unix()},
-		Databases: []protocol.Database{{Path: database.Path, Oldest: when}}}
-	recordBackup(t, s, h, *now, info)
-	observe2(s.RequestRestore(ctx, database, caller)).assertZero(t, store.ErrNoDatabase)
-	info.Databases[0].Path = "protected/" + database.Path
-	recordBackup(t, s, h, *now, info)
-	dbRestore, _ := requestRestore(t, s, database)
-	fileRestore, _ := requestRestore(t, s, files)
-	files.Protected = false
-	accountRestore, _ := requestRestore(t, s, files)
-	s = reopen(d)
-	eq(t, accountRestore.Protected, false)
-	eq(t, value(t, result(s.Restore(ctx, accountRestore.ID))), accountRestore)
-	for _, restore := range []store.Restore{dbRestore, fileRestore} {
-		eq(t, restore.Protected, true)
-		eq(t, restore.User, "")
-		eq(t, value(t, result(s.Restore(ctx, restore.ID))), restore)
-	}
-	rows, total, err := s.RestoresOn(ctx, h.Name, 10)
-	checkErr(t, err, nil)
-	eq(t, total, 3)
-	eq(t, rows, []store.Restore{accountRestore, fileRestore, dbRestore})
-	got := value(t, result(s.Desired(ctx, h.Name)))
-	eq(t, got.Backup.Restores, []protocol.RestoreRequest{
-		{ID: dbRestore.ID, Account: a.Slug, Kind: database.Kind, Path: database.Path, AsOf: when, Protected: true},
-		{ID: fileRestore.ID, Account: a.Slug, Kind: files.Kind, Path: files.Path, AsOf: when, Protected: true},
-		{ID: accountRestore.ID, Account: a.Slug, Kind: files.Kind, Path: files.Path, AsOf: when},
-	})
-
 }

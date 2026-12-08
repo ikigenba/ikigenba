@@ -121,20 +121,16 @@ func (h *Host) Stream(ctx context.Context, s protocol.DesiredState) error {
 	accounts := backupActiveAccounts(s)
 	for _, account := range accounts {
 		slug := account.Slug
-		protectedEnabled := account.ProtectedUID != 0
-		walk, walkErr := h.walkBackupDatabases(slug, protectedEnabled)
-		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil, !protectedEnabled)
+		walk, walkErr := h.walkBackupDatabases(slug)
+		walk, saveErr := h.recordBackupWalk(ctx, slug, walk, dirErr == nil)
 		passErr = firstBackupError(passErr, firstBackupError(walkErr, saveErr))
 		creds, ok := accountBackupCredentials(b, slug)
 		if ok {
 			accountErrors[slug] = walkErr
 		}
-		releasing := machine.ReleasingProtectedData(account)
 		paths := walPaths(walk)
-		retain[slug] = releasing || !ok || len(paths) != 0
-		if releasing || !ok || len(paths) == 0 {
-			// The final needs the walk and owns the unit until the state folds
-			// the removal, so retain its configuration even on an empty walk.
+		retain[slug] = !ok || len(paths) != 0
+		if !ok || len(paths) == 0 {
 			continue
 		}
 		config := BackupDir + "/" + slug + ".yml"

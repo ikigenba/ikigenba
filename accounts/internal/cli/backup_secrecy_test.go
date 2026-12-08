@@ -171,7 +171,7 @@ func (d *backupSecrecyDaemon) checkCredentials(current tools.HostRead, account s
 	}
 }
 
-// R-AG9R-XYHR R-KZBC-ZF9T
+// R-J3XO-I5NM R-J55K-VXEB
 func TestRunAWSBackupSecrecy(t *testing.T) {
 	const account = "acme"
 	d := newBackupSecrecyRun(t)

@@ -158,10 +158,10 @@ type memoryRequest struct {
 }
 
 func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backups map[string]*memoryBackup, failing map[string]bool, now time.Time) {
-	active := make(map[string]bool)
+	active := make(map[string]struct{})
 	for _, account := range s.Accounts {
 		if account.State == protocol.AccountActive {
-			active[account.Slug] = account.ProtectedUID != 0
+			active[account.Slug] = struct{}{}
 		}
 	}
 	for _, q := range s.Backup.Restores {
@@ -170,23 +170,19 @@ func (m *Memory) restoreCopies(disk *memoryDisk, s protocol.DesiredState, backup
 			r.first = now
 			m.requests[q.ID] = r
 		}
-		protectedEnabled, ok := active[q.Account]
+		_, ok := active[q.Account]
 		if r.result.State != "" || now.Before(r.first.Add(m.cfg.ApplyDelay)) || !ok || credentialsFor(s.Backup, q.Account).AccessKeyID == "" {
 			continue
 		}
-		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account], protectedEnabled)
+		r.result = restoreCopy(disk, q, backups[q.Account].facts.Snapshots, failing[q.Account])
 		m.requests[q.ID] = r
 	}
 }
 
-func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing, protectedEnabled bool) protocol.RestoreResult {
+func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64, failing bool) protocol.RestoreResult {
 	result := protocol.RestoreResult{ID: q.ID, State: protocol.StepFailed}
 	if failing {
 		result.Error = backupFailed
-		return result
-	}
-	if q.Protected && (q.User != "" || !protectedEnabled) {
-		result.Error = ErrInvalidState.Error()
 		return result
 	}
 	if disk == nil {
@@ -196,15 +192,11 @@ func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64,
 	disk.mu.Lock()
 	defer disk.mu.Unlock()
 	var databases map[string]*memoryDatabase
-	scope := copyScope{account: q.Account, protected: q.Protected}
-	var prefix string
-	if q.Protected {
-		prefix = "protected/"
-	}
+	scope := copyScope{account: q.Account}
 	switch q.Kind {
 	case protocol.RestoreDatabase:
 		databases = disk.databases[q.Account]
-		if databases[prefix+q.Path] == nil {
+		if databases[q.Path] == nil {
 			result.Error = ErrNotSynced.Error()
 			return result
 		}
@@ -233,7 +225,7 @@ func restoreCopy(disk *memoryDisk, q protocol.RestoreRequest, snapshots []int64,
 				continue
 			}
 			copies.fileDirectories[directory] = struct{}{}
-		} else if _, used := copies.paths[name]; used || databases[prefix+name] != nil {
+		} else if _, used := copies.paths[name]; used || databases[name] != nil {
 			continue
 		}
 		copies.paths[name] = struct{}{}

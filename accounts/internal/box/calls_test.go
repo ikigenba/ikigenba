@@ -1,6 +1,7 @@
 package box_test
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -30,8 +31,6 @@ type snapshot struct {
 	Accounts []store.Account
 	Users    []store.User
 	Invites  map[string][]store.Invite
-	Groups   map[string][]store.Group
-	Programs map[string][]store.Program
 	Desired  protocol.DesiredState
 }
 
@@ -46,15 +45,11 @@ func (f *fixture) snapshot() snapshot {
 	must(f.t, err)
 	desired, err := f.st.Desired(ctx, f.host)
 	must(f.t, err)
-	s := snapshot{Host: h, Accounts: accounts, Users: users, Invites: make(map[string][]store.Invite), Desired: desired,
-		Groups: make(map[string][]store.Group), Programs: make(map[string][]store.Program)}
+	s := snapshot{Host: h, Accounts: accounts, Users: users, Invites: make(map[string][]store.Invite), Desired: desired}
 	for _, a := range accounts {
 		s.Invites[a.Slug], err = f.st.Invites(ctx, a.Slug)
 		must(f.t, err)
-		s.Groups[a.Slug], err = f.st.Groups(ctx, a.Slug)
-		must(f.t, err)
-		s.Programs[a.Slug], err = f.st.Programs(ctx, a.Slug)
-		must(f.t, err)
+
 	}
 	return s
 }
@@ -192,17 +187,11 @@ func TestBoxWritesAndInviteReadsMatchCentralTools(t *testing.T) {
 	refusal(t, run(tools.ToolRevokeInvite, id, id), tools.NoInvite)
 }
 
-// R-800S-234G R-0SH4-K2MK
+// R-800S-234G R-0SH4-K2MK R-B89T-83UK
 func TestBoxUserToolsAgreeAcrossTiers(t *testing.T) {
 	a, b := setup(t), setup(t)
 	a.seed()
 	b.seed()
-	for _, f := range []*fixture{a, b} {
-		_, err := f.st.CreateGroupAs(t.Context(), daffy, "books")
-		must(t, err)
-		_, err = f.st.InstallProgramAs(t.Context(), daffy, "ledger", "", "/home/daffy/ledger")
-		must(t, err)
-	}
 	user, _ := a.box(false)
 	admin, _ := b.box(true)
 	for _, req := range []struct {
@@ -210,15 +199,15 @@ func TestBoxUserToolsAgreeAcrossTiers(t *testing.T) {
 		args any
 	}{
 		{box.ToolKeys, box.NoArgs{}},
-		{box.ToolGroups, box.NoArgs{}},
-		{box.ToolPrograms, box.NoArgs{}},
+		{box.ToolProtect, box.ProtectArgs{Name: "ledger"}},
+		{box.ToolProtect, box.ProtectArgs{Name: "../ledger"}},
 		{tools.ToolAddKey, box.KeyArgs{Key: key(4)}},
 		{tools.ToolRemoveKey, box.KeyArgs{Key: key(4)}},
 		{tools.ToolRemoveKey, box.KeyArgs{Key: key(1)}},
 		{tools.ToolAddKey, box.KeyArgs{Key: "bad"}},
 	} {
 		x, y := as(t, user, daffy, req.tool, req.args), as(t, admin, daffy, req.tool, req.args)
-		if x.IsError() != y.IsError() || !reflect.DeepEqual(wire(t, x), wire(t, y)) {
+		if x.IsError() != y.IsError() || !bytes.Equal(resultJSON(t, x), resultJSON(t, y)) {
 			t.Fatal(wire(t, x), wire(t, y))
 		}
 		b.unchanged(a.snapshot())
@@ -250,7 +239,7 @@ func TestBoxUserToolsAgreeAcrossTiers(t *testing.T) {
 	a.unchanged(before)
 }
 
-// R-EQ0S-OBUL R-EIPE-DPEF R-EL57-58VT R-ZAP8-CTN8 R-RSJC-4E1W
+// R-BBXI-DF2N R-EIPE-DPEF R-EL57-58VT R-ZAP8-CTN8
 func TestBoxGuardPrecedence(t *testing.T) {
 	for _, closeDB := range []bool{false, true} {
 		t.Run(fmt.Sprint(closeDB), func(t *testing.T) {
@@ -276,6 +265,7 @@ func TestBoxGuardPrecedence(t *testing.T) {
 				}
 				refusal(t, as(t, c, daffy, tool.name, args), store.Unreachable)
 			}
+			refusal(t, as(t, c, daffy, box.ToolProtect, box.ProtectArgs{Name: "../ledger"}), box.InvalidFile)
 			for _, tool := range []string{tools.ToolAddKey, tools.ToolRemoveKey} {
 				refusal(t, as(t, c, daffy, tool, box.KeyArgs{Key: "invalid"}), tools.InvalidKey)
 			}
@@ -296,9 +286,7 @@ func TestBoxGuardPrecedence(t *testing.T) {
 		for _, tool := range []string{tools.ToolAddKey, tools.ToolRemoveKey} {
 			refusal(t, as(t, c, daffy, tool, box.KeyArgs{Key: key(4)}), tools.NoUser)
 		}
-		for _, tool := range []string{box.ToolGroups, box.ToolPrograms} {
-			refusal(t, as(t, c, daffy, tool, box.NoArgs{}), tools.NoUser)
-		}
+		refusal(t, as(t, c, daffy, box.ToolProtect, box.ProtectArgs{Name: "ledger"}), tools.NoUser)
 		for _, tool := range catalog()[userToolCount:] {
 			args := tool.args
 			if args == nil {
@@ -333,9 +321,8 @@ func TestBoxGuardPrecedence(t *testing.T) {
 	for _, tool := range catalog()[userToolCount:] {
 		refusal(t, as(t, c, daffy, tool.name, boxArgs(tool)), box.OnlyAdmin)
 	}
-	for _, tool := range []string{box.ToolGroups, box.ToolPrograms} {
-		refusal(t, as(t, c, daffy, tool, box.NoArgs{}), tools.NoUser)
-		refusal(t, as(t, c, "missing", tool, box.NoArgs{}), tools.NoUser)
+	for _, name := range []string{daffy, "missing"} {
+		refusal(t, as(t, c, name, box.ToolProtect, box.ProtectArgs{Name: "ledger"}), tools.NoUser)
 	}
 	if got := answer[box.KeyList](t, as(t, c, daffy, box.ToolKeys, box.NoArgs{})); !slices.Equal(got.Keys, []string{key(1)}) {
 		t.Fatal(got)
@@ -388,7 +375,7 @@ func TestBoxScopesAdminTargets(t *testing.T) {
 	}
 }
 
-// R-0TP0-XUD9 R-S5Y8-BV7J R-J4ZX-ENRZ
+// R-0TP0-XUD9 R-BFL7-IQAQ R-J4ZX-ENRZ
 func TestBoxEventsAndSecrets(t *testing.T) {
 	f := setup(t)
 	f.seed()
@@ -598,7 +585,7 @@ func TestBoxInviteCapacityAndLists(t *testing.T) {
 	f.unchanged(before)
 }
 
-// R-0XCQ-35LC R-S764-PMY8
+// R-0XCQ-35LC
 func TestBoxAnswersAtCapacity(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
@@ -623,22 +610,6 @@ func TestBoxAnswersAtCapacity(t *testing.T) {
 	}
 	_, _, err = f.st.SetAdmin(ctx, acme, admin, true)
 	must(t, err)
-	for i := range store.MaxHandGroups {
-		_, err = f.st.CreateGroupAs(ctx, admin, fmt.Sprintf("g%026d", i))
-		must(t, err)
-	}
-	for i := range protocol.MaxPrograms {
-		_, err = f.st.InstallProgramAs(ctx, admin, fmt.Sprintf("p%026d", i), strings.Repeat("d", 32), "/home/"+admin+"/source")
-		must(t, err)
-	}
-	// Fill the fixture in one write so exercising the response bound doesn't
-	// repeatedly fetch each group's growing membership list.
-	must(t, f.d.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO protected_members (group_name, user_name)
-			SELECT g.name, u.name FROM protected_groups AS g JOIN ssh_users AS u ON u.account = g.account
-			WHERE g.account = ?`, acme)
-		return err
-	}))
 	for i := 2; i <= valid.MaxKeysPerUser; i++ {
 		_, err = f.st.AddKey(ctx, acme, admin, largeKey(byte(i)))
 		must(t, err)
@@ -697,18 +668,5 @@ func TestBoxAnswersAtCapacity(t *testing.T) {
 	invites := answer[tools.InviteList](t, callAtCapacity(tools.ToolListInvites)).Invites
 	if len(invites) != store.MaxInvites {
 		t.Fatalf("invites = %d, want %d", len(invites), store.MaxInvites)
-	}
-	groups := answer[box.GroupList](t, callAtCapacity(box.ToolGroups)).Groups
-	if len(groups) != 40 {
-		t.Fatalf("groups = %d, want 40", len(groups))
-	}
-	for _, g := range groups {
-		if len(g.Members) != valid.MaxUsersPerHost {
-			t.Fatalf("%s members = %d, want %d", g.Name, len(g.Members), valid.MaxUsersPerHost)
-		}
-	}
-	programs := answer[box.ProgramList](t, callAtCapacity(box.ToolPrograms)).Programs
-	if len(programs) != protocol.MaxPrograms {
-		t.Fatalf("programs = %d, want %d", len(programs), protocol.MaxPrograms)
 	}
 }

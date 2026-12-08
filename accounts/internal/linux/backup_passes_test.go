@@ -191,7 +191,7 @@ func TestBackupsPreserveUncredentialedAccounts(t *testing.T) {
 }
 
 func TestAccountResticWaitsForItsWalk(t *testing.T) {
-	// R-KK7S-NIXR
+	// R-2TTF-IZFD
 	f := newBackupPassFixture(t)
 	f.stream()
 	f.host = linux.New(f.env)
@@ -247,8 +247,10 @@ func TestAccountResticWaitsForItsWalk(t *testing.T) {
 }
 
 func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
-	// R-LS46-F9MR
+	// R-2W98-AIWR
 	f := newBackupPassFixture(t)
+	f.state.Accounts[0].ProtectedUID = 20100
+	f.put("/srv/protected/acme/data/old.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/z.db", plainSQLite, 0o660)
 	f.put("/srv/acme/data/mixed.db", "SQLite format 3\x00\x00\x00\x02\x01", 0o600)
 	f.put("/srv/acme/data/a.db", walSQLite, 0o440)
@@ -271,7 +273,9 @@ func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
 		t.Fatalf("walk report = %+v", got)
 	}
 	config, err := os.ReadFile(f.path(linux.BackupDir + "/acme.yml"))
-	if err != nil || !strings.Contains(string(config), "/srv/acme/data/a.db") || strings.Contains(string(config), "/srv/acme/data/z.db") || strings.Contains(string(config), "/srv/acme/data/mixed.db") {
+	if err != nil || !strings.Contains(string(config), "/srv/acme/data/a.db") ||
+		strings.Contains(string(config), "/srv/acme/data/z.db") || strings.Contains(string(config), "/srv/acme/data/mixed.db") ||
+		strings.Contains(string(config), "/srv/protected/") {
 		t.Fatalf("config = %s, %v", config, err)
 	}
 	assertUnchanged(t, f.path("/srv/acme/data/a.db"), before)
@@ -290,7 +294,7 @@ func TestDatabaseDiscoveryUsesValidRegularSQLiteFiles(t *testing.T) {
 }
 
 func TestDatabaseWalkBoundsKeepPriorCompletedFacts(t *testing.T) {
-	// R-KMNL-F2F5
+	// R-2XH4-OANG
 	f := newBackupPassFixture(t)
 	for i := range linux.MaxDatabasesPerAccount + 1 {
 		f.put(fmt.Sprintf("/srv/acme/data/db%03d", i), walSQLite, 0o600)
@@ -313,7 +317,7 @@ func TestDatabaseWalkBoundsKeepPriorCompletedFacts(t *testing.T) {
 }
 
 func TestDepthLimitedWalkRejectsUnreadableFallback(t *testing.T) {
-	// R-KMNL-F2F5 R-JULW-MCD6
+	// R-2XH4-OANG R-3GZI-SMIK
 	for _, corruption := range []string{"oversized", "missing", "stale"} {
 		t.Run(corruption, func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -361,7 +365,7 @@ func TestDepthLimitedWalkRejectsUnreadableFallback(t *testing.T) {
 }
 
 func TestDepthLimitedWalkUsesOnlyKeptFacts(t *testing.T) {
-	// R-KMNL-F2F5
+	// R-2XH4-OANG
 	for _, dir := range []string{linux.BackupDir, linux.BackupDir + "/status"} {
 		t.Run(dir, func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -442,7 +446,7 @@ func TestCompleteWalkRestoresEligibilityAfterLimitedWalk(t *testing.T) {
 }
 
 func TestDepthLimitedWalkUsesSavedStatusAfterRestart(t *testing.T) {
-	// R-KMNL-F2F5 R-JULW-MCD6
+	// R-2XH4-OANG R-3GZI-SMIK
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -457,7 +461,7 @@ func TestDepthLimitedWalkUsesSavedStatusAfterRestart(t *testing.T) {
 }
 
 func TestObstructedWalkFromPreviousPlacementIsNotReused(t *testing.T) {
-	// R-KMNL-F2F5
+	// R-2XH4-OANG
 	for _, omitted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("previous placement omitted %t", omitted), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -497,7 +501,7 @@ func TestObstructedWalkFromPreviousPlacementIsNotReused(t *testing.T) {
 }
 
 func TestNewPlacementCannotUsePreviousPlacementsWalk(t *testing.T) {
-	// R-KMNL-F2F5
+	// R-2XH4-OANG
 	for _, restarted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restarted %t", restarted), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -566,7 +570,7 @@ func TestWithholdingSurvivesAStreamPassWithNoBackupMember(t *testing.T) {
 }
 
 func TestDatabaseWalkStopsAtVisitLimit(t *testing.T) {
-	// R-KMNL-F2F5
+	// R-2XH4-OANG
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/legacy.db", plainSQLite, 0o600)
 	data := f.path("/srv/acme/data")
@@ -592,8 +596,8 @@ func TestDatabaseWalkStopsAtVisitLimit(t *testing.T) {
 	}
 }
 
-func TestLitestreamWritesExactProtectedConfigAndRestartsOnSchedule(t *testing.T) {
-	// R-LEPA-7SH4 R-JIEW-SMY8 R-YLEK-ESZ4 R-KP3E-6LWJ
+func TestLitestreamWritesExactConfigAndRestartsOnSchedule(t *testing.T) {
+	// R-2ZWX-FU4U R-314T-TLVJ R-YLEK-ESZ4 R-32CQ-7DM8
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/z.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/a\".db", walSQLite, 0o600)
@@ -715,7 +719,7 @@ TimeoutStopSec=60
 }
 
 func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
-	// R-KRJ6-Y5DX R-JS63-USVS
+	// R-33KM-L5CX R-3EJQ-1316
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/one.db", walSQLite, 0o600)
 	f.put("/srv/acme/data/two.db", walSQLite, 0o600)
@@ -816,7 +820,7 @@ func TestLitestreamRecordsReplicaHealthOnlyAfterThreeAnswers(t *testing.T) {
 }
 
 func TestBackupInspectListsActiveAccountsWithoutFactsInSlugOrder(t *testing.T) {
-	// R-JS63-USVS
+	// R-3EJQ-1316
 	f := newBackupPassFixture(t)
 	f.state.Accounts = []protocol.Account{
 		{Slug: "zulu", GID: 20002, State: protocol.AccountActive},
@@ -833,8 +837,11 @@ func TestBackupInspectListsActiveAccountsWithoutFactsInSlugOrder(t *testing.T) {
 }
 
 func TestResticAccountCommandsAndReports(t *testing.T) {
-	// R-JJMT-6EOX R-LTC2-T1DG R-6J73-AXEW R-JKUP-K6FM R-JULW-MCD6 R-JS63-USVS
+	// R-34SI-YX3M R-378B-QGL0 R-6J73-AXEW R-38G8-48BP R-3GZI-SMIK R-3EJQ-1316
 	f := newBackupPassFixture(t)
+	f.state.Accounts[0].ProtectedUID = 20100
+	f.put("/srv/acme/bin/program", "included program", 0o750)
+	f.put("/srv/protected/acme/bin/old-program", "obsolete program", 0o750)
 	f.state.Host = "host01"
 	f.state.Backup.Settings.CheckDays = 2
 	f.state.Users = []protocol.User{
@@ -954,7 +961,7 @@ func TestResticAccountCommandsAndReports(t *testing.T) {
 }
 
 func TestResticRetentionForAccountsAndHost(t *testing.T) {
-	// R-6J73-AXEW R-JPQB-39EE
+	// R-6J73-AXEW R-3DBT-NBAH
 	for _, tc := range []struct {
 		name     string
 		settings string
@@ -1001,7 +1008,7 @@ func TestResticRetentionForAccountsAndHost(t *testing.T) {
 }
 
 func TestResticErrorContinuesOtherAccountsAndUnlocksOnce(t *testing.T) {
-	// R-JM2L-XY6B R-JNAI-BPX0 R-LTC2-T1DG
+	// R-39O4-I02E R-3AW0-VRT3 R-378B-QGL0
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "host private", 0o600)
 	f.put(dataPublicKey, "host public", 0o644)
@@ -1075,7 +1082,7 @@ func TestResticErrorContinuesOtherAccountsAndUnlocksOnce(t *testing.T) {
 }
 
 func TestBackupRetriesOnlyWhenNoSnapshotWasRecorded(t *testing.T) {
-	// R-JJMT-6EOX R-6J73-AXEW R-JNAI-BPX0
+	// R-34SI-YX3M R-6J73-AXEW R-3AW0-VRT3
 	for _, tc := range []struct {
 		verb string
 		code int
@@ -1174,7 +1181,7 @@ func (f *backupPassFixture) resticVerbs() []string {
 }
 
 func TestHostBackupDetectsChangedKeysAndReportsFacts(t *testing.T) {
-	// R-JPQB-39EE R-JTE0-8KMH R-JULW-MCD6
+	// R-3DBT-NBAH R-3FRM-EURV R-3GZI-SMIK
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "key one", 0o600)
 	f.backup()
@@ -1373,7 +1380,7 @@ func assertPrivateBackupWrites(t *testing.T, before, after map[string]applyHostF
 }
 
 func TestBackupPassesLeaveUnrelatedFilesAndOnlyRunBackupCommands(t *testing.T) {
-	// R-JVTT-043V
+	// R-3LV4-BPHC
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.put("/home/user/.bashrc", "fixture", 0o644)
@@ -1404,7 +1411,7 @@ func TestBackupPassesLeaveUnrelatedFilesAndOnlyRunBackupCommands(t *testing.T) {
 }
 
 func TestBackupPassesDoNotWriteThroughLinksToOtherHostPaths(t *testing.T) {
-	// R-JVTT-043V
+	// R-3LV4-BPHC
 	for _, tc := range []struct {
 		path string
 		run  func(*linux.Host, context.Context, protocol.DesiredState) error
@@ -1439,7 +1446,7 @@ func TestBackupPassesDoNotWriteThroughLinksToOtherHostPaths(t *testing.T) {
 }
 
 func TestStreamModeCorrectionLeavesUnrelatedHardLinkUntouched(t *testing.T) {
-	// R-JVTT-043V
+	// R-3LV4-BPHC
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -1493,7 +1500,7 @@ func (f *backupPassFixture) requireResticConfig(slug string) {
 }
 
 func TestBackupWithholdsUnkeptWalkAndRetries(t *testing.T) {
-	// R-KK7S-NIXR R-KLFP-1AOG
+	// R-2TTF-IZFD R-2V1B-WR62
 	for _, tc := range []struct {
 		name  string
 		dir   string
@@ -1572,7 +1579,7 @@ func TestBackupWithholdsUnkeptWalkAndRetries(t *testing.T) {
 }
 
 func TestAccountResticRechecksWalkAfterCommand(t *testing.T) {
-	// R-KLFP-1AOG
+	// R-2V1B-WR62
 	for _, kept := range []bool{true, false} {
 		name := "kept"
 		if !kept {
@@ -1657,7 +1664,7 @@ func TestAccountResticRechecksWalkAfterCommand(t *testing.T) {
 }
 
 func TestBackupReadsBackLatestKeptWalk(t *testing.T) {
-	// R-KK7S-NIXR R-KLFP-1AOG
+	// R-2TTF-IZFD R-2V1B-WR62
 	f := newBackupPassFixture(t)
 	const status = linux.BackupDir + "/status"
 	f.put("/srv/acme/data/old.db", walSQLite, 0o660)
@@ -1806,7 +1813,7 @@ func assertBackupPassCommands(t *testing.T, f *backupPassFixture, allowed map[st
 }
 
 func TestBackupRunsDueCheckIndependentlyOfSnapshot(t *testing.T) {
-	// R-JKUP-K6FM R-JJMT-6EOX
+	// R-38G8-48BP R-34SI-YX3M
 	f := newBackupPassFixture(t)
 	f.state.Backup.Settings.EveryMinutes = 7 * 24 * 60
 	f.state.Backup.Settings.CheckDays = 1
@@ -1833,7 +1840,7 @@ func TestBackupRunsDueCheckIndependentlyOfSnapshot(t *testing.T) {
 }
 
 func TestBackupWithholdsDueCheckAndContinuesWithNextAccount(t *testing.T) {
-	// R-KLFP-1AOG
+	// R-2V1B-WR62
 	f := newBackupPassFixture(t)
 	f.state.Backup.Settings.EveryMinutes = 7 * 24 * 60
 	f.state.Backup.Settings.CheckDays = 1
@@ -1886,7 +1893,7 @@ func TestBackupWithholdsDueCheckAndContinuesWithNextAccount(t *testing.T) {
 }
 
 func TestBackupReportPreservesInstallErrorsAcrossRestart(t *testing.T) {
-	// R-JULW-MCD6
+	// R-3GZI-SMIK
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	for _, path := range []string{linux.ResticPath, linux.LitestreamPath} {
@@ -1921,7 +1928,7 @@ func TestBackupReportPreservesInstallErrorsAcrossRestart(t *testing.T) {
 }
 
 func TestResticRejectsInvalidEndOfLastSummary(t *testing.T) {
-	// R-JNAI-BPX0
+	// R-3AW0-VRT3
 	for _, tc := range []struct{ name, end string }{
 		{"numeric end", `17`}, {"null end", `null`}, {"invalid timestamp", `"not a timestamp"`}, {"no summary", ""},
 	} {

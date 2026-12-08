@@ -302,7 +302,7 @@ var _ struct {
 	Delete, DeleteReason      string
 } = store.AccountBackup{}
 
-// R-AD7A-RS2G
+// R-V6WF-I4A0
 var (
 	_ struct {
 		ID, Host, Account, Kind, Path, User string
@@ -310,12 +310,10 @@ var (
 		Copy, State, Reason                 string
 		Asked                               time.Time
 		CreatedBy                           string
-		Protected                           bool
 	} = store.Restore{}
 	_ struct {
 		Account, Kind, Path, User string
 		AsOf                      time.Time
-		Protected                 bool
 	} = store.RestoreRequest{}
 )
 

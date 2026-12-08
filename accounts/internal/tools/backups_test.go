@@ -94,7 +94,50 @@ func assertCancelled(t *testing.T, f *fixture, e telemetry.Event, id, kind, host
 	}
 }
 
-// R-CJWJ-9PHP R-CHGQ-I60B R-CF0X-QMIX R-CG8U-4E9M R-CL4F-NH8E
+func expectBackupRefusals(t *testing.T, f *fixture, host string) func(int) {
+	t.Helper()
+	type backupState struct {
+		host      store.Host
+		operation store.Operation
+		accounts  []store.Account
+		restores  []store.Restore
+	}
+	read := func() backupState {
+		t.Helper()
+		state := backupState{host: f.host(host)}
+		if state.host.Operation != "" {
+			state.operation = f.operation(state.host.Operation)
+		}
+		var err error
+		state.accounts, err = f.st.AccountsOn(t.Context(), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.restores, _, err = f.st.RestoresOn(t.Context(), host, valid.MaxRestoresPerHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before, wakes, at := read(), f.wakes, len(allEvents(t, f))
+	return func(count int) {
+		t.Helper()
+		if after := read(); !reflect.DeepEqual(after, before) || f.wakes != wakes {
+			t.Fatalf("refusals changed record or woke the engine: before %+v, after %+v, wakes %d to %d", before, after, wakes, f.wakes)
+		}
+		events := backupToolEvents(allEvents(t, f)[at:])
+		if len(events) != count {
+			t.Fatalf("refusals recorded %+v, want %d change events", events, count)
+		}
+		for _, event := range events {
+			if event.Name != trail.EventChangeFinished || event.Attrs["result"] != trail.ResultRefused {
+				t.Fatalf("unexpected refusal event: %+v", event)
+			}
+		}
+	}
+}
+
+// R-0TN5-ATVN R-0SF8-X24Y R-0PZG-5INK R-0R7C-JAE9 R-0UV1-OLMC
 func TestCreateAccountBackupCheck(t *testing.T) {
 	synctest.Test(t, testCreateAccountBackupCheck)
 }
@@ -146,7 +189,7 @@ func testCreateAccountBackupCheck(t *testing.T) {
 }
 
 // R-I8IF-6KQY R-I9QB-KCHN R-8OBJ-WZXT R-8QRC-OJF7 R-HYR8-4ETE R-HAD8-GZZI R-AR65-3I4X
-// R-GTAN-47LS R-32NF-1IPB R-ASE1-H9VM R-H31U-6DJC R-COS4-SSGH R-HWBF-CVC0
+// R-GTAN-47LS R-32NF-1IPB R-ASE1-H9VM R-H31U-6DJC R-0ZQN-7OL4 R-HWBF-CVC0
 func TestCloseOpenTools(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -258,11 +301,12 @@ func TestCloseOpenTools(t *testing.T) {
 	}
 }
 
-// R-MZTN-5NUP R-N11J-JFLE R-HYR8-4ETE R-HZZ4-I6K3 R-AR65-3I4X R-8OBJ-WZXT
+// R-MZTN-5NUP R-N11J-JFLE R-HYR8-4ETE R-HZZ4-I6K3 R-AR65-3I4X R-8OBJ-WZXT R-0ZQN-7OL4
 func TestReplaceHostTool(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
 	h, _ := f.seedHost(true)
+	checkRefusals := expectBackupRefusals(t, f, h.Name)
 	f.d.SetFailing(true)
 	for _, tc := range []callCase{
 		{tools.ToolReplaceHost, map[string]any{"host": h.Name, "from": "other", "type": "bad"}, tools.BadReplace},
@@ -275,18 +319,25 @@ func TestReplaceHostTool(t *testing.T) {
 	f.d.SetFailing(false)
 	args := tools.ReplaceHostArgs{Host: "missing", From: store.ReplaceVolume}
 	refusal(t, f.call(tools.ToolReplaceHost, args), tools.NoHost)
+	checkRefusals(5)
 	bare, badOp := f.seedHost(false)
 	args.Host = bare.Name
+	checkRefusals = expectBackupRefusals(t, f, bare.Name)
 	refusal(t, f.call(tools.ToolReplaceHost, args), tools.HostBusy)
+	checkRefusals(1)
 	f.fail(badOp.ID, "no machine")
+	checkRefusals = expectBackupRefusals(t, f, bare.Name)
 	refusal(t, f.call(tools.ToolReplaceHost, args), tools.NoDataVolume)
 	args.From = store.ReplaceBackup
 	refusal(t, f.call(tools.ToolReplaceHost, args), tools.NoAddress)
+	checkRefusals(2)
 	failedDelete, _ := f.seedHost(true)
 	del := answer[tools.HostChange](t, f.call(tools.ToolDeleteHost, tools.HostArgs{Host: failedDelete.Name}))
 	f.fail(del.Operation, "delete failed")
 	args.Host = failedDelete.Name
+	checkRefusals = expectBackupRefusals(t, f, failedDelete.Name)
 	refusal(t, f.call(tools.ToolReplaceHost, args), tools.HostFailed)
+	checkRefusals(1)
 
 	for _, slug := range []string{"acme", "beta"} {
 		createActiveAccount(f, slug, h.Name)
@@ -305,9 +356,25 @@ func TestReplaceHostTool(t *testing.T) {
 	f.fail(closure.Operation, "final backup failed")
 	before := f.host(h.Name)
 	size := before.DataGB - 1
-	at := len(allEvents(t, f))
+	at, wakes := len(allEvents(t, f)), f.wakes
+	var operationAtWake store.Operation
+	f.onWake = func() {
+		state, err := f.st.Host(t.Context(), h.Name)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		operationAtWake, err = f.st.Operation(t.Context(), state.Operation)
+		if err != nil {
+			t.Error(err)
+		}
+	}
 	replaced := answer[tools.HostChange](t, f.call(tools.ToolReplaceHost, tools.ReplaceHostArgs{Host: h.Name, From: store.ReplaceBackup, DataGB: &size}))
+	f.onWake = nil
 	op := f.operation(replaced.Operation)
+	if f.wakes != wakes+1 || !reflect.DeepEqual(operationAtWake, op) {
+		t.Fatalf("replace woke the engine %d times with operation %+v, want one wake with %+v", f.wakes-wakes, operationAtWake, op)
+	}
 	after := readHost(t, f, h.Name)
 	if replaced.Host != h.Name || replaced.State != store.HostReplacing || replaced.OnDelete != "" ||
 		op.Kind != store.OpReplace || op.Status != store.OpRunning || op.Caller.UserID != f.caller.UserID ||
@@ -415,7 +482,7 @@ func failRetiredReplacement(t *testing.T, f *fixture, host string) tools.HostRea
 	return readHost(t, f, host)
 }
 
-// R-SGXB-RSVS R-SI58-5KMH R-8Y5Y-RNVW R-8ZDV-5FML R-8TAD-8KX4 R-AR65-3I4X R-32NF-1IPB R-ASE1-H9VM
+// R-1721-IB1A R-189X-W2RZ R-19HU-9UIO R-1APQ-NM9D R-15U5-4JAL R-AR65-3I4X R-32NF-1IPB R-ASE1-H9VM R-0ZQN-7OL4
 func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -431,13 +498,13 @@ func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 	asOf := snapshot.Format(time.RFC3339)
 	db := tools.RestoreDatabaseArgs{Account: acme.Account, Path: "data/app.db", AsOf: asOf}
 	files := tools.RestoreFilesArgs{Account: acme.Account, Snapshot: asOf}
+	checkRefusals := expectBackupRefusals(t, f, h.Name)
 	f.d.SetFailing(true)
 	for _, tc := range []callCase{
 		{tools.ToolRestoreDatabase, map[string]any{"account": "missing", "path": "app.db", "as_of": "bad"}, tools.InvalidPath},
 		{tools.ToolRestoreDatabase, map[string]any{"account": "missing", "path": db.Path, "as_of": "bad"}, tools.BadTime},
 		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "path": "../etc", "snapshot": "bad"}, tools.InvalidPath},
 		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "path": nil, "snapshot": "bad"}, tools.BadTime},
-		{tools.ToolRestoreFiles, map[string]any{"account": "missing", "user": "daffy", "snapshot": asOf, "protected": true}, tools.ProtectedWithUser},
 	} {
 		refusal(t, f.call(tc.name, tc.args), tc.want)
 	}
@@ -454,29 +521,38 @@ func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 	} {
 		refusal(t, f.call(tc.name, tc.args), tc.want)
 	}
+	checkRefusals(12)
 	stop := answer[tools.HostChange](t, f.call(tools.ToolStopHost, tools.HostArgs{Host: h.Name}))
 	f.finish(stop.Operation, store.Update{})
+	checkRefusals = expectBackupRefusals(t, f, h.Name)
 	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.HostNotRunning)
 	refusal(t, f.call(tools.ToolRestoreFiles, files), tools.HostNotRunning)
+	checkRefusals(2)
 	start := answer[tools.HostChange](t, f.call(tools.ToolStartHost, tools.HostArgs{Host: h.Name}))
 	f.finish(start.Operation, store.Update{})
 	closure := answer[tools.HostChange](t, f.call(tools.ToolCloseHost, tools.HostArgs{Host: h.Name}))
+	checkRefusals = expectBackupRefusals(t, f, h.Name)
 	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.HostNotRunning)
+	checkRefusals(1)
 	f.finish(closure.Operation, store.Update{})
 
 	backupReport(f, h.Name, protocol.AccountBackup{Account: acme.Account, Snapshots: []int64{snapshot.Unix()},
 		Databases: []protocol.Database{{Path: db.Path}}})
+	checkRefusals = expectBackupRefusals(t, f, h.Name)
 	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.NotRestorable)
+	checkRefusals(1)
 	var zero time.Time
 	backupReport(f, h.Name, protocol.AccountBackup{Account: acme.Account, Snapshots: []int64{snapshot.Unix(), zero.Unix()},
 		Databases: []protocol.Database{{Path: db.Path, Oldest: snapshot, Synced: f.now}}},
 		protocol.AccountBackup{Account: "beta", Snapshots: []int64{snapshot.Unix()}})
+	checkRefusals = expectBackupRefusals(t, f, h.Name)
 	for _, timeArg := range []string{"0001-01-01T00:00:00Z", snapshot.Add(-time.Second).Format(time.RFC3339), f.now.Add(time.Second).Format(time.RFC3339)} {
 		args := db
 		args.AsOf = timeArg
 		refusal(t, f.call(tools.ToolRestoreDatabase, args), tools.NotRestorable)
 	}
 	refusal(t, f.call(tools.ToolRestoreFiles, tools.RestoreFilesArgs{Account: acme.Account, Snapshot: snapshot.Add(time.Second).Format(time.RFC3339)}), tools.NoSnapshot)
+	checkRefusals(4)
 
 	before := readHost(t, f, h.Name)
 	wakes := f.wakes
@@ -533,8 +609,10 @@ func TestRestoreToolsAndRemoveCancellation(t *testing.T) {
 		readAccount(t, f, acme.Account).State != store.AccountActive || f.wakes != wakes+valid.MaxRestoresPerHost {
 		t.Fatalf("restore changed host or account state: %+v", after)
 	}
+	checkRefusals = expectBackupRefusals(t, f, h.Name)
 	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.TooManyRestores)
 	refusal(t, f.call(tools.ToolRestoreFiles, files), tools.TooManyRestores)
+	checkRefusals(2)
 	events := backupToolEvents(allEvents(t, f)[at:])
 	if len(events) != len(pending)*2+2 {
 		t.Fatal(events)
@@ -589,7 +667,7 @@ func stampRestoreTime(when time.Time) string {
 	return when.UTC().Format(time.RFC3339)
 }
 
-// R-SGXB-RSVS R-8Y5Y-RNVW
+// R-1721-IB1A R-19HU-9UIO
 func TestRestoreToolsCountReportedUnsettledRestores(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()
@@ -629,68 +707,7 @@ func TestRestoreToolsCountReportedUnsettledRestores(t *testing.T) {
 	refusal(t, f.call(tools.ToolRestoreFiles, files), tools.TooManyRestores)
 }
 
-// R-8TAD-8KX4 R-SGXB-RSVS R-SI58-5KMH R-8Y5Y-RNVW R-8ZDV-5FML
-func TestProtectedRestoreTools(t *testing.T) {
-	f := setup(t)
-	h, _ := f.seedHost(true)
-	acme := createActiveAccount(f, "acme", h.Name).Account
-	at := f.now.UTC().Truncate(time.Second).Add(-time.Hour)
-	const path = "data/ledger/books.db"
-	on := true
-	db := tools.RestoreDatabaseArgs{Account: acme, Path: path, AsOf: at.Format(time.RFC3339), Protected: &on}
-	entry := protocol.AccountBackup{
-		Account: acme, Snapshots: []int64{at.Unix()}, Databases: []protocol.Database{{Path: path, Oldest: at}},
-	}
-	backupReport(f, h.Name, entry)
-	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.NoDatabase)
-
-	entry.Databases = append(entry.Databases, protocol.Database{Path: "protected/" + path, Oldest: at.Add(time.Second)})
-	backupReport(f, h.Name, entry)
-	refusal(t, f.call(tools.ToolRestoreDatabase, db), tools.NotRestorable)
-	db.AsOf = at.Add(time.Second).Format(time.RFC3339)
-	before := readHost(t, f, h.Name)
-	database := answer[tools.RestoreMade](t, f.call(tools.ToolRestoreDatabase, db))
-	files := answer[tools.RestoreMade](t, f.call(tools.ToolRestoreFiles, map[string]any{
-		"account": acme, "path": "bin", "snapshot": at.Format(time.RFC3339), "protected": true,
-	}))
-	for _, want := range []tools.RestoreMade{
-		{Restore: database.Restore, Account: acme, Host: h.Name, Kind: protocol.RestoreDatabase, Path: path,
-			AsOf: db.AsOf, State: protocol.StepPending, Protected: true},
-		{Restore: files.Restore, Account: acme, Host: h.Name, Kind: protocol.RestoreFiles, Path: "bin",
-			AsOf: at.Format(time.RFC3339), State: protocol.StepPending, Protected: true},
-	} {
-		actual := database
-		if want.Kind == protocol.RestoreFiles {
-			actual = files
-		}
-		if actual != want || want.Restore == "" {
-			t.Fatalf("restore = %+v, want %+v", actual, want)
-		}
-		record, err := f.st.Restore(t.Context(), want.Restore)
-		op := f.operation(want.Restore)
-		if err != nil || !record.Protected || record.User != "" || record.Path != want.Path ||
-			op.Kind != store.OpRestore || op.Status != store.OpRunning || op.Caller.UserID != f.caller.UserID {
-			t.Fatalf("restore record = %+v, operation = %+v, error = %v", record, op, err)
-		}
-	}
-	desired, err := f.st.Desired(t.Context(), h.Name)
-	if err != nil || len(desired.Backup.Restores) != 2 {
-		t.Fatalf("desired = %+v, error = %v", desired, err)
-	}
-	for _, restore := range desired.Backup.Restores {
-		if !restore.Protected || restore.User != "" {
-			t.Fatalf("desired restore = %+v", restore)
-		}
-	}
-	if got := readHost(t, f, h.Name); got.Version != before.Version+2 || got.State != before.State {
-		t.Fatalf("protected restores changed host to %+v", got)
-	}
-	if got := readAccount(t, f, acme); got.State != store.AccountActive {
-		t.Fatalf("protected restores changed account to %+v", got)
-	}
-}
-
-// R-1XGJ-IPPB R-1YOF-WHG0 R-1ZWC-A96P R-I170-VYAS R-PQKT-Z939 R-PJXN-MABK R-COS4-SSGH R-HWBF-CVC0
+// R-1XGJ-IPPB R-1YOF-WHG0 R-1ZWC-A96P R-I170-VYAS R-PQKT-Z939 R-PJXN-MABK R-0ZQN-7OL4 R-HWBF-CVC0
 func TestBackupReadTools(t *testing.T) {
 	f := setup(t)
 	h, _ := f.seedHost(true)

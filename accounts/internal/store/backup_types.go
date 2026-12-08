@@ -65,14 +65,12 @@ type Restore struct {
 	Copy, State, Reason                 string
 	Asked                               time.Time
 	CreatedBy                           string
-	Protected                           bool
 }
 
 // RestoreRequest describes the data and time to restore for an account.
 type RestoreRequest struct {
 	Account, Kind, Path, User string
 	AsOf                      time.Time
-	Protected                 bool
 }
 
 // BackupsDelete records the deletion work for a removed account's backups.

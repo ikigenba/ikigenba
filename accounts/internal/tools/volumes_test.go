@@ -187,7 +187,7 @@ func TestKeptVolumePagingArguments(t *testing.T) {
 	}
 }
 
-// R-CNK8-F0PS R-H31U-6DJC R-1D0E-RS4K R-1E8B-5JV9 R-1FG7-JBLY R-1GO3-X3CN
+// R-0YIQ-TWUF R-H31U-6DJC R-1D0E-RS4K R-1E8B-5JV9 R-1FG7-JBLY R-1GO3-X3CN
 func TestDeleteKeptVolume(t *testing.T) {
 	f := setup(t)
 	f.serveLoopback()

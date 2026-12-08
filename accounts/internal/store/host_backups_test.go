@@ -587,7 +587,7 @@ func TestDeleteClearsRestoreButKeepsWithholdingUntilNameReuse(t *testing.T) {
 	}
 	a, _ := place(t, s, "new-account", reused.Name)
 	d := value(t, result(s.Desired(ctx, reused.Name)))
-	eq(t, d.Accounts, []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1, Groups: []protocol.Group{}, Programs: []protocol.Program{}}})
+	eq(t, d.Accounts, []protocol.Account{{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1}})
 	eq(t, d.Backup.Restore, (*protocol.HostRestore)(nil))
 }
 

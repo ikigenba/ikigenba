@@ -141,11 +141,6 @@ func checkBackupHostPage(t *testing.T, f *fixture, h store.Host, view pages.Host
 			data.Seeds = append(data.Seeds, pages.SeedRow{Account: row.Account})
 		}
 	}
-	if data.Protected == nil {
-		for _, row := range data.Seeds {
-			data.Protected = append(data.Protected, pages.ProtectedRow{Account: row.Account})
-		}
-	}
 	if !reported.IsZero() {
 		record, err := f.cfg.Store.Host(t.Context(), h.Name)
 		checkPageStore(t, err)

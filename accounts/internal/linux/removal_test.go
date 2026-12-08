@@ -168,7 +168,7 @@ func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
 }
 
 func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
-	// R-JZHI-5FBY R-KE4A-QO8A
+	// R-93T8-WYT2 R-98OU-G1RU
 	f := newRemovalApplyFixture(t)
 	f.state.Users = []protocol.User{{Name: "bob", Account: "acme", UID: f.gid + 1, State: protocol.UserDeleted}}
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
@@ -218,7 +218,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 }
 
 func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
-	// R-JZHI-5FBY
+	// R-93T8-WYT2
 	for _, kind := range []string{"file", "directory", "link"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)
@@ -269,7 +269,7 @@ func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
 }
 
 func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T) {
-	// R-JZHI-5FBY
+	// R-93T8-WYT2
 	f := newRemovalApplyFixture(t)
 	f.state.Accounts[0].GID = f.gid + 1
 	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid, State: protocol.UserDeleted}}
@@ -316,7 +316,7 @@ func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T
 }
 
 func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
-	// R-JZHI-5FBY
+	// R-93T8-WYT2
 	f := newRemovalApplyFixture(t)
 	if err := os.Remove(f.path("/srv")); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
-	// R-JZHI-5FBY R-KBOH-Z4QW
+	// R-93T8-WYT2 R-9691-OIAG
 	launchErr := errors.New("could not start fake rm")
 	for _, tc := range []struct {
 		name   string
@@ -407,7 +407,7 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 }
 
 func TestApplyRemovalFinalRecord(t *testing.T) {
-	// R-K4D3-OIAQ
+	// R-97GY-2A15
 	for _, kind := range []string{
 		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "parent symlink", "extra bytes", "no newline",
 		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
@@ -509,7 +509,7 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 }
 
 func TestApplyRemovalSafeDirectories(t *testing.T) {
-	// R-JOIE-PHNP
+	// R-92LC-J72D
 	t.Run("one lookup for all accounts", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -666,7 +666,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-LICZ-D3P7
+	// R-99WQ-TTIJ
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -733,4 +733,94 @@ func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
 			t.Fatalf("combined error lost the pending final or failed cleanup: %v", err)
 		}
 	})
+}
+
+func TestApplyRemovesProtectedIdentitiesAfterAccountRemoval(t *testing.T) {
+	// R-4COW-QNSM R-J4CI-JKFQ
+	for _, scenario := range []string{"released", "pending final", "protected userdel failed", "protected group used", "foreign protected uid", "foreign protected gid", "protected group already gone"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newRemovalApplyFixture(t)
+			f.putPackageStamps(f.env.Now())
+			f.state.Accounts[0].ProtectedUID = 23001
+			f.state.Accounts = append(f.state.Accounts, protocol.Account{Slug: "bravo", GID: 23002, ProtectedUID: 23003, State: protocol.AccountRemoved})
+			uid, gid := 23001, 23001
+			if scenario == "foreign protected uid" {
+				uid = 23005
+			}
+			if scenario == "foreign protected gid" {
+				gid = 23005
+			}
+			passwd := fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\n", f.gid, f.gid)
+			other := "ordinary:x:23007:23007::/home/ordinary:/bin/bash\n"
+			if scenario == "protected group used" {
+				other = "ordinary:x:23007:23001::/home/ordinary:/bin/bash\n"
+			}
+			protectedAcme := fmt.Sprintf("_acme:x:%d:23001::/srv/acme:/usr/sbin/nologin\n", uid)
+			protectedBravo := "_bravo:x:23003:23003::/srv/bravo:/usr/sbin/nologin\n"
+			f.put("/etc/passwd", passwd+protectedAcme+protectedBravo+other, 0o644)
+			groups := fmt.Sprintf("shell:x:990:\nacme:x:%d:\n_acme:x:%d:\n_bravo:x:23003:\nacme_legacy:x:23008:\n", f.gid, gid)
+			f.put("/etc/group", groups, 0o644)
+			f.put(removalFolder+"/bin/program", "protected program", 0o600)
+			f.put(removalMail, "mail spool", 0o600)
+			var diagnostics strings.Builder
+			f.env.Stderr = &diagnostics
+			f.host = linux.New(f.env)
+			f.answer = func(call string) (linux.Result, bool) {
+				switch call {
+				case "userdel acme":
+					f.expectAbsent(removalFolder)
+					f.put("/etc/passwd", protectedAcme+protectedBravo+other, 0o644)
+				case "userdel _acme":
+					f.expectAbsent(removalMail)
+					if scenario == "protected userdel failed" {
+						return linux.Result{ExitCode: 1}, true
+					}
+					f.put("/etc/passwd", protectedBravo+other, 0o644)
+					if scenario == "protected group already gone" {
+						f.put("/etc/group", strings.Replace(groups, fmt.Sprintf("_acme:x:%d:\n", gid), "", 1), 0o644)
+					}
+				case "userdel _bravo":
+					contents := other
+					if scenario == "pending final" || scenario == "protected userdel failed" || scenario == "foreign protected uid" {
+						contents += protectedAcme
+					}
+					f.put("/etc/passwd", contents, 0o644)
+				}
+				return linux.Result{}, false
+			}
+			if scenario == "pending final" {
+				f.state.Backup = installTestState().Backup
+			}
+			err := f.host.Apply(t.Context(), f.state)
+			var want []string
+			if scenario == "pending final" {
+				if !errors.Is(err, machine.ErrRemovalPending) {
+					t.Fatalf("Apply = %v, want removal pending", err)
+				}
+				f.expectFile(removalFolder+"/bin/program", "protected program", 0o600)
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, f.rmCall(removalTree), "userdel acme", "groupdel acme", f.rmCall(removalMail))
+				f.expectAbsent(removalFolder)
+				if scenario != "foreign protected uid" {
+					want = append(want, "userdel _acme")
+				}
+				if scenario == "released" {
+					want = append(want, "groupdel _acme")
+				}
+			}
+			want = append(want, "userdel _bravo", "groupdel _bravo")
+			f.expectSelected(isAccountCleanup, want...)
+			if scenario == "protected userdel failed" {
+				prefix := "accountsd: " + linux.DiagProtected + ": acme: "
+				if line := diagnostics.String(); !strings.HasPrefix(line, prefix) || strings.Count(line, "\n") != 1 {
+					t.Fatalf("diagnostics = %q", line)
+				}
+			} else if diagnostics.Len() != 0 {
+				t.Fatalf("unexpected diagnostics = %q", &diagnostics)
+			}
+		})
+	}
 }

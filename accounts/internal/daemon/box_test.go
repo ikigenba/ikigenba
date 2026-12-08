@@ -371,7 +371,7 @@ func TestBoxIsOptionalAndRequiresItsSeams(t *testing.T) {
 	}
 }
 
-// R-JYWT-CV5V R-3RC8-SPZ4 R-ZD3Z-LKAQ R-ZGRO-QVIT
+// R-JYWT-CV5V R-3RC8-SPZ4 R-G5X0-7XC0 R-ZGRO-QVIT
 func TestForwardPassesVerbatimWhileStatePollIsHeld(t *testing.T) {
 	s := newBoxScenario(t)
 	request := " \t" + strings.TrimSuffix(boxRequest(protocol.MethodToolsCall, `"raw-id"`), "}") +
@@ -396,7 +396,7 @@ func TestForwardPassesVerbatimWhileStatePollIsHeld(t *testing.T) {
 	expectBoxAnswer(t, client, boxmcp.Answer{Message: json.RawMessage(message)})
 }
 
-// R-ZEBV-ZC1F R-PT7L-W7VD
+// R-G3H7-GDUM R-PT7L-W7VD
 func TestBoxUsesLatestSuccessfulStateBeforeForwarding(t *testing.T) {
 	s := newBoxScenario(t)
 	memory := s.cfg.Machine
@@ -497,7 +497,7 @@ func TestBoxStopsReadingAtTheRequestLimit(t *testing.T) {
 	}
 }
 
-// R-ZBW3-7SK1 R-ZD3Z-LKAQ
+// R-G4P3-U5LB R-G5X0-7XC0
 func TestBoxForwardRefusesBadAnswersAndBoundsReads(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -575,7 +575,7 @@ func (r *countingAnswer) Close() error {
 	return nil
 }
 
-// R-ZEBV-ZC1F
+// R-G3H7-GDUM
 func TestBoxRejectsExtraClientWhileAllSlotsAreHeld(t *testing.T) {
 	s := newBoxScenario(t)
 	held := make(chan *http.Request, daemon.MaxBoxConns+1)
@@ -854,7 +854,7 @@ func TestBoxSelfUpdateLetsAcceptedForwardDrainBeforeRunReturns(t *testing.T) {
 	}
 }
 
-// R-3RC8-SPZ4 R-ZBW3-7SK1
+// R-3RC8-SPZ4 R-G4P3-U5LB
 func TestBoxForwardNeverFollowsRedirect(t *testing.T) {
 	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

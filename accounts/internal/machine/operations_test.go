@@ -14,7 +14,7 @@ import (
 )
 
 func TestMemoryCloseFinals(t *testing.T) {
-	// R-LKSS-4N6L R-KXMO-V03E
+	// R-IVT7-V68V R-IY90-MPQ9
 	s := backupState()
 	now := fixtureTime
 	var accountPuts int
@@ -96,7 +96,7 @@ func TestMemoryCloseFinals(t *testing.T) {
 }
 
 func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
-	// R-LJKV-QVFW R-LKSS-4N6L
+	// R-IS5I-PV0S R-IVT7-V68V
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	s := backupState()
@@ -154,10 +154,10 @@ func TestMemoryCloseFinalRetryAfterConcurrentApply(t *testing.T) {
 }
 
 func TestMemoryWholeHostRestore(t *testing.T) {
-	// R-Z3RQ-LFOV R-TY96-2093 R-KYUL-8RU3 R-L2IA-E326 R-KXMO-V03E
+	// R-Z3RQ-LFOV R-TY96-2093 R-8U21-USVI R-8XPR-043L R-IY90-MPQ9
 	const restoredGID = 20000
 	const database = "data/current.db"
-	const protectedDatabase = "protected/data/ledger/books.db"
+	const secondDatabase = "data/ledger/books.db"
 	s := backupState()
 	s.Accounts = nil
 	now := fixtureTime
@@ -174,7 +174,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		Accounts: []protocol.RestoreAccount{
 			{Slug: "zebra"},
 			{Slug: "beta"},
-			{Slug: "acme", GID: restoredGID, Databases: []string{database, protectedDatabase}},
+			{Slug: "acme", GID: restoredGID, Databases: []string{database, secondDatabase}},
 		},
 	}
 	s.Backup.Accounts = append(s.Backup.Accounts, protocol.AccountCredentials{Account: "beta", Credentials: protocol.Credentials{AccessKeyID: "beta-key"}})
@@ -239,7 +239,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		t.Fatalf("active and restoring accounts: %+v, want %+v", got, wantBackups)
 	}
 	state := m.State()
-	wantDatabases := []protocol.Database{{Path: database}, {Path: protectedDatabase}}
+	wantDatabases := []protocol.Database{{Path: database}, {Path: secondDatabase}}
 	if !slices.Equal(state.Restored, []string{"acme"}) || !slices.Equal(state.Folders, []string{"acme"}) ||
 		len(state.Seeds) != 0 || !slices.Equal(r.Backups[0].Databases, wantDatabases) {
 		t.Fatalf("restored volume: %+v", state)
@@ -260,7 +260,6 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 		t.Fatalf("Apply accepted the folder's pre-restore gid: %v", err)
 	}
 	s.Accounts[0].GID = restoredGID
-	s.Accounts[0].ProtectedUID = restoredGID + 1
 	apply(t, m, s)
 	if got := m.State(); len(got.Seeds) != 0 || !slices.Equal(got.Restored, []string{"acme", "zebra"}) ||
 		!slices.Equal(got.Folders, got.Restored) {
@@ -280,7 +279,7 @@ func TestMemoryWholeHostRestore(t *testing.T) {
 }
 
 func TestMemoryPartialRestores(t *testing.T) {
-	// R-LM0O-IEXA R-YQCU-DYJ8 R-KYUL-8RU3 R-KXMO-V03E
+	// R-IX14-8XZK R-YQCU-DYJ8 R-8U21-USVI R-IY90-MPQ9
 	s := backupState()
 	now := fixtureTime.Add(250 * time.Millisecond)
 	s.Accounts = append(s.Accounts, protocol.Account{Slug: "beta", State: protocol.AccountActive})
@@ -416,7 +415,7 @@ func TestMemoryPartialRestores(t *testing.T) {
 }
 
 func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
-	// R-LM0O-IEXA
+	// R-IX14-8XZK
 	s := backupState()
 	now := fixtureTime
 	m := backupMachine(&now, nil, nil)
@@ -463,7 +462,7 @@ func TestMemoryPartialRestoreWaitsForEligibleAccount(t *testing.T) {
 }
 
 func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
-	// R-LM0O-IEXA
+	// R-IX14-8XZK
 	s := backupState()
 	disks := machine.NewDisks()
 	firstNow, secondNow := fixtureTime, fixtureTime
@@ -499,97 +498,5 @@ func TestMemoryRestoreCopyPathsStayOnSharedDisk(t *testing.T) {
 		{ID: otherFiles.ID, State: protocol.StepDone, Copy: "restored/20261118T120000Z-2/docs/notes.txt"},
 	}) {
 		t.Fatalf("restore copies on the shared disk: %+v", got)
-	}
-}
-
-func TestMemoryProtectedRestores(t *testing.T) {
-	// R-LM0O-IEXA
-	s := backupState()
-	s.Accounts[0].ProtectedUID = 20002
-	now := fixtureTime
-	m := backupMachine(&now, nil, nil)
-	apply(t, m, s)
-	m.AddDatabase("acme", "data/ordinary.db", true)
-	m.AddDatabase("acme", "protected/data/ledger.db", true)
-	m.AddDatabase("acme", "protected/data/ledger.restored-20261118T120000Z.db", true)
-	protectedDB := protocol.RestoreRequest{
-		ID: "protected-db", Account: "acme", Kind: protocol.RestoreDatabase,
-		Path: "data/ledger.db", AsOf: fixtureTime, Protected: true,
-	}
-	ordinaryDB := protectedDB
-	ordinaryDB.ID, ordinaryDB.Path, ordinaryDB.Protected = "ordinary-db", "data/ordinary.db", false
-	missingProtectedDB := ordinaryDB
-	missingProtectedDB.ID, missingProtectedDB.Protected = "invalid-protected-db", true
-	ordinaryFiles := protocol.RestoreRequest{
-		ID: "ordinary-files", Account: "acme", Kind: protocol.RestoreFiles, Path: "data/ledger.db", AsOf: fixtureTime,
-	}
-	protectedFiles := ordinaryFiles
-	protectedFiles.ID, protectedFiles.Protected = "protected-files", true
-	homeFiles := ordinaryFiles
-	homeFiles.ID, homeFiles.User = "home-files", "alice"
-	protectedHome := homeFiles
-	protectedHome.ID, protectedHome.Protected = "invalid-protected-home", true
-	s.Backup.Restores = []protocol.RestoreRequest{protectedDB, ordinaryDB, missingProtectedDB, protectedFiles, ordinaryFiles, homeFiles, protectedHome}
-	runPass(t, m.Backup, s)
-	now = now.Add(backupDelay)
-	runPass(t, m.Backup, s)
-	got := m.State().Restores
-	if len(got) != 7 || got[1].Error == "" || got[2].Error == "" {
-		t.Fatalf("restores with invalid protected requests: %+v", got)
-	}
-	want := []protocol.RestoreResult{
-		{ID: homeFiles.ID, State: protocol.StepDone, Copy: "restored/20261118T120000Z/data/ledger.db"},
-		{ID: missingProtectedDB.ID, State: protocol.StepFailed, Error: got[1].Error},
-		{ID: protectedHome.ID, State: protocol.StepFailed, Error: got[2].Error},
-		{ID: ordinaryDB.ID, State: protocol.StepDone, Copy: "data/ordinary.restored-20261118T120000Z.db"},
-		{ID: ordinaryFiles.ID, State: protocol.StepDone, Copy: "restored/20261118T120000Z/data/ledger.db"},
-		{ID: protectedDB.ID, State: protocol.StepDone, Copy: "data/ledger.restored-20261118T120000Z-2.db"},
-		{ID: protectedFiles.ID, State: protocol.StepDone, Copy: "restored/20261118T120000Z/data/ledger.db"},
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("restores = %+v, want %+v", got, want)
-	}
-	protectedFiles.ID = "legacy-protected-files"
-	s.Accounts[0].ProtectedUID = 0
-	s.Backup.Restores = []protocol.RestoreRequest{protectedFiles}
-	runPass(t, m.Backup, s)
-	now = now.Add(backupDelay)
-	runPass(t, m.Backup, s)
-	got = m.State().Restores
-	if len(got) != 1 || got[0].ID != protectedFiles.ID || got[0].State != protocol.StepFailed ||
-		got[0].Copy != "" || got[0].Error == "" {
-		t.Fatalf("restore for legacy protected account: %+v", got)
-	}
-}
-
-func TestMemoryRefusesProtectedAccountWithoutChangingState(t *testing.T) {
-	s := backupState()
-	account := &s.Accounts[0]
-	account.ProtectedUID = 20002
-	account.Groups = []protocol.Group{{Name: "acme_ledger", GID: 20003}}
-	account.Programs = []protocol.Program{{
-		Name: "ledger", Group: "acme_ledger", Data: "ledger", Generation: 1,
-		State: protocol.ProgramInstalling, SourcePath: "/home/alice/ledger",
-	}}
-	now := fixtureTime
-	m := backupMachine(&now, nil, nil)
-	apply(t, m, s)
-	before := m.State()
-	want := inspect(t, m, s).Protected
-
-	invalid := s
-	invalid.Accounts = slices.Clone(s.Accounts)
-	invalid.Accounts[0].State = protocol.AccountRemoved
-	for _, state := range []string{protocol.AccountActive, protocol.AccountRemoved} {
-		invalid.Accounts = append(invalid.Accounts[:1], protocol.Account{Slug: "protected", GID: 20010, State: state})
-		if err := m.Apply(t.Context(), invalid); !errors.Is(err, machine.ErrInvalidState) {
-			t.Fatalf("Apply with a %s account named protected = %v", state, err)
-		}
-		if got := m.State(); !reflect.DeepEqual(got, before) {
-			t.Fatalf("invalid Apply changed machine state: %+v", got)
-		}
-		if got := inspect(t, m, s).Protected; !reflect.DeepEqual(got, want) {
-			t.Fatalf("invalid Apply changed protected report: %+v, want %+v", got, want)
-		}
 	}
 }

@@ -99,7 +99,7 @@ func migrationsBeforeProtected(t *testing.T) fstest.MapFS {
 	return earlier
 }
 
-// R-9GA0-FZ1P
+// R-VE7T-SQQ6
 func TestProtectedMigrationAllocatesAfterPreviousReleaseRecords(t *testing.T) {
 	migrations := accounts.Migrations()
 	earlier := migrationsBeforeProtected(t)
@@ -115,17 +115,13 @@ func TestProtectedMigrationAllocatesAfterPreviousReleaseRecords(t *testing.T) {
 	_, s := open(t, path, migrations, cfg)
 	got := value(t, result(s.Desired(ctx, h.Name)))
 	eq(t, got.Accounts, []protocol.Account{
-		{Slug: acme.Slug, GID: acme.GID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 3, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
-		{Slug: bugs.Slug, GID: bugs.GID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 4, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: acme.Slug, GID: acme.GID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 3},
+		{Slug: bugs.Slug, GID: bugs.GID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 4},
 	})
-	for _, slug := range []string{acme.Slug, bugs.Slug} {
-		eq(t, value(t, result(s.Groups(ctx, slug))), []store.Group{})
-		eq(t, value(t, result(s.Programs(ctx, slug))), []store.Program{})
-	}
 	eq(t, value(t, result(s.AddUser(ctx, acme.Slug, "worker", firstKey, caller))).UID, int64(store.FirstID+5))
 }
 
-// R-AUUX-MLC8 R-AR78-HA45
+// R-VFFQ-6IGV R-VHVI-Y1Y9
 func TestDesiredAllocatesForAccountsPlacedByPreviousRelease(t *testing.T) {
 	d, s, _, reopen := protectedFixture(t)
 	h := readyHost(t, s)
@@ -138,9 +134,9 @@ func TestDesiredAllocatesForAccountsPlacedByPreviousRelease(t *testing.T) {
 	got := value(t, result(s.Desired(ctx, h.Name)))
 	eq(t, got.Version, before.Version)
 	eq(t, got.Accounts, []protocol.Account{
-		{Slug: long, GID: store.FirstID + 1, State: protocol.AccountActive, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
-		{Slug: "beta", GID: store.FirstID + 2, State: protocol.AccountActive, ProtectedUID: store.FirstID + 4, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
-		{Slug: "zulu", GID: store.FirstID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 5, Groups: []protocol.Group{}, Programs: []protocol.Program{}},
+		{Slug: long, GID: store.FirstID + 1, State: protocol.AccountActive},
+		{Slug: "beta", GID: store.FirstID + 2, State: protocol.AccountActive, ProtectedUID: store.FirstID + 4},
+		{Slug: "zulu", GID: store.FirstID, State: protocol.AccountActive, ProtectedUID: store.FirstID + 5},
 	})
 	s = reopen(d)
 	eq(t, value(t, result(s.Desired(ctx, h.Name))), got)
@@ -148,55 +144,10 @@ func TestDesiredAllocatesForAccountsPlacedByPreviousRelease(t *testing.T) {
 	eq(t, u.UID, int64(store.FirstID+6))
 }
 
-// R-AUUX-MLC8 R-AR78-HA45 R-ASF4-V1UU
-func TestDesiredKeepsProtectedStateWithLegacyAccount(t *testing.T) {
-	d, s, _, reopen := protectedFixture(t)
-	h := readyHost(t, s)
-	legacy := activeAccount(t, s, "protected", h.Name)
-	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE accounts SET protected_uid = 0 WHERE slug = ?", legacy.Slug)
-		return err
-	}), nil)
-	a := activeAccount(t, s, "acme", h.Name)
-	admin := addAdmin(t, s, a.Slug, "bugs")
-	p := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
-	g := value(t, result(s.AddGroupMemberAs(ctx, admin.Name, p.Group, admin.Name)))
-	manual := value(t, result(s.CreateGroupAs(ctx, admin.Name, "books")))
-
-	before := value(t, result(s.Host(ctx, h.Name))).Version
-	desired := value(t, result(s.Desired(ctx, h.Name)))
-	eq(t, desired.Version, before)
-	want := []protocol.Account{
-		{Slug: a.Slug, GID: a.GID, State: protocol.AccountActive, ProtectedUID: a.GID + 1,
-			Groups: []protocol.Group{
-				{Name: manual.Name, GID: manual.GID, Members: []string{}},
-				{Name: g.Name, GID: g.GID, Members: []string{admin.Name}},
-			},
-			Programs: []protocol.Program{{Name: p.Name, Group: p.Group, Data: p.Data,
-				State: p.State, Generation: p.Generation, SourceUID: admin.UID, SourcePath: ledgerSource}}},
-		{Slug: legacy.Slug, GID: legacy.GID, State: protocol.AccountActive, ProtectedUID: manual.GID + 1,
-			Groups: []protocol.Group{}, Programs: []protocol.Program{}},
-	}
-	eq(t, desired.Accounts, want)
-	s = reopen(d)
-	eq(t, value(t, result(s.Desired(ctx, h.Name))), desired)
-
-	_, op := remove(t, s, legacy.Slug)
-	removing := value(t, result(s.Desired(ctx, h.Name)))
-	want[1].State = protocol.AccountRemoved
-	eq(t, removing.Accounts, want)
-	checkErr(t, s.Finish(ctx, op.ID, store.Update{}), nil)
-	removing.Accounts = want[:1]
-	eq(t, value(t, result(s.Desired(ctx, h.Name))), removing)
-	observe(s.Account(ctx, legacy.Slug)).assertZero(t, store.ErrNotFound)
-	eq(t, value(t, result(s.NameHeld(ctx, legacy.Slug))), false)
-}
-
-// R-ZALY-O582
-func TestProtectedMigrationReadsEarlierRestoreWithoutProtectedScope(t *testing.T) {
+func TestRestoreFromEarlierReleaseKeepsTheAccountPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "record.db")
 	cfg := store.Config{Now: func() time.Time { return baseTime }, Rand: new(counterRandom)}
-	d, _ := open(t, path, migrationsBeforeProtected(t), cfg)
+	d, _ := open(t, path, accounts.Migrations(), cfg)
 	h, _ := seedEarlierCreate(t, d.Write, 1)
 	a := seedEarlierAccount(t, d, h, "acme", store.FirstID)
 	stamp := baseTime.UTC().Truncate(time.Second)
@@ -204,8 +155,8 @@ func TestProtectedMigrationReadsEarlierRestoreWithoutProtectedScope(t *testing.T
 		Path: "data/ledger", AsOf: stamp.Add(-time.Minute), State: protocol.StepPending, Asked: stamp, CreatedBy: caller.UserID}
 	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO restores
-			(id, host, host_seq, account, kind, path, user_name, as_of, copy, state, reason, asked, created_by)
-			VALUES (?, ?, ?, ?, ?, ?, '', ?, '', ?, '', ?, ?)`,
+			(id, host, host_seq, account, kind, path, user_name, as_of, copy, state, reason, asked, created_by, protected)
+			VALUES (?, ?, ?, ?, ?, ?, '', ?, '', ?, '', ?, ?, 1)`,
 			earlier.ID, h.Name, h.Seq, earlier.Account, earlier.Kind, earlier.Path, earlier.AsOf.Unix(),
 			earlier.State, earlier.Asked.Unix(), earlier.CreatedBy)
 		return err
@@ -220,38 +171,88 @@ func TestProtectedMigrationReadsEarlierRestoreWithoutProtectedScope(t *testing.T
 	})
 }
 
-func TestEarlierReleaseDeletionCascadesRowsAndLeavesGroupNames(t *testing.T) {
-	d, s, _ := fixture(t)
+// R-VRMQ-07VT
+func TestStoreWorksWithRetiredProtectionSchemaDropped(t *testing.T) {
+	cfg := store.Config{Now: func() time.Time { return baseTime }, Rand: new(counterRandom)}
+	migrations := accounts.Migrations()
+	_, baseline := open(t, filepath.Join(t.TempDir(), "baseline.db"), migrations, cfg)
+	cfg.Rand = new(counterRandom)
+	d, contracted := open(t, filepath.Join(t.TempDir(), "contracted.db"), migrations, cfg)
+	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DROP TABLE protected_members;
+			DROP TABLE protected_groups;
+			DROP TABLE protected_programs;
+			ALTER TABLE restores DROP COLUMN protected;`)
+		return err
+	}), nil)
+
+	run := func(s *store.Store) []observation {
+		h := readyHost(t, s)
+		a := activeAccount(t, s, "acme", h.Name)
+		u := value(t, result(s.AddUser(ctx, a.Slug, "daffy", firstKey, caller)))
+		when := baseTime.UTC().Truncate(time.Second)
+		backup := protocol.AccountBackup{Account: a.Slug, Snapshots: []int64{when.Unix()}}
+		out := []observation{
+			observe(s.ProtectionAs(ctx, u.Name)),
+			observe(s.RecordReport(ctx, h.Name, protocol.Report{Backups: []protocol.AccountBackup{backup}}, baseTime)),
+		}
+		req := store.RestoreRequest{Account: a.Slug, Kind: protocol.RestoreFiles, Path: "data/work", AsOf: when}
+		restore, op := requestRestore(t, s, req)
+		out = append(out, observe(s.Restore(ctx, restore.ID)), observe2(s.RestoresOn(ctx, h.Name, 1)),
+			observe(s.Desired(ctx, h.Name)))
+		restored := protocol.Report{Restores: []protocol.RestoreResult{{ID: restore.ID, State: protocol.StepDone, Copy: "data/work.copy"}}}
+		out = append(out, observe(s.RecordReport(ctx, h.Name, restored, baseTime)), observe(s.Report(ctx, h.Name)),
+			noOutput(s.Finish(ctx, op.ID, store.Update{})), observe(s.Restore(ctx, restore.ID)),
+			observe(s.Lock(ctx, a.Slug, u.Name)))
+		removed := value(t, result(s.Delete(ctx, a.Slug, u.Name)))
+		out = append(out, observe(s.RecordReport(ctx, h.Name, protocol.Report{Applied: removed.Version}, baseTime)))
+		_, unplace := remove(t, s, a.Slug)
+		out = append(out, observe(s.Desired(ctx, h.Name)), noOutput(s.Finish(ctx, unplace.ID, store.Update{})),
+			observe(s.Desired(ctx, h.Name)), observe(s.NameHeld(ctx, a.Slug)), observe(s.NameHeld(ctx, u.Name)))
+		for _, call := range out {
+			checkErr(t, call.err, nil)
+		}
+		return out
+	}
+	eq(t, run(contracted), run(baseline))
+}
+
+// R-RE6S-D0NP R-CEAV-M2S0 R-CFIR-ZUIP R-IU6Z-4IO6
+func TestLegacyGroupDoesNotHoldAUserName(t *testing.T) {
+	d, s, now := fixture(t)
 	h := readyHost(t, s)
 	a := activeAccount(t, s, "acme", h.Name)
-	admin := addAdmin(t, s, a.Slug, "bugs")
-	g := value(t, result(s.CreateGroupAs(ctx, admin.Name, "books")))
-	p := value(t, result(s.InstallProgramAs(ctx, admin.Name, "ledger", "", ledgerSource)))
-	for _, name := range []string{g.Name, p.Group} {
-		value(t, result(s.AddGroupMemberAs(ctx, admin.Name, name, admin.Name)))
-	}
+	b := activeAccount(t, s, "elsewhere", h.Name)
+	const name = "acme_books"
+	checkErr(t, valid.Name(name), nil)
 	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM ssh_users WHERE name = ?", admin.Name); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO names (name) VALUES (?)", name); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "DELETE FROM names WHERE name = ?", admin.Name)
-		return err
+		gid := b.GID + 2
+		if _, err := tx.ExecContext(ctx, "INSERT INTO protected_groups (name, account, gid, program) VALUES (?, ?, ?, 0)",
+			name, a.Slug, gid); err != nil {
+			return err
+		}
+		return advanceEarlierIDs(tx, gid)
 	}), nil)
-	for _, row := range value(t, result(s.Groups(ctx, a.Slug))) {
-		eq(t, row.Members, []string{})
-	}
+	eq(t, value(t, result(s.NameHeld(ctx, name))), false)
+	u := value(t, result(s.AddUser(ctx, b.Slug, name, firstKey, caller)))
+	eq(t, u.Name, name)
+	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+	observe(s.AddUser(ctx, a.Slug, name, firstKey, caller)).assertZero(t, store.ErrTaken)
 
-	checkErr(t, d.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM accounts WHERE slug = ?", a.Slug); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "DELETE FROM names WHERE name = ?", a.Slug)
-		return err
-	}), nil)
-	for _, name := range []string{g.Name, p.Group} {
-		eq(t, value(t, result(s.NameHeld(ctx, name))), true)
-	}
-	activeAccount(t, s, a.Slug, h.Name)
-	eq(t, value(t, result(s.Groups(ctx, a.Slug))), []store.Group{})
-	eq(t, value(t, result(s.Programs(ctx, a.Slug))), []store.Program{})
+	_, token, err := s.CreateInvite(ctx, b.Slug, false, caller)
+	checkErr(t, err, nil)
+	observe2(s.Enroll(ctx, token, name, firstKey)).assertZero(t, store.ErrTaken)
+	value(t, result(s.Lock(ctx, b.Slug, name)))
+	removed := value(t, result(s.Delete(ctx, b.Slug, name)))
+	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
+	value(t, result(s.RecordReport(ctx, h.Name, protocol.Report{Applied: removed.Version}, *now)))
+	eq(t, value(t, result(s.NameHeld(ctx, name))), false)
+
+	_, enrolled, err := s.Enroll(ctx, token, name, firstKey)
+	checkErr(t, err, nil)
+	eq(t, enrolled.Name, name)
+	eq(t, value(t, result(s.NameHeld(ctx, name))), true)
 }

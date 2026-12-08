@@ -18,8 +18,7 @@ func RegisterUser(srv *mcp.Server, cfg Config) {
 	mcp.AddTool(srv, mcp.Tool[NoArgs, KeyList]{Name: ToolKeys, Description: DescribeKeys, Effect: mcp.Read, Handler: cfg.keys})
 	mcp.AddTool(srv, mcp.Tool[KeyArgs, tools.UserChange]{Name: tools.ToolAddKey, Description: DescribeAddKey, Effect: mcp.Additive, Handler: change(cfg, tools.ToolAddKey, cfg.addKey)})
 	mcp.AddTool(srv, mcp.Tool[KeyArgs, tools.KeyRemoved]{Name: tools.ToolRemoveKey, Description: DescribeRemoveKey, Effect: mcp.Destructive, Handler: change(cfg, tools.ToolRemoveKey, cfg.removeKey)})
-	mcp.AddTool(srv, mcp.Tool[NoArgs, GroupList]{Name: ToolGroups, Description: DescribeGroups, Effect: mcp.Read, Handler: cfg.groups})
-	mcp.AddTool(srv, mcp.Tool[NoArgs, ProgramList]{Name: ToolPrograms, Description: DescribePrograms, Effect: mcp.Read, Handler: cfg.programs})
+	mcp.AddRawTool(srv, mcp.RawTool[ProtectArgs]{Name: ToolProtect, Description: DescribeProtect, Effect: mcp.Additive, Handler: cfg.protect})
 }
 
 // RegisterAdmin installs the user tools followed by the account admin tools.
@@ -33,14 +32,6 @@ func RegisterAdmin(srv *mcp.Server, cfg Config) {
 	mcp.AddTool(srv, mcp.Tool[NoArgs, tools.InviteMade]{Name: tools.ToolCreateInvite, Description: DescribeCreateInvite, Effect: mcp.Additive, Handler: change(cfg, tools.ToolCreateInvite, cfg.createInvite)})
 	mcp.AddTool(srv, mcp.Tool[NoArgs, tools.InviteList]{Name: tools.ToolListInvites, Description: DescribeListInvites, Effect: mcp.Read, Handler: cfg.listInvites})
 	mcp.AddTool(srv, mcp.Tool[tools.InviteArgs, tools.Invite]{Name: tools.ToolRevokeInvite, Description: DescribeRevokeInvite, Effect: mcp.Destructive, Handler: change(cfg, tools.ToolRevokeInvite, cfg.revokeInvite)})
-	mcp.AddTool(srv, mcp.Tool[GroupArgs, tools.Group]{Name: ToolCreateGroup, Description: DescribeCreateGroup, Effect: mcp.Additive, Handler: change(cfg, ToolCreateGroup, cfg.createGroup)})
-	mcp.AddTool(srv, mcp.Tool[GroupArgs, tools.Group]{Name: ToolDeleteGroup, Description: DescribeDeleteGroup, Effect: mcp.Destructive, Handler: change(cfg, ToolDeleteGroup, cfg.deleteGroup)})
-	mcp.AddTool(srv, mcp.Tool[MemberArgs, tools.Group]{Name: ToolAddGroupMember, Description: DescribeAddGroupMember, Effect: mcp.Additive,
-		Handler: change(cfg, ToolAddGroupMember, cfg.groupMemberChange(cfg.Store.AddGroupMemberChangeAs, trail.GroupMemberAdded))})
-	mcp.AddTool(srv, mcp.Tool[MemberArgs, tools.Group]{Name: ToolRemoveGroupMember, Description: DescribeRemoveGroupMember, Effect: mcp.Destructive,
-		Handler: change(cfg, ToolRemoveGroupMember, cfg.groupMemberChange(cfg.Store.RemoveGroupMemberChangeAs, trail.GroupMemberRemoved))})
-	mcp.AddTool(srv, mcp.Tool[InstallArgs, tools.Program]{Name: ToolInstallProgram, Description: DescribeInstallProgram, Effect: mcp.Additive, Handler: change(cfg, ToolInstallProgram, cfg.installProgram)})
-	mcp.AddTool(srv, mcp.Tool[RemoveProgramArgs, tools.Program]{Name: ToolRemoveProgram, Description: DescribeRemoveProgram, Effect: mcp.Destructive, Handler: change(cfg, ToolRemoveProgram, cfg.removeProgram)})
 }
 
 func actor(c identity.Caller) string {
@@ -97,8 +88,6 @@ func (r *changeRecord) prepare(args any) error {
 		r.user = a.User
 	case SetAdminArgs:
 		r.user = a.User
-	case MemberArgs:
-		r.user = a.User
 	}
 	if r.actor == "" {
 		return errors.New(OnlyAdmin)
@@ -149,22 +138,6 @@ func storeError(err error, missing string) error {
 		return errors.New(tools.TooManyInvites)
 	case errors.Is(err, store.ErrAccountRemoving):
 		return errors.New(tools.AccountRemoving)
-	case errors.Is(err, store.ErrNoGroup):
-		return errors.New(NoGroup)
-	case errors.Is(err, store.ErrProgramGroup):
-		return errors.New(ProgramGroup)
-	case errors.Is(err, store.ErrTooManyGroups):
-		return errors.New(GroupLimit)
-	case errors.Is(err, store.ErrTooManyPrograms):
-		return errors.New(ProgramLimit)
-	case errors.Is(err, store.ErrProgramRemoving):
-		return errors.New(ProgramRemoving)
-	case errors.Is(err, store.ErrDataChange):
-		return errors.New(DataChange)
-	case errors.Is(err, store.ErrBackupUnhealthy):
-		return errors.New(BackupUnhealthy)
-	case errors.Is(err, store.ErrTaken):
-		return errors.New(tools.NameTaken)
 	case errors.Is(err, store.ErrNotFound):
 		return errors.New(missing)
 	default:

@@ -189,6 +189,7 @@ func (h *Host) loadAccountBackup(account protocol.Account) (backupAccountFacts, 
 	case err != nil:
 		return backupAccountFacts{}, err
 	case facts.GID != nil && *facts.GID == account.GID:
+		facts.Walk.keepAccountDatabases()
 		return facts, nil
 	case facts.GID == nil:
 		gid, known := h.backupLegacyGIDs[account.Slug]
@@ -198,6 +199,7 @@ func (h *Host) loadAccountBackup(account protocol.Account) (backupAccountFacts, 
 			if facts.WalkGID != nil && *facts.WalkGID != gid {
 				facts.Walk, facts.WalkRecorded, facts.WalkToken = backupWalk{}, false, ""
 			}
+			facts.Walk.keepAccountDatabases()
 			return facts, nil
 		}
 		return backupAccountFacts{}, nil

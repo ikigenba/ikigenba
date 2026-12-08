@@ -202,8 +202,7 @@ func catalog() []toolSpec {
 		{box.ToolKeys, box.DescribeKeys, mcp.Read, nil, nil},
 		{tools.ToolAddKey, box.DescribeAddKey, mcp.Additive, userKey, []string{"key"}},
 		{tools.ToolRemoveKey, box.DescribeRemoveKey, mcp.Destructive, userKey, []string{"key"}},
-		{box.ToolGroups, box.DescribeGroups, mcp.Read, nil, nil},
-		{box.ToolPrograms, box.DescribePrograms, mcp.Read, nil, nil},
+		{box.ToolProtect, box.DescribeProtect, mcp.Additive, map[string]any{"name": "ledger"}, []string{"name"}},
 		{tools.ToolUsers, box.DescribeUsers, mcp.Read, nil, nil},
 		{tools.ToolLockUser, box.DescribeLockUser, mcp.Additive, user, []string{"user"}},
 		{tools.ToolUnlockUser, box.DescribeUnlockUser, mcp.Additive, user, []string{"user"}},
@@ -212,19 +211,13 @@ func catalog() []toolSpec {
 		{tools.ToolCreateInvite, box.DescribeCreateInvite, mcp.Additive, nil, nil},
 		{tools.ToolListInvites, box.DescribeListInvites, mcp.Read, nil, nil},
 		{tools.ToolRevokeInvite, box.DescribeRevokeInvite, mcp.Destructive, map[string]any{"invite": "iv_0"}, []string{"invite"}},
-		{box.ToolCreateGroup, box.DescribeCreateGroup, mcp.Additive, map[string]any{"name": "acme_books"}, []string{"name"}},
-		{box.ToolDeleteGroup, box.DescribeDeleteGroup, mcp.Destructive, map[string]any{"name": "acme_books"}, []string{"name"}},
-		{box.ToolAddGroupMember, box.DescribeAddGroupMember, mcp.Additive, map[string]any{"group": "acme_books", "user": bugs}, []string{"group", "user"}},
-		{box.ToolRemoveGroupMember, box.DescribeRemoveGroupMember, mcp.Destructive, map[string]any{"group": "acme_books", "user": bugs}, []string{"group", "user"}},
-		{box.ToolInstallProgram, box.DescribeInstallProgram, mcp.Additive, map[string]any{"path": "/home/daffy/ledger", "name": "ledger", "data": "ledger"}, []string{"path", "name"}},
-		{box.ToolRemoveProgram, box.DescribeRemoveProgram, mcp.Destructive, map[string]any{"name": "ledger", "discard": true}, []string{"name"}},
 	}
 }
 
-const userToolCount = 5
+const userToolCount = 4
 
 // R-ZRW5-2YDQ R-ZT41-GQ4F R-ZUBX-UHV4 R-ZVJU-89LT R-ZXZM-ZT37 R-00FF-RCKL R-01NC-54BA R-0434-WNSO R-07QU-1Z0R R-0XCQ-35LC
-// R-7WD2-WRWD R-7K63-32HF R-RL7X-TRLQ R-RRBF-QMB7 R-7RHH-DOXL R-7P1O-M5G7 R-RNNQ-LB34 R-ROVM-Z2TT
+// R-B0YE-XHEE R-B26B-B953 R-B3E7-P0VS R-B89T-83UK R-B9HP-LVL9 R-BAPL-ZNBY
 func TestCatalog(t *testing.T) {
 	_ = struct {
 		Store       *store.Store
@@ -238,42 +231,23 @@ func TestCatalog(t *testing.T) {
 		User  string
 		Admin bool
 	}(box.SetAdminArgs{})
-	_ = struct{ Name string }(box.GroupArgs{})
-	_ = struct{ Group, User string }(box.MemberArgs{})
-	_ = struct {
-		Path, Name string
-		Data       *string
-	}(box.InstallArgs{})
-	_ = struct {
-		Name    string
-		Discard *bool
-	}(box.RemoveProgramArgs{})
+	_ = struct{ Name string }(box.ProtectArgs{})
 	const actorPrefix = box.ActorPrefix
 	const keys = box.ToolKeys
 	const userCopy = box.ArgUser
-	const _ = box.ArgGroup + box.ArgSourcePath + box.ArgProgram + box.ArgData + box.ArgDiscard
-	const _ = box.DescribeGroups + box.DescribePrograms + box.DescribeCreateGroup + box.DescribeDeleteGroup +
-		box.DescribeAddGroupMember + box.DescribeRemoveGroupMember + box.DescribeInstallProgram + box.DescribeRemoveProgram
-	if actorPrefix != "ssh:" || keys != "keys" || userCopy == "" || bytes.ContainsRune([]byte(userCopy), '\n') {
-		t.Fatal(actorPrefix, keys, userCopy)
-	}
-	for _, text := range []string{box.ArgGroup, box.ArgSourcePath, box.ArgProgram, box.ArgData, box.ArgDiscard} {
-		if text == "" || strings.ContainsRune(text, '\n') {
-			t.Fatalf("invalid argument description %q", text)
-		}
+	type toolName string
+	const _ toolName = box.ToolProtect
+	const _ string = box.DescribeProtect + box.ArgFile
+	if actorPrefix != "ssh:" || keys != "keys" || box.ToolProtect != "protect" ||
+		userCopy == "" || strings.ContainsRune(userCopy, '\n') ||
+		box.ArgFile == "" || strings.ContainsRune(box.ArgFile, '\n') {
+		t.Fatal(actorPrefix, keys, userCopy, box.ToolProtect, box.ArgFile)
 	}
 	f := setup(t)
 	f.seed()
 	before := f.snapshot()
 	probe := mcp.NewServer(mcp.ServerConfig{Name: "accounts", Telemetry: f.w})
-	addArgumentProbe[box.NoArgs](t, probe, box.ToolGroups)
-	addArgumentProbe[box.NoArgs](t, probe, box.ToolPrograms)
-	addArgumentProbe[box.GroupArgs](t, probe, box.ToolCreateGroup)
-	addArgumentProbe[box.GroupArgs](t, probe, box.ToolDeleteGroup)
-	addArgumentProbe[box.MemberArgs](t, probe, box.ToolAddGroupMember)
-	addArgumentProbe[box.MemberArgs](t, probe, box.ToolRemoveGroupMember)
-	addArgumentProbe[box.InstallArgs](t, probe, box.ToolInstallProgram)
-	addArgumentProbe[box.RemoveProgramArgs](t, probe, box.ToolRemoveProgram)
+	addArgumentProbe[box.ProtectArgs](t, probe, box.ToolProtect)
 	probeClient := f.connect(probe)
 	probeTools, err := probeClient.ListTools(t.Context(), identity.Caller{UserID: box.ActorPrefix + daffy})
 	must(t, err)
@@ -285,7 +259,7 @@ func TestCatalog(t *testing.T) {
 	for _, tier := range []struct {
 		admin bool
 		count int
-	}{{false, userToolCount}, {true, 19}} {
+	}{{false, userToolCount}, {true, 12}} {
 		client, srv := f.box(tier.admin)
 		list, err := client.ListTools(t.Context(), identity.Caller{UserID: box.ActorPrefix + daffy})
 		must(t, err)
@@ -300,7 +274,13 @@ func TestCatalog(t *testing.T) {
 				t.Fatal(info, registered[i], want)
 			}
 			checkInput(t, info, want)
-			checkOutput(t, info.OutputSchema)
+			if want.name == box.ToolProtect {
+				if len(info.OutputSchema) != 0 {
+					t.Fatalf("protect output schema = %s", info.OutputSchema)
+				}
+			} else {
+				checkOutput(t, info.OutputSchema)
+			}
 			var expected *mcp.Client
 			if schema, exists := probeSchemas[want.name]; exists {
 				if !bytes.Equal(info.InputSchema, schema) {
@@ -316,22 +296,6 @@ func TestCatalog(t *testing.T) {
 		if e.Name != "tool.called" {
 			t.Fatal(e)
 		}
-	}
-}
-
-// R-7IY6-PAQQ
-func TestProtectedToolNames(t *testing.T) {
-	type toolName string
-	const (
-		_ toolName = box.ToolGroups + box.ToolPrograms + box.ToolCreateGroup + box.ToolDeleteGroup
-		_ toolName = box.ToolAddGroupMember + box.ToolRemoveGroupMember + box.ToolInstallProgram + box.ToolRemoveProgram
-	)
-	got := []string{box.ToolGroups, box.ToolPrograms, box.ToolCreateGroup, box.ToolDeleteGroup,
-		box.ToolAddGroupMember, box.ToolRemoveGroupMember, box.ToolInstallProgram, box.ToolRemoveProgram}
-	want := []string{"groups", "programs", "create_group", "delete_group",
-		"add_group_member", "remove_group_member", "install_program", "remove_program"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("protected names = %v, want %v", got, want)
 	}
 }
 
@@ -351,14 +315,11 @@ func checkInput(t *testing.T, info mcp.ToolInfo, want toolSpec) {
 	}
 	descriptions := map[string]string{
 		"key": tools.ArgKey, "user": box.ArgUser, "admin": tools.ArgAdmin, "invite": tools.ArgInvite,
-		"group": box.ArgGroup, "path": box.ArgSourcePath, "name": box.ArgProgram, "data": box.ArgData, "discard": box.ArgDiscard,
-	}
-	if want.name == box.ToolCreateGroup || want.name == box.ToolDeleteGroup {
-		descriptions["name"] = box.ArgGroup
+		"name": box.ArgFile,
 	}
 	for field := range want.args {
 		kind := "string"
-		if field == "admin" || field == "discard" {
+		if field == "admin" {
 			kind = "boolean"
 		}
 		if p := in.Properties[field]; p.Type != kind || p.Description != descriptions[field] {
@@ -451,19 +412,19 @@ func testArgumentRefusals(t *testing.T, c, expected *mcp.Client, want toolSpec) 
 	if want.name == tools.ToolCreateInvite {
 		test("admin", true, false)
 	}
-	if want.name == box.ToolInstallProgram {
-		test("group", "acme_ledger", false)
+	if want.name == box.ToolProtect {
+		test("path", "bin/ledger", false)
 	}
 }
 
-// R-ZZ7J-DKTW R-PUXL-QAHR
+// R-ZZ7J-DKTW R-B4M4-2SMH R-B5U0-GKD6
 func TestBoxRefusalConstants(t *testing.T) {
 	const (
 		_ = box.LastKey
 		_ = box.NotSelf
 		_ = box.OnlyAdmin
-		_ = box.NoGroup + box.ProgramGroup + box.GroupLimit + box.ProgramLimit
-		_ = box.NoProgram + box.ProgramRemoving + box.DataChange + box.BackupUnhealthy + box.InvalidSource
+		_ = box.InvalidFile + box.NoProtectedUser + box.HostCannotProtect + box.NoFile + box.NotRegular + box.HardLinked + box.ProtectFailed
+		_ = box.ProtectDone
 	)
 	seen := map[string]bool{}
 	for _, text := range []string{
@@ -478,14 +439,14 @@ func TestBoxRefusalConstants(t *testing.T) {
 		tools.NoKeptVolume, tools.VolumeDeleting, tools.HostNotClosed, tools.NoDataVolume,
 		tools.KeepsVolumeSize, tools.BadReplace, tools.InvalidPath, tools.BadTime, tools.AccountNotActive,
 		tools.NoDatabase, tools.NotRestorable, tools.NoSnapshot, tools.TooManyRestores, tools.AccountExists,
-		tools.NameHasBackups, tools.BackupsDeleting, tools.NoAddress, tools.ProtectedWithUser,
+		tools.NameHasBackups, tools.BackupsDeleting, tools.NoAddress,
 		tools.InvalidURL, tools.InvalidRef,
 	} {
 		seen[text] = true
 	}
 	for _, refusal := range []string{
-		box.LastKey, box.NotSelf, box.OnlyAdmin, box.NoGroup, box.ProgramGroup, box.GroupLimit, box.ProgramLimit,
-		box.NoProgram, box.ProgramRemoving, box.DataChange, box.BackupUnhealthy, box.InvalidSource,
+		box.LastKey, box.NotSelf, box.OnlyAdmin, box.InvalidFile, box.NoProtectedUser, box.HostCannotProtect,
+		box.NoFile, box.NotRegular, box.HardLinked, box.ProtectFailed, box.ProtectDone,
 	} {
 		if refusal == "" || bytes.ContainsRune([]byte(refusal), '\n') || seen[refusal] {
 			t.Fatal(refusal)
@@ -521,43 +482,6 @@ func TestBoxResultTypesEncodeThroughMCP(t *testing.T) {
 	} {
 		if got := wire(t, as(t, c, daffy, want.tool, box.NoArgs{})); string(got.Structured) != want.encoded {
 			t.Fatalf("%s result = %s, want %s", want.tool, got.Structured, want.encoded)
-		}
-	}
-}
-
-// R-RQ3J-CUKI
-func TestProtectedResultTypesEncodeThroughMCP(t *testing.T) {
-	_ = struct{ Groups []tools.Group }(box.GroupList{})
-	_ = struct{ Programs []tools.Program }(box.ProgramList{})
-	f := setup(t)
-	srv := mcp.NewServer(mcp.ServerConfig{Name: "accounts", Telemetry: f.w})
-	g := tools.Group{Name: "acme_books", Members: []string{bugs}}
-	p := tools.Program{Name: "ledger", Group: "acme_ledger", Data: "ledger"}
-	addProbe(srv, "groups_nil", box.GroupList{})
-	addProbe(srv, "groups_empty", box.GroupList{Groups: []tools.Group{}})
-	addProbe(srv, "groups_data", box.GroupList{Groups: []tools.Group{g}})
-	addProbe(srv, "programs_nil", box.ProgramList{})
-	addProbe(srv, "programs_empty", box.ProgramList{Programs: []tools.Program{}})
-	addProbe(srv, "programs_data", box.ProgramList{Programs: []tools.Program{p}})
-	addProbe(srv, "group_item", g)
-	addProbe(srv, "program_item", p)
-	c := f.connect(srv)
-	encode := func(name string) string {
-		t.Helper()
-		result := as(t, c, daffy, name, box.NoArgs{})
-		_ = answer[map[string]any](t, result)
-		return string(wire(t, result).Structured)
-	}
-	for _, test := range []struct{ name, expected string }{
-		{"groups_nil", `{"groups":[]}`},
-		{"groups_empty", `{"groups":[]}`},
-		{"groups_data", `{"groups":[` + encode("group_item") + `]}`},
-		{"programs_nil", `{"programs":[]}`},
-		{"programs_empty", `{"programs":[]}`},
-		{"programs_data", `{"programs":[` + encode("program_item") + `]}`},
-	} {
-		if got := encode(test.name); got != test.expected {
-			t.Fatalf("%s encodes to %s, want %s", test.name, got, test.expected)
 		}
 	}
 }

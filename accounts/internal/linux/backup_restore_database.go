@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 func (h *Host) restoreDatabase(ctx context.Context, b *protocol.Backup, credentials protocol.Credentials, slug, path, output string, flags []string) (result error) {
@@ -47,7 +48,7 @@ func (h *Host) restoreDatabase(ctx context.Context, b *protocol.Backup, credenti
 
 func parseRestoreManifest(line string) (string, restorePermissions, bool) {
 	fields := strings.SplitN(line, " ", 4)
-	if len(fields) != 4 || len(fields[2]) != 4 || !validBackupDatabasePath(fields[3]) {
+	if len(fields) != 4 || len(fields[2]) != 4 || valid.DatabasePath(fields[3]) != nil {
 		return "", restorePermissions{}, false
 	}
 	if !onlyBytes(fields[0], "0123456789") || !onlyBytes(fields[1], "0123456789") || !onlyBytes(fields[2], "01234567") {
@@ -82,7 +83,7 @@ func (h *Host) restoreManifest(ctx context.Context, repo backupRestic, snapshot 
 	return manifest, err
 }
 
-func (h *Host) restoreWholeDatabases(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, manifest map[string]restorePermissions, targets []wholeRestoreTarget, moved []string) error {
+func (h *Host) restoreWholeDatabases(ctx context.Context, b *protocol.Backup, account protocol.RestoreAccount, credentials protocol.Credentials, manifest map[string]restorePermissions, work string) error {
 	paths := make([]string, 0, len(account.Databases)+len(manifest))
 	paths = append(paths, account.Databases...)
 	for path := range manifest {
@@ -91,29 +92,18 @@ func (h *Host) restoreWholeDatabases(ctx context.Context, b *protocol.Backup, ac
 	slices.Sort(paths)
 	for _, path := range slices.Compact(paths) {
 		permissions, ok := manifest[path]
-		relative, protected := strings.CutPrefix(path, protectedDatabasePrefix)
-		target := targets[0]
-		if protected {
-			if !ok || len(targets) < 2 || filepath.Dir(targets[1].path) != ProtectedRoot {
-				continue
-			}
-			target = targets[1]
-		}
-		if slices.Contains(moved, target.path) {
-			continue
-		}
 		if !ok {
 			permissions = restorePermissions{account.GID, account.GID, 0o660}
 		}
-		if err := h.restoreWholeDatabase(ctx, b, credentials, account.Slug, path, relative, target.work, permissions); err != nil {
+		if err := h.restoreWholeDatabase(ctx, b, credentials, account.Slug, path, work, permissions); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *Host) restoreWholeDatabase(ctx context.Context, b *protocol.Backup, credentials protocol.Credentials, slug, path, relative, work string, permissions restorePermissions) error {
-	destination := filepath.Join(work, slug, relative)
+func (h *Host) restoreWholeDatabase(ctx context.Context, b *protocol.Backup, credentials protocol.Credentials, slug, path, work string, permissions restorePermissions) error {
+	destination := filepath.Join(work, slug, path)
 	_, err := h.restoreEntry(destination)
 	switch {
 	case err == nil:

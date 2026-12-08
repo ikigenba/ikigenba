@@ -12,76 +12,8 @@ import (
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
 )
 
-func TestApplyRestrictsPlacedUserMemberships(t *testing.T) {
-	// R-OD3A-B0JC
-	for _, protected := range []bool{false, true} {
-		t.Run(fmt.Sprintf("protected=%t", protected), func(t *testing.T) {
-			f := newProtectedFixture(t)
-			a := &f.state.Accounts[0]
-			alice := protocol.User{Name: "acme_alice", UID: a.GID + 201, Account: a.Slug, State: protocol.UserActive}
-			f.state.Users = append(f.state.Users, alice)
-			passwd, err := os.ReadFile(f.path("/etc/passwd"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.put("/etc/passwd", string(passwd)+fmt.Sprintf("%s:x:%d:%d::/home/%s:/bin/bash\n",
-				alice.Name, alice.UID, alice.UID, alice.Name), 0o644)
-			f.writeGroup(linux.ShellGroup, 990, "bob")
-			f.writeGroup(a.Slug, a.GID, "bob")
-			f.writeGroup("bob", f.state.Users[0].UID, "bob")
-			f.writeGroup(alice.Name, alice.UID, "bob")
-			f.writeGroup("wheel", 10, "bob")
-			f.writeGroup("bravo", a.GID+300, "bob")
-			f.writeGroup("acme_", a.GID+301, "bob")
-			f.writeGroup("acme_ledger", a.Groups[0].GID, "bob")
-			f.writeGroup("acme_other", a.GID+302, "bob")
-			wantDeletes := []string{"acme_", alice.Name, "bravo", "wheel"}
-			if protected {
-				a.Groups[0].Members = []string{"bob", alice.Name}
-				a.Groups = append(a.Groups, protocol.Group{Name: "acme_other", GID: a.GID + 302})
-				wantDeletes = append(wantDeletes, "acme_other")
-			} else {
-				a.ProtectedUID, a.Groups = 0, nil
-			}
-			checkAdd := func(user, group string) {
-				if group == linux.ShellGroup || group == a.Slug || group == user || group == "acme_ledger" {
-					return
-				}
-				if suffix, ok := strings.CutPrefix(group, a.Slug+"_"); !protected && ok && suffix != "" && group != alice.Name {
-					return
-				}
-				t.Errorf("added %s to unauthorized group %s", user, group)
-			}
-			var deleted []string
-			f.observe = func(c linux.Command) {
-				if c.Name == "gpasswd" && len(c.Args) == 3 {
-					switch {
-					case c.Args[0] == "--add":
-						checkAdd(c.Args[1], c.Args[2])
-					case c.Args[0] == "--delete" && c.Args[1] == "bob":
-						deleted = append(deleted, c.Args[2])
-					}
-				}
-				if c.Name == "usermod" {
-					if i := slices.Index(c.Args, "--groups"); i >= 0 {
-						for _, group := range strings.Split(c.Args[i+1], ",") {
-							checkAdd(c.Args[len(c.Args)-1], group)
-						}
-					}
-				}
-			}
-			f.applyProtected()
-			slices.Sort(deleted)
-			slices.Sort(wantDeletes)
-			if !slices.Equal(slices.Compact(deleted), wantDeletes) {
-				t.Fatalf("deleted memberships %q, want %q", deleted, wantDeletes)
-			}
-		})
-	}
-}
-
 func TestBackupRequiresKeptWalkFromCurrentHost(t *testing.T) {
-	// R-KK7S-NIXR
+	// R-2TTF-IZFD
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -103,7 +35,7 @@ func TestBackupRequiresKeptWalkFromCurrentHost(t *testing.T) {
 }
 
 func TestBackupWithholdsFailedWalkUntilCompleteWalkIsKept(t *testing.T) {
-	// R-KK7S-NIXR
+	// R-2TTF-IZFD
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -145,7 +77,7 @@ func TestBackupWithholdsFailedWalkUntilCompleteWalkIsKept(t *testing.T) {
 }
 
 func TestBackupWithholdsLimitedWalkWithOversizedPriorRecord(t *testing.T) {
-	// R-KK7S-NIXR
+	// R-2TTF-IZFD
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -174,7 +106,7 @@ func assertNoAccountRestic(t *testing.T, f *backupPassFixture, slug string) {
 }
 
 func TestBackupManifestUsesKeptWalkAndCurrentMetadata(t *testing.T) {
-	// R-KSR3-BX4M
+	// R-360F-COUB
 	for _, databases := range []bool{true, false} {
 		t.Run(fmt.Sprintf("streamed=%t", databases), func(t *testing.T) {
 			f := newBackupPassFixture(t)
@@ -183,10 +115,11 @@ func TestBackupManifestUsesKeptWalkAndCurrentMetadata(t *testing.T) {
 			const old = "previous manifest\n"
 			const ordinary = "/srv/acme/data/A.db"
 			const link = "/srv/acme/data/z.db"
-			const protected = protectedAcme + "/data/ledger/books.db"
+			const protected = "/srv/acme/data/ledger/books.db"
 			const missing = "/srv/acme/data/missing.db"
 			f.put(manifest, old, 0o600)
 			f.put("/srv/acme/data/plain.db", plainSQLite, 0o600)
+			f.put("/srv/protected/acme/data/legacy.db", walSQLite, 0o600)
 			var want string
 			if databases {
 				for _, p := range []string{protected, link, missing, ordinary} {
@@ -205,8 +138,8 @@ func TestBackupManifestUsesKeptWalkAndCurrentMetadata(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = fixtureBackupManifestLine(t, f.path(ordinary), "2640", "data/A.db") +
-					fixtureBackupManifestLine(t, f.path(link), "0777", "data/z.db") +
-					fixtureBackupManifestLine(t, f.path(protected), "0600", "protected/data/ledger/books.db")
+					fixtureBackupManifestLine(t, f.path(protected), "0600", "data/ledger/books.db") +
+					fixtureBackupManifestLine(t, f.path(link), "0777", "data/z.db")
 			}
 			f.put("/srv/acme/data/late.db", walSQLite, 0o600)
 			var operations []string

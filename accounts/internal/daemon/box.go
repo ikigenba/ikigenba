@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -77,17 +78,24 @@ func (r *reconciler) serveBox(acceptCtx, ctx context.Context) {
 		timeout := r.cfg.After(BoxTimeout)
 		select {
 		case slots <- struct{}{}:
-			connections.Go(func() {
-				defer func() { <-slots }()
-				r.serveBoxConn(ctx, conn, timeout, false)
-			})
+			connections.Add(1)
+			go func() {
+				pending := r.serveBoxConn(ctx, conn, timeout, false)
+				connections.Done()
+				// Once the peer is answered, a machine call still in the
+				// kernel retains the slot until it can finish.
+				if pending != nil {
+					<-pending
+				}
+				<-slots
+			}()
 		default:
-			r.serveBoxConn(ctx, conn, timeout, true)
+			_ = r.serveBoxConn(ctx, conn, timeout, true)
 		}
 	}
 }
 
-func (r *reconciler) serveBoxConn(parent context.Context, conn net.Conn, timeout <-chan time.Time, busy bool) {
+func (r *reconciler) serveBoxConn(parent context.Context, conn net.Conn, timeout <-chan time.Time, busy bool) <-chan struct{} {
 	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -107,8 +115,9 @@ func (r *reconciler) serveBoxConn(parent context.Context, conn net.Conn, timeout
 	answer := boxmcp.Answer{Refusal: CannotReach}
 	var forwarded bool
 	var err error
+	var protect protectWork
 	if !busy && ctx.Err() == nil {
-		answer, forwarded, err = r.boxAnswer(ctx, conn)
+		answer, forwarded, err = r.boxAnswer(ctx, conn, &protect)
 	}
 	// WriteAnswer validates before its first write. Treat a timeout during
 	// that validation like any other timeout before the first answer byte.
@@ -137,6 +146,7 @@ func (r *reconciler) serveBoxConn(parent context.Context, conn net.Conn, timeout
 	if forwarded && err != nil {
 		r.diagnose(DiagForward, err)
 	}
+	return protect.done
 }
 
 // A timeout before writing still permits the refusal. Give that short write a
@@ -197,7 +207,7 @@ type boxWriter func([]byte) (int, error)
 
 func (w boxWriter) Write(p []byte) (int, error) { return w(p) }
 
-func (r *reconciler) boxAnswer(ctx context.Context, conn net.Conn) (boxmcp.Answer, bool, error) {
+func (r *reconciler) boxAnswer(ctx context.Context, conn net.Conn, protect *protectWork) (boxmcp.Answer, bool, error) {
 	reader := bufio.NewReaderSize(io.LimitReader(conn, protocol.MaxBoxRequest+1), protocol.MaxBoxRequest+1)
 	line, err := reader.ReadSlice('\n')
 	if err != nil || r.latest.Load() == nil {
@@ -211,7 +221,7 @@ func (r *reconciler) boxAnswer(ctx context.Context, conn net.Conn) (boxmcp.Answe
 	if protocol.BoxMethod(line) == "" {
 		return boxmcp.Answer{Refusal: CannotReach}, false, nil
 	}
-	answer, err := r.forward(ctx, uid, line)
+	answer, err := r.forward(ctx, uid, line, protect)
 	if err != nil {
 		answer = boxmcp.Answer{Refusal: CannotReach}
 	}
@@ -235,7 +245,7 @@ func activeUser(state *protocol.DesiredState, uid int64) bool {
 	return false
 }
 
-func (r *reconciler) forward(ctx context.Context, uid int64, line []byte) (boxmcp.Answer, error) {
+func (r *reconciler) forward(ctx context.Context, uid int64, line []byte, protect *protectWork) (boxmcp.Answer, error) {
 	path := protocol.BoxPath + "?" + protocol.QueryUID + "=" + strconv.FormatInt(uid, 10)
 	client := *r.cfg.HTTP
 	client.CheckRedirect = noRedirect
@@ -259,7 +269,17 @@ func (r *reconciler) forward(ctx context.Context, uid int64, line []byte) (boxmc
 			break
 		}
 		if errors.Is(err, io.EOF) {
-			return boxmcp.Answer{Message: bytes.TrimRight(buffer[:size], "\n")}, nil
+			state := r.latest.Load()
+			body := bytes.TrimRight(buffer[:size], "\n")
+			if len(body) < 2 || body[0] != '{' || body[len(body)-1] != '}' ||
+				bytes.ContainsAny(body, "\r\n") || !json.Valid(body) {
+				return boxmcp.Answer{}, boxmcp.ErrAnswer
+			}
+			answer := r.protectAnswer(ctx, body, state, uid, protect)
+			if err := ctx.Err(); err != nil {
+				return boxmcp.Answer{}, err
+			}
+			return boxmcp.Answer{Message: answer}, nil
 		}
 		if err != nil {
 			return boxmcp.Answer{}, err

@@ -13,16 +13,26 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/ikigenba/ikigenba/accounts/internal/machine"
 	"github.com/ikigenba/ikigenba/accounts/internal/protocol"
+	"github.com/ikigenba/ikigenba/accounts/internal/valid"
 )
 
 const sqliteHeader = "SQLite format 3\x00"
+
+// Facts written before the backup paths were unified may include entries
+// outside the account's data directory. Keep only the supported paths.
+func (walk *backupWalk) keepAccountDatabases() {
+	prior := len(walk.Databases)
+	walk.Databases = slices.DeleteFunc(walk.Databases, func(db backupDatabase) bool {
+		return valid.DatabasePath(db.Path) != nil
+	})
+	walk.Total = max(len(walk.Databases), walk.Total-(prior-len(walk.Databases)))
+}
 
 func openBackupDirectory(fd int, name string) (*os.File, error) {
 	child, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -36,12 +46,9 @@ func missingBackupDirectory(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 }
 
-func (h *Host) walkBackupDatabases(slug string, protectedEnabled bool) (backupWalk, error) {
+func (h *Host) walkBackupDatabases(slug string) (backupWalk, error) {
 	walker := backupWalker{slug: slug}
 	err := h.walkBackupData(&walker, "data")
-	if protectedEnabled && !errors.Is(err, machine.ErrTooLarge) {
-		err = h.walkBackupData(&walker, protectedDatabasePrefix+"data")
-	}
 	if errors.Is(err, machine.ErrTooLarge) {
 		return backupWalk{Error: machine.DataTooLarge}, walker.failure
 	}
@@ -125,7 +132,7 @@ func (w *backupWalker) visit(fd int, entry fs.DirEntry, path string, depth int) 
 		defer func() { _ = child.Close() }()
 		return w.directory(child, path, depth+1)
 	}
-	if !entry.Type().IsRegular() || !validBackupDatabasePath(path) {
+	if !entry.Type().IsRegular() || valid.DatabasePath(path) != nil {
 		return nil
 	}
 	database, wal, err := backupDBHeader(fd, entry.Name())
@@ -164,7 +171,7 @@ func backupDBHeader(fd int, name string) (database, wal bool, err error) {
 	return true, n == len(header) && header[18] == 2 && header[19] == 2, nil
 }
 
-func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady, omitProtected bool) (backupWalk, error) {
+func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWalk, directoryReady bool) (backupWalk, error) {
 	h.backupFactsMu.Lock()
 	defer h.backupFactsMu.Unlock()
 
@@ -194,13 +201,6 @@ func (h *Host) recordBackupWalk(ctx context.Context, slug string, walk backupWal
 			(err == nil || errors.Is(err, fs.ErrNotExist))
 		if retained {
 			walk = facts.Walk
-			if omitProtected {
-				previousCount := len(walk.Databases)
-				walk.Databases = slices.DeleteFunc(walk.Databases, func(db backupDatabase) bool {
-					return strings.HasPrefix(db.Path, protectedDatabasePrefix)
-				})
-				walk.Total -= previousCount - len(walk.Databases)
-			}
 			walk.Error = machine.DataTooLarge
 		}
 		facts.WalkRecorded = retained || first

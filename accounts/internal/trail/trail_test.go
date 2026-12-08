@@ -25,7 +25,7 @@ func writer(t *testing.T, sink telemetry.Sink) *telemetry.Writer {
 	return w
 }
 
-// R-9NTT-PE98 R-9P1Q-35ZX R-E3OL-H7GN R-E64E-8QY1 R-0XAC-XLB8 R-1RN7-D10W R-WG28-SW8Q R-KO6P-MY9B
+// R-9NTT-PE98 R-9P1Q-35ZX R-E3OL-H7GN R-E64E-8QY1 R-0XAC-XLB8 R-1RN7-D10W R-WG28-SW8Q R-CRPC-HGYY
 func TestWireConstants(t *testing.T) {
 	const (
 		_ string = trail.EventChangeFinished
@@ -36,8 +36,7 @@ func TestWireConstants(t *testing.T) {
 		_ string = trail.EventInviteCreated + trail.EventInviteRevoked + trail.EventInviteUsed + trail.EventAdminChanged
 		_ string = trail.EventVolumeChanged
 		_ string = trail.EventTemplateChanged
-		_ string = trail.EventGroupCreated + trail.EventGroupDeleted + trail.EventGroupMemberAdded + trail.EventGroupMemberRemoved
-		_ string = trail.EventProgramInstallAsked + trail.EventProgramRemoveAsked
+		_ string = trail.EventProgramProtectAsked
 	)
 	got := []string{
 		trail.EventChangeFinished, trail.ResultOK, trail.ResultRefused, trail.ResultFailed,
@@ -46,8 +45,7 @@ func TestWireConstants(t *testing.T) {
 		trail.AccountRemoved, trail.ResourceInstance, trail.ResourceVolume, trail.ResourceAddress,
 		trail.EventInviteCreated, trail.EventInviteRevoked, trail.EventInviteUsed, trail.EventAdminChanged,
 		trail.EventVolumeChanged, trail.EventTemplateChanged,
-		trail.EventGroupCreated, trail.EventGroupDeleted, trail.EventGroupMemberAdded, trail.EventGroupMemberRemoved,
-		trail.EventProgramInstallAsked, trail.EventProgramRemoveAsked,
+		trail.EventProgramProtectAsked,
 	}
 	want := []string{
 		"change.finished", "ok", "refused", "failed",
@@ -56,8 +54,7 @@ func TestWireConstants(t *testing.T) {
 		"removed", "instance", "volume", "address",
 		"invite.created", "invite.revoked", "invite.used", "admin.changed",
 		"volume.changed", "template.changed",
-		"group.created", "group.deleted", "group.member_added", "group.member_removed",
-		"program.install_asked", "program.remove_asked",
+		"program.protect_asked",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("wire constants %v, want %v", got, want)
@@ -134,25 +131,9 @@ func notices(tool, host, account, user, ip, result, op, kind, from, to, status, 
 			func(ctx context.Context, w *telemetry.Writer) {
 				trail.TemplateChanged(ctx, w, resource, data)
 			}},
-		{trail.EventGroupCreated, telemetry.Attrs{"account": account, "host": host, "group": resource},
-			func(ctx context.Context, w *telemetry.Writer) { trail.GroupCreated(ctx, w, account, host, resource) }},
-		{trail.EventGroupDeleted, telemetry.Attrs{"account": account, "host": host, "group": resource},
-			func(ctx context.Context, w *telemetry.Writer) { trail.GroupDeleted(ctx, w, account, host, resource) }},
-		{trail.EventGroupMemberAdded, telemetry.Attrs{"account": account, "host": host, "group": resource, "user": user},
+		{trail.EventProgramProtectAsked, telemetry.Attrs{"account": account, "host": host, "name": resource},
 			func(ctx context.Context, w *telemetry.Writer) {
-				trail.GroupMemberAdded(ctx, w, account, host, resource, user)
-			}},
-		{trail.EventGroupMemberRemoved, telemetry.Attrs{"account": account, "host": host, "group": resource, "user": user},
-			func(ctx context.Context, w *telemetry.Writer) {
-				trail.GroupMemberRemoved(ctx, w, account, host, resource, user)
-			}},
-		{trail.EventProgramInstallAsked, telemetry.Attrs{"account": account, "host": host, "program": op, "group": resource, "data": data},
-			func(ctx context.Context, w *telemetry.Writer) {
-				trail.ProgramInstallAsked(ctx, w, account, host, op, resource, data)
-			}},
-		{trail.EventProgramRemoveAsked, telemetry.Attrs{"account": account, "host": host, "program": op, "discard": n > 0},
-			func(ctx context.Context, w *telemetry.Writer) {
-				trail.ProgramRemoveAsked(ctx, w, account, host, op, n > 0)
+				trail.ProgramProtectAsked(ctx, w, account, host, resource)
 			}},
 	}
 }
@@ -169,7 +150,7 @@ func checkEvent(t *testing.T, e telemetry.Event, want notice, c identity.Caller)
 }
 
 // R-I7QS-EGN0 R-1HW0-AV3C R-E9S3-E264 R-0YI9-BD1X R-1SV3-QSRL
-// R-WG28-SW8Q R-KPEM-0Q00
+// R-WG28-SW8Q R-CRPC-HGYY
 var (
 	_ func(context.Context, *telemetry.Writer, string, string, string, string, string, string)         = trail.Change
 	_ func(context.Context, *telemetry.Writer, string, string, string, string, string)                 = trail.OperationStarted
@@ -186,15 +167,10 @@ var (
 	_ func(context.Context, *telemetry.Writer, string, string, string, bool)                           = trail.AdminChanged
 	_ func(context.Context, *telemetry.Writer, string, string, string, string, string)                 = trail.VolumeChanged
 	_ func(context.Context, *telemetry.Writer, string, string)                                         = trail.TemplateChanged
-	_ func(context.Context, *telemetry.Writer, string, string, string)                                 = trail.GroupCreated
-	_ func(context.Context, *telemetry.Writer, string, string, string)                                 = trail.GroupDeleted
-	_ func(context.Context, *telemetry.Writer, string, string, string, string)                         = trail.GroupMemberAdded
-	_ func(context.Context, *telemetry.Writer, string, string, string, string)                         = trail.GroupMemberRemoved
-	_ func(context.Context, *telemetry.Writer, string, string, string, string, string)                 = trail.ProgramInstallAsked
-	_ func(context.Context, *telemetry.Writer, string, string, string, bool)                           = trail.ProgramRemoveAsked
+	_ func(context.Context, *telemetry.Writer, string, string, string)                                 = trail.ProgramProtectAsked
 )
 
-// R-1J3W-OMU1 R-1KBT-2EKQ R-0ZQ5-P4SM R-1NZI-7PST R-WHA5-6NZF R-DPZR-ZMIE
+// R-1J3W-OMU1 R-1KBT-2EKQ R-0ZQ5-P4SM R-1NZI-7PST R-WHA5-6NZF R-CSX8-V8PN
 func TestEachEvent(t *testing.T) {
 	caller := identity.Caller{UserID: "caller", RequestID: "request", Email: "private@example.test"}
 	for _, c := range []identity.Caller{{}, {RequestID: "anonymous-request"}, caller} {
@@ -242,7 +218,7 @@ func (s *blockedSink) Deliver(ctx context.Context, ev telemetry.Event) error {
 	return s.Capture.Deliver(ctx, ev)
 }
 
-// R-9V58-00PE R-9WD4-DSG3 R-1LJP-G6BF R-1NZI-7PST R-WHA5-6NZF R-DPZR-ZMIE
+// R-9V58-00PE R-9WD4-DSG3 R-1LJP-G6BF R-1NZI-7PST R-WHA5-6NZF R-CSX8-V8PN
 func TestNoticeQueuesWithoutDelivery(t *testing.T) {
 	const primingEvent, laterEvent = "request.started", "tool.called"
 	for _, n := range example(7) {
@@ -277,7 +253,7 @@ func TestNoticeQueuesWithoutDelivery(t *testing.T) {
 	}
 }
 
-// R-1MRL-TY24 R-1NZI-7PST R-WHA5-6NZF R-DPZR-ZMIE
+// R-1MRL-TY24 R-1NZI-7PST R-WHA5-6NZF R-CSX8-V8PN
 func TestConcurrentNotices(t *testing.T) {
 	const callers = 32
 	capture := &telemetry.Capture{}

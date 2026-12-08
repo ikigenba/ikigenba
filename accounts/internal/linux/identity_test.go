@@ -52,7 +52,7 @@ func TestApplyInvalidStateDoesNothing(t *testing.T) {
 			s := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{acct}, Users: []protocol.User{user}}
 			change(&s)
 			f.put(linux.CloneDir+"/keep", "existing clone", 0o600)
-			f.put(linux.ProtectedRoot+"/acme/keep", "existing protected file", 0o600)
+			f.put("/srv/protected/acme/keep", "existing protected file", 0o600)
 			before := snapshotHost(t, f.root)
 			if err := f.host.Apply(t.Context(), s); !errors.Is(err, machine.ErrInvalidState) {
 				t.Fatalf("invalid Apply = %v", err)
@@ -193,10 +193,10 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-LQWA-1HW2 R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
+	// R-J34M-5SP1 R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
-	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\n", gid)
+	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\nperry_legacy:x:21010:maia\n", gid)
 	f.put("/etc/group", groups, 0o644)
 	f.put("/etc/passwd", fmt.Sprintf("perry:x:%d:%d::/srv/perry:/usr/sbin/nologin\nwillow:x:21000:21000::/srv/willow:/usr/sbin/nologin\nmaia:x:21003:21003::/home/maia:/bin/bash\n", gid, gid), 0o644)
 	f.put("/etc/shadow", "maia:!:1:::::1:\n", 0o600)
@@ -207,7 +207,7 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 	f.put(linux.KeysDir+"/deleted", "obsolete", 0o644)
 	first, second := fixtureKey("first"), fixtureKey("second")
 	state := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
-		{Slug: "citron", GID: 21002, State: protocol.AccountActive},
+		{Slug: "citron", GID: 21002, ProtectedUID: 21011, State: protocol.AccountActive},
 		{Slug: "perry", GID: gid, State: protocol.AccountActive},
 		{Slug: "willow", GID: 21000, State: protocol.AccountRemoved},
 	}, Users: []protocol.User{
@@ -274,9 +274,12 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 		"usermod --expiredate  maia",
 		"groupadd --gid 21004 leon",
 		"useradd --uid 21004 --gid leon --groups shell,citron --create-home --home-dir " + f.path("/home/leon") + " --key HOME_MODE=0700 --shell /bin/bash --expiredate 1 leon",
+		"groupadd --system --gid 21011 _citron",
+		"useradd --system --uid 21011 --gid _citron --home-dir /srv/citron --no-create-home --shell /usr/sbin/nologin _citron",
 		"userdel willow",
 		"groupdel willow",
 		"gpasswd --delete maia wheel",
+		"gpasswd --delete maia perry_legacy",
 	} {
 		i := slices.Index(f.commands, call)
 		if i <= last {
@@ -284,7 +287,7 @@ func TestApplyAccountsAndUsers(t *testing.T) {
 		}
 		last = i
 	}
-	f.forbidCalls("getent", "id ", "groups ", "userdel --remove willow", "userdel deleted", "groupdel deleted",
+	f.forbidCalls("getent", "id ", "groups ", "userdel --remove willow", "userdel deleted", "groupdel deleted", "groupdel perry_legacy",
 		"runuser -u perry", "sudo", "git config --file "+f.path("/etc/gitconfig")+" --add safe.directory /srv/perry")
 	queries := 0
 	for _, call := range f.commands {
@@ -583,7 +586,7 @@ func TestApplyLeavesGroupAlreadyRemovedByUserdel(t *testing.T) {
 }
 
 func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
-	// R-431Q-1RBC R-JDJB-9JZG R-KWQG-UW9Z R-KXYD-8O0O
+	// R-431Q-1RBC R-J4CI-JKFQ R-KWQG-UW9Z R-KXYD-8O0O
 	f := newHardeningFixture(t)
 	const passwd = "retained:x:25001:25001::/home/retained:/bin/bash\nforeign:x:25002:25002::/srv/foreign:/usr/sbin/nologin\n"
 	const group = "shell:x:990:retained\nforeign:x:25002:\nretained:x:25001:\n"

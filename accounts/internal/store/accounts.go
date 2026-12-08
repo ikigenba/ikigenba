@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -41,12 +42,17 @@ func collectAccounts(q query, stamp time.Time, stmt string, args ...any) ([]Acco
 		accountSelectWithInvites+stmt, append([]any{stamp.Unix()}, args...)...)
 }
 
-// NameHeld reports whether a user, account or group currently holds the name.
+// NameHeld reports whether a user or an account currently holds the name.
 func (s *Store) NameHeld(ctx context.Context, name string) (bool, error) {
-	return read(ctx, &s.recordReader, name != "", func(q query) (held bool, err error) {
-		err = q.row("SELECT EXISTS (SELECT 1 FROM names WHERE name = ?)", name).Scan(&held)
-		return held, err
+	return read(ctx, &s.recordReader, name != "", func(q query) (bool, error) {
+		return nameHeld(q, name)
 	})
+}
+
+func nameHeld(q query, name string) (held bool, err error) {
+	err = q.row("SELECT EXISTS (SELECT 1 FROM accounts WHERE slug = ? UNION ALL SELECT 1 FROM ssh_users WHERE name = ?)",
+		name, name).Scan(&held)
+	return held, err
 }
 
 func claimName(q query, name string) error {
@@ -55,8 +61,27 @@ func claimName(q query, name string) error {
 		return err
 	}
 	n, err := r.RowsAffected()
-	if err == nil && n == 0 {
+	if err != nil || n != 0 {
+		return err
+	}
+	held, err := nameHeld(q, name)
+	if err == nil && held {
 		return ErrTaken
+	}
+	return err
+}
+
+func releaseName(q query, name string) error {
+	err := q.exec("DELETE FROM names WHERE name = ?", name)
+	// A group recorded by an earlier release can still reference this row.
+	// Leave its foreign key intact. Only accounts and users hold the name.
+	const sqliteConstraintForeignKey = 787
+	type codedError interface {
+		error
+		Code() int
+	}
+	if code, ok := errors.AsType[codedError](err); ok && code.Code() == sqliteConstraintForeignKey {
+		return nil
 	}
 	return err
 }
@@ -68,19 +93,10 @@ func purgeAccount(q query, slug string, stamp time.Time) error {
 	if err := deleteAccountInvites(q, slug); err != nil {
 		return err
 	}
-	groups, err := collect(q, scanString, "DELETE FROM protected_groups WHERE account = ? RETURNING name", slug)
-	if err != nil {
-		return err
-	}
-	for _, name := range groups {
-		if err := q.exec("DELETE FROM names WHERE name = ?", name); err != nil {
-			return err
-		}
-	}
 	if err := q.exec("DELETE FROM accounts WHERE slug = ?", slug); err != nil {
 		return err
 	}
-	return q.exec("DELETE FROM names WHERE name = ?", slug)
+	return releaseName(q, slug)
 }
 
 type accountOp struct {

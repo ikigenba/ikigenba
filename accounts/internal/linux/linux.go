@@ -43,6 +43,7 @@ type Env struct {
 	Sleep   func(time.Duration)
 	Fetch   func(context.Context, string) (io.ReadCloser, error)
 	Stderr  io.Writer
+	Fchown  func(fd, uid, gid int) error
 }
 
 // Command is a direct process invocation.
@@ -203,10 +204,6 @@ type Host struct {
 	lockedBackupRepos map[string]error
 	pressureMu        sync.RWMutex
 	pressure          map[pressureUser]pressureState
-	protectedReasons  atomic.Pointer[map[string]string]
-	protectedFinalMu  sync.Mutex
-	protectedFinals   protectedFinalLifecycle
-	programDigests    map[string]programDigest
 
 	previousCPU     cpuTimes
 	previousSlices  map[string]int64
@@ -222,6 +219,9 @@ type Host struct {
 
 // New builds a host using the injected environment.
 func New(env Env) *Host {
+	if env.Fchown == nil {
+		env.Fchown = syscall.Fchown
+	}
 	if env.Stderr != nil {
 		env.Stderr = &diagnosticWriter{out: env.Stderr}
 	}
@@ -236,7 +236,6 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	if err := validateState(s); err != nil {
 		return err
 	}
-	h.protectedReasons.Store(nil)
 	zramPaced := h.zramFailure.seen && h.env.Now().Before(h.zramFailure.at.Add(ZramRetry))
 	work := accountApply{clone: cloneFor(s), refusedFolders: make(map[string]bool), accounts: s.Accounts}
 	defer func() {
@@ -313,7 +312,7 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	if err := h.users(ctx, s, &work); err != nil {
 		return err
 	}
-	h.applyProtected(ctx, s)
+	h.applyProtected(ctx, s, work.refusedFolders)
 	if err := h.removedAccounts(ctx, s, &work); err != nil {
 		return err
 	}

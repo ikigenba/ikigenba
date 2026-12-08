@@ -138,14 +138,13 @@ const (
 	ArgKeepData string = "Keep the data volume when deleting the host. Defaults to true."
 	ArgVolume   string = "Kept data volume ID."
 
-	ArgFrom      string = "Replace from the data volume or backups: volume or backup."
-	ArgLost      string = "The host is already lost. Defaults to false."
-	ArgPath      string = "Path relative to the account folder or the user's home."
-	ArgAsOf      string = "Database restore time in RFC 3339 format."
-	ArgSnapshot  string = "File snapshot time in RFC 3339 format."
-	ArgProtected string = "Restore from the account's protected folder. Defaults to false."
-	ArgURL       string = "HTTPS URL of the team template repository."
-	ArgRef       string = "Branch or tag of the team template repository."
+	ArgFrom     string = "Replace from the data volume or backups: volume or backup."
+	ArgLost     string = "The host is already lost. Defaults to false."
+	ArgPath     string = "Path relative to the account folder or the user's home."
+	ArgAsOf     string = "Database restore time in RFC 3339 format."
+	ArgSnapshot string = "File snapshot time in RFC 3339 format."
+	ArgURL      string = "HTTPS URL of the team template repository."
+	ArgRef      string = "Branch or tag of the team template repository."
 )
 
 // Refusal text returned to tool callers.
@@ -193,23 +192,22 @@ const (
 	NoKeptVolume    string = "no kept data volume has that id"
 	VolumeDeleting  string = "the kept data volume is already being deleted"
 
-	HostNotClosed     string = "the host is not closed"
-	HostWithheld      string = "the host must finish restoring from backups"
-	NoDataVolume      string = "the host has no data volume to keep"
-	KeepsVolumeSize   string = "replacing from the existing volume keeps its size"
-	BadReplace        string = "the replacement source must be volume or backup"
-	InvalidPath       string = "the restore path is invalid"
-	BadTime           string = "the restore time is not in RFC 3339 format"
-	ProtectedWithUser string = "a protected restore cannot name a user"
-	AccountNotActive  string = "the account is not active"
-	NoDatabase        string = "no backed-up database has that path"
-	NotRestorable     string = "the database cannot be restored at that time"
-	NoSnapshot        string = "no file snapshot exists at that time"
-	TooManyRestores   string = "the host already holds its maximum number of pending restores"
-	AccountExists     string = "an account still holds that slug"
-	NameHasBackups    string = "backups already hold that account slug"
-	BackupsDeleting   string = "backups for that account slug are being deleted"
-	NoAddress         string = "the host has no Elastic IP allocation"
+	HostNotClosed    string = "the host is not closed"
+	HostWithheld     string = "the host must finish restoring from backups"
+	NoDataVolume     string = "the host has no data volume to keep"
+	KeepsVolumeSize  string = "replacing from the existing volume keeps its size"
+	BadReplace       string = "the replacement source must be volume or backup"
+	InvalidPath      string = "the restore path is invalid"
+	BadTime          string = "the restore time is not in RFC 3339 format"
+	AccountNotActive string = "the account is not active"
+	NoDatabase       string = "no backed-up database has that path"
+	NotRestorable    string = "the database cannot be restored at that time"
+	NoSnapshot       string = "no file snapshot exists at that time"
+	TooManyRestores  string = "the host already holds its maximum number of pending restores"
+	AccountExists    string = "an account still holds that slug"
+	NameHasBackups   string = "backups already hold that account slug"
+	BackupsDeleting  string = "backups for that account slug are being deleted"
+	NoAddress        string = "the host has no Elastic IP allocation"
 )
 
 // HostsArgs selects a window of live hosts.
@@ -466,8 +464,6 @@ type AccountRead struct {
 	Template  string     `json:"template" mcp:"required"`
 	UserNames []string   `json:"user_names" mcp:"required"`
 	Operation *Operation `json:"operation"`
-	Groups    []Group    `json:"groups" mcp:"required"`
-	Programs  []Program  `json:"programs" mcp:"required"`
 }
 
 // User summarizes a user and their SSH access.

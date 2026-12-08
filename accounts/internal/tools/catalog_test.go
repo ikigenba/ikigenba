@@ -89,8 +89,8 @@ func catalog() []entry {
 		entryFor[tools.ReplaceHostArgs](tools.ToolReplaceHost, "replace_host", tools.DescribeReplaceHost, mcp.Destructive, sizeFields, []string{"host", "from"}),
 		entryFor[tools.BackupStatusArgs](tools.ToolBackupStatus, "backup_status", tools.DescribeBackupStatus, mcp.Read, []string{"host", "page", "limit"}, nil),
 		entryFor[tools.AccountArgs](tools.ToolRestorePoints, "restore_points", tools.DescribeRestorePoints, mcp.Read, nil, account),
-		entryFor[tools.RestoreDatabaseArgs](tools.ToolRestoreDatabase, "restore_database", tools.DescribeRestoreDatabase, mcp.Additive, []string{"protected"}, []string{"account", "path", "as_of"}),
-		entryFor[tools.RestoreFilesArgs](tools.ToolRestoreFiles, "restore_files", tools.DescribeRestoreFiles, mcp.Additive, []string{"user", "path", "protected"}, []string{"account", "snapshot"}),
+		entryFor[tools.RestoreDatabaseArgs](tools.ToolRestoreDatabase, "restore_database", tools.DescribeRestoreDatabase, mcp.Additive, nil, []string{"account", "path", "as_of"}),
+		entryFor[tools.RestoreFilesArgs](tools.ToolRestoreFiles, "restore_files", tools.DescribeRestoreFiles, mcp.Additive, []string{"user", "path"}, []string{"account", "snapshot"}),
 		entryFor[tools.AccountArgs](tools.ToolDeleteAccountBackups, "delete_account_backups", tools.DescribeDeleteAccountBackups, mcp.Destructive, nil, account),
 		entryFor[tools.TeamTemplateArgs](tools.ToolTeamTemplate, "team_template", tools.DescribeTeamTemplate, mcp.Read, nil, nil),
 		entryFor[tools.SetTeamTemplateArgs](tools.ToolSetTeamTemplate, "set_team_template", tools.DescribeSetTeamTemplate, mcp.Additive, []string{"url", "ref"}, nil),
@@ -162,7 +162,7 @@ func checkRequired(t *testing.T, s schema) {
 }
 
 // R-51DJ-TTH0 R-YDET-CHO2 R-YEMP-Q9ER R-CL1V-ZGDI R-W1FG-7NCE R-CNHO-QZUW R-COPL-4RLL R-CTL6-NUKD R-CUT3-1MB2 R-CW0Z-FE1R R-Z7CV-COS5 R-Z8KR-QGIU R-ZDGD-9JHM R-0SA4-9OIR R-0TI0-NG9G
-// R-GQUU-CO4E R-GS2Q-QFV3 R-HMK8-APEG R-HNS4-OH55 R-8PMO-39P1 R-8QUK-H1FQ R-HF8U-02YA R-HGGQ-DUOZ R-HHOM-RMFO R-0YDM-6J88 R-YFUM-415G R-0UPX-1805
+// R-GQUU-CO4E R-GS2Q-QFV3 R-HMK8-APEG R-HNS4-OH55 R-126F-Z82I R-13EC-CZT7 R-HF8U-02YA R-HGGQ-DUOZ R-HHOM-RMFO R-0YDM-6J88 R-YFUM-415G R-0UPX-1805
 // R-VSW5-J95J R-VU41-X0W8 R-VXRR-2C4B R-W8QU-I9SK
 func TestCatalogAndSchemas(t *testing.T) {
 	const (
@@ -293,6 +293,11 @@ func TestMCPArgumentValidation(t *testing.T) {
 			extra := maps.Clone(args)
 			extra["unknown"] = true
 			assertAppkitRefusal(t, f, probe, tool.wire, extra)
+			if tool.wire == tools.ToolRestoreDatabase || tool.wire == tools.ToolRestoreFiles {
+				legacy := maps.Clone(args)
+				legacy["protected"] = true
+				assertAppkitRefusal(t, f, probe, tool.wire, legacy)
+			}
 
 			for _, n := range slices.Concat(tool.required, tool.optional) {
 				wrong := maps.Clone(args)
@@ -302,7 +307,7 @@ func TestMCPArgumentValidation(t *testing.T) {
 				case "admin":
 					wrong[n] = "true"
 					assertAppkitRefusal(t, f, probe, tool.wire, wrong)
-				case "keep_data", "lost", "protected":
+				case "keep_data", "lost":
 					wrong[n] = "false"
 					assertAppkitRefusal(t, f, probe, tool.wire, wrong)
 				case "ref":
@@ -395,7 +400,7 @@ func checkInput(t *testing.T, info mcp.ToolInfo, expected entry) {
 		"key": tools.ArgKey, "admin": tools.ArgAdmin, "invite": tools.ArgInvite, "type": tools.ArgType, "root_gb": tools.ArgRootGB, "data_gb": tools.ArgDataGB,
 		"keep_data": tools.ArgKeepData, "volume": tools.ArgVolume, "lost": tools.ArgLost,
 		"from": tools.ArgFrom, "path": tools.ArgPath, "as_of": tools.ArgAsOf, "snapshot": tools.ArgSnapshot,
-		"url": tools.ArgURL, "ref": tools.ArgRef, "protected": tools.ArgProtected,
+		"url": tools.ArgURL, "ref": tools.ArgRef,
 	}
 	var in schema
 	if err := json.Unmarshal(info.InputSchema, &in); err != nil {
@@ -403,7 +408,7 @@ func checkInput(t *testing.T, info mcp.ToolInfo, expected entry) {
 	}
 	fields := slices.Concat(expected.required, expected.optional)
 	if expected.wire == tools.ToolRestoreFiles {
-		fields = []string{"account", "user", "path", "snapshot", "protected"}
+		fields = []string{"account", "user", "path", "snapshot"}
 	}
 	if len(fields) == 0 && len(in.Properties) == 0 && len(in.Required) == 0 {
 		return
@@ -421,7 +426,7 @@ func checkInput(t *testing.T, info mcp.ToolInfo, expected entry) {
 	for _, n := range fields {
 		kind := "string"
 		switch n {
-		case "admin", "keep_data", "lost", "protected":
+		case "admin", "keep_data", "lost":
 			kind = "boolean"
 		case "limit", "root_gb", "data_gb":
 			kind = "integer"
@@ -447,7 +452,7 @@ func validArgs(expected entry) map[string]any {
 			args[n] = key(1)
 		case "ip":
 			args[n] = "192.0.2.7"
-		case "admin", "keep_data", "lost", "protected":
+		case "admin", "keep_data", "lost":
 			args[n] = false
 		case "invite":
 			args[n] = store.InvitePrefix + "0000000000000000"
@@ -479,7 +484,7 @@ func validArgs(expected entry) map[string]any {
 }
 
 // R-CDQH-OTXC R-YIAE-VKMU R-YJIB-9CDJ R-YKQ7-N448 R-YLY4-0VUX R-YN60-ENLM
-// R-GS2Q-QFV3 R-0YDM-6J88 R-HMK8-APEG R-HNS4-OH55 R-8PMO-39P1 R-8QUK-H1FQ
+// R-GS2Q-QFV3 R-0YDM-6J88 R-HMK8-APEG R-HNS4-OH55 R-126F-Z82I R-13EC-CZT7
 // R-VXRR-2C4B
 func TestInputTypes(t *testing.T) {
 	t.Helper()
@@ -522,13 +527,11 @@ func TestInputTypes(t *testing.T) {
 	}(tools.BackupStatusArgs{})
 	_ = struct {
 		Account, Path, AsOf string
-		Protected           *bool
 	}(tools.RestoreDatabaseArgs{})
 	_ = struct {
 		Account    string
 		User, Path *string
 		Snapshot   string
-		Protected  *bool
 	}(tools.RestoreFilesArgs{})
 	_ = struct {
 		Page  *string

@@ -156,7 +156,7 @@ func (cfg Config) restoreDatabase(ctx context.Context, c identity.Caller, a Rest
 	}
 	return cfg.requestRestore(ctx, c, store.RestoreRequest{
 		Account: a.Account, Kind: protocol.RestoreDatabase, Path: a.Path,
-		AsOf: asOf.UTC().Truncate(time.Second), Protected: value(a.Protected, false),
+		AsOf: asOf.UTC().Truncate(time.Second),
 	}, r)
 }
 
@@ -169,12 +169,9 @@ func (cfg Config) restoreFiles(ctx context.Context, c identity.Caller, a Restore
 	if err != nil {
 		return RestoreMade{}, errors.New(BadTime)
 	}
-	user, protected := value(a.User, ""), value(a.Protected, false)
-	if user != "" && protected {
-		return RestoreMade{}, errors.New(ProtectedWithUser)
-	}
 	return cfg.requestRestore(ctx, c, store.RestoreRequest{
-		Account: a.Account, Kind: protocol.RestoreFiles, Path: path, User: user, AsOf: snapshot, Protected: protected,
+		Account: a.Account, Kind: protocol.RestoreFiles, Path: path,
+		User: value(a.User, ""), AsOf: snapshot.UTC().Truncate(time.Second),
 	}, r)
 }
 
@@ -196,7 +193,7 @@ func (cfg Config) requestRestore(ctx context.Context, c identity.Caller, req sto
 	r.host, r.operation = restore.Host, op
 	return RestoreMade{
 		Restore: restore.ID, Account: restore.Account, Host: restore.Host, Kind: restore.Kind, Path: restore.Path,
-		User: restore.User, AsOf: stamp(restore.AsOf), State: restore.State, Protected: restore.Protected,
+		User: restore.User, AsOf: stamp(restore.AsOf), State: restore.State,
 	}, nil
 }
 

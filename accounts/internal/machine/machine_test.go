@@ -19,7 +19,7 @@ import (
 var _ machine.Machine = (*machine.Memory)(nil)
 
 func TestMachineContracts(t *testing.T) {
-	// R-HWG0-E2RJ R-7QOL-B9O2 R-Y9A9-165I
+	// R-IOHT-KJSP R-7QOL-B9O2 R-Y9A9-165I
 	var _ machine.Machine = (interface {
 		Apply(context.Context, protocol.DesiredState) error
 		Inspect(context.Context, protocol.DesiredState) (protocol.Report, error)
@@ -27,6 +27,7 @@ func TestMachineContracts(t *testing.T) {
 		Stream(context.Context, protocol.DesiredState) error
 		Backup(context.Context, protocol.DesiredState) error
 		Relieve(context.Context, protocol.DesiredState) error
+		Protect(context.Context, protocol.Account, string) string
 	})(nil)
 	const delay = 33 * time.Second
 	ctx, cancel := context.WithCancel(t.Context())
@@ -100,7 +101,7 @@ func apply(t *testing.T, m *machine.Memory, s protocol.DesiredState) {
 }
 
 func TestMemoryApplyAndSnapshot(t *testing.T) {
-	// R-KYUL-8RU3 R-BGLH-DLLB R-L02H-MJKS R-L1AE-0BBH
+	// R-8U21-USVI R-BGLH-DLLB R-8V9Y-8KM7 R-8WHU-MCCW
 	m := fixedMachine()
 	if got := m.State().Hostname; got != "" {
 		t.Fatalf("initial hostname = %q", got)
@@ -180,7 +181,7 @@ func TestMemoryApplyAndSnapshot(t *testing.T) {
 	}
 }
 
-// R-L2IA-E326 R-L3Q6-RUSV
+// R-8XPR-043L R-8YXN-DVUA
 func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	m := fixedMachine()
 	s := protocol.DesiredState{Host: "host01", DataVolume: "volume-one", Accounts: []protocol.Account{
@@ -207,7 +208,7 @@ func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	}
 }
 
-// R-L4Y3-5MJK
+// R-905J-RNKZ
 func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	now := fixtureTime
 	disks := machine.NewDisks()
@@ -285,7 +286,7 @@ func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	}
 }
 
-// R-3ZDX-TJ0V R-XE7F-IH06
+// R-IPPP-YBJE R-XE7F-IH06
 func TestSnapshotShape(_ *testing.T) {
 	var _ struct {
 		Accounts  []machine.Account
@@ -301,13 +302,10 @@ func TestSnapshotShape(_ *testing.T) {
 		Restored  []string
 		Restores  []protocol.RestoreResult
 		Homes     []machine.Home
-		Groups    []machine.Group
-		Programs  []machine.Program
 	} = fixedMachine().State()
 	var _ struct {
-		Slug         string
-		GID          int64
-		ProtectedUID int64
+		Slug string
+		GID  int64
 	} = machine.Account{}
 	var _ struct {
 		Name, Account string
@@ -326,15 +324,6 @@ func TestSnapshotShape(_ *testing.T) {
 		Files         []string
 		Commit        string
 	} = machine.Home{}
-	var _ struct {
-		Account, Name string
-		GID           int64
-		Members       []string
-	} = machine.Group{}
-	var _ struct {
-		Account, Name, Group, Data, SHA256 string
-		Generation                         int64
-	} = machine.Program{}
 }
 
 // R-XFFB-W8QV R-XGN8-A0HK
@@ -373,7 +362,7 @@ func TestSeedMessage(t *testing.T) {
 	}
 }
 
-// R-TY96-2093 R-KYUL-8RU3
+// R-TY96-2093 R-8U21-USVI
 func TestMemorySeeds(t *testing.T) {
 	const message = machine.SeedMessage
 	paths := machine.MemorySeedFiles()
@@ -531,7 +520,7 @@ func TestMemoryInspectReportsTemplateCommits(t *testing.T) {
 }
 
 func TestMemoryInspect(t *testing.T) {
-	// R-BE5O-M23X R-KXMO-V03E
+	// R-BE5O-M23X R-IY90-MPQ9
 	now := time.Unix(48, 1234).In(time.FixedZone("test", -3600))
 	m := backupMachine(&now, nil, nil)
 	s := protocol.DesiredState{Host: "host01", Domain: "hosts.example.com", RootGB: 20, DataGB: 30, DataVolume: "vol-00000001", Accounts: []protocol.Account{
@@ -642,7 +631,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 }
 
 func TestMemoryInstallDaemon(t *testing.T) {
-	// R-BLH2-WOK3 R-KYUL-8RU3
+	// R-BLH2-WOK3 R-8U21-USVI
 	m := fixedMachine()
 	body := "\x7fELFpayload"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))

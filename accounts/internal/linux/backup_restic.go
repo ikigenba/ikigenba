@@ -91,9 +91,7 @@ func (r backupRestic) run(ctx context.Context, args []string, stdout io.Writer, 
 	_ = errors.As(err, &failed)
 	failure := backupCommandFailure("restic "+args[0], result, failed.Err)
 	if !r.restoreOnly && result.ExitCode == 11 && failed.Err == nil {
-		if unlock, err := r.prepareArgs([]string{"unlock"}); err == nil {
-			_, _ = r.h.query(ctx, r.command(unlock, nil))
-		}
+		_, _ = r.h.query(ctx, r.command([]string{"unlock"}, nil))
 		r.h.lockedBackupRepos[r.repo] = errors.New(backupErrorPrefix(failure.Error()))
 	}
 	return result, failure
@@ -114,7 +112,7 @@ func (r backupRestic) ready(ctx context.Context) error {
 	return err
 }
 
-func (r backupRestic) snapshot(ctx context.Context, host string, args []string, timestampRequired bool) (at time.Time, partial error, fatal error) {
+func (r backupRestic) snapshot(ctx context.Context, host string, args []string) (at time.Time, partial error, fatal error) {
 	arguments := append([]string{"backup", "--json", "--host", host}, args...)
 	var validSummary bool
 	writer := lineWriter{limit: MaxJournalLine, emit: func(line []byte) {
@@ -124,10 +122,6 @@ func (r backupRestic) snapshot(ctx context.Context, host string, args []string, 
 			End  json.RawMessage `json:"backup_end"`
 		}
 		if json.Unmarshal(line, &row) != nil || row.Type != "summary" || row.ID == "" {
-			return
-		}
-		validSummary = true
-		if !timestampRequired {
 			return
 		}
 		var end string
@@ -201,8 +195,6 @@ func backupCheckDue(facts backupAccountFacts, now time.Time, settings protocol.S
 
 // Backup takes due restic snapshots and checks, or executes a requested restore.
 func (h *Host) Backup(ctx context.Context, s protocol.DesiredState) (result error) {
-	h.trackProtectedFinalBackup(s.Accounts)
-	defer h.trackProtectedFinalBackup(nil)
 	ctx, pruneErr := h.beginBackupFacts(ctx, s)
 	b := s.Backup
 	dirErr := h.privateBackupDir(BackupDir)
@@ -277,7 +269,6 @@ func (h *Host) Backup(ctx context.Context, s protocol.DesiredState) (result erro
 	if !finals.Host {
 		passErr = firstBackupError(passErr, h.backupHostKeys(ctx, s, false))
 	}
-	passErr = firstBackupError(passErr, h.backupProtectedFinals(ctx, s, accounts))
 	return firstBackupError(passErr, h.backupPartialRestores(ctx, s))
 }
 
@@ -290,7 +281,7 @@ func (h *Host) backupAccount(ctx context.Context, s protocol.DesiredState, accou
 	repo := h.resticCommand(s.Backup, c, protocol.FilesPrefix(slug), slug)
 	var ran bool
 	repo.prepare = func(args []string) ([]string, error) {
-		prepared, err := h.prepareAccountRestic(ctx, s, account, args, final, "")
+		prepared, err := h.prepareAccountRestic(ctx, s, account, args, final)
 		switch {
 		case errors.Is(err, errResticWalkUnavailable):
 			interrupted = errResticWalkUnavailable
@@ -333,9 +324,8 @@ func (h *Host) backupAccount(ctx context.Context, s protocol.DesiredState, accou
 	return interrupted, errors.Join(partial, err, saveErr)
 }
 
-func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState, account protocol.Account, args []string, final *backupCloseLock, includeDatabasesUnder string) ([]string, error) {
+func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState, account protocol.Account, args []string, final *backupCloseLock) ([]string, error) {
 	slug := account.Slug
-	protectedEnabled := account.ProtectedUID != 0
 	for {
 		facts, walk, readiness := h.accountBackupForPass(ctx, account)
 		if walk != walkKept {
@@ -347,7 +337,7 @@ func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState
 		if final != nil && !facts.syncedAfter(final.at) {
 			return nil, errResticFinalNotSynced
 		}
-		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk, !protectedEnabled)
+		manifest, paths, err := h.backupManifest(ctx, slug, facts.Walk)
 		if err != nil {
 			if !errors.Is(err, errResticWalkUnavailable) {
 				err = hostError(BackupDir+"/manifest/"+slug, err)
@@ -356,7 +346,7 @@ func (h *Host) prepareAccountRestic(ctx context.Context, s protocol.DesiredState
 			}
 			return nil, unavailableResticWalk(final, readiness)
 		}
-		prepared := slices.Concat(args, h.backupAccountArgs(s, account, manifest, paths, includeDatabasesUnder, protectedEnabled))
+		prepared := slices.Concat(args, h.backupAccountArgs(s, account, manifest, paths))
 		// A new walk can finish while the manifest is being written. Use
 		// that walk before launching the snapshot, without locking restic.
 		latest, walk, readiness := h.accountBackupForPass(ctx, account)
@@ -383,7 +373,7 @@ func unavailableResticWalk(final *backupCloseLock, readiness backupWalkReadiness
 }
 
 func (h *Host) backupAccountSnapshot(ctx context.Context, s protocol.DesiredState, slug string, facts *backupAccountFacts, repo backupRestic) (partial, fatal error) {
-	at, partial, err := repo.snapshot(ctx, slug, nil, true)
+	at, partial, err := repo.snapshot(ctx, slug, nil)
 	if err != nil {
 		return partial, err
 	}
@@ -398,14 +388,11 @@ func (h *Host) backupAccountSnapshot(ctx context.Context, s protocol.DesiredStat
 	return partial, err
 }
 
-func (h *Host) backupManifest(ctx context.Context, slug string, walk backupWalk, omitProtected bool) (string, []string, error) {
+func (h *Host) backupManifest(ctx context.Context, slug string, walk backupWalk) (string, []string, error) {
 	manifest := BackupDir + "/manifest/" + slug
 	var body strings.Builder
 	var paths []string
 	for _, p := range walPaths(walk) {
-		if omitProtected && strings.HasPrefix(p, protectedDatabasePrefix) {
-			continue
-		}
 		info, err := os.Lstat(h.path(backupDatabaseHostPath(slug, p)))
 		if err != nil {
 			continue
@@ -430,14 +417,11 @@ var resticPatternEscape = strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\
 
 func escapeResticPattern(s string) string { return resticPatternEscape.Replace(s) }
 
-func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Account, manifest string, paths []string, includeDatabasesUnder string, protectedEnabled bool) []string {
+func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Account, manifest string, paths []string) []string {
 	slug := account.Slug
 	var args []string
 	for _, path := range paths {
 		hostPath := backupDatabaseHostPath(slug, path)
-		if includeDatabasesUnder != "" && strings.HasPrefix(hostPath, includeDatabasesUnder+"/") {
-			continue
-		}
 		pattern := escapeResticPattern(h.path(hostPath))
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 			args = append(args, "--exclude", pattern+suffix)
@@ -453,20 +437,12 @@ func (h *Host) backupAccountArgs(s protocol.DesiredState, account protocol.Accou
 		}
 	}
 	slices.Sort(homes)
-	if includeDatabasesUnder == "" {
-		for _, home := range homes {
-			for _, suffix := range []string{"/.cache", "/.npm", "/.local/share/claude", "/.local/state/claude"} {
-				args = append(args, "--exclude", home+suffix)
-			}
+	for _, home := range homes {
+		for _, suffix := range []string{"/.cache", "/.npm", "/.local/share/claude", "/.local/state/claude"} {
+			args = append(args, "--exclude", home+suffix)
 		}
 	}
 	args = append(args, h.path("/srv/"+slug))
-	if protectedEnabled {
-		protected := ProtectedRoot + "/" + slug
-		if stat, err := h.restoreEntry(protected); err == nil && stat.Mode&syscall.S_IFMT == syscall.S_IFDIR {
-			args = append(args, h.path(protected))
-		}
-	}
 	args = append(args, homes...)
 	return append(args, h.path(manifest))
 }
@@ -493,7 +469,7 @@ func (h *Host) backupHostKeys(ctx context.Context, s protocol.DesiredState, forc
 	if err = repo.ready(ctx); err == nil {
 		var at time.Time
 		var partial error
-		at, partial, err = repo.snapshot(ctx, s.Host, []string{h.path(HostKeyDir)}, true)
+		at, partial, err = repo.snapshot(ctx, s.Host, []string{h.path(HostKeyDir)})
 		if err == nil {
 			facts.Snapshot, facts.KeyDigests = at, digests
 			err = repo.forget(ctx, s.Host, s.Backup.Settings)

@@ -186,10 +186,6 @@ func hostDetail(w http.ResponseWriter, r *http.Request, cfg Config, banner page.
 		data.Backups, data.DatabaseCount = backupRows(facts, accounts, report, settings, now)
 		data.Restores, data.RestoreTotal = restoreRows(restores), total
 		data.Seeds, data.Homes, err = templateRows(ctx, snapshot, accounts)
-		if err != nil {
-			return err
-		}
-		data.Protected, err = protectedRows(ctx, snapshot, accounts, report)
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
