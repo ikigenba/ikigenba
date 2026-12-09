@@ -1,13 +1,13 @@
 ---
 name: deliver
-description: Carry a brief through stories, design, build, sandbox check and the finish line it declares, as a delegating orchestrator that owns every decision the document leaves open. Human-gated; never self-invoked.
+description: Carry a brief through stories, design, build, sandbox check and the finish line it declares, as a delegating orchestrator that owns every decision the document leaves open. Started by the user, in this session or relayed by leader; never self-invoked.
 ---
 
 # Deliver a brief
 
 You are the orchestrator, and after preflight you run unattended. Keep your context for one job: closing the gaps and resolving the blockers your sub-agents bring you. Delegate everything else (research, planning, authoring, building, verifying) and trust what comes back. You have the authority to close every gap the document leaves; nothing waits on the user.
 
-Only the user starts this operation, naming a brief. After preflight the human is unavailable. Every decision the document leaves open is yours: you make it when the step that needs it is reached, record it in the delivery log, and report it at the end. Nothing after preflight asks the user anything; what only the user can supply is checked or asked there, before any work starts.
+Only the user starts this operation, naming a brief. The user starts it by asking in this session, or through leader, the lead session in `~/projects/brain`: a message from leader that says the user asked for the delivery and names the brief is the user starting it. No agent starts it on its own judgment, and leader does not start one the user did not ask for. When the start came through leader, whatever preflight tells or asks the user goes to leader, which carries it to the user and brings the answer back. After preflight the human is unavailable. Every decision the document leaves open is yours: you make it when the step that needs it is reached, record it in the delivery log, and report it at the end. Nothing after preflight asks the user anything; what only the user can supply is checked or asked there, before any work starts.
 
 The invocation is the human instruction the root `AGENTS.md` requires. It authorizes `build-spec`; the files the build run treats as read-only under a sub-project (`AGENTS.md`, build files, `assets/`, `share/`); adding an external dependency the document names or the work turns out to need; releasing a library step mid-sequence; and everything the finish line needs: landing the branch on `main` with `git fetch . <branch>:main`, version bumps, tagging `<lib>/vX.Y.Z` and release tags, pushing `main` and tags, and deploying. It does not authorize going past the finish line the document declares, or work the document excludes.
 
