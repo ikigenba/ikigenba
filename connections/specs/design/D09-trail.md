@@ -23,8 +23,8 @@ An event is made after the change it tells of is committed, never before, and ne
 ## Recorded decisions
 
 - Fixed names and one `Record` for the three bus kinds, as artifacts: the three carry the same attributes.
-- `scopes` is one space-joined string, not a list, as the decisions document (decision 11) says, since an event attribute a script matches on is simplest as a string; a connection with no stored scope gives the empty string.
-- `connection.revoke_failed` is trail-only, by the brief's decision 7 on the decisions document's decision 8 ("a failed revoke is recorded in the trail"), following artifacts' `artifact.orphaned`: a function of its own, `RevokeFailure`, which takes the status, and `Record` given its name records and emits nothing.
+- `scopes` is one space-joined string, not a list, as the brief (decision 11) says, since an event attribute a script matches on is simplest as a string; a connection with no stored scope gives the empty string.
+- `connection.revoke_failed` is trail-only, by the brief's decision 7 on the brief's decision 8 ("a failed revoke is recorded in the trail"), following artifacts' `artifact.orphaned`: a function of its own, `RevokeFailure`, which takes the status, and `Record` given its name records and emits nothing.
 - `status` is the provider's HTTP status as an integer attribute, 0 for an unreachable provider or one whose answer was not read; it says which of the broker's two failure kinds (`D05-providers`) the revoke met without carrying any byte of the provider's body, which could echo the token.
 - User and request id come from the caller on the context, as artifacts; the owner for `connection.broken` is the caller by construction (above), so no separate owner argument exists. This is the reading of decision 11's "as the owner for broken" that needs no new shape.
 - The crash window between commit and emit is accepted, not closed, as artifacts.

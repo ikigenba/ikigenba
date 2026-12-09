@@ -20,7 +20,7 @@ The fragment, `NginxConf`, answers the event bus's two paths, `/events` and `/de
 
 - `--help` and `Usage` are kept, as in every sibling, although the brief names only `--version`, `manifest` and `db status`: the command-line conventions require usage text on standard output and a hint to it on a usage error.
 - The usage text, the manifest and the fragment are contract, not copy: each is a command's standard output or a file a program parses, so each is spelled here. The usage text's prose is therefore fixed by this design, as connections' and scripts' are.
-- The description is the decisions document's text (decision 1), spelled in `Manifest` and declared with the same value as `pages.Description` (`D07-pages`); a test compares the two.
+- The description is the brief's text (decision 1), spelled in `Manifest` and declared with the same value as `pages.Description` (`D07-pages`); a test compares the two.
 - The `[env]` values are compared with `settings.Defaults()` (`D01-layout-and-run-seam`) as scripts compares its own, so a default cannot drift between the manifest and the code.
 - `[resources]` holds only `memory_max`, as artifacts' and connections' do; gdrive delegates no control group and runs no child process, so scripts' `slice`, `go_memory_limit` and `delegate` have no counterpart.
 - `Manifest` and `NginxConf` are copied into `etc/` byte for byte, which a test proves through the root package's `Etc`; `D01-layout-and-run-seam` fixes the two names that file system holds.

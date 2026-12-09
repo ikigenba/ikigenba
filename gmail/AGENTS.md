@@ -46,8 +46,7 @@ identity and its display string), `events` (the event bus), `artifacts` (the
 client of artifacts' socket) and `connections` (the client of connections'
 socket).
 The contract is the documents in `specs/design/`. This file restates none of
-it. gmail is an app, so it has no stories: its intent is the decisions
-document that delivered it, or what was agreed in conversation, together with
+it. gmail is an app, so it has no stories: its intent is the brief that delivered it, or what was agreed in conversation, together with
 its templates under `assets/`, and the design is the record.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the

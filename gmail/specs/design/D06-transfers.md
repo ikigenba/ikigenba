@@ -55,7 +55,7 @@ A transfer ends exactly once, `done` or `failed` with one of the store's seven r
 - **The work's token is fresh**, as in gdrive: a queued transfer may start minutes after the call.
 - **The busy check reads the store.** Whether a push is queued or running on a draft is what the store records for the caller's push transfers naming that draft; the engine records every push `queued` or `running` before `Push` returns and the store holds its ending before its slot is released, so the store and the engine's queue agree (`D07-drafts`).
 - **One mapping from a draft to a message.** `transfers.Composition` turns a stored draft and the sender into the client's `gmail.Composition`; `compose`, the cap check and the push's work all use it, so the message Gmail receives, the size the cap judges and the rebuild cannot drift apart. It lives here, not in `internal/drafts`, because the engine cannot import that package.
-- **Deferred** (decisions document): a short wait inside `pull` and `push`, `cancel`, retries, resuming an interrupted transfer, pulling every attachment of a message in one call.
+- **Deferred** (brief): a short wait inside `pull` and `push`, `cancel`, retries, resuming an interrupted transfer, pulling every attachment of a message in one call.
 
 ## Consumer tasks
 

@@ -1,6 +1,6 @@
 # D09-on-a-space
 
-What ledger contributes when it runs on a space and in a sandbox: what ships, what a space takes from the manifest, the nginx fragment `cli.NginxConf` and the file under `etc/` that copies it, the services file entries it uses, which of the contract's guarantees the delivery's sandbox walk stands on and which document owns each, the real artifacts it keeps document references against, the trust ledger places in what reaches it, and the finish line's steps on `us`. Almost every step between a checkout and an agent's tool call belongs to someone else: devctl builds and ships the file, opsctl installs it and generates nginx, auth decides every credential, the host's nginx turns away every request without one and sets the identity headers, the gateway relays tool calls, the events app takes the bus events, telemetry keeps the trail, artifacts holds the bytes a document names, and home lists the app. ledger's own share is what `D01-layout-and-run-seam` to `D08-trail` state, plus the fragment, which this document declares. Decisions cited as seam N, Sequence or Finish line are the decisions document /home/mgreenly/projects/ikigenba-ledger.md.
+What ledger contributes when it runs on a space and in a sandbox: what ships, what a space takes from the manifest, the nginx fragment `cli.NginxConf` and the file under `etc/` that copies it, the services file entries it uses, which of the contract's guarantees the delivery's sandbox walk stands on and which document owns each, the real artifacts it keeps document references against, the trust ledger places in what reaches it, and the finish line's steps on `us`. Almost every step between a checkout and an agent's tool call belongs to someone else: devctl builds and ships the file, opsctl installs it and generates nginx, auth decides every credential, the host's nginx turns away every request without one and sets the identity headers, the gateway relays tool calls, the events app takes the bus events, telemetry keeps the trail, artifacts holds the bytes a document names, and home lists the app. ledger's own share is what `D01-layout-and-run-seam` to `D08-trail` state, plus the fragment, which this document declares. Decisions cited as seam N, Sequence or Finish line are the brief /home/mgreenly/projects/ikigenba-ledger.md.
 
 This document declares one name, `cli.NginxConf`, which `D01-layout-and-run-seam` and `D02-cli` assign to it, and states that `etc/nginx.conf` holds its bytes. Everything else it says of a space or a sandbox is behaviour the other documents own; the table below names the owner of each outcome.
 
@@ -92,7 +92,7 @@ What artifacts answers for a path is believed: the artifact id it gives is kept 
 
 ## The finish line
 
-The delivery carries ledger to `us` itself, after the sandbox walk, as the decisions document's Finish line settles it.
+The delivery carries ledger to `us` itself, after the sandbox walk, as the brief's Finish line settles it.
 
 1. Build: ledger's build run closes the gap and the gates pass.
 2. Sandbox: the walk above passes.

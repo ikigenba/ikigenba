@@ -14,7 +14,7 @@ The fragment, `NginxConf`, is repos' fragment byte for byte, alignment included:
 
 ## Recorded decisions
 
-- The fragment is repos' verbatim, as the decisions document asks: a 1 GiB body must stream, and repos already streams pushes of that size through nginx.
+- The fragment is repos' verbatim, as the brief asks: a 1 GiB body must stream, and repos already streams pushes of that size through nginx.
 - The `[env]` table lists `ARTIFACT_MAX_BYTES` alone: `DRAIN_SECONDS` is the space's and is not in the manifest, and `IMPORT_SECONDS` is gone with import's fetch (`D01-layout-and-run-seam`).
 - The description is contract, not copy: decision 1 fixes it as the manifest's text, which the host parses, so `Manifest` spells it and `pages.Description` (`D06-pages`) declares the same value.
 - `Manifest` and `NginxConf` are copied into `etc/` byte for byte, which a test proves through the root package's `Etc`.

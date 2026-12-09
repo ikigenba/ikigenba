@@ -9,7 +9,7 @@ The public ingress: `internal/ingress`, which answers every request whose path b
 3. A database that cannot be read is `503`, with `store.Unreachable` and a newline as plain text.
 4. For a `bearer` webhook, a request that does not carry exactly one `X-Webhook-Secret` header whose SHA-256 equals the kept hash, compared in constant time, is `404`.
 5. The body is read up to one byte past `store.MaxBody`; a longer body is `413`. A body that cannot be read is `400`.
-6. For a `github-hmac` webhook, a request that does not carry exactly one `X-Hub-Signature-256` header of `sha256=` and the hexadecimal HMAC-SHA256 of the raw body under the kept secret, compared with `hmac.Equal`, is `404`. The capped body is read before the signature is checked, as the decisions document says, so a `github-hmac` webhook's slug answers an oversized body `413` before any signature is checked.
+6. For a `github-hmac` webhook, a request that does not carry exactly one `X-Hub-Signature-256` header of `sha256=` and the hexadecimal HMAC-SHA256 of the raw body under the kept secret, compared with `hmac.Equal`, is `404`. The capped body is read before the signature is checked, as the brief says, so a `github-hmac` webhook's slug answers an oversized body `413` before any signature is checked.
 7. The delivery and the webhook's last received are written in one transaction (`D04-store`); a database that cannot be written is `503`, and a webhook deleted meanwhile is `404`.
 8. Otherwise the answer is `202` with an empty body, and then the `received` event is emitted (`D07-trail`).
 

@@ -30,14 +30,14 @@ Every refusal is plain text: `text/plain; charset=utf-8`, a copy constant and a 
 - The path is matched on the escaped form, not on `URL.Path`, so that `/files/a%2Fb` cannot name `a/b` and no two spellings name one artifact.
 - `X-Artifact-Expires` is parsed by Go's `time.Parse` with `time.RFC3339` and nothing stricter; the instant kept is UTC truncated to the second, as every time artifacts keeps. A repeated header is refused rather than one picked.
 - A body that fails to read is 400 with `files.BodyFailed`, never 503: the database did not fail, and the store keeps the two apart (`store.ErrBody`). Nothing is left behind, as for every failed put.
-- The 413 carries `Connection: close` so that `net/http` does not drain the rest of an oversized body; the decisions document asks for it.
+- The 413 carries `Connection: close` so that `net/http` does not drain the rest of an oversized body; the brief asks for it.
 - A refused `PUT` is answered only after its body has been read to its end or to the cap (decisions D48). nginx streams the body (`proxy_request_buffering off`, `D10-on-a-space`); a handler that answers without reading lets `net/http` discard at most 256 KiB and close, and nginx, still sending, answers its caller 502. The drain discards what it reads, so no refused body is stored, hashed or counted. Only the cap changes an answer: a body past it during the drain is 413, as an over-cap upload is, so the drain is bounded; the order of every other refusal stays. A body that fails mid-drain keeps the refusal the order gives, as the order already puts a refusal ahead of a body that fails to read; the client that went away receives neither. The rule is the `PUT`'s alone: the methods `/files/` serves take no body.
 - The method is decided before the path, so a 405 never depends on what path was asked. The rest of the order follows the store's precedence (`D04-store`): the header is judged before the store is asked, and a failing store before anything the store decides.
 - A `GET` whose `Range` names more than one range is answered as `http.ServeContent` answers it; no requirement fixes its bytes, since `net/http` draws the multipart boundary at random.
 - The refusals are copy constants without arguments: an invalid path is not echoed, and the caller knows the path it asked.
 - `files.Handler` reads the base for `url` itself, from `Config.ServicesPath` and the request, as the tools read it from the context; both give `urls.Base`.
 - No `Now` in `files.Config`: the expiry check is the store's (`store.ErrPastExpiry`), against the store's clock.
-- The refusal of an unknown path is plain text, not the not-found page: `/files/` is for programs (decisions document, decision 4).
+- The refusal of an unknown path is plain text, not the not-found page: `/files/` is for programs (brief, decision 4).
 
 ## Consumer tasks
 

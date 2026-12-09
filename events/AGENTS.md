@@ -40,7 +40,7 @@ and `build-spec` skills. Everything below is what the build run computes the
 gap and runs the gates against; it is written outside the run and read-only
 to it.
 
-events is an app, so it has no stories: its intent is the decisions document
+events is an app, so it has no stories: its intent is the brief
 that delivered it, or the intent agreed in conversation, together with the
 templates under `assets/`, and `specs/design/` is the record.
 

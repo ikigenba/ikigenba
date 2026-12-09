@@ -34,7 +34,7 @@ Relative to `Process.Dir` (the process's working directory when empty): the data
 
 - `IMPORT_SECONDS` and the `ImportAfter` timer are gone, with the fetch they bounded: `import` moves no bytes and answers a plan (`D09-import`), so it has nothing to bound and needs no setting or timer.
 - `Run` treats a nil `After` as `time.After`. This is implemented but is not a requirement: under the test policy, which never waits real seconds, no test can observe it, since the sweep interval is an hour.
-- `ARTIFACT_MAX_BYTES` carries no `ARTIFACTS_` prefix: the decisions document names it so, and the manifest's `[env]` sets it under that name.
+- `ARTIFACT_MAX_BYTES` carries no `ARTIFACTS_` prefix: the brief names it so, and the manifest's `[env]` sets it under that name.
 - The cap is read as a count of bytes and kept as an `int64` field; the drain setting has a method that turns it into a `time.Duration`.
 - Blob names are not drawn from `Rand` (`D04-store`), so a `Rand` that yields one byte forever still serves a replace.
 

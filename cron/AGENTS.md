@@ -23,7 +23,7 @@ drive it with), `telemetry` (the event contract, the request middleware, and
 the writer cron's events go through), `db` (the triggers' handle and its
 migrations), and `events` (the event bus). The contract is the documents in
 `specs/design/`. This file restates none of it. cron is an app, so it has no
-stories: its intent is the decisions document that delivered it, or what was
+stories: its intent is the brief that delivered it, or what was
 agreed in conversation, together with its templates under `assets/`, and the
 design is the record.
 

@@ -30,7 +30,7 @@ A root's tree, the root and every held descendant with their turns, is read by o
 
 ## The migration
 
-The schema is one migration, `0001_sessions.sql`, whose bytes are contract, as accounts' are: the tables `sessions`, `turns`, `summaries`, `rules`, `prices` and `settings`, the indexes behind the parent and root walks and the list's order, and the seed: the twelve prices of the decisions log's D11, each effective 2026-01-01; the three rules of D9 on host `ld01` with no command; and the away limit of 15 minutes with no refresh pending. Moments are kept as integer Unix milliseconds, durations as integer nanoseconds, rates as the decimal text they were given, and exact dollars as `figures.Money`'s text. A later release that needs more adds it by an expand migration.
+The schema is one migration, `0001_sessions.sql`, whose bytes are contract, as accounts' are: the tables `sessions`, `turns`, `summaries`, `rules`, `prices` and `settings`, the indexes behind the parent and root walks and the list's order, and the seed: the twelve prices of the delivery log's D11, each effective 2026-01-01; the three rules of D9 on host `ld01` with no command; and the away limit of 15 minutes with no refresh pending. Moments are kept as integer Unix milliseconds, durations as integer nanoseconds, rates as the decimal text they were given, and exact dollars as `figures.Money`'s text. A later release that needs more adds it by an expand migration.
 
 ## Recorded decisions
 

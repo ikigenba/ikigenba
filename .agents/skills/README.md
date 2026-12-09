@@ -15,7 +15,7 @@ story and design formats); `draft-stories`, `draft-design`, and the three
 `draft-stories`, `draft-design`, `build-spec`, and `audit-spec` load `fanout`
 internally for delegation and independent verification; the user need not
 name both skills.
-`deliver` sits above them: it takes a decisions document and drives the
+`deliver` sits above them: it takes a brief and drives the
 whole cycle, delegating each operation and dispatching `build-spec`.
 
 ## Who loads this path

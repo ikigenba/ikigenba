@@ -28,7 +28,7 @@ A provider that is no entry of the table is refused with `tools.UnknownProvider`
 
 ## Recorded decisions
 
-- `list` and `connect` are `mcp.Read`; `disconnect` is `mcp.Destructive`. `connect` changes nothing, as artifacts' `import` is a read tool for the same reason (decisions document, decision 9).
+- `list` and `connect` are `mcp.Read`; `disconnect` is `mcp.Destructive`. `connect` changes nothing, as artifacts' `import` is a read tool for the same reason (brief, decision 9).
 - `connect` checks the provider against the table and reads nothing else: it does not look at whether the caller is connected, so reconnecting a broken connection takes the same link.
 - `disconnect` with no connection is refused, not answered as a no-op (decision 9), while the landing page's form answers 302 to `/` for the same case (`D08-pages`): an agent is told nothing happened; a person is shown the list.
 - The status words and `StatusOf` live in `tools`, not `pages`: `pages` already imports `tools` for the catalog, so both reach one declaration without a new package.

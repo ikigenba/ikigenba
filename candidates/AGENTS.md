@@ -118,8 +118,7 @@ prompts' socket). It uses neither `artifacts` nor `connections`. It also
 requires `golang.org/x/net`, whose `html` package the website check parses a
 page's title with and `add_page` strips a page to its text with.
 The contract is the documents in `specs/design/`. This file restates none of
-it. candidates is an app, so it has no stories: its intent is the decisions
-document that delivered it, or what was agreed in conversation, together with
+it. candidates is an app, so it has no stories: its intent is the brief that delivered it, or what was agreed in conversation, together with
 its templates under `assets/`, and the design is the record.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the

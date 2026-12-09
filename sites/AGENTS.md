@@ -39,8 +39,7 @@ writer sites' events go through) and `db` (the catalog's handle and its
 migrations). The contract is the documents in
 `specs/design/`. This file restates none of it.
 
-sites is an app, so it has no stories: its intent is the decisions
-document that delivered it, or the intent agreed in conversation, together
+sites is an app, so it has no stories: its intent is the brief that delivered it, or the intent agreed in conversation, together
 with its templates under `assets/`, and `specs/design/` is the record.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the

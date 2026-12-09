@@ -18,7 +18,7 @@ Produce a coherent, testable public contract for one sub-project. For a
 command-line program the input is the selected story groups. For a library
 it is the public interface agreed with the user in this conversation:
 present it at a high level and get agreement before authoring; this
-operation locks it in. For an app it is the decisions document the user or
+operation locks it in. For an app it is the brief the user or
 `deliver` names, or the intent agreed in conversation, together with the
 templates under the sub-project's `assets/`, which exist before this
 operation starts: each template's name and the data its opening comment

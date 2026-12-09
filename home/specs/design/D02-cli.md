@@ -29,9 +29,9 @@ The committed `etc/manifest.toml` holds exactly the text of `Manifest`, and `dev
 ## Recorded decisions
 
 - The usage text's words are fixed here, as every app's are: `--help` output is a product a caller reads on stdout, and the precedent fixes it byte for byte.
-- `[resources]` caps memory at 128M, as the precedent does; home's footprint is smaller, and lowering the cap is a later decision with nothing depending on it. The bookmarks leave it there, as the decisions document settles.
+- `[resources]` caps memory at 128M, as the precedent does; home's footprint is smaller, and lowering the cap is a later decision with nothing depending on it. The bookmarks leave it there, as the brief settles.
 - The usage text gains only the `db status` line, as cron's has it; its first paragraph, a page of every service at /, stays true with bookmarks above the services (root ruling 7.7).
-- `db status` is home's because home now keeps a database, and it is cron's command carried over unchanged but for the names: the same output, the same failure line, the same exit codes and the same rule that it creates nothing (the decisions document's seam 1, with cron as precedent for the manifest and migration layout).
+- `db status` is home's because home now keeps a database, and it is cron's command carried over unchanged but for the names: the same output, the same failure line, the same exit codes and the same rule that it creates nothing (the brief's seam 1, with cron as precedent for the manifest and migration layout).
 - The rule that commands touch nothing takes the shape of cron's: `Args`, `Stdout`, `Stderr` and `Dir` set suffice for every command, and a command neither calls `Now`, reads `Rand`, nor sends through `HTTP`, all in one requirement rather than a second one for the new fields (root correction 8.1, after D4 gave the run seam `Now`, `Rand`, `Dir` and `HTTP`).
 
 ## Consumer tasks

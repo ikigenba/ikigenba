@@ -52,8 +52,7 @@ and the bulk and immutable opens of the run files),
 string) and `events` (the event bus). It uses neither `artifacts` nor
 `connections`.
 The contract is the documents in `specs/design/`. This file restates none of
-it. scrapes is an app, so it has no stories: its intent is the decisions
-document that delivered it, or what was agreed in conversation, together with
+it. scrapes is an app, so it has no stories: its intent is the brief that delivered it, or what was agreed in conversation, together with
 its templates under `assets/`, and the design is the record.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the

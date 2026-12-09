@@ -11,7 +11,7 @@ The specs describe the **current target**, not a commitment to earlier designs. 
 
 ## Layout
 
-- `specs/stories/` — user stories, one group per file (`S<int>-<slug>.md`). The intent the designs realise; written first, carry no ids. Present only for a command-line program, whose literal output is its product. Absent for a library, whose intent is the interface agreed in conversation, and for an app, whose intent is the decisions document that delivers it or the intent agreed in conversation, together with the templates under its `assets/`; `draft-design` locks either in. The sub-project's `AGENTS.md` says which kind it is. Format: `references/story-format.md`.
+- `specs/stories/` — user stories, one group per file (`S<int>-<slug>.md`). The intent the designs realise; written first, carry no ids. Present only for a command-line program, whose literal output is its product. Absent for a library, whose intent is the interface agreed in conversation, and for an app, whose intent is the brief that delivers it or the intent agreed in conversation, together with the templates under its `assets/`; `draft-design` locks either in. The sub-project's `AGENTS.md` says which kind it is. Format: `references/story-format.md`.
 - `specs/design/` — design documents (`D<int>-<slug>.md`). Authored by `draft-design`, never by the build run.
 - `specs/issues/` — escalation channel; one markdown file per open issue, named `<slug>.md` (issues carry no minted id).
 - `AGENTS.md` — beside `specs/`; declares the sub-project's toolchain, test files, gates, and commit conventions (below). Authored outside the build run, which treats it as read-only.

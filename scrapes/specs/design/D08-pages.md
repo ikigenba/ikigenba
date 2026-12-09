@@ -16,7 +16,7 @@ The landing page is the root of the banner's trail; a run page is one level belo
 
 ## Who started a run
 
-A run started by a `scrape` call shows the caller's email; one started by a cron delivery shows `cron` and the trigger's slug (decision 4, the assets agent's call in the decisions log). The data carries both, `StartedBy` (the email, empty for a delivery) and `Trigger` (the slug, empty for a call), and the template chooses; the words are the template's.
+A run started by a `scrape` call shows the caller's email; one started by a cron delivery shows `cron` and the trigger's slug (decision 4, the assets agent's call in the delivery log). The data carries both, `StartedBy` (the email, empty for a delivery) and `Trigger` (the slug, empty for a call), and the template chooses; the words are the template's.
 
 ## Pages show what is stored
 

@@ -46,7 +46,7 @@ build run writes the Go source, the tests, `go.mod`'s requirements and
 `go.sum`, the catalog's migrations under `migrations/`, which the root package
 embeds, and everything under `etc/` (`etc/manifest.toml`, and the nginx
 fragment `etc/nginx.conf` if design names one). The delivery that created
-prompts seeded `go.mod`, `go.sum` and `etc/` from its decisions document; the
+prompts seeded `go.mod`, `go.sum` and `etc/` from its brief; the
 build run owns them from then on and changes them as design says. It never
 writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or
 `.golangci.yml`. `state/` is where a running prompts keeps `prompts.db` and
@@ -57,7 +57,7 @@ it.
 
 ## Assets
 
-prompts is an app, so it has no stories: its intent is the decisions document
+prompts is an app, so it has no stories: its intent is the brief
 that delivered it, or the intent agreed in conversation, together with its
 templates under `assets/`, and the design in `specs/design/` is the record.
 

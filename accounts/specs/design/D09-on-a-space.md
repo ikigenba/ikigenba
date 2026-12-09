@@ -353,7 +353,7 @@ Each row is an outcome the walk checks and the documents that own it. A row nami
 
 ## The finish line
 
-The delivery carries accounts to `us`, as the decisions document's Finish line and Sequence settle it:
+The delivery carries accounts to `us`, as the brief's Finish line and Sequence settle it:
 
 1. Build: the gap closed and the gates pass, including the `accountsd` arm64 build.
 2. The sandbox walk above.
@@ -361,7 +361,7 @@ The delivery carries accounts to `us`, as the decisions document's Finish line a
 
 The preconditions above come first: infra applied, `devctl hosts set us`, opsctl's five keys set and `init` run.
 
-On the space, with the space token and through the gateway, the delivery makes the eight checks of the decisions document's Finish line:
+On the space, with the space token and through the gateway, the delivery makes the eight checks of the brief's Finish line:
 
 1. `host01` provisions to `running` and `sync`, with a full report.
 2. `acme.<hosts domain>` resolves to `host01`'s EIP.
@@ -372,7 +372,7 @@ On the space, with the space token and through the gateway, the delivery makes t
 7. Restarting accounts during a create and a resize, and restarting the daemon during an apply, resumes and settles with no orphaned resource.
 8. SSM reaches the host, and `acme` and `bugs` are gone from `us`.
 
-The self-service release's finish line is its decisions document's, and it adds no check to these.
+The self-service release's finish line is its brief's, and it adds no check to these.
 
 The host-names release adds the eight checks of its own Finish line (host-names log P4, P5). They run on `us` after the next suite release is deployed, with no one having touched `host04` by hand, on `host04` (the one existing host, carrying `mgd`) and on a disposable host created and deleted through the gateway:
 
@@ -469,7 +469,7 @@ The host toolchain release (`D15-machine`'s The gcc toolchain, The shell startup
 5. `/var/lib/accountsd/skel` on the host made before is still there, as it was.
 6. `git config --file /etc/gitconfig --get-all safe.directory` lists `/srv/<account>` and `/srv/<account>/repos/*` once each for every active account, the host made before included; a user running `git status` in a repository under `/srv/<account>/repos/` that another member made gets no "dubious ownership" refusal. After `remove_account` of the throwaway account, neither value is listed.
 
-The simple protected programs release adds no precondition and no migration. Its checks are its decisions document's Finish line, made on scratch hosts and never by experiment on `host01`: one created while `us` still runs `release-116` and carried through the deploy, and one created after it. Each holds a throwaway account with two ordinary users, neither an admin, and a second throwaway account with a user of its own. A member calls `protect` on their box socket through `accountsd-mcp`; a check that reads the host is made as root through SSM.
+The simple protected programs release adds no precondition and no migration. Its checks are its brief's Finish line, made on scratch hosts and never by experiment on `host01`: one created while `us` still runs `release-116` and carried through the deploy, and one created after it. Each holds a throwaway account with two ordinary users, neither an admin, and a second throwaway account with a user of its own. A member calls `protect` on their box socket through `accountsd-mcp`; a check that reads the host is made as root through SSM.
 
 1. A member puts a compiled program in `/srv/<account>/bin` and protects it by name: the answer is done, `ls -l` shows it owned by `_<account>` and the account's group with mode `-rwsr-x---`, and it runs as `_<account>` for that member and for the second member, each calling it by name (simple protected outcomes 2 and 3).
 2. The program makes its data folder under `/srv/<account>/data` with access for its owner only; neither member can list, read or write it directly (simple protected outcome 7).

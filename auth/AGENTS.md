@@ -4,7 +4,7 @@ auth signs users in and answers nginx's identity subrequest for every other app.
 
 ## Layout
 
-- `specs/` is the contract: `design/`. auth is an app, so it has no stories: its intent is the decisions document that delivered it, or conversation, plus its templates under `assets/`, and the design is the record.
+- `specs/` is the contract: `design/`. auth is an app, so it has no stories: its intent is the brief that delivered it, or conversation, plus its templates under `assets/`, and the design is the record.
 - `assets/` is the page markup, and `share/icon.svg` the service's icon, shown in the banner's trail and on home. The build run never writes them; the user or the delivering agent changes them.
 - `migrations/` holds the database's migrations, which the root package embeds; the build run writes it.
 - The root package `auth` embeds `migrations/` and `assets/`. `cmd/auth` is the binary. `internal/` is everything else, one package per concern.

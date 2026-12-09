@@ -112,7 +112,7 @@ locks that agreement in as design.
 An app has no stories either. What a user does and sees on its pages is
 copy and markup, which live in the templates under `assets/` and nowhere
 else (`../SKILL.md`, "Copy is not contract"); what its routes and tools do
-is settled by the decisions document that delivers it, or in conversation,
+is settled by the brief that delivers it, or in conversation,
 and `draft-design` locks that in as design. A story for a page would only
 restate the template.
 

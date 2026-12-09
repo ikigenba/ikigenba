@@ -32,7 +32,7 @@ and `db` (the bookmarks' handle and its migrations). It requires
 `golang.org/x/net` and uses its package `html` (the tokenizer that finds a
 page's icon links).
 The contract is the documents in `specs/design/`. This file restates none of
-it. home is an app, so it has no stories: its intent is the decisions document
+it. home is an app, so it has no stories: its intent is the brief
 that delivered it, or what was agreed in conversation, together with its
 templates under `assets/`, and the design is the record.
 
@@ -130,7 +130,7 @@ without its class, width, height, or invisible bounding path, as
 through appkit's `db` package, which brings `modernc.org/sqlite`: pure Go, so
 the release build stays cgo-free (gate 3), and already approved for the
 repository. home neither requires nor imports it directly. `golang.org/x/net`
-was approved by the decisions document that delivered bookmarks. Adding any
+was approved by the brief that delivered bookmarks. Adding any
 other external dependency needs approval first, the user's or a delivery's.
 
 ### Adopting appkit

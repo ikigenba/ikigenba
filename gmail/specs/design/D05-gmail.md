@@ -85,7 +85,7 @@ No error text carries the token, the session URI, the query, a label name, any h
 - **`gmail.called` is emitted by this package** through the writer in `Config`, as gdrive's client emits `drive.called`; `D09-trail` names it among the trail's events. Endpoint names are the API's method names, plus `upload.chunk` for each piece.
 - **`PushChunk` lives here**, 8 MiB, a multiple of the 256 KiB Google's resumable protocol asks of every piece but the last.
 - **No retry and no redirect policy of its own**: each request is sent once (decision 11: no retries), redirects left to `HTTP`.
-- **Rejected** (decisions document): Google's Go client library; parsing MIME from raw text (only Gmail's `full` tree is read); Gmail's `attachmentId` as an id.
+- **Rejected** (brief): Google's Go client library; parsing MIME from raw text (only Gmail's `full` tree is read); Gmail's `attachmentId` as an id.
 
 ## Consumer tasks
 

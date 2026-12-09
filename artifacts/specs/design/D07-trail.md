@@ -22,11 +22,11 @@ An event is made after the change it tells of is committed, never before, and ne
 
 ## Recorded decisions
 
-- Fixed names in place of webhooks' `webhook.<slug>.<kind>`: a path is not an event-name word, and a family keyed by path would be unbounded, as the decisions document says. A subscriber picks artifacts by `artifact.*` or by one name, and by the `path` attribute in its own code.
+- Fixed names in place of webhooks' `webhook.<slug>.<kind>`: a path is not an event-name word, and a family keyed by path would be unbounded, as the brief says. A subscriber picks artifacts by `artifact.*` or by one name, and by the `path` attribute in its own code.
 - One function, `Record`, serves every kind, since the three carry the same attributes; webhooks' `Name` has no counterpart.
 - `bytes` is an integer attribute, the store's `int64`; appkit carries any Go integer as a JSON number.
-- `artifact.orphaned` is trail-only by the orchestrator's decision: the decisions document asks that an orphan row be recorded in the trail, and the three bus names are reserved for changes callers make. It carries the owner as its user so a trail query for that user shows what became of the artifact.
-- The crash window between commit and emit is accepted, not closed (decisions document, decision 11).
+- `artifact.orphaned` is trail-only by the orchestrator's decision: the brief asks that an orphan row be recorded in the trail, and the three bus names are reserved for changes callers make. It carries the owner as its user so a trail query for that user shows what became of the artifact.
+- The crash window between commit and emit is accepted, not closed (brief, decision 11).
 
 ## Consumer tasks
 

@@ -36,7 +36,7 @@ gdrive believes the identity it is sent, as every sibling does (decision 17, as 
 
 - The secrecy guarantee is `D08-trail`'s, not this document's, departing from connections' and artifacts' layout, where the on-a-space document holds it: the root's package map gives `internal/trail` the secrecy rules across the app.
 - A missing `connections` entry, and connections unreachable at a tool call, are the refusal `unavailable` (orchestrator P3), stated at the run seam here and at the engine in `D06-transfers`. A missing `artifacts` entry is likewise `unavailable` at the call, at the point where a `pull` or `push` would send artifacts' `Head` of the path (orchestrator P1, P3); artifacts unreachable between the call and the work fails the transfer with reason `artifacts`, and connections unreachable then fails it `provider` (root decision R10). A missing or malformed `IKIGENBA_SERVICES` is every entry missing and does not refuse the start, connections' precedent.
-- **Deferred** (decisions document): signed URLs on artifacts; the gmail, m365 and other connectors; Microsoft as a provider. **Rejected**: waiting for gmail to lift the connections client into appkit, since its interface is fixed by connections' design and waiting would buy only a second appkit release.
+- **Deferred** (brief): signed URLs on artifacts; the gmail, m365 and other connectors; Microsoft as a provider. **Rejected**: waiting for gmail to lift the connections client into appkit, since its interface is fixed by connections' design and waiting would buy only a second appkit release.
 - `[home] group = "core"` (decision 1); a `connectors` group is deferred and rejected for now, since opsctl, the sandbox and appkit's services reader accept only `core` and `application`.
 
 ## Consumer tasks

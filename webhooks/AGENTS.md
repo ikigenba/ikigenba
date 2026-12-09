@@ -31,8 +31,7 @@ through), `db` (the database's handle and its migrations), `services` (the
 services file), `version` (the identity and its display string) and `events`
 (the event bus).
 The contract is the documents in `specs/design/`. This file restates none of
-it. webhooks is an app, so it has no stories: its intent is the decisions
-document that delivered it, or what was agreed in conversation, together with
+it. webhooks is an app, so it has no stories: its intent is the brief that delivered it, or what was agreed in conversation, together with
 its templates under `assets/`, and the design is the record.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the

@@ -14,7 +14,7 @@ telemetry keeps the suite's trail of events; every service posts to it and agent
 
 ## Assets
 
-telemetry is an app: it has no stories. Its intent is the decisions document that delivered it, or the intent agreed in conversation, together with its templates under `assets/`; the design is the record.
+telemetry is an app: it has no stories. Its intent is the brief that delivered it, or the intent agreed in conversation, together with its templates under `assets/`; the design is the record.
 
 `assets/` holds `landing.html` (template `landing`), `about.html` (template `about`) and `tools.html` (template `tools`), each opening with a comment naming the data it receives. They follow the repository's `design/` and are inputs to the spec. The root package embeds them, since Go's `embed` reaches only files at or below its own directory, and the code parses them into the set appkit's `page.Templates` returns and executes them by name. Code never writes markup of its own, not even a fragment or an error page. Every word a person or an agent reads, and every class, id and attribute, lives in the asset and nowhere else; a test, a requirement and the source never spell one. Design names each template and the data it receives, never its text, hooks, markup or styles. A test proves a page by executing the named template with the data the design says and comparing, or by checking that a value the test supplied appears in the body; it never looks for a word or a tag. A change to copy or markup is an edit to the asset alone. A template that is missing or wrong, or one that cannot show a state the design names, is filed in `specs/issues/`; the run never edits an asset to close one.
 

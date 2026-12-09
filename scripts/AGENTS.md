@@ -48,7 +48,7 @@ written outside the run and read-only to it.
 
 ## Assets
 
-scripts is an app, so it has no stories: its intent is the decisions document
+scripts is an app, so it has no stories: its intent is the brief
 that delivered it, or the intent agreed in conversation, together with its
 templates under `assets/`, and the design in `specs/design/` is the record.
 

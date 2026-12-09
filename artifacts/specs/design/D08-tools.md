@@ -31,8 +31,8 @@ A path that breaks the rule (`store.ValidPath`) is refused with `tools.InvalidPa
 
 ## Recorded decisions
 
-- An invalid path is its own refusal, not "no such artifact" as webhooks refuses an invalid slug: the files surface tells the two apart (400 and 404, decisions document 4), and the tools say the same thing.
-- A non-owner's `delete` is refused as not the owner, not as an artifact that does not exist as webhooks does: every user can see every artifact, so hiding its existence would hide nothing (decisions document 8).
+- An invalid path is its own refusal, not "no such artifact" as webhooks refuses an invalid slug: the files surface tells the two apart (400 and 404, brief 4), and the tools say the same thing.
+- A non-owner's `delete` is refused as not the owner, not as an artifact that does not exist as webhooks does: every user can see every artifact, so hiding its existence would hide nothing (brief 8).
 - `delete` is `mcp.Destructive`; `list`, `show` and `import` are `mcp.Read`. `import` reads the store to judge the path's owner and changes nothing, so it is a read tool, and the gateway lists it among the read tools.
 - `list` is registered through appkit's typed `mcp.AddTool`, as `dummy`'s `list_widgets` is, so `tools/list` publishes an output schema carrying `next`'s description; `show` and `import` stay on `mcp.AddRawTool` (`D09-import`), and `delete` keeps its registration. Typed `AddTool` panics on a tag holding a comma, so `Listed`'s and `ArtifactList`'s tags carry no `omitempty`: `Expires` is `json:"expires"` and `Next` `json:"next"`. appkit's typed result still leaves a nil pointer's member out of the structured content, which is where the requirements state that `expires` and `next` are absent, not in what `encoding/json` alone makes of the structs, which writes `null`.
 - `list` keeps its whole-space scope and its order by path, now a page at a time; `shape/` names "artifacts by path" as the usual key, and the `path` column's `UNIQUE` index backs it, so the schema is unchanged. The page-size refusal comes before the token's because `paging.Window` is read first, as in `dummy`.

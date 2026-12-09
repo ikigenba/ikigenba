@@ -24,7 +24,7 @@ Attributes name what happened, the ids of what it touched and, on `run.finished`
 
 ## Departures from scripts
 
-prompts' trail is scripts' with these changes, all from the decisions document's trail decision (14):
+prompts' trail is scripts' with these changes, all from the brief's trail decision (14):
 
 - **Keys.** The entity keys are `prompt` (scripts' `script`) and `prompt_run` (scripts' `run`). A second run prefix is deliberate: a `run_` id means a scripts run suite-wide, and a trace tells the two apart from the id alone. The event names keep `run.started` and `run.finished`; only the attribute key and the id prefix change.
 - **No `sha`.** prompts has no git, so `run.started` loses `sha`.
