@@ -56,7 +56,7 @@ Personal tools:
 
 - `agent-monitor` watches the coding agents running on the developer's machine. Nothing depends on it.
 
-Not sub-projects: `design/` holds the visual style every page follows, `shape/` holds the conventions every service shares, such as how a list pages, and `.agents/skills/` holds the spec workflow, which is shared across projects.
+Not sub-projects: `design/` holds the visual style every page follows, `shape/` holds the conventions every service shares, such as how a list pages, and `.agents/skills/` holds the spec workflow, which is shared across projects. `delivered/` holds the documents of past deliveries that the designs cite by number, kept unchanged and never edited; it is not a place for new documents, since a new delivery's brief lives in `~/projects/brain/briefs/` and is temporary.
 
 ## Working rules
 

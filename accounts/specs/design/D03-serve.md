@@ -14,7 +14,7 @@ It is the suite's app serve path with three changes:
 - It builds two more MCP servers, which hold the box tools a host's users reach through their host's daemon at `/accountsd/v1/box`.
 - It drops what accounts has no use for: no sibling client and no bus paths.
 
-This document declares `internal/server` and `internal/web`. Outcomes cited as outcome N are those of /home/mgreenly/Documents/ikigenba-ssh-hosts.md; self-service outcome N is outcome N of /home/mgreenly/Documents/ikigenba-self-service-accounts.md.
+This document declares `internal/server` and `internal/web`. Outcomes cited as outcome N are those of delivered/ikigenba-ssh-hosts.md; self-service outcome N is outcome N of delivered/ikigenba-self-service-accounts.md.
 
 What this document cites from the others:
 

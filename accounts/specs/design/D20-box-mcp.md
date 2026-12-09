@@ -1,6 +1,6 @@
 # D20-box-mcp
 
-Outcomes cited as outcome N are those of /home/mgreenly/Documents/ikigenba-self-service-accounts.md.
+Outcomes cited as outcome N are those of delivered/ikigenba-self-service-accounts.md.
 
 `accountsd-mcp` is the local MCP server every host carries (outcome 16). It is not a binary of its own: it is `accountsd` run through the link `linux.MCPHelper` (`/usr/local/libexec/accountsd-mcp`), which D15's `Apply` keeps beside `accountsd-session`, and D14's argv[0] dispatch hands it to `boxmcp.Run(ctx, os.Stdin, os.Stdout, os.Getenv)`. Claude Code starts it as a child process through the plugin's `.mcp.json` (D15) and speaks MCP to it over stdio. It holds no authority and stores no secret (outcome 17): it answers the protocol's housekeeping itself and relays every tool request, as the bytes it read, over the unix socket `accountsd` serves (D14), which reads the caller's uid from the kernel and forwards the request to accounts (D11, D13). The tool list, the tool descriptions, the schemas and every tool result come from accounts (D19), so nothing here knows a tool. This document owns package `internal/boxmcp`: the stdio server, the socket's wire (`Answer`, `WriteAnswer`, the socket path and the variable that overrides it) and its one copy constant of substance, `NotAnswering`. The daemon's side of the socket (listening, peer credentials, refusals, the forward) is D14's.
 
