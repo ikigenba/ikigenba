@@ -1099,6 +1099,36 @@ Postconditions:
 - `wip` is up with `auth` and `dummy` recorded, the generated files and the unit files written and every unit active; `sandbox url` prints the listing.
 - The stored token is unchanged, and auth's `token create` was not run.
 
+## A developer brings up a sandbox whose stored token file holds no token
+
+Something other than a bearer token sits at `<data>/token`: a file whose content is not one line beginning `ikp_` with no whitespace, as when it was edited by hand. `up` cannot tell what it is, so it does not ask auth about it and does not replace it: it fails at its last step with the same file error `sandbox token` reports for the same file, never showing the file's content. An entry `up` cannot read fails the same way, with the system's reason in place of `does not hold a bearer token`, such as `is a directory`. `up` reads at most 65537 bytes of the file, so what it holds never grows with the file: a file longer than 65536 bytes fails the same way with the reason `is longer than 65536 bytes`, even when it would be a bearer token. Nothing is printed on stdout, since the listing is printed only by an `up` that finished. The sandbox stays up as it was brought up; once the developer removes the file or stores a token with `sandbox token set`, the next `up` checks or makes one.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: /home/me/.local/state/ikigenba/sandbox/wip/token: does not hold a bearer token
+```
+
+Exits 1. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is inside `/home/me/src/ikigenba/wip`.
+- `wip` is known with port `7400`, and its last `up` recorded `auth` and `dummy`.
+- `/home/me/.local/state/ikigenba/sandbox/wip/token` is a file no longer than 65536 bytes that holds `hunter2`.
+
+Postconditions:
+
+- `wip` is up with `auth` and `dummy` recorded, the generated files and the unit files written and every unit active; `sandbox url` prints the listing.
+- `/home/me/.local/state/ikigenba/sandbox/wip/token` is unchanged, the same file holding `hunter2`, which appears on neither stream.
+- auth's `/check` was not asked about it, and auth's `token create` was not run.
+
 ## A developer brings up a sandbox whose app's nginx configuration nginx refuses
 
 An app's own nginx configuration goes into the sandbox's nginx configuration as the checkout holds it, as the routing group tells, so a mistake in it is found by nginx, not by `up`. `up` has nginx test the configuration it has staged and, when nginx refuses it, quotes nginx's output, which names the file and line at fault. Here dummy's `etc/nginx.conf` misspells a directive.
