@@ -492,7 +492,7 @@ The Claude Code channel, Rex and Codex release (`D15-machine`'s The box MCP serv
 4. `journalctl -u accountsd` on each host holds no line with `DiagClaudeCode`'s, `DiagRex`'s or `DiagCodex`'s words after the first successful apply.
 5. Idempotent: over the next hour, `dnf history` gains no transaction, `rpm -qa 'gpg-pubkey*'` is unchanged, and `/opt/codex` and `/var/lib/accountsd/codex.digest` are unchanged.
 6. A user added to the account, signed in over SSH with a command and no terminal: `ssh <user>@<host> codex --version` prints a version and exits 0; `command -v codex codex-code-mode-host codex-exec-server` prints the three paths under `/usr/local/bin`; `ssh <user>@<host> rex --help` exits 0 (rex has no `--version` flag; its version is `rpm -q rex`'s).
-7. That user runs `rex server install` without root and it succeeds; nothing is written as root for it, and the system units of check 2 stay masked.
+7. That user runs `rex server start` without root and it succeeds, and `rex server status` then shows the server running; nothing is written as root for it, and the system units of check 2 stay masked.
 8. Upgrades: when a newer Codex release is published while the checks run, the first check after `/var/lib/accountsd/codex-upgraded` is a day old installs it, `codex --version` and `codex.digest` move to it, and check 3 holds again; when none is, a day after check 3 the Codex and Rex stamps have moved forward by a day or more, and `codex.digest` and `/opt/codex` are unchanged. With `dnf-automatic` left as it is, `systemctl list-timers` shows no timer of accountsd's for Rex or Codex.
 9. The owner connects ChatGPT to `mg` over SSH as `mike` and runs a command through it, and connects the Rex client to `mg`. These two checks are the owner's alone.
 
