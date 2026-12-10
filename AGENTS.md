@@ -90,9 +90,9 @@ Every agent commit ends with a `Co-Authored-By:` trailer naming the agent. No su
 
 The apps are not designed to run alone; `sandbox` (built from `sandbox/` with `make install`) stands up the whole suite from the current worktree as user systemd units behind a local nginx.
 
-A worktree has one sandbox, the one `sandbox ls` shows for it, and it is the only one an agent ever uses. Every change is planned to be made on that worktree's branch and tested in that sandbox; nothing is tested anywhere else, and no other sandbox is ever created. Services can be restarted: to test changed code, rebuild the changed app's binary into the sandbox and restart its service. With `<name>` from `sandbox ls`, in the app's directory: `go build -o ~/.local/state/ikigenba/sandbox/<name>/bin/<app>.new ./cmd/<app>`, move it over `bin/<app>`, then `systemctl --user restart sandbox-<name>-<app>.service`.
+A worktree has one sandbox, the one `sandbox ls` shows for it, and it is the only one an agent ever uses. Every change is planned to be made on that worktree's branch and tested in that sandbox; nothing is tested anywhere else, and no other sandbox is ever created. An agent may `sandbox up`, `sandbox down` and `sandbox wipe` its own worktree's sandbox without asking. Services can be restarted: to test changed code, rebuild the changed app's binary into the sandbox and restart its service. With `<name>` from `sandbox ls`, in the app's directory: `go build -o ~/.local/state/ikigenba/sandbox/<name>/bin/<app>.new ./cmd/<app>`, move it over `bin/<app>`, then `systemctl --user restart sandbox-<name>-<app>.service`.
 
-`sandbox url`, `sandbox status` and `sandbox logs` read the sandbox; `sandbox --help` has the rest. Apps behind auth take `Authorization: Bearer $(sandbox token)`; when none is stored, ask the human to create one at the auth app and store it with `sandbox token set`.
+`sandbox url`, `sandbox status` and `sandbox logs` read the sandbox; `sandbox --help` has the rest. Apps behind auth take `Authorization: Bearer $(sandbox token)`. `sandbox up` makes that token when none is stored, for a made-up user, and `sandbox wipe` destroys it with the data. `sandbox token set` stores a person's own token instead, so an agent acts as them, for example to use the Google accounts they connected, which the made-up user cannot.
 
 ## Web assets
 
