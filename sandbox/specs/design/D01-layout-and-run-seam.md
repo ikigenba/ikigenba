@@ -2,9 +2,11 @@
 
 sandbox is a Go command-line program whose whole behaviour is reachable in-process. A test imports two packages: `internal/cli`, which holds the entry `Run` and the source-declared `Version`, and `internal/seam`, which holds the one injectable run seam every environmental dependency enters through. `cmd/sandbox` is a thin `main` that fills the seam from the real process and calls `Run`.
 
-The seam carries the current directory, the effective uid, the environment (as a lookup function, so a test points HOME and the XDG variables at temporary directories and supplies the secrets `up` reads, D05), and two process runners: `Exec`, which runs a program to completion and captures what it wrote, and `Stream`, which hands the program's standard output to a writer as it arrives (for `logs`). Every external program sandbox drives (`git`, `go`, `systemctl --user`, `journalctl --user`, `nginx`) is reached only through these runners, so the gates run with fakes and no real machine. There is no clock in the seam: nothing in the stories depends on time, and waiting for a lock blocks rather than times out. There is no file-system abstraction either: tests build real trees under temporary directories and point the seam at them.
+The seam carries the current directory, the effective uid, the environment (as a lookup function, so a test points HOME and the XDG variables at temporary directories and supplies the secrets `up` reads, D05), and two process runners: `Exec`, which runs a program to completion and captures what it wrote, and `Stream`, which hands the program's standard output to a writer as it arrives (for `logs`). Every external program sandbox drives (`git`, `go`, `systemctl --user`, `journalctl --user`, `nginx`, and auth's own `token create` command, D04) is reached only through these runners, so the gates run with fakes and no real machine. There is no clock in the seam: nothing in the stories depends on time, and waiting for a lock blocks rather than times out. There is no file-system abstraction either: tests build real trees under temporary directories and point the seam at them.
 
 A process runner returns a `Result` holding the program's standard output alone (for parsing a value, such as the git toplevel or a unit's state) and, separately, everything it wrote on both streams (the bytes a diagnostic quotes, as D02 states). A non-zero exit is a result, not an error; an error means the program could not be run at all or the run was cancelled. Each program starts as the leader of its own process group. Cancelling the context, which `cmd/sandbox` does on SIGINT and SIGTERM, kills that whole group (so `go build`'s compiler children die too) and returns, so an interrupted sandbox never leaves a child running. A Ctrl-C at the terminal still reaches sandbox itself, which is in the terminal's foreground group; the children, in their own groups, are stopped through the context.
+
+A command names the program, its arguments, its working directory and, optionally, its environment. With no environment given, the program inherits the sandbox process's own, which is what every program sandbox drives for the developer needs (`go` and `git` read the developer's settings). With one given, the program gets exactly those `KEY=VALUE` entries and nothing else: `up` runs auth's `token create` command with the environment auth's service gets from its env file (D04), so the token is made against the database the service uses and nothing of the developer's shell leaks in. The runner holds the given entries as the caller built them; they are the few lines of one env file, and nothing is added to them.
 
 The two streams of a child are read through two pipes, so the order between a standard-output write and a standard-error write that land close together is the order sandbox read them, not necessarily the order the child wrote them; within each stream the order is exact.
 
@@ -16,7 +18,7 @@ Paths: sandbox never consults its own process environment, working directory or 
 
 - R-XY02-AP3U: Package `internal/cli` MUST export `var Version string`, whose value MUST match `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`.
 
-- R-XZ7Y-OGUJ: Package `internal/seam` MUST export a `Cmd` struct whose fields are exactly `Path string`, `Args []string`, and `Dir string`.
+- R-L2PB-PCQ0: Package `internal/seam` MUST export a `Cmd` struct whose fields are exactly `Path string`, `Args []string`, `Dir string`, and `Env []string`.
 
 - R-Y0FV-28L8: Package `internal/seam` MUST export a `Result` struct whose fields are exactly `Stdout []byte`, `Output []byte`, and `ExitCode int`.
 
@@ -34,7 +36,9 @@ Paths: sandbox never consults its own process environment, working directory or 
 
 - R-Y8Z5-QMS3: `seam.Exec` MUST run the program named by `Cmd.Path` (looked up on the `PATH` of the sandbox process when it contains no slash) with exactly `Cmd.Args` as its arguments after the program name and `Cmd.Dir` as its working directory, verified with a script on a temporary `PATH` that writes its arguments and `pwd` to standard output.
 
-- R-OJVX-QLEL: `seam.Exec` MUST give the program the environment of the sandbox process unchanged, except that `PWD` MAY name `Cmd.Dir`, verified by running `env` with the argument `-0` and finding the set of variables it prints, `PWD` excluded, equal to the test process's own environment, `PWD` excluded, after the test has set a variable of its own.
+- R-L3X8-34GP: When `Cmd.Env` is nil, `seam.Exec` MUST give the program the environment of the sandbox process unchanged, except that `PWD` MAY name `Cmd.Dir`, verified by running `env` with the argument `-0` and finding the set of variables it prints, `PWD` excluded, equal to the test process's own environment, `PWD` excluded, after the test has set a variable of its own.
+
+- R-L554-GW7E: When `Cmd.Env` is non-nil, `seam.Exec` MUST give the program an environment holding exactly the `KEY=VALUE` entries of `Cmd.Env` and nothing inherited from the sandbox process, `PWD` included, verified by running `env` with the argument `-0` after the test has set a variable of its own: with a `Cmd.Env` of entries with distinct keys, one of which the test process also sets to a different value, the set of entries `env` prints MUST equal the set of entries of `Cmd.Env`; with an empty non-nil `Cmd.Env`, `env` MUST print nothing.
 
 - R-YCMU-VY06: `seam.Exec` MUST give the program an empty standard input (reading it yields end of file at once) and MUST NOT pass it the sandbox process's standard input, verified while the test process's `os.Stdin` is a pipe holding data: a `/bin/sh -c 'cat'` child MUST produce empty `Result.Stdout`.
 
@@ -58,7 +62,7 @@ Paths: sandbox never consults its own process environment, working directory or 
 
 - R-0EC6-P58T: `seam.Stream` MUST run the program, with its arguments and working directory, exactly as `seam.Exec` does.
 
-- R-0FK3-2WZI: `seam.Stream` MUST give the program the environment `seam.Exec` gives it.
+- R-L6D0-UNY3: `seam.Stream` MUST give the program the environment `seam.Exec` gives it for the same `Cmd`, verified both with a nil `Cmd.Env` and with a non-nil one by running `env` with the argument `-0`: the set of entries it writes to the writer MUST equal the set of entries it writes to `Result.Stdout` under `seam.Exec`.
 
 - R-0GRZ-GOQ7: `seam.Stream` MUST give the program an empty standard input, as `seam.Exec` does.
 
