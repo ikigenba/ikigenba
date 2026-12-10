@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/page"
@@ -49,6 +50,8 @@ serve.
 Commands:
   manifest    print the app manifest
   db status   print applied and pending migrations
+  token create --issuer <issuer> --subject <subject> --email <email> --name <name>
+              add the user if missing and print a new personal token
 
 Options:
   --help      print this help
@@ -93,6 +96,9 @@ func (w *lockedWriter) Write(b []byte) (int, error) {
 	return w.w.Write(b)
 }
 
+// DeliveryWait bounds how long token create waits for telemetry delivery.
+const DeliveryWait time.Duration = 10 * time.Second
+
 // Run executes one invocation and returns its exit status.
 func Run(ctx context.Context, p Process) int {
 	stderr := &lockedWriter{w: p.Stderr}
@@ -129,15 +135,91 @@ func Run(ctx context.Context, p Process) int {
 					args = args[1:]
 				}
 			}
+		case "token":
+			if len(args) > 1 {
+				if args[1] == "create" {
+					options, offence := parseTokenCreate(args[2:])
+					if offence != "" {
+						return usageError(stderr, offence)
+					}
+					return runTokenCreate(ctx, p, options)
+				}
+				args = args[1:]
+			}
 		}
-		kind := "unknown command"
-		if strings.HasPrefix(args[0], "--") {
-			kind = "unknown option"
-		}
-		_, _ = fmt.Fprintf(stderr, "auth: %s '%s'\n\nsee 'auth --help' for usage\n", kind, args[0])
-		return 2
+		return usageError(stderr, unknownArgument(args[0]))
 	}
 	return serve(ctx, p, stderr)
+}
+
+func unknownArgument(arg string) string {
+	kind := "unknown command"
+	if strings.HasPrefix(arg, "--") {
+		kind = "unknown option"
+	}
+	return fmt.Sprintf("%s '%s'", kind, arg)
+}
+
+func usageError(stderr io.Writer, message string) int {
+	_, _ = fmt.Fprintf(stderr, "auth: %s\n\nsee 'auth --help' for usage\n", message)
+	return 2
+}
+
+type tokenCreateArgs struct {
+	issuer  string
+	subject string
+	email   string
+	name    string
+}
+
+func parseTokenCreate(args []string) (tokenCreateArgs, string) {
+	var parsed tokenCreateArgs
+	options := [...]struct {
+		flag  string
+		value *string
+	}{
+		{"--issuer", &parsed.issuer},
+		{"--subject", &parsed.subject},
+		{"--email", &parsed.email},
+		{"--name", &parsed.name},
+	}
+	for len(args) > 0 {
+		arg := args[0]
+		var dest *string
+		for _, option := range options {
+			if option.flag == arg {
+				dest = option.value
+				break
+			}
+		}
+		if dest == nil {
+			return tokenCreateArgs{}, unknownArgument(arg)
+		}
+		if *dest != "" {
+			return tokenCreateArgs{}, fmt.Sprintf("option '%s' given more than once", arg)
+		}
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			return tokenCreateArgs{}, fmt.Sprintf("option '%s' needs a value", arg)
+		}
+		value := args[1]
+		if value == "" {
+			return tokenCreateArgs{}, fmt.Sprintf("option '%s' is empty", arg)
+		}
+		if arg == "--name" {
+			value = strings.TrimSpace(value)
+			if size := utf8.RuneCountInString(value); size < 1 || size > 64 {
+				return tokenCreateArgs{}, "option '--name' must be 1 to 64 characters"
+			}
+		}
+		*dest = value
+		args = args[2:]
+	}
+	for _, option := range options {
+		if *option.value == "" {
+			return tokenCreateArgs{}, fmt.Sprintf("missing option '%s'", option.flag)
+		}
+	}
+	return parsed, ""
 }
 
 func serve(ctx context.Context, p Process, stderr io.Writer) int {

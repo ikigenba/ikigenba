@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestRunTrailDelivery(t *testing.T) {
 
 func TestRunTrailBeforeServe(t *testing.T) {
 	// R-8B6Y-ZBZR
-	for _, kind := range []string{"command", "status", "usage", "config", "inherit", "database", "notify"} {
+	for _, kind := range []string{"command", "status", "usage", "token usage", "config", "inherit", "database", "notify"} {
 		t.Run(kind, func(t *testing.T) {
 			env := goodEnv()
 			p := baseProcess(env, testSource(t), nil)
@@ -200,6 +201,8 @@ func TestRunTrailBeforeServe(t *testing.T) {
 				p.Args = []string{"db", "status"}
 			case "usage":
 				p.Args = []string{"bogus"}
+			case "token usage":
+				p.Args = []string{"token", "--help"}
 			case "config":
 				delete(env, "GOOGLE_CLIENT_ID")
 			case "inherit":
@@ -227,18 +230,22 @@ func TestRunTrailBeforeServe(t *testing.T) {
 			if len(p.Sink.(*telemetry.Capture).Events()) != 0 {
 				t.Fatal("event before Serve")
 			}
-			if strings.Contains(p.Stderr.(*countWriter).String(), " event: ") {
-				t.Fatal("trail output before Serve")
+			for line := range strings.SplitSeq(p.Stderr.(*countWriter).String(), "\n") {
+				if strings.HasPrefix(line, "auth: undelivered event: ") || strings.HasPrefix(line, "auth: malformed event: ") {
+					t.Fatalf("trail output before Serve: %q", line)
+				}
 			}
 		})
 	}
 }
 
 func TestRunFailedServeTrail(t *testing.T) {
-	// R-BO79-FVLH
+	// R-BO79-FVLH R-O01O-W2QW R-ZIUQ-Z3D6
 	p := baseProcess(goodEnv(), testSource(t), &brokenListener{err: errors.New("broken accept")})
 	sink := &observedSink{reject: true}
+	stderr := new(trailWriteRecorder)
 	p.Sink = sink
+	p.Stderr = stderr
 	if code := Run(t.Context(), p); code != 1 {
 		t.Fatalf("code=%d", code)
 	}
@@ -246,17 +253,27 @@ func TestRunFailedServeTrail(t *testing.T) {
 	if len(events) != 2 || events[0].Name != "service.started" || events[1].Name != "service.stopping" || events[1].Attrs["reason"] != "failed" {
 		t.Fatalf("events=%+v", events)
 	}
-	var want strings.Builder
+	var want []string
 	for _, e := range events {
-		data, _ := e.MarshalJSON()
-		want.WriteString("auth: undelivered event: ")
-		want.Write(data)
-		want.WriteByte('\n')
+		data, err := e.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, "auth: undelivered event: "+string(data)+"\n")
 	}
-	want.WriteString("auth: broken accept\n")
-	if got := p.Stderr.(*countWriter).String(); got != want.String() {
-		t.Fatalf("stderr=%q", got)
+	want = append(want, "auth: broken accept\n")
+	if !slices.Equal(stderr.writes, want) || p.Stdout.(*bytes.Buffer).Len() != 0 {
+		t.Fatalf("stdout=%q stderr writes=%q, want %q", p.Stdout, stderr.writes, want)
 	}
+}
+
+type trailWriteRecorder struct {
+	writes []string
+}
+
+func (w *trailWriteRecorder) Write(b []byte) (int, error) {
+	w.writes = append(w.writes, string(b))
+	return len(b), nil
 }
 
 func TestRunTrailDrainWindow(t *testing.T) {

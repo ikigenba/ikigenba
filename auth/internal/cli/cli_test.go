@@ -43,6 +43,8 @@ serve.
 Commands:
   manifest    print the app manifest
   db status   print applied and pending migrations
+  token create --issuer <issuer> --subject <subject> --email <email> --name <name>
+              add the user if missing and print a new personal token
 
 Options:
   --help      print this help
@@ -101,7 +103,7 @@ func TestSurface(t *testing.T) {
 	rnd, issuer, dir, banner = p.Rand, p.OIDCIssuer, p.Dir, p.Banner
 	sink = p.Sink
 	_, _, _, _, _, _, _, _, _, _, _, _, _, _ = args, lookupEnv, unsetenv, pid, stdout, stderr, display, inherit, now, rnd, issuer, dir, banner, sink
-	// R-LUR4-A3IV R-7D1S-9R8B
+	// R-LUR4-A3IV R-ZIUQ-Z3D6
 	runFn := Run
 	p = baseProcess(goodEnv(), t.TempDir(), nil)
 	p.Args = []string{"--version"}
@@ -117,33 +119,121 @@ func TestCommands(t *testing.T) {
 		code      int
 	}{
 		{[]string{"--version"}, "test display\n", "", 0},                                                // R-8JXQ-OEIU
-		{[]string{"--help"}, wantUsage, "", 0},                                                          // R-P1AL-4VB4 R-7J5A-6LXS
+		{[]string{"--help"}, wantUsage, "", 0},                                                          // R-P1AL-4VB4 R-P8L6-GQP0
 		{[]string{"manifest"}, wantManifest, "", 0},                                                     // R-P2IH-IN1T R-6M7B-8W67
 		{[]string{"bogus"}, "", "auth: unknown command 'bogus'\n\nsee 'auth --help' for usage\n", 2},    // R-7KD6-KDOH R-P8LZ-FHRA
 		{[]string{"--bogus"}, "", "auth: unknown option '--bogus'\n\nsee 'auth --help' for usage\n", 2}, // R-P7E3-1Q0L
 		{[]string{"manifest", "extra"}, "", "auth: unknown command 'extra'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token"}, "", "auth: unknown command 'token'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token", "list", "create"}, "", "auth: unknown command 'list'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token", "--help", "create"}, "", "auth: unknown option '--help'\n\nsee 'auth --help' for usage\n", 2},
 	}
-	// R-7HXD-SU73 R-7LL2-Y5F6 R-7MSZ-BX5V R-7U4D-MJM1
+	// R-P7DA-2YYB R-7LL2-Y5F6 R-O01O-W2QW R-PC8V-M1X3 R-ZIUQ-Z3D6
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, "_"), func(t *testing.T) {
-			out := new(bytes.Buffer)
-			errOut := &countWriter{}
-			called := false
-			p := baseProcess(goodEnv(), t.TempDir(), nil)
-			p.Args, p.Stdout, p.Stderr = tt.args, out, errOut
-			p.LookupEnv = func(string) (string, bool) { called = true; return "", false }
-			p.Unsetenv = func(string) error { called = true; return nil }
-			p.Inherit = func(uintptr) (net.Listener, error) { called = true; return nil, errors.New("unexpected") }
-			code := Run(t.Context(), p)
-			if code != tt.code || out.String() != tt.out || errOut.String() != tt.diag || called {
-				t.Fatalf("code=%d out=%q diag=%q called=%v", code, out, errOut.String(), called)
-			}
-			assertEmptyDir(t, p.Dir)
-			if tt.diag != "" && errOut.calls != 1 {
-				t.Fatalf("diagnostic writes=%d", errOut.calls)
-			}
+			inUnchangedDirectories(t, func(t *testing.T, dir string) {
+				out := new(bytes.Buffer)
+				errOut := &countWriter{}
+				called := false
+				p := baseProcess(goodEnv(), dir, nil)
+				p.Args, p.Stdout, p.Stderr = tt.args, out, errOut
+				p.LookupEnv = func(string) (string, bool) { called = true; return "", false }
+				p.Unsetenv = func(string) error { called = true; return nil }
+				p.Inherit = func(uintptr) (net.Listener, error) { called = true; return nil, errors.New("unexpected") }
+				code := Run(t.Context(), p)
+				if code != tt.code || out.String() != tt.out || errOut.String() != tt.diag || called {
+					t.Fatalf("code=%d out=%q diag=%q called=%v", code, out, errOut.String(), called)
+				}
+				if tt.diag != "" && errOut.calls != 1 {
+					t.Fatalf("diagnostic writes=%d", errOut.calls)
+				}
+			})
 		})
 	}
+}
+
+func TestTokenCreateArgumentErrors(t *testing.T) {
+	// R-88Q1-S8JB R-8B5U-JS0P R-8CDQ-XJRE R-7LL2-Y5F6 R-ZIUQ-Z3D6
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing issuer first", nil, "missing option '--issuer'"},
+		{"missing subject next", []string{"--issuer", "i"}, "missing option '--subject'"},
+		{"missing email next", []string{"--issuer", "i", "--subject", "s"}, "missing option '--email'"},
+		{"missing name last", []string{"--issuer", "i", "--subject", "s", "--email", "e"}, "missing option '--name'"},
+		{"duplicate", []string{"--name", "n", "--name", "n"}, "option '--name' given more than once"},
+		{"duplicate before missing value", []string{"--issuer", "i", "--issuer"}, "option '--issuer' given more than once"},
+		{"duplicate before empty value", []string{"--subject", "s", "--subject", ""}, "option '--subject' given more than once"},
+		{"following option", []string{"--issuer", "--subject", "s"}, "option '--issuer' needs a value"},
+		{"following dash", []string{"--email", "-"}, "option '--email' needs a value"},
+		{"last option", []string{"--name"}, "option '--name' needs a value"},
+		{"empty name", []string{"--name", ""}, "option '--name' is empty"},
+		{"empty issuer", []string{"--issuer", ""}, "option '--issuer' is empty"},
+		{"whitespace name", []string{"--name", " \u2003\n"}, "option '--name' must be 1 to 64 characters"},
+		{"accepted name length", []string{"--name", " \u2003" + strings.Repeat("界", 64) + "\u2003 "}, "missing option '--issuer'"},
+		{"long name", []string{"--name", " " + strings.Repeat("界", 65) + " "}, "option '--name' must be 1 to 64 characters"},
+		{"invalid UTF-8 counts", []string{"--name", strings.Repeat("界", 64) + "\xff"}, "option '--name' must be 1 to 64 characters"},
+		{"long option with equals", []string{"--issuer=i"}, "unknown option '--issuer=i'"},
+		{"single dash unknown command", []string{"-i", "i"}, "unknown command '-i'"},
+		{"positional argument", []string{"extra"}, "unknown command 'extra'"},
+		{"first offence", []string{"--bogus", "--issuer", ""}, "unknown option '--bogus'"},
+		{"extra after all options", []string{"--name", "n", "--email", "e", "--issuer", "i", "--subject", "s", "extra"}, "unknown command 'extra'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inUnchangedDirectories(t, func(t *testing.T, dir string) {
+				p := baseProcess(goodEnv(), dir, nil)
+				p.Args = append([]string{"token", "create"}, tc.args...)
+				p.LookupEnv = func(string) (string, bool) { t.Fatal("command read environment"); return "", false }
+				p.Unsetenv = func(string) error { t.Fatal("command removed environment"); return nil }
+				p.Inherit = func(uintptr) (net.Listener, error) { t.Fatal("command inherited listener"); return nil, nil }
+				want := "auth: " + tc.want + "\n\nsee 'auth --help' for usage\n"
+				code := Run(t.Context(), p)
+				stderr := p.Stderr.(*countWriter)
+				if code != 2 || p.Stdout.(*bytes.Buffer).Len() != 0 || stderr.String() != want || stderr.calls != 1 {
+					t.Fatalf("code=%d stdout=%q stderr=%q writes=%d, want stderr=%q", code, p.Stdout, stderr, stderr.calls, want)
+				}
+				if events := p.Sink.(*telemetry.Capture).Events(); len(events) != 0 {
+					t.Fatalf("events=%+v", events)
+				}
+			})
+		})
+	}
+}
+
+func inUnchangedDirectories(t *testing.T, run func(*testing.T, string)) {
+	t.Helper()
+	t.Run("empty", func(t *testing.T) {
+		dir := t.TempDir()
+		run(t, dir)
+		assertEmptyDir(t, dir)
+	})
+	t.Run("with existing file", func(t *testing.T) {
+		dir := t.TempDir()
+		const name, content = "sentinel", "existing file contents\n"
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != name {
+			t.Fatalf("directory entries changed: %v", entries)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		got, err := root.ReadFile(name)
+		if err != nil || string(got) != content {
+			t.Fatalf("existing file = %q, error %v", got, err)
+		}
+	})
 }
 
 type countWriter struct {
@@ -416,7 +506,7 @@ func TestRunClosesListenerOnLaterFailure(t *testing.T) {
 }
 
 func TestServeReadinessAndInjectedSeam(t *testing.T) {
-	// R-7BTV-VZHM R-T2AT-YN14 R-T3IQ-CERT R-N3VE-FLYK R-N6B7-75FY R-5RXL-FWKQ R-OYUS-DBTQ
+	// R-7BTV-VZHM R-T2AT-YN14 R-T3IQ-CERT R-N3VE-FLYK R-N6B7-75FY R-5RXL-FWKQ R-OYUS-DBTQ R-P7DA-2YYB
 	for _, preexisting := range []bool{false, true} {
 		t.Run(strconv.FormatBool(preexisting), func(t *testing.T) {
 			source := testSource(t)

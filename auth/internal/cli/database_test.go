@@ -59,7 +59,7 @@ func assertEmptyDir(t *testing.T, dir string) {
 }
 
 func TestDatabaseStatus(t *testing.T) {
-	// R-7P8S-3GN9 R-7QGO-H8DY R-8MDJ-FY08 R-8NLF-TPQX R-7SWH-8RVC R-7GPH-F2GE R-7LL2-Y5F6 R-7MSZ-BX5V R-7D1S-9R8B
+	// R-7P8S-3GN9 R-7QGO-H8DY R-8MDJ-FY08 R-8NLF-TPQX R-7SWH-8RVC R-7GPH-F2GE R-7LL2-Y5F6 R-O01O-W2QW R-ZIUQ-Z3D6 R-P7DA-2YYB
 	for _, kind := range []string{"absent", "applied", "unknown", "invalid"} {
 		for _, relative := range []bool{false, true} {
 			t.Run(kind+"/relative="+map[bool]string{false: "false", true: "true"}[relative], func(t *testing.T) {
@@ -127,6 +127,35 @@ func TestDatabaseStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabaseStatusFailedOutput(t *testing.T) {
+	// R-O01O-W2QW R-7P8S-3GN9 R-8MDJ-FY08 R-ZIUQ-Z3D6
+	p := baseProcess(goodEnv(), t.TempDir(), nil)
+	p.Args = []string{"db", "status"}
+	want := new(failedStatusOutput)
+	err := db.Status(t.Context(), db.Config{Path: filepath.Join(p.Dir, "state", "auth.db"), Migrations: auth.Migrations()}, want)
+	if err == nil || want.accepted.Len() == 0 {
+		t.Fatalf("status fixture wrote %q with error %v", want.accepted.String(), err)
+	}
+	out := new(failedStatusOutput)
+	p.Stdout = out
+	code := Run(t.Context(), p)
+	stderr := p.Stderr.(*countWriter)
+	wantDiag := "auth: " + strings.ReplaceAll(err.Error(), "\n", " ") + "\n"
+	if code != 1 || out.accepted.String() != want.accepted.String() || stderr.String() != wantDiag || stderr.calls != 1 {
+		t.Fatalf("code=%d stdout=%q stderr=%q writes=%d", code, out.accepted.String(), stderr, stderr.calls)
+	}
+}
+
+type failedStatusOutput struct {
+	accepted bytes.Buffer
+}
+
+func (w *failedStatusOutput) Write(b []byte) (int, error) {
+	n, _ := w.accepted.Write(b[:min(len(b), 3)])
+	return n, errors.New("stdout\nfailed")
+}
+
 func sameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -135,7 +164,7 @@ func sameError(a, b error) bool {
 }
 
 func TestDatabaseCommandGrammar(t *testing.T) {
-	// R-7HXD-SU73 R-7VCA-0BCQ R-7U4D-MJM1 R-7LL2-Y5F6
+	// R-P7DA-2YYB R-7VCA-0BCQ R-PC8V-M1X3 R-7LL2-Y5F6
 	for _, args := range [][]string{{"db"}, {"db", "bogus"}, {"db", "--bogus"}, {"db", "--help"}, {"db", "manifest"}, {"db", "status", "--version"}, {"db", "status", "extra"}, {"db", "status", "--extra"}, {"--help", "extra"}, {"--help", "db", "status"}, {"--version", "--extra"}} {
 		t.Run(strings.Join(args, "/"), func(t *testing.T) {
 			p := baseProcess(goodEnv(), t.TempDir(), nil)
@@ -167,7 +196,7 @@ func TestDatabaseCommandGrammar(t *testing.T) {
 }
 
 func TestDatabaseOpenFailures(t *testing.T) {
-	// R-SYN4-TBT1 R-7D1S-9R8B
+	// R-SYN4-TBT1 R-ZIUQ-Z3D6 R-O01O-W2QW
 	for _, kind := range []string{"state file", "invalid"} {
 		for _, relative := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/relative=%v", kind, relative), func(t *testing.T) {
