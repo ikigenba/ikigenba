@@ -15,9 +15,9 @@ import (
 )
 
 func TestPackageRetryClocksAreIndependent(t *testing.T) {
-	// R-3C7X-MT02 R-3H3J-5VYU
+	// R-X9T4-DB8I R-X8L7-ZJHT
 	f := newPackageFixture(t)
-	node, browser := clientPackages[0], clientPackages[1]
+	node, browser, rex := clientPackages[0], clientPackages[1], clientPackages[2]
 	start := f.now
 	f.answer = func(call string) (linux.Result, bool) {
 		return linux.Result{ExitCode: 7}, call == node.keyQuery()
@@ -44,7 +44,7 @@ func TestPackageRetryClocksAreIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.put(linux.ChromiumPath, "local wrapper", 0o755)
-	for _, p := range clientPackages {
+	for _, p := range []packageSpec{node, browser} {
 		f.put(p.stamp, "wait leaves stamp alone", 0o644)
 	}
 	before := snapshotApplyHost(t, f.root)
@@ -63,8 +63,9 @@ func TestPackageRetryClocksAreIndependent(t *testing.T) {
 	if from < 0 {
 		t.Fatal("missing Claude package query")
 	}
-	var requiredOwnership []string
-	for _, path := range []string{node.repo, node.stamp, browser.repo, browser.stamp, browserDefaults, linux.GnupgHome} {
+	// The Rex part is not paced; its quiet cycle runs its two queries.
+	requiredOwnership := []string{rex.keyQuery(), rex.packageQuery()}
+	for _, path := range []string{node.repo, node.stamp, browser.repo, browser.stamp, browserDefaults, linux.GnupgHome, rex.repo, rex.stamp} {
 		if call := f.ownershipCall(path); call != "" {
 			requiredOwnership = append(requiredOwnership, call)
 		}
@@ -77,9 +78,9 @@ func TestPackageRetryClocksAreIndependent(t *testing.T) {
 		}
 		got = slices.Delete(got, i, i+1)
 	}
-	// Both parts can see the same owner of the shared directory because Execute is a recorder.
-	if second := f.ownershipCall(linux.GnupgHome); second != "" && len(got) == 1 && got[0] == second {
-		got = nil
+	// Every part can see the same owner of the shared directory because Execute is a recorder.
+	if shared := f.ownershipCall(linux.GnupgHome); shared != "" {
+		got = slices.DeleteFunc(got, func(call string) bool { return call == shared })
 	}
 	if len(got) != 0 {
 		t.Fatalf("unexpected paced cycle commands %v", got)
@@ -102,7 +103,7 @@ func TestPackageRetryClocksAreIndependent(t *testing.T) {
 }
 
 func TestPackageRetryDoesNotSuppressBackwardTime(t *testing.T) {
-	// R-3C7X-MT02
+	// R-X9T4-DB8I
 	for _, p := range clientPackages {
 		t.Run(p.name, func(t *testing.T) {
 			f := newPackageFixture(t)
@@ -112,7 +113,7 @@ func TestPackageRetryDoesNotSuppressBackwardTime(t *testing.T) {
 			f.cycle()
 			f.now = f.now.Add(-time.Second)
 			f.answer = nil
-			for _, stamp := range []string{linux.NodeStamp, linux.ChromeStamp, linux.ClaudeStamp} {
+			for _, stamp := range []string{linux.NodeStamp, linux.ChromeStamp, linux.RexStamp, linux.ClaudeStamp} {
 				f.put(stamp, stampText(f.now), 0o644)
 			}
 			f.cycle()
@@ -188,10 +189,10 @@ func TestPackageUpgradeWritesPersistentStampOnEveryAttempt(t *testing.T) {
 }
 
 func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
-	// R-3DFU-0KQR R-3IBF-JNPJ
+	// R-XDGT-IMGL R-3IBF-JNPJ
 	f := newPackageFixture(t)
 	gid := fixtureFolderID(t)
-	node, browser := clientPackages[0], clientPackages[1]
+	node, browser, rex := clientPackages[0], clientPackages[1], clientPackages[2]
 	const acct = "citron"
 	const name = "alice"
 	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice\ncitron:x:%d:alice\nalice:x:24001:\n", gid), 0o644)
@@ -205,7 +206,7 @@ func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
 		switch call {
 		case claudeKeyProbe:
 			return linux.Result{ExitCode: 7}, true
-		case node.packageQuery(), node.dnf("install"):
+		case node.packageQuery(), node.dnf("install"), browser.packageQuery(), browser.dnf("install"):
 			return linux.Result{ExitCode: 1}, true
 		}
 		return f.installAnswers(call)
@@ -220,19 +221,20 @@ func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
 	f.expectFile(node.repo, node.repoBody, 0o644)
 	f.expectFile(node.stamp, "prior install stamp\n", 0o644)
 	f.expectAbsent(node.key)
-	expectPackageOrder(t, f.commands, claudeKeyProbe, node.keyQuery(), node.dnf("install"), browser.keyQuery(), browser.packageQuery())
-	f.expectFetches(node.url)
+	expectPackageOrder(t, f.commands, claudeKeyProbe, node.keyQuery(), node.dnf("install"),
+		browser.keyQuery(), browser.dnf("install"), rex.keyQuery(), rex.packageQuery())
+	f.expectFetches(node.url, browser.url)
 	claudeFailure := &linux.CommandError{Label: "rpm", Result: linux.Result{ExitCode: 7}}
-	nodeFailure := &linux.CommandError{Label: "dnf install", Result: linux.Result{ExitCode: 1}}
-	want := fmt.Sprintf("accountsd: %s: %s\n", linux.DiagClaudeCode, claudeFailure) + node.diag(nodeFailure)
+	installFailure := &linux.CommandError{Label: "dnf install", Result: linux.Result{ExitCode: 1}}
+	want := fmt.Sprintf("accountsd: %s: %s\n", linux.DiagClaudeCode, claudeFailure) + node.diag(installFailure) + browser.diag(installFailure)
 	if f.stderr.String() != want {
 		t.Fatalf("diagnostics = %q, want %q", f.stderr.String(), want)
 	}
 }
 
 func TestBrowserDefaultsAndChromiumLink(t *testing.T) {
-	// R-3H3J-5VYU R-3FVM-S485
-	browser := clientPackages[1]
+	// R-X8L7-ZJHT R-XC8X-4UPW
+	browser, rex := clientPackages[1], clientPackages[2]
 	for _, kind := range []string{"absent", "regular file", "stale link", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newPackageFixture(t)
@@ -257,11 +259,14 @@ func TestBrowserDefaultsAndChromiumLink(t *testing.T) {
 					f.expectFile(browserDefaults, "keep this until browser", 0o600)
 				case browser.keyQuery():
 					f.expectFile(browserDefaults, browserDefaultsBody, 0o644)
+				case rex.keyQuery():
+					// The Rex part, after the browser's, must not write the file.
+					f.put(browserDefaults, "left by hand", 0o600)
 				}
 				return linux.Result{}, false
 			}
 			f.cycle()
-			f.expectFile(browserDefaults, browserDefaultsBody, 0o644)
+			f.expectFile(browserDefaults, "left by hand", 0o600)
 			if kind == "directory" {
 				f.expectFile(linux.ChromiumPath+"/keep", "directory contents", 0o600)
 				if got := f.stderr.String(); !strings.HasPrefix(got, "accountsd: "+browser.diagnostic+": ") ||
@@ -312,7 +317,7 @@ func assertChromiumCommands(t *testing.T, f *packageFixture, expected string) {
 }
 
 func TestFailedBrowserInstallLeavesChromiumAlone(t *testing.T) {
-	// R-3FVM-S485 R-3DFU-0KQR
+	// R-XC8X-4UPW R-XDGT-IMGL
 	browser := clientPackages[1]
 	f := newPackageFixture(t)
 	f.put(linux.ChromiumPath, "existing launcher", 0o755)

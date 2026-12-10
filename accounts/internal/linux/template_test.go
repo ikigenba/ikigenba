@@ -92,7 +92,7 @@ func TestTemplateContract(t *testing.T) {
 }
 
 func TestApplyTemplateCommandSequence(t *testing.T) {
-	// R-WUP1-E552 R-3TAI-ZLDS R-3ENQ-ECHG R-39S4-V9IO R-2YBD-HLHU
+	// R-WUP1-E552 R-WBNX-NQH2 R-VN9Y-0BN6 R-39S4-V9IO R-2YBD-HLHU
 	for _, setting := range []struct{ url, ref string }{
 		{}, {"https://example.test/my/team", "refs/branch"}, {"", "custom"}, {"https://example.test/other", ""},
 	} {
@@ -186,7 +186,7 @@ func checkTemplateFailure(t *testing.T, err error, state protocol.DesiredState, 
 }
 
 func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
-	// R-7PPO-6RYQ
+	// R-WCVU-1I7R
 	for _, setting := range []struct{ url, ref string }{
 		{"http://example.test/team", "main"},
 		{"https://example.test/team", "-c"},
@@ -207,7 +207,7 @@ func TestApplyRefusesInvalidTemplateSettingsWhenNeeded(t *testing.T) {
 }
 
 func TestApplyTemplateGitFailureReportsDiagnostic(t *testing.T) {
-	// R-3LZ4-OYXM R-2YBD-HLHU
+	// R-WE3Q-F9YG R-2YBD-HLHU
 	for _, step := range []string{"clone", "rev-parse", "ls-tree", "checkout"} {
 		t.Run(step, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -239,7 +239,7 @@ func TestApplyTemplateGitFailureReportsDiagnostic(t *testing.T) {
 }
 
 func TestApplyTemplateRevParseRequiresExactCommit(t *testing.T) {
-	// R-3LZ4-OYXM
+	// R-WE3Q-F9YG
 	for _, output := range []string{
 		strings.ToUpper(fixtureCommit) + "\n", fixtureCommit, fixtureCommit + "a\n",
 		fixtureCommit + "\r\n", strings.Repeat("a", 64) + "\n",
@@ -379,7 +379,7 @@ func TestApplyTemplateRejectsInvalidCheckedOutFiles(t *testing.T) {
 }
 
 func TestApplyCloneFailureSkipsCreationsAndReconcilesTheRest(t *testing.T) {
-	// R-7M1Z-1GQN R-7QXK-KJPF R-XYXQ-0KLZ
+	// R-WGJJ-6TFU R-WSQJ-0IUS R-XYXQ-0KLZ
 	f, state := newHomeFixture(t)
 	state.TemplateURL, state.TemplateRef = "https://example.test/team", "feature"
 	state.Accounts = append([]protocol.Account{
@@ -497,7 +497,7 @@ func TestApplyCloneCleanupFailureReturnsFirstError(t *testing.T) {
 }
 
 func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
-	// R-7OHR-T081 R-7N9V-F8HC R-79UZ-7RBP R-TNA2-M2KU
+	// R-WAG1-9YQD R-WHRF-KL6J R-WLF4-PWEM R-W808-IF8Z
 	f := newHardeningFixture(t)
 	f.template["home/AGENTS.md"] = homeTemplateBody
 	const rawName = "file-\xff"
@@ -641,7 +641,7 @@ func TestApplySharesCloneAndInspectKeepsCommitsByID(t *testing.T) {
 }
 
 func TestApplyRefusesACloneAncestorSymlink(t *testing.T) {
-	// R-3ENQ-ECHG
+	// R-VN9Y-0BN6
 	for _, needed := range []bool{false, true} {
 		f, state := newHomeFixture(t)
 		if !needed {
@@ -673,7 +673,7 @@ func TestApplyRefusesACloneAncestorSymlink(t *testing.T) {
 }
 
 func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
-	// R-7OHR-T081 R-7M1Z-1GQN
+	// R-WAG1-9YQD R-WGJJ-6TFU
 	f := newSeedFixture(t)
 	f.state.TemplateURL, f.state.TemplateRef = "https://example.test/team", "feature"
 	f.put(seedMarker, seedPending, 0o600)
@@ -700,7 +700,7 @@ func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
 }
 
 func TestApplyTemplateDeadlineSkipsCreationButLaunchFailureStops(t *testing.T) {
-	// R-3TAI-ZLDS R-7M1Z-1GQN R-3IBF-JNPJ
+	// R-WBNX-NQH2 R-WGJJ-6TFU R-3IBF-JNPJ
 	for _, tc := range []struct {
 		name     string
 		cause    error

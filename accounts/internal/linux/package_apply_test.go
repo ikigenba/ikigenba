@@ -22,8 +22,8 @@ const browserDefaults = "/etc/default/google-chrome"
 const browserDefaultsBody = "repo_add_once=\"false\"\n"
 
 type packageSpec struct {
-	name, id, url, fingerprint, key, stamp, repo, repoBody, option, diagnostic string
-	keyError                                                                   error
+	name, id, url, fingerprint, key, stamp, repo, repoBody, option, gpgkey, diagnostic string
+	keyError                                                                           error
 }
 
 var clientPackages = []packageSpec{
@@ -40,6 +40,13 @@ var clientPackages = []packageSpec{
 		repoBody: "[google-chrome]\nname=google-chrome\nbaseurl=https://dl.google.com/linux/chrome/rpm/stable/$basearch\n" +
 			"enabled=1\ngpgcheck=1\ngpgkey=https://dl.google.com/linux/linux_signing_key.pub\n",
 		option: "--setopt=install_weak_deps=False", diagnostic: linux.DiagBrowser, keyError: linux.ErrBrowserKey,
+	},
+	{
+		name: "rex", id: "rex", url: linux.RexKeyURL, fingerprint: linux.RexKeyFingerprint,
+		key: linux.RexKeyFile, stamp: linux.RexStamp, repo: "/etc/yum.repos.d/rex.repo",
+		repoBody: "[rex]\nname=Rex (stable)\nbaseurl=https://pkgs.superlogical.com/rex/rpm/stable/$basearch\n" +
+			"enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://pkgs.superlogical.com/rex/keys/rex.asc\n",
+		gpgkey: "file:///var/lib/accountsd/rex.asc", diagnostic: linux.DiagRex, keyError: linux.ErrRexKey,
 	},
 }
 
@@ -59,7 +66,7 @@ func (p packageSpec) dnf(verb string) string {
 }
 
 func (p packageSpec) dnfCommand(verb string) []string {
-	args := []string{"dnf", verb, "-y", "--setopt=" + p.id + ".gpgkey="}
+	args := []string{"dnf", verb, "-y", "--setopt=" + p.id + ".gpgkey=" + p.gpgkey}
 	if p.option != "" {
 		args = append(args, p.option)
 	}
@@ -109,9 +116,11 @@ func newPackageFixture(t *testing.T) *packageFixture {
 		return res, err
 	}
 	f.put(linux.ClaudeStamp, stampText(f.now), 0o644)
+	f.put(claudeRepoPath, wantClaudeRepo, 0o644)
 	for _, p := range clientPackages {
 		f.put(p.stamp, stampText(f.now), 0o644)
 	}
+	f.maskRexUnits()
 	f.host = linux.New(f.env)
 	return f
 }
@@ -186,9 +195,9 @@ func (f *packageFixture) expectWork(p packageSpec, want ...string) {
 }
 
 func TestApplyMachinePackagePlan(t *testing.T) {
-	// R-FU5B-M0H6 R-3B01-919D R-G2OM-AEO1
+	// R-HT2H-ABQC R-XB10-R2Z7 R-G2OM-AEO1
 	f := newPackageFixture(t)
-	node, browser := clientPackages[0], clientPackages[1]
+	node, browser, rex := clientPackages[0], clientPackages[1], clientPackages[2]
 	for _, p := range clientPackages {
 		f.put(p.repo, "stale repository", 0o600)
 	}
@@ -196,7 +205,7 @@ func TestApplyMachinePackagePlan(t *testing.T) {
 	f.now = f.now.In(time.FixedZone("local", -5*60*60)).Add(750 * time.Millisecond)
 	f.answer = func(call string) (linux.Result, bool) {
 		switch call {
-		case node.keyQuery(), node.packageQuery(), browser.packageQuery():
+		case node.keyQuery(), node.packageQuery(), browser.packageQuery(), rex.packageQuery():
 			return linux.Result{ExitCode: 1}, true
 		case node.dnf("install"):
 			f.expectFile(node.repo, node.repoBody, 0o644)
@@ -205,15 +214,21 @@ func TestApplyMachinePackagePlan(t *testing.T) {
 			f.expectFile(browserDefaults, browserDefaultsBody, 0o644)
 		case browser.dnf("install"):
 			f.expectFile(browser.repo, browser.repoBody, 0o644)
+			f.expectFile(rex.repo, "stale repository", 0o600)
+		case rex.dnf("install"):
+			f.expectFile(rex.repo, rex.repoBody, 0o644)
 		}
 		return f.installAnswers(call)
 	}
 	f.cycle()
-	f.expectFetches(node.url, browser.url)
+	f.expectFetches(node.url, browser.url, rex.url)
 	f.expectWork(node, node.keyQuery(), node.packageQuery(), f.gpg(node), f.importKey(node), node.dnf("install"))
-	f.expectWork(browser, browser.keyQuery(), browser.packageQuery(), f.gpg(browser), browser.erase(), f.importKey(browser), browser.dnf("install"))
-	f.expectDNF(node.dnfCommand("install"), browser.dnfCommand("install"))
-	expectPackageOrder(t, f.commands, claudePackageProbe, node.keyQuery(), node.dnf("install"), browser.keyQuery(), browser.dnf("install"))
+	for _, p := range clientPackages[1:] {
+		f.expectWork(p, p.keyQuery(), p.packageQuery(), f.gpg(p), p.erase(), f.importKey(p), p.dnf("install"))
+	}
+	f.expectDNF(node.dnfCommand("install"), browser.dnfCommand("install"), rex.dnfCommand("install"))
+	expectPackageOrder(t, f.commands, claudePackageProbe, node.keyQuery(), node.dnf("install"),
+		browser.keyQuery(), browser.dnf("install"), rex.keyQuery(), rex.dnf("install"))
 	if f.stderr.Len() != 0 {
 		t.Fatalf("install diagnostics = %q", f.stderr.String())
 	}
@@ -224,14 +239,12 @@ func TestApplyMachinePackagePlan(t *testing.T) {
 	expectChromiumLink(t, f)
 
 	f.answer = nil
-	f.put(node.repo, "stale again", 0o600)
-	f.put(browser.repo, "stale again", 0o600)
-	f.setMode(node.stamp, 0o666)
-	f.setMode(browser.stamp, 0o666)
-	f.setMode(linux.GnupgHome, 0o722)
 	for _, p := range clientPackages {
+		f.put(p.repo, "stale again", 0o600)
+		f.setMode(p.stamp, 0o666)
 		f.put(p.key, "stale key", 0o600)
 	}
+	f.setMode(linux.GnupgHome, 0o722)
 	f.cycle()
 	f.expectFetches()
 	from := slices.Index(f.commands, claudePackageProbe)
@@ -247,16 +260,16 @@ func TestApplyMachinePackagePlan(t *testing.T) {
 			queries = append(queries, call)
 		}
 	}
-	wantQueries := []string{node.keyQuery(), node.packageQuery(), browser.keyQuery(), browser.packageQuery()}
+	wantQueries := []string{node.keyQuery(), node.packageQuery(), browser.keyQuery(), browser.packageQuery(), rex.keyQuery(), rex.packageQuery()}
 	if !slices.Equal(queries, wantQueries) {
 		t.Errorf("fresh package trace = %v, want %v", queries, wantQueries)
 	}
-	for _, path := range []string{node.repo, node.stamp, linux.GnupgHome, browserDefaults, browser.repo, browser.stamp, linux.ChromiumPath} {
+	for _, path := range []string{node.repo, node.stamp, linux.GnupgHome, browserDefaults, browser.repo, browser.stamp, linux.ChromiumPath, rex.repo, rex.stamp} {
 		call := f.ownershipCall(path)
 		if call != "" {
 			maxCalls := 1
 			if path == linux.GnupgHome {
-				maxCalls = 2 // Both parts can see the same owner because Execute is a recorder.
+				maxCalls = 3 // Every part can see the same owner because Execute is a recorder.
 			}
 			if count := ownership[call]; count < 1 || count > maxCalls {
 				t.Errorf("fresh-state ownership command %q occurred %d times, want 1 to %d", call, count, maxCalls)

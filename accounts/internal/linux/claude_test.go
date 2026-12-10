@@ -27,7 +27,7 @@ const (
 	claudeMarketDir    = "/usr/local/share/accountsd/claude"
 	claudePluginDir    = claudeMarketDir + "/plugins/accounts"
 	claudeRepoPath     = "/etc/yum.repos.d/claude-code.repo"
-	wantClaudeRepo     = "[claude-code]\nname=Claude Code\nbaseurl=https://downloads.claude.ai/claude-code/rpm/stable\nenabled=1\ngpgcheck=1\ngpgkey=https://downloads.claude.ai/keys/claude-code.asc\n"
+	wantClaudeRepo     = "[claude-code]\nname=Claude Code\nbaseurl=https://downloads.claude.ai/claude-code/rpm/latest\nenabled=1\ngpgcheck=1\ngpgkey=https://downloads.claude.ai/keys/claude-code.asc\n"
 	claudeKeyProbe     = "rpm -q gpg-pubkey-1a7ecace"
 	claudePackageProbe = "rpm -q claude-code"
 	claudeDnfFlags     = " -y --setopt=claude-code.gpgkey= claude-code"
@@ -56,7 +56,7 @@ func claudeFilePaths() []string {
 }
 
 func TestMCPHelperLink(t *testing.T) {
-	// R-SHMW-U4AB R-OD2V-MRI2
+	// R-SHMW-U4AB R-W1WQ-LKJI
 	if linux.MCPName != "accountsd-mcp" || linux.MCPHelper != "/usr/local/libexec/accountsd-mcp" {
 		t.Fatal("unexpected MCP helper name or location")
 	}
@@ -354,7 +354,7 @@ func (f *claudeFixture) expectClaudeStoppedAt(command string) {
 }
 
 func TestApplyClaudeConfigurationAndInstall(t *testing.T) {
-	// R-SOYB-4QQH R-R5AD-X4CD
+	// R-SOYB-4QQH R-X65F-800F
 	f := newClaudeFixture(t)
 	for _, file := range claudeFiles {
 		f.put(file.path, "incorrect bytes", 0o600)
@@ -455,7 +455,7 @@ type failingKeyReader struct{ err error }
 func (r failingKeyReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestApplyClaudeDownloadsKey(t *testing.T) {
-	// R-FKNN-X12D R-39S4-V9IO R-3ENQ-ECHG R-SSM0-A1YK R-R5AD-X4CD
+	// R-FKNN-X12D R-39S4-V9IO R-VN9Y-0BN6 R-SSM0-A1YK R-X65F-800F
 	const pinnedListing = "pub:fixture\nfpr:::::::::" + linux.ClaudeKeyFingerprint + ":\nsub:fixture\nfpr:::::::::SUBKEY:\n"
 	for _, tc := range []struct {
 		name, listing string
@@ -534,7 +534,7 @@ func TestApplyClaudeDownloadsKey(t *testing.T) {
 }
 
 func TestApplyClaudeStopsWhenKeyCommandFails(t *testing.T) {
-	// R-FKNN-X12D R-R5AD-X4CD R-R7Q6-ONTR
+	// R-FKNN-X12D R-X65F-800F R-R7Q6-ONTR
 	for _, stage := range []string{"rpm", "gpg", "rpmkeys"} {
 		t.Run(stage, func(t *testing.T) {
 			f := newClaudeFixture(t)
@@ -702,7 +702,7 @@ func TestApplyClaudeReportsOtherFailures(t *testing.T) {
 }
 
 func TestApplyClaudeUpgradePersistsAcrossRestart(t *testing.T) {
-	// R-MES0-8WL2 R-R5AD-X4CD
+	// R-MES0-8WL2 R-X65F-800F
 	f := newClaudeFixture(t)
 	f.answer = func(call string) (linux.Result, bool) {
 		return linux.Result{ExitCode: 1}, call == claudeUpgrade
@@ -841,6 +841,48 @@ func TestApplyClaudeUpgradeFromInvalidStamp(t *testing.T) {
 			f.expectPackageCalls(claudeKeyProbe, claudePackageProbe, claudeUpgrade)
 			f.expectDiag(&linux.CommandError{Label: "dnf upgrade", Err: cannotRun})
 			f.expectFile(linux.ClaudeStamp, f.now.Format(time.RFC3339)+"\n", 0o644)
+		})
+	}
+}
+
+func TestClaudeRepositoryRewriteForcesUpgrade(t *testing.T) {
+	// R-X7DB-LRR4
+	stableRepo := strings.Replace(wantClaudeRepo, "/rpm/latest", "/rpm/stable", 1)
+	for _, tc := range []struct {
+		name          string
+		repo, stamp   bool
+		missing       bool
+		wantPackageDo string
+	}{
+		{"stable repository", true, true, false, claudeUpgrade},
+		{"no repository", false, true, false, claudeUpgrade},
+		{"no stamp", true, false, false, claudeUpgrade},
+		{"package missing", true, true, true, claudeInstall},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeFixture(t)
+			if tc.repo {
+				f.put(claudeRepoPath, stableRepo, 0o644)
+			}
+			if tc.stamp {
+				f.put(linux.ClaudeStamp, stampText(f.now.Add(-time.Hour)), 0o644)
+			}
+			f.answer = func(call string) (linux.Result, bool) {
+				if tc.missing && call == claudePackageProbe {
+					return linux.Result{ExitCode: 1}, true
+				}
+				return linux.Result{}, false
+			}
+			f.cycle()
+			f.expectPackageCalls(claudeKeyProbe, claudePackageProbe, tc.wantPackageDo)
+			f.expectFile(claudeRepoPath, wantClaudeRepo, 0o644)
+			f.expectFile(linux.ClaudeStamp, stampText(f.now), 0o644)
+			if tc.missing {
+				return
+			}
+			f.answer = nil
+			f.cycle()
+			f.expectPackageCalls(claudeKeyProbe, claudePackageProbe)
 		})
 	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestBackupRequiresKeptWalkFromCurrentHost(t *testing.T) {
-	// R-2TTF-IZFD
+	// R-XWZ7-MYBP
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -35,7 +35,7 @@ func TestBackupRequiresKeptWalkFromCurrentHost(t *testing.T) {
 }
 
 func TestBackupWithholdsFailedWalkUntilCompleteWalkIsKept(t *testing.T) {
-	// R-2TTF-IZFD
+	// R-XWZ7-MYBP
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -77,7 +77,7 @@ func TestBackupWithholdsFailedWalkUntilCompleteWalkIsKept(t *testing.T) {
 }
 
 func TestBackupWithholdsLimitedWalkWithOversizedPriorRecord(t *testing.T) {
-	// R-2TTF-IZFD
+	// R-XWZ7-MYBP
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o660)
 	f.stream()
@@ -106,7 +106,7 @@ func assertNoAccountRestic(t *testing.T, f *backupPassFixture, slug string) {
 }
 
 func TestBackupManifestUsesKeptWalkAndCurrentMetadata(t *testing.T) {
-	// R-360F-COUB
+	// R-Y7YB-2VZY
 	for _, databases := range []bool{true, false} {
 		t.Run(fmt.Sprintf("streamed=%t", databases), func(t *testing.T) {
 			f := newBackupPassFixture(t)

@@ -102,7 +102,7 @@ func TestBackupCopy(t *testing.T) {
 }
 
 func TestWalkUnrecordedCopy(t *testing.T) {
-	// R-8SU5-H14T
+	// R-V7F9-1B05
 	const text string = machine.WalkUnrecorded
 	if text == "" || strings.ContainsAny(text, "\r\n") {
 		t.Fatalf("invalid walk diagnostic %q", text)
@@ -135,7 +135,7 @@ func TestFolderErrors(t *testing.T) {
 }
 
 func TestSharedDisks(t *testing.T) {
-	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-TY96-2093 R-8U21-USVI R-Y9A9-165I
+	// R-YAI5-EXW7 R-YCXY-6HDL R-YGLN-BSLO R-VEQN-BXGB R-VB2Y-6M88 R-Y9A9-165I
 	disks := machine.NewDisks()
 	now := fixtureTime
 	first := backupMachine(&now, disks, nil)
@@ -270,7 +270,7 @@ func TestMemoryStream(t *testing.T) {
 }
 
 func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
-	// R-IULB-HEI6
+	// R-VJM8-V0F3
 	for _, variant := range []string{
 		"removed in stream", "removed in backup", "absent in stream", "absent in backup",
 		"removed without backup settings", "removed during restore", "changed gid in backup", "changed gid in stream",
@@ -379,7 +379,7 @@ func TestMemoryBackupFactsAfterRemovalOrGIDChange(t *testing.T) {
 }
 
 func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
-	// R-IULB-HEI6
+	// R-VJM8-V0F3
 	s := backupState()
 	s.Accounts[0].GID = 20001
 	removed := s
@@ -412,7 +412,7 @@ func TestMemoryStreamPutCannotRestoreRetiredFacts(t *testing.T) {
 }
 
 func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
-	// R-IULB-HEI6
+	// R-VJM8-V0F3
 	s := backupState()
 	const gid = 20001
 	s.Accounts[0].GID = gid
@@ -453,7 +453,7 @@ func TestMemoryRestoreKeepsFactsOnlyForItsAccountGID(t *testing.T) {
 }
 
 func TestMemorySnapshotSchedule(t *testing.T) {
-	// R-IS5I-PV0S R-8U21-USVI R-IY90-MPQ9
+	// R-IS5I-PV0S R-VB2Y-6M88 R-VM21-MJWH
 	s := backupState()
 	now := fixtureTime.Add(time.Millisecond)
 	var puts []putCall
@@ -635,7 +635,7 @@ func TestMemoryRestoredAccountDropsSnapshotRetry(t *testing.T) {
 	}
 }
 
-// R-IY90-MPQ9
+// R-VM21-MJWH
 func TestMemoryInspectDatabaseAggregate(t *testing.T) {
 	s := backupState()
 	disks := machine.NewDisks()

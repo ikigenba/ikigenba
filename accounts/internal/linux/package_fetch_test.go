@@ -70,7 +70,7 @@ func TestBackupPassesUseInstallerFetches(t *testing.T) {
 }
 
 func TestPackageFailureWithNilDiagnosticSink(t *testing.T) {
-	// R-39S4-V9IO R-3DFU-0KQR
+	// R-39S4-V9IO R-XDGT-IMGL
 	f := newPackageFixture(t)
 	node, browser := clientPackages[0], clientPackages[1]
 	f.env.Stderr = nil

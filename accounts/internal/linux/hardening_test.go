@@ -154,6 +154,36 @@ func (f *hardeningFixture) putPackageStamps(now time.Time) {
 	stamp := now.UTC().Format(time.RFC3339) + "\n"
 	f.put(linux.NodeStamp, stamp, 0o644)
 	f.put(linux.ChromeStamp, stamp, 0o644)
+	f.put(linux.RexStamp, stamp, 0o644)
+	f.maskRexUnits()
+}
+
+// rexUnitPaths are the system unit paths the Rex part keeps masked.
+var rexUnitPaths = []string{
+	"/etc/systemd/system/rex.service", "/etc/systemd/system/rex.socket",
+	"/etc/systemd/system/rex-login-server.service", "/etc/systemd/system/rex-login-server.socket",
+}
+
+// maskRexUnits links each Rex unit path to /dev/null, as systemctl mask does.
+func (f *hardeningFixture) maskRexUnits() {
+	f.t.Helper()
+	for _, path := range rexUnitPaths {
+		f.link(path, "/dev/null")
+	}
+}
+
+func (f *hardeningFixture) link(path, target string) {
+	f.t.Helper()
+	full := f.path(path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.RemoveAll(full); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Symlink(target, full); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *hardeningFixture) expectFile(path, contents string, mode fs.FileMode) {
@@ -239,7 +269,7 @@ const wantJournal = "[Journal]\nStorage=persistent\n"
 const wantJail = "[sshd]\nenabled = true\nbackend = systemd\nmode = normal\nbanaction = nftables-multiport\nmaxretry = 5\nfindtime = 10m\nbantime = 10m\nignoreip = 127.0.0.1/8 ::1\n"
 
 func TestApplyPackages(t *testing.T) {
-	// R-6V86-MIFD R-AS42-YTX0 R-PHPO-ZBR5
+	// R-6V86-MIFD R-VVT8-OPU1 R-VX15-2HKQ
 	tests := []struct {
 		name                    string
 		missing                 []string
@@ -321,7 +351,7 @@ func TestApplyPackages(t *testing.T) {
 }
 
 func TestApplyStopsAtCommandFailure(t *testing.T) {
-	// R-3IBF-JNPJ R-AS42-YTX0
+	// R-3IBF-JNPJ R-VVT8-OPU1
 	launchError := errors.New("executable unavailable")
 	for _, tc := range []struct {
 		name, command, label string

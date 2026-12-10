@@ -41,7 +41,7 @@ const (
 	claudePluginsDir  = claudeMarketDir + "/plugins"
 	claudePluginDir   = claudePluginsDir + "/accounts"
 	claudeRepo        = "/etc/yum.repos.d/claude-code.repo"
-	claudeRepoBytes   = "[claude-code]\nname=Claude Code\nbaseurl=https://downloads.claude.ai/claude-code/rpm/stable\nenabled=1\ngpgcheck=1\ngpgkey=" + ClaudeKeyURL + "\n"
+	claudeRepoBytes   = "[claude-code]\nname=Claude Code\nbaseurl=https://downloads.claude.ai/claude-code/rpm/latest\nenabled=1\ngpgcheck=1\ngpgkey=" + ClaudeKeyURL + "\n"
 
 	claudeFetchUnavailable = "no signing key download configured"
 	claudeHTTPStatus       = "GET: HTTP status %d"
@@ -230,7 +230,11 @@ func (h *Host) downloadSigningKey(ctx context.Context, url, path string) (err er
 }
 
 func (h *Host) ensureClaudePackage(ctx context.Context) error {
-	if err := h.writeClaudeFile(ctx, claudeRepo, claudeRepoBytes); err != nil {
+	repo, err := h.write(claudeRepo, []byte(claudeRepoBytes), 0o644)
+	if err != nil {
+		return err
+	}
+	if err := h.secure(ctx, claudeRepo); err != nil {
 		return err
 	}
 	result, err := h.query(ctx, Command{Name: "rpm", Args: []string{"-q", "claude-code"}}, 0, 1)
@@ -239,7 +243,8 @@ func (h *Host) ensureClaudePackage(ctx context.Context) error {
 	}
 	verb := "install"
 	if result.ExitCode == 0 {
-		if !h.claudeUpgradeDue() {
+		// A rewritten repository file may name another channel, so upgrade at once.
+		if !repo.changed && !h.claudeUpgradeDue() {
 			return nil
 		}
 		verb = "upgrade"

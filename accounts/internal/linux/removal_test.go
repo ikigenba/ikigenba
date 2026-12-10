@@ -168,7 +168,7 @@ func TestApplyRemovalStopsUnitsBeforeOtherWork(t *testing.T) {
 }
 
 func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
-	// R-6H5D-UTGC R-6KT3-04OF
+	// R-WTYF-EALH R-WXM4-JLTK
 	f := newRemovalApplyFixture(t)
 	f.state.Users = []protocol.User{{Name: "bob", Account: "acme", UID: f.gid + 1, State: protocol.UserDeleted}}
 	f.put("/etc/passwd", fmt.Sprintf("acme:x:%d:%d::/srv/acme:/usr/sbin/nologin\nbob:x:%d:%d::/home/bob:/bin/bash\n",
@@ -218,7 +218,7 @@ func TestApplyRemovesAccountResidueInOrder(t *testing.T) {
 }
 
 func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
-	// R-6H5D-UTGC
+	// R-WTYF-EALH
 	for _, kind := range []string{"file", "directory", "link"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)
@@ -269,7 +269,7 @@ func TestApplyRemovalLeavesForeignEntry(t *testing.T) {
 }
 
 func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T) {
-	// R-6H5D-UTGC
+	// R-WTYF-EALH
 	f := newRemovalApplyFixture(t)
 	f.state.Accounts[0].GID = f.gid + 1
 	f.state.Users = []protocol.User{{Account: "other", Name: "bob", UID: f.gid, State: protocol.UserDeleted}}
@@ -316,7 +316,7 @@ func TestApplyReassignsDeletedUsersFilesOutsideForeignRemovedFolder(t *testing.T
 }
 
 func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
-	// R-6H5D-UTGC
+	// R-WTYF-EALH
 	f := newRemovalApplyFixture(t)
 	if err := os.Remove(f.path("/srv")); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestApplyChecksRemovedFolderBeforeHandlingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
-	// R-6H5D-UTGC R-6IDA-8L71
+	// R-WTYF-EALH R-WV6B-S2C6
 	launchErr := errors.New("could not start fake rm")
 	for _, tc := range []struct {
 		name   string
@@ -407,7 +407,7 @@ func TestApplyRemovalRetriesFailedTreeAndContinues(t *testing.T) {
 }
 
 func TestApplyRemovalFinalRecord(t *testing.T) {
-	// R-6JL6-MCXQ
+	// R-WWE8-5U2V
 	for _, kind := range []string{
 		"missing", "wrong ID", "failed", "wrong failure ID", "symlink", "parent symlink", "extra bytes", "no newline",
 		"oversized", "done", "no backups", "invalid bucket", "invalid region", "invalid interval",
@@ -509,7 +509,7 @@ func TestApplyRemovalFinalRecord(t *testing.T) {
 }
 
 func TestApplyRemovalSafeDirectories(t *testing.T) {
-	// R-6FXH-H1PN
+	// R-WIZB-YCX8
 	t.Run("one lookup for all accounts", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -666,7 +666,7 @@ func TestApplyRemovalDisablesLingerBeforeDeletingUsers(t *testing.T) {
 }
 
 func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
-	// R-6M0Z-DWF4
+	// R-WYU0-XDK9
 	t.Run("folder refusal, removal holds, and command failure", func(t *testing.T) {
 		f := newRemovalApplyFixture(t)
 		f.state.Backup = installTestState().Backup
@@ -736,7 +736,7 @@ func TestApplyRemovalJoinsAccountAndOtherErrors(t *testing.T) {
 }
 
 func TestApplyRemovesProtectedIdentitiesAfterAccountRemoval(t *testing.T) {
-	// R-6POO-J7N7 R-J4CI-JKFQ
+	// R-YV4E-CJ35 R-X19T-OX1N
 	for _, scenario := range []string{
 		"released", "pending final", "protected userdel failed", "protected groupdel failed",
 		"protected group used", "foreign protected uid", "foreign protected gid", "protected group already gone",
@@ -840,7 +840,7 @@ func TestApplyRemovesProtectedIdentitiesAfterAccountRemoval(t *testing.T) {
 }
 
 func TestApplyProtectedRemovalIdentityReadFailure(t *testing.T) {
-	// R-6POO-J7N7
+	// R-YV4E-CJ35
 	for _, identityPath := range []string{"/etc/passwd", "/etc/group"} {
 		t.Run(identityPath, func(t *testing.T) {
 			f := newRemovalApplyFixture(t)

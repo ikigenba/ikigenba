@@ -88,7 +88,7 @@ func stoppedRemovalUnit(c linux.Command) linux.Result {
 }
 
 func TestRemovalFinalUsesOnlyAccountFolder(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	for _, includeTeam := range []bool{true, false} {
 		t.Run(fmt.Sprintf("team folder %t", includeTeam), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -123,7 +123,7 @@ func TestRemovalFinalUsesOnlyAccountFolder(t *testing.T) {
 }
 
 func TestProtectedAccountBacksUpThroughRemoval(t *testing.T) {
-	// R-6N8V-RO5T R-3EJQ-1316 R-32CQ-7DM8 R-3JFB-K5ZY
+	// R-YRGP-77V2 R-YGHL-RA6T R-Y32P-JT16 R-YK5A-WLEW
 	f := newBackupPassFixture(t)
 	gid := fixtureFolderID(t)
 	f.state.Accounts[0].Slug = "protected"
@@ -160,7 +160,7 @@ func TestProtectedAccountBacksUpThroughRemoval(t *testing.T) {
 }
 
 func TestRemovalFinalSnapshotsTheWholeFolderOnce(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	for _, status := range []int{0, 3} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -219,7 +219,7 @@ func TestRemovalFinalDoesNotFollowRecordSymlink(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsIfEitherUnitAnswersZero(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	for _, unit := range acmeRemovalUnitChecks {
 		t.Run(unit[2], func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -289,7 +289,7 @@ func TestRemovalFinalOnlyRunsForOwnedDirectory(t *testing.T) {
 }
 
 func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	for _, tc := range []struct {
 		name             string
 		firstRestart     string
@@ -346,7 +346,7 @@ func TestRemovalFinalRetriesAfterUnitRestarts(t *testing.T) {
 }
 
 func TestRemovalFinalRecordsResticErrorAndUnlocks(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	f, gid := newRemovalBackupFixture(t)
 	failing := true
 	calls := recordRemovalCommands(f, func(c linux.Command) (linux.Result, error) {
@@ -405,7 +405,7 @@ func TestRemovalFinalStopsResticAfterInitOrBackupFailure(t *testing.T) {
 }
 
 func TestRemovalFinalRequiresUsableCredentials(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
 			f, gid := newRemovalBackupFixture(t)
@@ -447,7 +447,7 @@ func TestRemovalFinalRequiresBackupConfiguration(t *testing.T) {
 }
 
 func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
-	// R-6N8V-RO5T
+	// R-YRGP-77V2
 	f, gid := newRemovalBackupFixture(t)
 	f.state.DataVolume = "vol-12345678"
 	f.state.Backup.Restore = &protocol.HostRestore{ID: "replacement"}
@@ -497,7 +497,7 @@ func TestRemovalFinalWaitsForWholeHostRestore(t *testing.T) {
 }
 
 func TestBackupPassesPreserveRemovalRecordsAndInspectIgnoresThem(t *testing.T) {
-	// R-6OGS-5FWI
+	// R-YTWH-YRCG
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	f.stream()

@@ -101,7 +101,7 @@ func apply(t *testing.T, m *machine.Memory, s protocol.DesiredState) {
 }
 
 func TestMemoryApplyAndSnapshot(t *testing.T) {
-	// R-8U21-USVI R-BGLH-DLLB R-8V9Y-8KM7 R-8WHU-MCCW
+	// R-VB2Y-6M88 R-BGLH-DLLB R-VCAU-KDYX R-VDIQ-Y5PM
 	m := fixedMachine()
 	if got := m.State().Hostname; got != "" {
 		t.Fatalf("initial hostname = %q", got)
@@ -181,7 +181,7 @@ func TestMemoryApplyAndSnapshot(t *testing.T) {
 	}
 }
 
-// R-8XPR-043L R-8YXN-DVUA
+// R-VFYJ-PP70 R-VH6G-3GXP
 func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	m := fixedMachine()
 	s := protocol.DesiredState{Host: "host01", DataVolume: "volume-one", Accounts: []protocol.Account{
@@ -208,7 +208,7 @@ func TestMemoryRemovesOnlyTheOwningGID(t *testing.T) {
 	}
 }
 
-// R-905J-RNKZ
+// R-VIEC-H8OE
 func TestMemoryFolderConflictChangesNothing(t *testing.T) {
 	now := fixtureTime
 	disks := machine.NewDisks()
@@ -354,7 +354,7 @@ func TestMemoryTemplate(t *testing.T) {
 	}
 }
 
-// R-TX19-O8IE
+// R-V9V1-SUHJ
 func TestSeedMessage(t *testing.T) {
 	const message string = machine.SeedMessage
 	if message == "" || strings.ContainsAny(message, "\r\n") {
@@ -362,7 +362,7 @@ func TestSeedMessage(t *testing.T) {
 	}
 }
 
-// R-TY96-2093 R-8U21-USVI
+// R-VEQN-BXGB R-VB2Y-6M88
 func TestMemorySeeds(t *testing.T) {
 	const message = machine.SeedMessage
 	paths := machine.MemorySeedFiles()
@@ -520,7 +520,7 @@ func TestMemoryInspectReportsTemplateCommits(t *testing.T) {
 }
 
 func TestMemoryInspect(t *testing.T) {
-	// R-BE5O-M23X R-IY90-MPQ9
+	// R-BE5O-M23X R-VM21-MJWH
 	now := time.Unix(48, 1234).In(time.FixedZone("test", -3600))
 	m := backupMachine(&now, nil, nil)
 	s := protocol.DesiredState{Host: "host01", Domain: "hosts.example.com", RootGB: 20, DataGB: 30, DataVolume: "vol-00000001", Accounts: []protocol.Account{
@@ -631,7 +631,7 @@ func (r *finiteReader) Read(p []byte) (int, error) {
 }
 
 func TestMemoryInstallDaemon(t *testing.T) {
-	// R-BLH2-WOK3 R-8U21-USVI
+	// R-BLH2-WOK3 R-VB2Y-6M88
 	m := fixedMachine()
 	body := "\x7fELFpayload"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))

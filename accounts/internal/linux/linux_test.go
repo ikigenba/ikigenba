@@ -181,7 +181,7 @@ func (b *endlessBytes) Read(p []byte) (int, error) {
 }
 
 func TestInstallDaemon(t *testing.T) {
-	// R-D5KG-I4O1 R-3ENQ-ECHG
+	// R-D5KG-I4O1 R-VN9Y-0BN6
 	f := newHardeningFixture(t)
 	const staging = "/usr/local/bin/.accountsd.new"
 	const body = "\x7fELFhost replacement"
@@ -212,7 +212,7 @@ func TestInstallDaemon(t *testing.T) {
 }
 
 func TestInspectHost(t *testing.T) {
-	// R-5DW4-003H R-D0OU-Z1P9 R-D1WR-CTFY R-D34N-QL6N R-D4CK-4CXC R-3ENQ-ECHG
+	// R-5DW4-003H R-D0OU-Z1P9 R-D1WR-CTFY R-D34N-QL6N R-D4CK-4CXC R-VN9Y-0BN6
 	f := newHardeningFixture(t)
 	const cgroups = "/sys/fs/cgroup/acct.slice/"
 	for path, text := range map[string]string{
@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-ZWIA-KLSM R-J1WP-S0YC
+	// R-XTBI-HN3M R-J1WP-S0YC
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -525,7 +525,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-ZWIA-KLSM R-J1WP-S0YC R-3ENQ-ECHG
+	// R-XTBI-HN3M R-J1WP-S0YC R-VN9Y-0BN6
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
@@ -538,6 +538,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	const nodeRepo = "/etc/yum.repos.d/nodesource-nodejs.repo"
 	const chromeRepo = "/etc/yum.repos.d/google-chrome.repo"
 	const chromeDefaults = "/etc/default/google-chrome"
+	const rexRepo = "/etc/yum.repos.d/rex.repo"
 	seedApplySudoers(f)
 	f.putPackageStamps(f.env.Now())
 	for _, path := range []string{
@@ -578,7 +579,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	managed := slices.Concat(hardeningPaths(), volumeFiles, secureFirst,
 		[]string{"/var/log/journal", "/data/home", "/data/srv", folder, home, retiredKeys, staleSlice,
 			sharedPAMPath, linux.MCPHelper, claudeRepoPath, linux.ClaudeStamp, hostnameDropIn,
-			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
+			nodeRepo, chromeRepo, chromeDefaults, linux.ChromiumPath, rexRepo, linux.ZramScript, unitDir + linux.ZramUnit}, claudeFilePaths())
 	assertHostChanges(t, before, after, managed)
 
 	dataDevice := f.path("/dev/nvme1n1")
@@ -627,6 +628,8 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	want = appendSecureCommands(f, want, after, nodeRepo, linux.NodeStamp, chromeDefaults)
 	want = append(want, []string{"rpm", "-q", "gpg-pubkey-d38b4796"}, []string{"rpm", "-q", "google-chrome-stable"})
 	want = appendSecureCommands(f, want, after, chromeRepo, linux.ChromiumPath, linux.ChromeStamp)
+	want = append(want, []string{"rpm", "-q", "gpg-pubkey-641307a7"}, []string{"rpm", "-q", "rex"})
+	want = appendSecureCommands(f, want, after, rexRepo, linux.RexStamp)
 	expectApplyCommands(t, commands, want...)
 }
 

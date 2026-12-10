@@ -508,7 +508,7 @@ func installTestState() protocol.DesiredState {
 }
 
 func TestBackupPassResticInstallRetry(t *testing.T) {
-	// R-2RDM-RFXZ
+	// R-XUJE-VEUB
 	f := newHardeningFixture(t)
 	f.put(dataPrivateKey, "host private", 0o600)
 	f.put(dataPublicKey, "host public", 0o644)
@@ -552,7 +552,7 @@ func TestBackupPassResticInstallRetry(t *testing.T) {
 }
 
 func TestStreamPassLitestreamInstallRetry(t *testing.T) {
-	// R-2RDM-RFXZ R-3EJQ-1316
+	// R-XUJE-VEUB R-YGHL-RA6T
 	f := newHardeningFixture(t)
 	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	now := start
@@ -677,7 +677,7 @@ func TestHostBackupConcurrentCalls(t *testing.T) {
 }
 
 func TestHostBackupCredentialsStayInEnvironment(t *testing.T) {
-	// R-2SLJ-57OO
+	// R-XVRB-96L0
 	f := newBackupPassFixture(t)
 	f.put(dataPrivateKey, "host private", 0o600)
 	f.put(dataPublicKey, "host public", 0o644)

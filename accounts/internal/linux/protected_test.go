@@ -27,7 +27,7 @@ const (
 )
 
 func TestApplyCreatesProtectedIdentitiesInOrderAndCleansLegacy(t *testing.T) {
-	// R-J6SB-B3X4 R-J807-OVNT R-J984-2NEI R-JAG0-GF57
+	// R-ZAZ3-BJQ6 R-ZC6Z-PBGV R-J984-2NEI R-JAG0-GF57
 	f := newHardeningFixture(t)
 	state := protocol.DesiredState{DataVolume: "vol-12345678", Accounts: []protocol.Account{
 		{Slug: "bravo", GID: 20002, ProtectedUID: 20003, State: protocol.AccountActive},
@@ -86,7 +86,7 @@ func TestApplyCreatesProtectedIdentitiesInOrderAndCleansLegacy(t *testing.T) {
 }
 
 func TestApplyIsolatesProtectedIdentityFailure(t *testing.T) {
-	// R-4954-VOYF R-J6SB-B3X4 R-J807-OVNT
+	// R-4954-VOYF R-ZAZ3-BJQ6 R-ZC6Z-PBGV
 	if linux.DiagProtected == "" || strings.ContainsAny(linux.DiagProtected, "\r\n") {
 		t.Fatalf("invalid diagnostic name %q", linux.DiagProtected)
 	}
@@ -663,7 +663,7 @@ func TestProtectReturnsWhileApplyIsInProgress(t *testing.T) {
 }
 
 func TestApplyContinuesAfterLegacyProtectedCleanupFailures(t *testing.T) {
-	// R-J6SB-B3X4
+	// R-ZAZ3-BJQ6
 	f := newRemovalApplyFixture(t)
 	f.putPackageStamps(f.env.Now())
 	f.put(filepath.Dir(protectedProfilePath), "cannot contain a profile", 0o600)

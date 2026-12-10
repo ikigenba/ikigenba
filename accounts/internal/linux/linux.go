@@ -194,6 +194,7 @@ type Host struct {
 	zramFailure       packageFailure
 	nodeFailure       packageFailure
 	browserFailure    packageFailure
+	rexFailure        packageFailure
 	appliedRestore    atomic.Pointer[string]
 	resticInstall     installAttempt
 	litestreamInstall installAttempt
@@ -330,6 +331,7 @@ func (h *Host) Apply(ctx context.Context, s protocol.DesiredState) (applyErr err
 	h.applyClaude(ctx)
 	h.applyPackage(ctx, packageNode, &h.nodeFailure)
 	h.applyPackage(ctx, packageBrowser, &h.browserFailure)
+	h.applyPackage(ctx, packageRex, &h.rexFailure)
 	return nil
 }
 

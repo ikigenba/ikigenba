@@ -66,7 +66,7 @@ func TestApplyRejectsMalformedHostnameAfterLocks(t *testing.T) {
 	})
 }
 
-// R-J1WP-S0YC R-ZQES-NR35 R-6YVV-RTNG.
+// R-J1WP-S0YC R-VY91-G9BF R-6YVV-RTNG.
 func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "", 0o644)
@@ -96,7 +96,7 @@ func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 	checkNoHostnameCommand(t, f.commands)
 }
 
-// R-ZQES-NR35.
+// R-VY91-G9BF.
 func TestHostnameDropInIsStagedWithoutConfigSuffix(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put(hostnameDropIn, "preserve_hostname: false\n", 0o644)
@@ -164,7 +164,7 @@ func TestMissingDomainLeavesHostnameAlone(t *testing.T) {
 	checkNoHostnameCommand(t, f.commands)
 }
 
-// R-3KR8-B76X.
+// R-VZGX-U124.
 func TestApplyHostnameFailuresStopAndRetry(t *testing.T) {
 	t.Run("cannot write config", func(t *testing.T) {
 		f := newHardeningFixture(t)
@@ -221,7 +221,7 @@ func TestApplyHostnameFailuresStopAndRetry(t *testing.T) {
 	}
 }
 
-// R-ZU2H-T2B8 R-ZQES-NR35.
+// R-ZU2H-T2B8 R-VY91-G9BF.
 func TestHostnameReadIsBoundedAndTrimsOnlyASCIIWhitespace(t *testing.T) {
 	limit := hostName + strings.Repeat(" ", linux.MaxCapture-len(hostName))
 	for _, tt := range []struct {

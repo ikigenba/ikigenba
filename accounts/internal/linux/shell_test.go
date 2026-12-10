@@ -27,7 +27,7 @@ func shellChmod(f *hardeningFixture, filename string) string {
 }
 
 func TestApplyShellFilesFollowHomeTemplateAndGeminiLink(t *testing.T) {
-	// R-703S-5LE5 R-ATBZ-CLNP
+	// R-703S-5LE5 R-WQAQ-8ZDE
 	f, state := newHomeFixture(t)
 	f.put(systemSkel+".bashrc", "system initialization", 0o644)
 	f.template["home/.bashrc"] = "template initialization"
@@ -70,7 +70,7 @@ func TestApplyShellFilesFollowHomeTemplateAndGeminiLink(t *testing.T) {
 }
 
 func TestApplyFillsExistingShellHomesInOrder(t *testing.T) {
-	// R-ATBZ-CLNP R-KCRT-JTOU
+	// R-WQAQ-8ZDE R-WRIM-MR43
 	for _, userState := range []string{protocol.UserActive, protocol.UserLocked} {
 		t.Run(userState, func(t *testing.T) {
 			f, state := newHomeFixture(t)
@@ -115,7 +115,7 @@ func TestApplyFillsExistingShellHomesInOrder(t *testing.T) {
 }
 
 func TestApplySkipsShellFilesWhenUserNoLongerExists(t *testing.T) {
-	// R-ATBZ-CLNP
+	// R-WQAQ-8ZDE
 	f, state := newHomeFixture(t)
 	f.put("/etc/passwd", homeCreated, 0o644)
 	f.put(homeDir+"/retained", "existing home", 0o600)
@@ -137,7 +137,7 @@ func TestApplySkipsShellFilesWhenUserNoLongerExists(t *testing.T) {
 }
 
 func TestApplySkipsOccupiedShellTargetsAndNonregularSources(t *testing.T) {
-	// R-ATBZ-CLNP
+	// R-WQAQ-8ZDE
 	t.Run("occupied targets", func(t *testing.T) {
 		f, state := newHomeFixture(t)
 		f.put("/etc/passwd", homeCreated, 0o644)
@@ -189,7 +189,7 @@ func TestApplySkipsOccupiedShellTargetsAndNonregularSources(t *testing.T) {
 }
 
 func TestApplyShellFileCommandFailuresAreNonfatal(t *testing.T) {
-	// R-KCRT-JTOU R-KBJX-61Y5
+	// R-WRIM-MR43 R-KBJX-61Y5
 	const diag string = linux.DiagShellFile
 	for _, program := range []string{"cp", "chmod"} {
 		t.Run(program, func(t *testing.T) {
@@ -242,7 +242,7 @@ func TestApplyShellFileCommandFailuresAreNonfatal(t *testing.T) {
 }
 
 func TestApplyStopsAtShellFileStatFailure(t *testing.T) {
-	// R-KCRT-JTOU
+	// R-WRIM-MR43
 	for _, path := range []string{"/home", "/etc/skel"} {
 		t.Run(path, func(t *testing.T) {
 			f, state := newHomeFixture(t)

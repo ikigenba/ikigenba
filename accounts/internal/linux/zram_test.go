@@ -48,7 +48,7 @@ func TestZramConstants(t *testing.T) {
 }
 
 func TestApplyReconcilesZram(t *testing.T) {
-	// R-I1BL-X5QB R-I2JI-AXH0
+	// R-X2HQ-2OSC R-X3PM-GGJ1
 	f := newHardeningFixture(t)
 	f.putPackageStamps(f.env.Now())
 	state := protocol.DesiredState{DataVolume: "vol-12345678"}
@@ -95,7 +95,7 @@ func TestApplyReconcilesZram(t *testing.T) {
 }
 
 func TestApplySecuresExistingZramFilesBeforeZramCommands(t *testing.T) {
-	// R-KWQG-UW9Z R-I1BL-X5QB R-I2JI-AXH0
+	// R-KWQG-UW9Z R-X2HQ-2OSC R-X3PM-GGJ1
 	f := newHardeningFixture(t)
 	f.put(linux.ZramScript, wantZramScript, 0o755)
 	f.put(zramUnitPath, wantZramUnit, 0o644)
@@ -125,7 +125,7 @@ func TestApplySecuresExistingZramFilesBeforeZramCommands(t *testing.T) {
 }
 
 func TestApplyPacesZramFailures(t *testing.T) {
-	// R-I2JI-AXH0 R-I3RE-OP7P
+	// R-X3PM-GGJ1 R-X4XI-U89Q
 	cases := []struct {
 		verb string
 		want []string

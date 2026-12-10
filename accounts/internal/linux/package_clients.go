@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -31,22 +32,32 @@ const (
 	ChromeBinary         = "/usr/bin/google-chrome"
 )
 
+// Superlogical's pinned Rex repository key and state paths.
+const (
+	RexKeyURL         = "https://pkgs.superlogical.com/rex/keys/rex.asc"
+	RexKeyFingerprint = "E28636AC71905C6DDE40C1EDFAA6B80F641307A7"
+	RexKeyFile        = "/var/lib/accountsd/rex.asc"
+	RexStamp          = "/var/lib/accountsd/rex-upgraded"
+)
+
 // PackageUpgradeInterval paces upgrades. PackageRetry paces failed attempts.
 const (
 	PackageUpgradeInterval = 24 * time.Hour
 	PackageRetry           = time.Hour
 )
 
-// DiagNode and DiagBrowser introduce a failure of their respective package part.
+// DiagNode, DiagBrowser and DiagRex introduce a failure of their respective package part.
 const (
 	DiagNode    = "cannot install or update Node"
 	DiagBrowser = "cannot install or update the headless browser"
+	DiagRex     = "cannot install or update Rex"
 )
 
-// ErrNodeKey and ErrBrowserKey identify a download without the pinned key.
+// ErrNodeKey, ErrBrowserKey and ErrRexKey identify a download without the pinned key.
 var (
 	ErrNodeKey    = errors.New("the NodeSource signing key is not the pinned key")
 	ErrBrowserKey = errors.New("the Google signing key is not the pinned key")
+	ErrRexKey     = errors.New("the Superlogical signing key is not the pinned key")
 )
 
 const chromeDefaults = "/etc/default/google-chrome"
@@ -57,7 +68,11 @@ type packagePart struct {
 	keyURL, fingerprint, keyFile     string
 	stamp, diagnostic                string
 	keyError                         error
-	browser                          bool
+	// gpgKey is the repository gpgkey handed to dnf, a host URL never under Root.
+	gpgKey string
+	// browser keeps Chrome's defaults file and stable path; rex keeps the
+	// key file through dnf and the package's system units masked.
+	browser, rex bool
 }
 
 var packageNode = packagePart{
@@ -75,6 +90,19 @@ var packageBrowser = packagePart{
 	keyURL: ChromeKeyURL, fingerprint: ChromeKeyFingerprint, keyFile: ChromeKeyFile, stamp: ChromeStamp,
 	diagnostic: DiagBrowser, keyError: ErrBrowserKey, browser: true,
 }
+
+var packageRex = packagePart{
+	name: "rex", repoID: "rex", repoPath: "/etc/yum.repos.d/rex.repo",
+	repoText: "[rex]\nname=Rex (stable)\nbaseurl=https://pkgs.superlogical.com/rex/rpm/stable/$basearch\n" +
+		"enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=" + RexKeyURL + "\n",
+	keyURL: RexKeyURL, fingerprint: RexKeyFingerprint, keyFile: RexKeyFile, stamp: RexStamp,
+	diagnostic: DiagRex, keyError: ErrRexKey, gpgKey: "file://" + RexKeyFile, rex: true,
+}
+
+// rexUnits are the system units the rex package ships, kept masked.
+var rexUnits = []string{"rex.service", "rex.socket", "rex-login-server.service", "rex-login-server.socket"}
+
+const rexUnitDir = "/etc/systemd/system/"
 
 type packageFailure struct {
 	at   time.Time
@@ -156,6 +184,11 @@ func (h *Host) runPackageCommands(ctx context.Context, part packagePart, own fun
 		return err
 	}
 	stamp, _ := h.readBounded(part.stamp)
+	if part.rex && pkg.ExitCode == 0 {
+		if err := h.maskRexUnits(ctx); err != nil {
+			return err
+		}
+	}
 	verb := ""
 	switch {
 	case pkg.ExitCode == 1:
@@ -184,6 +217,11 @@ func (h *Host) runPackageCommands(ctx context.Context, part packagePart, own fun
 		if err := h.runPackageDNF(ctx, part, verb); err != nil {
 			return err
 		}
+		if part.rex && verb == "install" {
+			if err := h.maskRexUnits(ctx); err != nil {
+				return err
+			}
+		}
 	}
 	if part.browser {
 		if err := h.replaceLink(ChromiumPath, ChromeBinary); err != nil {
@@ -196,6 +234,10 @@ func (h *Host) runPackageCommands(ctx context.Context, part packagePart, own fun
 
 func (h *Host) ensurePackageKey(ctx context.Context, part packagePart, keyPackage string, imported bool) (err error) {
 	defer func() {
+		// dnf reads Rex's checked key file; reconcilePackage removes it when the part ends.
+		if part.rex && err == nil {
+			return
+		}
 		if _, removeErr := h.remove(part.keyFile); err == nil {
 			err = removeErr
 		}
@@ -221,7 +263,7 @@ func (h *Host) ensurePackageKey(ctx context.Context, part packagePart, keyPackag
 }
 
 func (h *Host) runPackageDNF(ctx context.Context, part packagePart, verb string) error {
-	args := []string{verb, "-y", "--setopt=" + part.repoID + ".gpgkey="}
+	args := []string{verb, "-y", "--setopt=" + part.repoID + ".gpgkey=" + part.gpgKey}
 	if part.browser {
 		args = append(args, "--setopt=install_weak_deps=False")
 	}
@@ -235,4 +277,47 @@ func (h *Host) runPackageDNF(ctx context.Context, part packagePart, verb string)
 		return err
 	}
 	return stampErr
+}
+
+// maskRexUnits keeps the rex package's system units linked to /dev/null.
+func (h *Host) maskRexUnits(ctx context.Context) error {
+	masked := true
+	var stale []string
+	for _, unit := range rexUnits {
+		path := rexUnitDir + unit
+		info, err := os.Lstat(h.path(path))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			masked = false
+		case err != nil:
+			return hostError(path, err)
+		case info.IsDir():
+			return hostError(path, syscall.EISDIR)
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(h.path(path))
+			if err != nil {
+				return hostError(path, err)
+			}
+			if target != "/dev/null" {
+				masked = false
+				stale = append(stale, path)
+			}
+		case info.Mode().IsRegular():
+			masked = false
+			stale = append(stale, path)
+		default:
+			masked = false
+		}
+	}
+	if masked {
+		return nil
+	}
+	// systemctl mask refuses to replace a file or a link to anything else.
+	for _, path := range stale {
+		if err := os.Remove(h.path(path)); err != nil {
+			return hostError(path, err)
+		}
+	}
+	_, err := h.run(ctx, "systemctl", append([]string{"mask", "--now"}, rexUnits...)...)
+	return err
 }

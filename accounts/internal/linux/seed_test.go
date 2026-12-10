@@ -236,7 +236,7 @@ func TestApplyAdoptsExistingAccountFolder(t *testing.T) {
 }
 
 func TestApplyRefusesAnAccountFolderBelongingToAnotherPlacement(t *testing.T) {
-	// R-6EPL-39YY
+	// R-W4CJ-D40W
 	for _, kind := range []string{"foreign directory", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHardeningFixture(t)
@@ -406,7 +406,7 @@ func TestApplyStopsWhenHeadQueryFails(t *testing.T) {
 }
 
 func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
-	// R-TQXR-RDSX R-TZH2-FRZS
+	// R-W5KF-QVRL R-W984-W6ZO
 	f := newSeedFixture(t)
 	f.recordOnly = true
 	f.head = 1
@@ -427,7 +427,7 @@ func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
 }
 
 func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
-	// R-TZH2-FRZS R-3IBF-JNPJ R-TNA2-M2KU
+	// R-W984-W6ZO R-3IBF-JNPJ R-W808-IF8Z
 	f := newSeedFixture(t)
 	f.head = 1
 	f.put(seedMarker, seedPending, 0o600)
@@ -454,7 +454,7 @@ func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
 }
 
 func TestApplySeedsAndCommitsOnce(t *testing.T) {
-	// R-TM26-8AU5 R-TQXR-RDSX R-TVTD-AGRP R-TZH2-FRZS
+	// R-TM26-8AU5 R-W5KF-QVRL R-W6SC-4NIA R-W984-W6ZO
 	for _, tc := range []struct {
 		name, domain, hostname string
 		retryDone              bool

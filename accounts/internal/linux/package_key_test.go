@@ -13,7 +13,7 @@ import (
 )
 
 func TestPackageKeyAcceptance(t *testing.T) {
-	// R-FZ0X-53FY R-3B01-919D R-3DFU-0KQR
+	// R-FZ0X-53FY R-XB10-R2Z7 R-XDGT-IMGL
 	for _, p := range clientPackages {
 		t.Run(p.name, func(t *testing.T) {
 			valid := p.listing()
@@ -176,7 +176,7 @@ func TestPackageKeyStreamsToDisk(t *testing.T) {
 }
 
 func TestPackageKeyDownloadFailure(t *testing.T) {
-	// R-G08T-IV6N R-3DFU-0KQR
+	// R-G08T-IV6N R-XDGT-IMGL
 	readError := errors.New("failed\r\nto read key")
 	fetchError := errors.New("failed\nto fetch key")
 	for _, p := range clientPackages {
@@ -232,7 +232,7 @@ func TestPackageKeyDownloadFailure(t *testing.T) {
 }
 
 func TestPackageKeyCommandsStopOnUnexpectedStatus(t *testing.T) {
-	// R-FZ0X-53FY R-3DFU-0KQR
+	// R-FZ0X-53FY R-XDGT-IMGL
 	for _, p := range clientPackages {
 		t.Run(p.name, func(t *testing.T) {
 			for _, stage := range []string{"package query", "gpg", "rpm erase", "rpmkeys"} {

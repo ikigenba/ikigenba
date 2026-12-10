@@ -106,7 +106,7 @@ func TestApplyValidatesBackupIDs(t *testing.T) {
 }
 
 func TestApplyRecordsCloseAfterLocks(t *testing.T) {
-	// R-3JJB-XFG8 R-YRKQ-RQ9X
+	// R-VTDF-X6CN R-YRKQ-RQ9X
 	f := newHardeningFixture(t)
 	const stamp = linux.BackupDir + "/status/locked"
 	f.put("/etc/group", "shell:x:990:alice\n", 0o644)
@@ -216,7 +216,7 @@ func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
 }
 
 func TestApplyStreamsLocalIdentityFiles(t *testing.T) {
-	// R-6C9S-BQHK
+	// R-W34M-ZCA7
 	gid := fixtureFolderID(t)
 	const protected = "_acme:x:21001:21001::/srv/acme:/usr/sbin/nologin\n"
 	const alice = "alice:x:21002:21002::/home/alice:/bin/bash\n"
@@ -296,7 +296,7 @@ func largeIdentityAllocationBytes() uint64 {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-7QXK-KJPF R-82VL-4Z30 R-XYXQ-0KLZ
+	// R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-WSQJ-0IUS R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\nperry_legacy:x:21010:maia\n", gid)
@@ -689,7 +689,7 @@ func TestApplyLeavesGroupAlreadyRemovedByUserdel(t *testing.T) {
 }
 
 func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
-	// R-431Q-1RBC R-J4CI-JKFQ R-KWQG-UW9Z R-KXYD-8O0O
+	// R-431Q-1RBC R-X19T-OX1N R-KWQG-UW9Z R-KXYD-8O0O
 	f := newHardeningFixture(t)
 	const passwd = "retained:x:25001:25001::/home/retained:/bin/bash\nforeign:x:25002:25002::/srv/foreign:/usr/sbin/nologin\n"
 	const group = "shell:x:990:retained\nforeign:x:25002:\nretained:x:25001:\n"
@@ -743,7 +743,7 @@ func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
 }
 
 func TestApplySlicesAndPAM(t *testing.T) {
-	// R-HXNW-RUI8 R-U9X8-WR7R R-BU0D-L2QY
+	// R-HXNW-RUI8 R-W0OU-7SST R-BU0D-L2QY
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
@@ -826,7 +826,7 @@ func TestApplySlicesAndPAM(t *testing.T) {
 }
 
 func TestApplyLeavesAbsentPasswordAuth(t *testing.T) {
-	// R-U9X8-WR7R
+	// R-W0OU-7SST
 	f := newHardeningFixture(t)
 	f.apply(protocol.DesiredState{DataVolume: "vol-12345678"})
 	f.expectAbsent("/etc/pam.d/password-auth")
