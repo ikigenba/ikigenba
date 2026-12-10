@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -686,66 +687,165 @@ func TestUpTokenCheckFailureLeavesDeployment(t *testing.T) {
 }
 
 func TestUpTokenDoesNotLeakDuringDeployment(t *testing.T) {
-	old := "ikp_" + strings.Repeat("a", 32)
-	newToken := "ikp_" + strings.Repeat("b", 32)
+	// R-B9BI-5HDU
 	for _, tc := range []struct {
-		name         string
-		status, exit int
+		name, diagnostic  string
+		status, tokenExit int
+		absent            bool
 	}{
-		{name: "accepted", status: 200},
-		{name: "replacement", status: 401},
-		{name: "failed replacement", status: 403, exit: 1},
-		{name: "unexpected status", status: 502, exit: 1},
-		{name: "request error", exit: 1},
+		{name: "accepted", status: http.StatusOK},
+		{name: "replacement", status: http.StatusUnauthorized},
+		{name: "failed replacement", status: http.StatusForbidden, tokenExit: 1,
+			diagnostic: "sandbox: create token: exit status 1\n\n> auth: token generation failed\n"},
+		{name: "unexpected status", status: http.StatusBadGateway, diagnostic: "sandbox: check token: auth answered 502\n"},
+		{name: "request error", diagnostic: "sandbox: check token: could not connect\n"},
+		{name: "no stored token", absent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
-			path := filepath.Join(f.data, "token")
-			f.put(path, old, 0600)
+			f.registry()
 			f.request = func(string, *http.Request) (*http.Response, error) {
 				if tc.status == 0 {
 					return nil, errors.New("could not connect")
 				}
 				return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
 			}
-			f.exec = func(c seam.Cmd) (seam.Result, error) {
-				if c.Path == filepath.Join(f.data, "bin", "auth") {
-					if tc.exit != 0 {
-						return seam.Result{ExitCode: tc.exit, Output: []byte("auth: token generation failed\n")}, nil
+			if tc.absent {
+				f.request = rejectTokenRequest(t)
+			}
+			type observation struct {
+				stdout, stderr string
+				commands       []seam.Cmd
+				state, config  map[string]string
+			}
+			observe := func(stored, minted string) observation {
+				path := filepath.Join(f.data, "token")
+				if stored != "" {
+					f.put(path, stored, 0600)
+				}
+				f.exec = func(c seam.Cmd) (seam.Result, error) {
+					if c.Path != filepath.Join(f.data, "bin", "auth") {
+						return f.answer(c)
 					}
-					output := []byte(newToken + "\n")
-					return seam.Result{Stdout: output, Output: output}, nil
+					if tc.tokenExit != 0 {
+						return seam.Result{ExitCode: tc.tokenExit, Output: []byte("auth: token generation failed\n")}, nil
+					}
+					return seam.Result{Stdout: []byte(minted + "\n")}, nil
+				}
+				f.calls = nil
+				code, stdout, stderr := f.run("up")
+				if (code == 0) != (tc.diagnostic == "") || stderr != tc.diagnostic {
+					t.Fatalf("up exited %d with stderr %q, want %q", code, stderr, tc.diagnostic)
+				}
+				wantToken := stored
+				if stored == "" || tc.status == http.StatusUnauthorized {
+					wantToken = minted
+				}
+				if upRead(t, path) != wantToken {
+					t.Fatal("up left the wrong token at the token path")
+				}
+				state := upSnapshot(t, f.state)
+				delete(state, filepath.Join("ikigenba", "sandbox", "wip", "token"))
+				return observation{stdout: stdout, stderr: stderr, commands: f.calls, state: state, config: upSnapshot(t, f.config)}
+			}
+			first, second := "ikp_"+strings.Repeat("a", 32), "ikp_"+strings.Repeat("c", 32)
+			if tc.absent {
+				first, second = "", ""
+			}
+			before := observe(first, "ikp_"+strings.Repeat("b", 32))
+			// Repeat with the same paths and initial filesystem state.
+			root, err := os.OpenRoot(f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := root.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			for _, dir := range []string{f.state, f.config} {
+				if err := root.RemoveAll(filepath.Base(dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.registry()
+			after := observe(second, "ikp_"+strings.Repeat("d", 32))
+			if before.stdout != after.stdout || before.stderr != after.stderr {
+				t.Error("changing token values changed stdout or stderr")
+			}
+			if !reflect.DeepEqual(before.commands, after.commands) {
+				t.Error("changing token values changed runner commands")
+			}
+			if !reflect.DeepEqual(before.state, after.state) || !reflect.DeepEqual(before.config, after.config) {
+				t.Error("changing token values changed files outside the token path")
+			}
+		})
+	}
+}
+
+func TestUpTokenDiagnosticRedaction(t *testing.T) {
+	// R-B9BI-5HDU
+	for _, tc := range []struct {
+		name, stored, diagnostic string
+		requestErr, buildOutput  string
+		tokenOutput, keyring     string
+	}{
+		{name: "token run echoes stored token", stored: storedDiagnosticToken, tokenOutput: "auth rejected " + storedDiagnosticToken + "\n",
+			diagnostic: "sandbox: create token: exit status 1\n\n> auth rejected [secret]\n"},
+		{name: "request echoes stored token", stored: storedDiagnosticToken, requestErr: "rejected " + storedDiagnosticToken,
+			diagnostic: "sandbox: check token: rejected [secret]\n"},
+		{name: "replacement is not rescanned", stored: "ikp_[secret]", requestErr: "rejected ikp_XYZ", keyring: "XYZ",
+			diagnostic: "sandbox: check token: rejected ikp_[secret]\n"},
+		{name: "build fails before token is read", stored: storedDiagnosticToken, buildOutput: "bad " + storedDiagnosticToken + "\n",
+			diagnostic: "sandbox: build dummy: exit status 1\n\n> bad " + storedDiagnosticToken + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUpFixture(t, "auth", "dummy")
+			f.put(filepath.Join(f.data, "token"), tc.stored, 0600)
+			if tc.keyring != "" {
+				f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = 'dummy'\nsecrets = ['FOO']\n", 0644)
+				f.secrets = map[string]lookupAnswer{"FOO": {result: seam.Result{Stdout: []byte(tc.keyring + "\n")}}}
+			}
+			f.request = func(string, *http.Request) (*http.Response, error) {
+				if tc.requestErr != "" {
+					return nil, errors.New(tc.requestErr)
+				}
+				return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+			}
+			f.exec = func(c seam.Cmd) (seam.Result, error) {
+				if c.Path == filepath.Join(f.data, "bin", "auth") && tc.tokenOutput != "" {
+					return seam.Result{ExitCode: 1, Output: []byte(tc.tokenOutput)}, nil
+				}
+				if c.Path == "go" && c.Dir == filepath.Join(f.worktree, "dummy") && tc.buildOutput != "" {
+					return seam.Result{ExitCode: 1, Output: []byte(tc.buildOutput)}, nil
 				}
 				return f.answer(c)
 			}
-			code, out, diagnostic := f.run("up")
-			if code != tc.exit {
-				t.Fatalf("up: %d, want %d", code, tc.exit)
-			}
-			assertNoToken := func(value, location string) {
-				if strings.Contains(value, old) || strings.Contains(value, newToken) {
-					t.Fatalf("token leaked in %s", location)
-				}
-			}
-			assertNoToken(out, "stdout")
-			assertNoToken(diagnostic, "stderr")
-			for _, c := range f.calls {
-				assertNoToken(c.Path, "command path")
-				for _, arg := range c.Args {
-					assertNoToken(arg, "command argument")
-				}
-				for _, env := range c.Env {
-					assertNoToken(env, "command environment")
-				}
-			}
-			for _, root := range []string{f.state, f.config} {
-				for name, contents := range upSnapshot(t, root) {
-					if filepath.Join(root, name) != path {
-						assertNoToken(contents, name)
-					}
-				}
+			if code, out, diagnostic := f.run("up"); code != 1 || out != "" || diagnostic != tc.diagnostic {
+				t.Fatalf("up: %d %q %q, want %q", code, out, diagnostic, tc.diagnostic)
 			}
 		})
+	}
+}
+
+func TestUpKeepsManifestValueMatchingStoredToken(t *testing.T) {
+	// R-B9BI-5HDU
+	f := newUpFixture(t, "auth", "dummy")
+	f.put(filepath.Join(f.data, "token"), storedDiagnosticToken, 0600)
+	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app = 'auth'\n[env]\nX = '"+storedDiagnosticToken+"'\n", 0644)
+	f.request = func(string, *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+	}
+	if code, _, diagnostic := f.run("up"); code != 0 || diagnostic != "" {
+		t.Fatalf("up: %d %q", code, diagnostic)
+	}
+	file := upRead(t, filepath.Join(f.data, "env", "auth.env"))
+	if !strings.Contains("\n"+file, "\nX=\""+storedDiagnosticToken+"\"\n") {
+		t.Error("auth's env file changed the manifest value")
+	}
+	last := f.calls[len(f.calls)-1]
+	if last.Path != filepath.Join(f.data, "bin", "auth") || !slices.Contains(last.Env, "X="+storedDiagnosticToken) {
+		t.Error("the token run did not receive the unchanged manifest value")
 	}
 }
 
