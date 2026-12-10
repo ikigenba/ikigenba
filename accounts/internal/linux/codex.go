@@ -598,13 +598,16 @@ func (h *Host) ownCodexTree(ctx context.Context, dir string, visited *int) error
 	}
 	defer func() { _ = d.Close() }()
 	for {
-		entries, err := d.ReadDir(ReadBatch)
-		// Count names as they are read, so the names held never pass the bound.
+		// Every name held, here and in the directories above, was read and counted, and each
+		// is dropped once visited; reading no more than one past the bound in all keeps the
+		// names held within MaxCodexEntries but for the one read that finds the tree too large.
+		entries, err := d.ReadDir(min(ReadBatch, MaxCodexEntries-*visited+1))
 		*visited += len(entries)
 		if *visited > MaxCodexEntries {
 			return hostError(CodexDir, machine.ErrTooLarge)
 		}
-		for _, entry := range entries {
+		for i, entry := range entries {
+			entries[i] = nil
 			child := filepath.Join(dir, entry.Name())
 			if err := h.secure(ctx, child); err != nil {
 				return err

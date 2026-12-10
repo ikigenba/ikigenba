@@ -1,8 +1,10 @@
 package linux_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -114,7 +116,7 @@ func TestApplyCodexInstallsLast(t *testing.T) {
 	// R-OGWR-GCS8 R-XH4I-NXOO R-OKKG-LO0B R-XICF-1PFD R-OO85-QZ8E R-VQXN-5MV9 R-VS5J-JELY
 	f := newCodexFixture(t, "aarch64\n")
 	digest := f.serve(codexArchive(t, codexEntries()...))
-	f.now = f.now.Add(1500 * time.Millisecond)
+	f.now = f.now.Add(1500 * time.Millisecond).In(time.FixedZone("fixture", 5*60*60))
 	f.applyCycle()
 	f.expectFetches(codexSumsURL, codexAarch64URL)
 	if f.stderr.Len() != 0 {
@@ -140,7 +142,7 @@ func TestApplyCodexInstallsLast(t *testing.T) {
 	}
 	expectTree(t, codexTree(t, f.path(linux.CodexDir)), wantCodexTree(codexEntries()))
 	f.expectFile(linux.CodexDigest, digest+"\n", 0o644)
-	f.expectFile(linux.CodexStamp, f.now.UTC().Truncate(time.Second).Format(time.RFC3339)+"\n", 0o644)
+	f.expectFile(linux.CodexStamp, f.now.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05Z")+"\n", 0o644)
 	f.expectNoLeftovers()
 	links := f.expectLinks()
 
@@ -362,6 +364,32 @@ func TestApplyCodexFailures(t *testing.T) {
 		f.expectFetches(codexSumsURL, codexAarch64URL)
 		expectTree(t, codexTree(t, f.path(linux.CodexDir)), wantCodexTree(codexEntries()))
 	})
+	t.Run("after the zram part fails", func(t *testing.T) {
+		f := newCodexFixture(t, "aarch64\n")
+		f.answer = func(call string) (linux.Result, bool) {
+			return linux.Result{ExitCode: 1}, call == zramRestart
+		}
+		f.serve(codexArchive(t, codexEntries()...))
+		f.applyCycle()
+		if !strings.HasPrefix(f.stderr.String(), "accountsd: "+linux.DiagZram+": ") {
+			t.Fatalf("diagnostics = %q, want a zram line", f.stderr.String())
+		}
+		f.expectFetches(codexSumsURL, codexAarch64URL)
+		expectTree(t, codexTree(t, f.path(linux.CodexDir)), wantCodexTree(codexEntries()))
+	})
+	t.Run("a command that fails", func(t *testing.T) {
+		f := newCodexFixture(t, "aarch64\n")
+		f.putInstalled(codexEntries(), f.now)
+		first := filepath.Join(linux.CodexLinkDir, linux.CodexPrograms()[0])
+		f.answer = func(call string) (linux.Result, bool) {
+			return linux.Result{ExitCode: 1}, call == f.chown(first)
+		}
+		f.applyCycle()
+		f.expectDiagnostic("exit status 1")
+		for _, program := range linux.CodexPrograms()[1:] {
+			f.expectAbsent(filepath.Join(linux.CodexLinkDir, program))
+		}
+	})
 	t.Run("no package for the architecture", func(t *testing.T) {
 		f := newCodexFixture(t, "riscv64\n")
 		f.applyCycle()
@@ -423,6 +451,20 @@ func TestApplyCodexPacesFailures(t *testing.T) {
 	}
 
 	f.now = failedAt.Add(linux.PackageRetry)
+	f.applyCycle()
+	f.expectFetches(codexSumsURL, codexAarch64URL)
+	if f.stderr.Len() != 0 {
+		t.Fatalf("diagnostics = %q", f.stderr.String())
+	}
+
+	// A clock moved back before the failure does not pace the part.
+	f = newCodexFixture(t, "aarch64\n")
+	f.now = f.now.Add(time.Hour)
+	failedAt = f.now
+	f.applyCycle()
+	f.expectFetches(codexSumsURL)
+	f.now = failedAt.Add(-time.Second)
+	f.serve(codexArchive(t, codexEntries()...))
 	f.applyCycle()
 	f.expectFetches(codexSumsURL, codexAarch64URL)
 	if f.stderr.Len() != 0 {
@@ -530,8 +572,9 @@ func TestApplyCodexOwnership(t *testing.T) {
 	})
 	t.Run("too many entries", func(t *testing.T) {
 		f := newCodexFixture(t, "aarch64\n")
+		// Four entries, the directory extra and the files under it: MaxCodexEntries + 1 in all.
 		f.putInstalled(codexEntries()[:4], f.now)
-		for i := range linux.MaxCodexEntries - 3 {
+		for i := range linux.MaxCodexEntries - 4 {
 			f.put(fmt.Sprintf("%s/extra/%05d", linux.CodexDir, i), "", 0o644)
 		}
 		f.applyCycle()
@@ -539,8 +582,31 @@ func TestApplyCodexOwnership(t *testing.T) {
 	})
 }
 
+type codexContextKey struct{}
+
 func TestApplyCodexBounds(t *testing.T) {
 	// R-XH4I-NXOO
+	t.Run("with the context Apply was given", func(t *testing.T) {
+		f := newCodexFixture(t, "aarch64\n")
+		f.serve(codexArchive(t, codexEntries()...))
+		fetch := f.env.Fetch
+		var seen []any
+		f.env.Fetch = func(ctx context.Context, url string) (io.ReadCloser, error) {
+			if strings.HasPrefix(url, linux.CodexReleaseURL) {
+				seen = append(seen, ctx.Value(codexContextKey{}))
+			}
+			return fetch(ctx, url)
+		}
+		f.host = linux.New(f.env)
+		f.reset()
+		ctx := context.WithValue(t.Context(), codexContextKey{}, "Apply's context")
+		if err := f.host.Apply(ctx, protocol.DesiredState{DataVolume: "vol-12345678"}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(seen, []any{"Apply's context", "Apply's context"}) {
+			t.Fatalf("Codex fetches saw %v", seen)
+		}
+	})
 	t.Run("one entry too many", func(t *testing.T) {
 		f := newCodexFixture(t, "aarch64\n")
 		entries := make([]codexEntry, linux.MaxCodexEntries+1)

@@ -294,10 +294,14 @@ func TestCodexConstants(t *testing.T) {
 	if again := linux.CodexPrograms(); again[0] != "codex" || &again[0] == &programs[0] {
 		t.Fatal("CodexPrograms shares its slice between calls")
 	}
-	// Untyped constants: each takes the type of the variable it is assigned to.
+	// Untyped constants: each takes the type of the variable it is assigned to, int as well as int64.
 	var archiveBytes, unpacked int64 = linux.MaxCodexBytes, linux.MaxCodexUnpackedBytes
 	var entries, sumsBytes int64 = linux.MaxCodexEntries, linux.MaxSumsBytes
-	if archiveBytes != 1<<30 || unpacked != 4<<30 || entries != 10000 || sumsBytes != 64<<10 {
+	asInt := func(n int) int { return n }
+	archiveInt, unpackedInt := asInt(linux.MaxCodexBytes), asInt(linux.MaxCodexUnpackedBytes)
+	entriesInt, sumsInt := asInt(linux.MaxCodexEntries), asInt(linux.MaxSumsBytes)
+	if archiveBytes != 1<<30 || unpacked != 4<<30 || entries != 10000 || sumsBytes != 64<<10 ||
+		archiveInt != 1<<30 || unpackedInt != 4<<30 || entriesInt != 10000 || sumsInt != 64<<10 {
 		t.Fatal("unexpected Codex bounds")
 	}
 }
@@ -547,6 +551,15 @@ func TestInstallCodexSums(t *testing.T) {
 		}
 	})
 	line := func(hexDigits string) string { return hexDigits + "  " + codexAarch64Asset + "\n" }
+	t.Run("a body of exactly MaxSumsBytes", func(t *testing.T) {
+		f := newCodexFixture(t, "aarch64\n")
+		f.serveBytes(codexAarch64URL, archive)
+		f.serveBytes(codexSumsURL, []byte(line(digest)+strings.Repeat("#", linux.MaxSumsBytes-len(line(digest)))))
+		if err := f.install(codexTestLimits); err != nil {
+			t.Fatal(err)
+		}
+		f.expectFetches(codexSumsURL, codexAarch64URL)
+	})
 	for name, tc := range map[string]struct {
 		body string
 		want error
