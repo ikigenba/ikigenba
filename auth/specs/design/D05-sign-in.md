@@ -297,7 +297,9 @@ Every request auth serves is in the trail through the `request.started` and
 sign-in flow adds its own domain events, metadata only, each under the
 request's id. A sign-in that completes records `user.signed_in` under the
 signed-in user's id, and the first sign-in of an account records
-`user.created` just before it, under the same new id. A sign-out auth accepts
+`user.created` just before it, under the same new id; an account the `token
+create` command added records `user.created` there instead (D10), so its first
+sign-in records only `user.signed_in`. A sign-out auth accepts
 records `user.signed_out` under the id of the user whose live session it
 ended, or under no user when the cookie named no live session. A callback that
 signs no one in records `sign_in.refused` under no user, with one attribute,

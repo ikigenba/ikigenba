@@ -317,7 +317,10 @@ auth records what it does as a trail of events, through one
 `telemetry.Writer` that `Run` builds once it is about to serve (D03): its
 service is `auth`, its version `Process.Version`, the display string `main`
 read, the same value `--version` prints, its clock `Process.Now`, its
-random source `Process.Rand`, and its diagnostic stream `Process.Stderr`. The
+random source `Process.Rand`, and its diagnostic stream `Process.Stderr`. A
+`token create` run serves nothing and builds its own writer the same way, for
+the two events it records, and waits for them at most `cli.DeliveryWait`, a
+bound measured in real elapsed time like the drain deadline (D10). The
 events go to a `telemetry.Sink`, and the sink is the last thing the seam
 carries, `Process.Sink`. `main` passes the socket sink appkit's
 `telemetry.NewSocketSink` returns, which on every delivery reads the services
@@ -349,7 +352,7 @@ that wants a particular reason cancels with a cause of its own choosing
 - R-8DU8-RJTD: `internal/cli` MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Rand io.Reader; OIDCIssuer string; Dir string; Banner func(u page.User) page.Banner; Sink telemetry.Sink }`, with exactly those fields in that order, where `page` is the package `github.com/ikigenba/ikigenba/appkit/page` and `telemetry` is the package `github.com/ikigenba/ikigenba/appkit/telemetry`, `Args` excludes the program name, `Pid` is the id of the process `Run` speaks for, a nil `Unsetenv` means `Run` removes no variable, `Version` is the display string `Run` writes for `--version` (D02) and gives the telemetry writer it builds as its version, `Now` is the clock every time `Run` records or compares against is read from, the time of every migration it applies included, `Dir` is the directory against which `Run` resolves the path `state/auth.db` of its database, empty meaning the process working directory, `Banner` is the banner source from which every page auth draws with the banner is drawn, and `Sink` is the sink to which `Run` delivers the events it records.
 - R-LUR4-A3IV: `internal/cli` MUST export `func Run(ctx context.Context, p Process) int`.
 - R-3WNI-4FXO: `main` MUST terminate the process with the exact integer that `cli.Run` returns as the process exit status.
-- R-7D1S-9R8B: `cli.Run` MUST return `0` on success, `1` on a failure that is not a usage error (the server failing, a database it cannot open, or a `db status` that fails, D02 and D03), and `2` on a usage error.
+- R-ZIUQ-Z3D6: `cli.Run` MUST return `0` on success, `1` on a failure that is not a usage error (the server failing, a database it cannot open, a `db status` that fails, or a `token create` that fails, D02, D03 and D10), and `2` on a usage error.
 - R-90W4-ICU8: The module's root package, imported from the path `github.com/ikigenba/ikigenba/auth` with the package name `auth`, MUST export `func Migrations() fs.FS`, where `fs` is the standard library's `io/fs`, returning a file system whose root directory holds exactly the regular files `0001_baseline.sql`, `0002_token_id_prefix.sql`, `0003_mcp_clients.sql`, and `0004_token_profile_order.sql` and no other entry.
 - R-9240-W4KX: Every call to the root package's `Migrations` MUST return a file system holding the same four files with the same contents, whatever the process working directory is, a directory that holds no `migrations/` directory included.
 - R-RA62-9IAE: The module's root package, imported from the path `github.com/ikigenba/ikigenba/auth` with the package name `auth`, MUST export `func Assets() fs.FS`, where `fs` is the standard library's `io/fs`, returning a file system whose root directory holds exactly the regular files `about.html`, `approve.html`, `mcp-clients.html`, `page.html`, `profile.html`, `sign-in.html`, `token-create.html` and `token-created.html` and no other entry.

@@ -3,15 +3,18 @@
 The persistence contract every auth endpoint shares. `internal/store` (D01)
 owns the domain entities and the operations that read and write them;
 `internal/idcodec` (D01) owns the opaque-id and secret encoding the store
-mints. The serve, sign-in, check, token and OAuth designs (D02–D07, D09)
-reference the names fixed here and re-declare none of them.
+mints. The serve, sign-in, check, token, OAuth and token-command designs
+(D02–D07, D09, D10) reference the names fixed here and re-declare none of them.
 
-Six entities cross the store boundary. A **User** is one Workspace member,
-keyed by the `(issuer, subject)` pair from a Google ID token, carrying an
-opaque user id auth minted (never Google's subject, never the email), the email
-refreshed on every login, and the time of the member's most recent Google
-login. A **Session** is one browser login: an opaque id (the cookie value), the
-owning user, when it was created, and when it was last used. A **LoginState**
+Six entities cross the store boundary. A **User** is one Workspace member who
+signed in, or one account the `token create` command added (D10), keyed by the
+`(issuer, subject)` pair from a Google ID token at sign-in or given to the
+command, carrying an opaque user id auth minted (never Google's subject, never
+the email), the email refreshed on every login, and the time of the user's
+most recent login, which every Google sign-in and every `token create` for
+that user refreshes. A **Session** is one browser login: an opaque id (the
+cookie value), the owning user, when it was created, and when it was last
+used. A **LoginState**
 is one in-flight sign-in: an opaque state value carried through the Google round
 trip, the PKCE verifier, and an optional return URL; it is single-use. A
 **Token** is one access token: an id used in its action URLs and in the trail
@@ -25,8 +28,8 @@ client it was issued to, the user who approved it, the redirect URI, the PKCE
 challenge and the resource it was approved for, and when it was issued; it is
 single-use.
 
-A token is one of two kinds. A **personal token** is the one a user creates on
-the profile with `CreateToken`; it is bound to no host, so it authenticates on
+A token is one of two kinds. A **personal token** is one created with
+`CreateToken`, from the profile or by the `token create` command (D10); it is bound to no host, so it authenticates on
 every host, and its owner can enable, disable and delete it. A **client
 token**, an MCP client token, is the one auth mints at `/token` with
 `CreateClientToken` once the user has approved a client (D09); it is named
@@ -238,7 +241,8 @@ gone from the table, read inside a `DB.Read`.
 Windows bound validity, and their numbers are the contract. A session is
 live only while its last use is within 15 minutes and its login is within 18
 hours; either bound expires it. A token authenticates only while it is enabled,
-unexpired, and its owner's most recent Google login is within 30 days. A
+unexpired, and its owner's most recent login, a Google sign-in or a `token
+create` for that user, is within 30 days. A
 personal token's expiry, when it has one, is 30, 90, or 365 days after it was
 created; it may also have no expiry, which never expires. A client token
 always expires, 90 days after its code was issued. A code is good for 10

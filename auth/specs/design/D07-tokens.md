@@ -13,8 +13,9 @@ service's own origin in D05, the `idcodec` id and secret encodings in D04,
 auth's template set in D01. D07 re-declares none of them.
 
 auth holds two kinds of token, told apart by `Token.Kind` (D04). A **personal
-token** (`store.TokenPersonal`) is one the user creates and manages from the
-profile: enable, disable, delete. An **MCP client token** (`store.TokenClient`),
+token** (`store.TokenPersonal`) is one created from the user's profile or by
+the `token create` command (`D10-token-command`), and managed from the
+profile either way: enable, disable, delete. An **MCP client token** (`store.TokenClient`),
 the client token for short, is minted only when the user approves an MCP client
 at D09's `/authorize` and `/token`; it is named after the client, expires 90
 days after the approval, and is managed from the profile's MCP clients card,
@@ -206,8 +207,8 @@ failed — records no token event.
 
 ## Creating a token
 
-A personal token is created by posting `name` and `expires` to `/tokens`, as a
-form: auth reads both from the request's form, the body as
+From the profile, a personal token is created by posting `name` and `expires`
+to `/tokens`, as a form: auth reads both from the request's form, the body as
 `application/x-www-form-urlencoded` a browser submits. A `name` is valid when
 it is 1 to 64 characters once leading and trailing whitespace is trimmed; an
 `expires` is valid when it is one of the four `store.Expiry` values, and a

@@ -3,9 +3,9 @@
 auth is one binary. Before it serves anything it is a command-line program, and
 this document fixes that surface: the grammar of commands and options it
 accepts, the text it prints for `--help`, the manifest it prints for `manifest`,
-what `--version` reports, what `db status` reports of the database, how it
-refuses a command or option it does not know, and the rule that a command never
-looks at the environment. Running the binary
+what `--version` reports, what `db status` reports of the database, that
+`token create` is a command, how it refuses a command or option it does not
+know, and the rule that a command never looks at the environment. Running the binary
 with no command serves the auth service; the serving behavior itself — the
 Google settings, the drain deadline, the socket the host passes in, readiness,
 the drain on a signal, and the failures of each — is D03's contract, and this
@@ -52,8 +52,9 @@ directory as it was. When it returns an error, auth says so on one line,
 by a space, so the diagnostic is one line whatever appkit's error holds.
 Whatever `db.Status` had already written to `Stdout` stays there: findings are
 product, and the repository's command-line conventions send a report to
-stdout whole, bad news included. That is the one case in which a failure may
-leave anything on `Stdout`. A database that records a migration this auth does
+stdout whole, bad news included. That is the one failure that leaves its
+findings on `Stdout`; the only other failure that may leave anything there is
+a `token create` whose write of the secret itself failed (D10). A database that records a migration this auth does
 not carry, one a newer auth upgraded, is not a failure: older code runs on
 newer data (D03), appkit's `db.Status` lists every line, the unknown version
 among them, and returns nil, so `db status` writes nothing to `Stderr` and
@@ -66,8 +67,19 @@ it. The argument auth complains about is the first one it does not take:
 `db` itself when it stands alone, since `db` is not a command by itself; the
 word after `db` when that is not `status`; and the word after `db status`.
 
+`token create` makes a personal bearer token for a user without a person at
+the profile, so a sandbox can make its own: it adds the user named by issuer
+and subject if auth does not hold it, creates a personal token for that user
+under the name given, and prints the token's secret on stdout, once.
+`D10-token-command` is its whole contract: its options, its usage errors, what
+it changes in the database, the events it records and its failures. This
+document fixes only that `token` and `create` are its first two arguments, so
+`token` is a known command, and that `token` takes exactly one command,
+`create`: the argument auth complains about is `token` itself when it stands
+alone, and the word after `token` when that is not `create`.
+
 Arguments are checked before the environment is read. A command never needs a
-socket, and only `db status` reads the database, so `auth --version` succeeds with nothing passed in and `auth bogus`
+socket, and only `db status` and `token create` read the database, so `auth --version` succeeds with nothing passed in and `auth bogus`
 fails as an unknown command whatever the environment holds; `Run` touches none
 of the environment, the inherited descriptor or systemd's notification socket
 unless `Args` is empty. The environment reads that happen before `Run` are
@@ -75,18 +87,22 @@ appkit's: `main` reads the identity with `version.Read`, keeps its display
 string for `Run`, and builds the banner kit with `page.New`, which captures
 `IKIGENBA_SERVICES`, before it calls `Run` whatever the arguments (D01), and neither read can fail or change
 a command's outcome other than the text `--version` prints; `Run` never calls
-the banner source for a command (D03). A command serves nothing, so it records
-no event either: the trail is what auth records while it serves, and `Run`
-hands nothing to `Process.Sink` for a command or a usage error (D03,
-R-8B6Y-ZBZR). Only `db status` reads anything under `Process.Dir`, and it
-creates nothing there; every other command, and every usage error, leaves
-`Dir` as it found it, so `auth db bogus` reads no database and creates
+the banner source for a command (D03). A command serves nothing, so,
+`token create` aside, it records no event either: the trail is what auth
+records while it serves, and `Run` hands nothing to `Process.Sink` for any
+other command or for a usage error (D03); `token create` records the user and
+the token it makes as D10 states. Only `db status` and `token create` read
+anything under `Process.Dir`. `db status` creates nothing there, `token
+create` creates and changes the database there as D10 states, and every other
+command, and every usage error this document states, leaves `Dir` as it found
+it, so `auth db bogus` and `auth token bogus` read no database and create
 nothing.
 
 The program follows the repository's stream and exit conventions: the product
 of a command goes to stdout, a diagnostic goes to stderr with a first line that
-begins `auth: `, and every failure but that one `db status` case leaves stdout
-empty, so a caller that reads
+begins `auth: `, and every failure but that one `db status` case and a
+`token create` whose write of the secret failed leaves stdout empty, so a
+caller that reads
 the streams separately sees a product or a complaint, never a mixture. Every
 diagnostic is one write to stderr, so a two-line diagnostic lands whole even
 when another writer such as journald interleaves with the same stream. The
@@ -96,8 +112,8 @@ identity; auth writes no version literal.
 
 ## REQUIREMENTS
 
-- R-7HXD-SU73: auth's command-line grammar MUST recognize exactly these forms and no others: an invocation with no command (which serves), the `manifest` subcommand, the `db status` subcommand (the argument `db` followed by the argument `status` and nothing else), the `--help` option, and the `--version` option.
-- R-7J5A-6LXS: The usage text MUST be exactly the following, and nothing else (a trailing newline follows the last line):
+- R-P7DA-2YYB: auth's command-line grammar MUST recognize exactly these forms and no others: an invocation with no command (which serves), the `manifest` subcommand, the `db status` subcommand (the argument `db` followed by the argument `status` and nothing else), the `token create` subcommand (an invocation whose first two arguments are `token` and `create`, the arguments after them being D10's), the `--help` option, and the `--version` option.
+- R-P8L6-GQP0: The usage text MUST be exactly the following, and nothing else (a trailing newline follows the last line):
   ```
   Usage: auth [command]
 
@@ -107,6 +123,8 @@ identity; auth writes no version literal.
   Commands:
     manifest    print the app manifest
     db status   print applied and pending migrations
+    token create --issuer <issuer> --subject <subject> --email <email> --name <name>
+                add the user if missing and print a new personal token
 
   Options:
     --help      print this help
@@ -143,18 +161,19 @@ identity; auth writes no version literal.
 - R-8JXQ-OEIU: When `Args` is exactly `["--version"]`, `Run` MUST write `p.Version` followed by a single `"\n"` to `Stdout` and nothing else, write nothing to `Stderr`, and return `0`, so that an empty `p.Version` writes exactly `"\n"`.
 - R-P1AL-4VB4: `auth --help` MUST write the usage text to stdout, write nothing to stderr, and exit `0`.
 - R-P2IH-IN1T: `auth manifest` MUST write the app manifest to stdout, write nothing to stderr, and exit `0`.
-- R-7KD6-KDOH: Given a first argument that is none of `--version`, `--help`, `manifest`, and `db`, and does not begin with `--`, auth MUST write to stderr exactly the line `auth: unknown command '<x>'` (where `<x>` is that argument), then one empty line, then the line `see 'auth --help' for usage`; it MUST write nothing to stdout and exit `2`.
+- R-P9T2-UIFP: Given a first argument that is none of `--version`, `--help`, `manifest`, `db`, and `token`, and does not begin with `--`, auth MUST write to stderr exactly the line `auth: unknown command '<x>'` (where `<x>` is that argument), then one empty line, then the line `see 'auth --help' for usage`; it MUST write nothing to stdout and exit `2`.
 - R-P7E3-1Q0L: Given an unrecognized option of the form `--<x>`, auth MUST write to stderr exactly the line `auth: unknown option '--<x>'`, then one empty line, then the line `see 'auth --help' for usage`; it MUST write nothing to stdout and exit `2`.
 - R-P8LZ-FHRA: On a usage error, auth MUST emit only the diagnostic described above; it MUST NOT write the usage text to stderr or to stdout.
 - R-7LL2-Y5F6: When `Args` is not empty, `Run` MUST return without calling `LookupEnv`, `Unsetenv`, or `Inherit`, without taking file descriptor 3, and without sending anything to a notification socket, so that the outcome of a command or a usage error is the same whatever the environment holds.
-- R-7MSZ-BX5V: Whenever `Run` returns a value other than `0` it MUST have written nothing to `Stdout` other than, when `Args` is exactly `["db", "status"]`, the bytes R-7P8S-3GN9 states, and every diagnostic `Run` writes MUST be delivered as a single call to `Stderr.Write` whose first line begins `auth: `.
+- R-O01O-W2QW: Whenever `Run` returns a value other than `0` it MUST have written nothing to `Stdout` other than, when `Args` is exactly `["db", "status"]`, the bytes R-7P8S-3GN9 states, and, when `Args` has `token` and `create` as its first two elements, the bytes of the one `Stdout` write R-8X41-FND7 (D10) states whose call returned an error, and every diagnostic `Run` writes MUST be delivered as a single call to `Stderr.Write` whose first line begins `auth: `.
 - R-7P8S-3GN9: When `Args` is exactly `["db", "status"]`, `Run` MUST write to `Stdout` exactly the bytes, and nothing else, that appkit's `db.Status` (package `github.com/ikigenba/ikigenba/appkit/db`) writes to its writer when called with a context that is not done and a `db.Config` whose `Path` is the database path (R-7GPH-F2GE) and whose `Migrations` is the root package's `auth.Migrations()`, over the database as it is when `Run` is called; so that `Run` reports the migrations of `state/auth.db` under `p.Dir`, or under the process working directory when `p.Dir` is empty.
 - R-7QGO-H8DY: When `Args` is exactly `["db", "status"]` and the `db.Status` call R-7P8S-3GN9 describes returns nil, `Run` MUST write nothing to `Stderr` and return `0`.
 - R-8MDJ-FY08: When `Args` is exactly `["db", "status"]` and the `db.Status` call R-7P8S-3GN9 describes returns a non-nil error `err`, `Run` MUST write exactly `"auth: " + r + "\n"` to `Stderr`, where `r` is `err.Error()` with every newline character replaced by one space, and return `1`, having written to `Stdout` what R-7P8S-3GN9 states; so that a `p.Dir` whose `state/auth.db` is a regular file that is not a SQLite database gets nothing on `Stdout` and that one line on `Stderr`.
 - R-8NLF-TPQX: When `Args` is exactly `["db", "status"]` and `p.Dir`'s `state/auth.db` is a SQLite database the process can read whose `schema_migrations` holds, besides the version of every migration `auth.Migrations()` holds, a version that `auth.Migrations()` does not hold, `Run` MUST write to `Stdout` what R-7P8S-3GN9 states, write nothing to `Stderr`, and return `0`, so that a database a newer auth upgraded is reported line by line, its unknown version among the lines, and is not a failure.
 - R-7SWH-8RVC: When `Args` is exactly `["db", "status"]` and `p.Dir` names an empty directory, that directory MUST still be empty when `Run` returns.
-- R-7U4D-MJM1: When `Args` is not empty and is not exactly `["db", "status"]`, `Run` MUST create, remove or change nothing under `p.Dir`, so that when `p.Dir` names an empty directory it is still empty when `Run` returns.
+- R-PC8V-M1X3: When `Args` is not empty, is not exactly `["db", "status"]`, and does not have `token` and `create` as its first two elements, `Run` MUST create, remove or change nothing under `p.Dir`, so that when `p.Dir` names an empty directory it is still empty when `Run` returns.
 - R-7VCA-0BCQ: When `Args[0]` is `db` and `Args` is not exactly `["db", "status"]`, `Run` MUST treat `Args` as a usage error whose offending argument `arg` is `Args[0]` when `Args` is exactly `["db"]`, `Args[1]` when `Args[1]` is not `status`, and `Args[2]` otherwise; it MUST write to `Stderr` exactly `"auth: unknown option '" + arg + "'\n\nsee 'auth --help' for usage\n"` when `arg` begins with `--` and exactly `"auth: unknown command '" + arg + "'\n\nsee 'auth --help' for usage\n"` otherwise, write nothing to `Stdout`, and return `2`.
+- R-PB0Z-8A6E: When `Args[0]` is `token` and `Args` does not have `create` as its second element, `Run` MUST treat `Args` as a usage error whose offending argument `arg` is `Args[0]` when `Args` is exactly `["token"]` and `Args[1]` otherwise; it MUST write to `Stderr` exactly `"auth: unknown option '" + arg + "'\n\nsee 'auth --help' for usage\n"` when `arg` begins with `--` and exactly `"auth: unknown command '" + arg + "'\n\nsee 'auth --help' for usage\n"` otherwise, write nothing to `Stdout`, and return `2`.
 
 ## Canonical usage for review
 
@@ -197,6 +216,8 @@ serve.
 Commands:
   manifest    print the app manifest
   db status   print applied and pending migrations
+  token create --issuer <issuer> --subject <subject> --email <email> --name <name>
+              add the user if missing and print a new personal token
 
 Options:
   --help      print this help
@@ -234,6 +255,18 @@ see 'auth --help' for usage
 $ echo $?
 2
 
+$ auth token create --issuer https://accounts.google.com --subject 104729 --email ada@example.com --name sandbox
+<secret>
+$ echo $?
+0
+
+$ auth token bogus
+auth: unknown command 'bogus'
+
+see 'auth --help' for usage
+$ echo $?
+2
+
 $ auth bogus
 auth: unknown command 'bogus'
 
@@ -249,5 +282,5 @@ $ echo $?
 2
 ```
 
-`<sha>`, `<label>` and `<short sha>` above are placeholders; `--version`
+`<sha>`, `<label>`, `<short sha>` and `<secret>` above are placeholders; `--version`
 prints the display string appkit builds from the environment it runs in.
