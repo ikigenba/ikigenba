@@ -244,6 +244,20 @@ with one exception: `token create` records the events of the user and the
 token it creates and delivers them through `Process.Sink`, as
 `D10-token-command` states; that trail has no `service.started`.
 
+Such a run writes no undelivered-event or malformed-event diagnostic of its
+own either: it sends no events, so it has none to report. That is a rule
+about the diagnostics auth writes about events, not about the stderr stream
+as a whole. A diagnostic that echoes an argument, an environment value or an
+error's text verbatim (D02's usage errors, the refused and failed starts
+here) writes that text as it came, so an argument, a value or an error can
+make a line of that diagnostic begin with a telemetry prefix. auth does not
+escape it: escaping would break the verbatim echo D02 and this document
+promise, the forged line is the caller's own text on the caller's own
+stream, and a caller who can choose auth's arguments or environment can
+write to that stream directly. A test proves the rule by the sink receiving
+nothing and by the case's own exact diagnostic, not by scanning stderr for a
+prefix.
+
 ## Serving and stopping
 
 `Serve` owns `ln` from the call. It serves HTTP/1.1 with `h` and blocks: plain
@@ -445,7 +459,7 @@ test's `Stderr` is a `bytes.Buffer` that the race detector watches.
 - R-2MRR-GNCF: When `Run` serves and `p.Sink`'s `Deliver` returns, for every event, an error for which `errors.Is(err, telemetry.ErrRejected)` is true, `Run` MUST write to `Stderr`, for each event it records, exactly one line, in a single call to `Stderr.Write`: `auth: undelivered event: `, the bytes the event's `MarshalJSON` returns, and a newline, those lines coming in the order the events were recorded, except that where the line of an event appkit's writer does not queue — one recorded while its queue is full or after `Writer.Shutdown` began (appkit D12, R-W9YY-0F39 and R-WDMN-5QBC) — falls among them is not fixed; and `Run` MUST otherwise answer every request and return exactly as it does when every delivery succeeds.
 - R-BGVV-595B: When `Run` serves with a `p.Rand` that yields only zero bytes, every event `Run` records for a request that carries no `X-Request-Id` header MUST carry the request id `00000000000000000000000000000000`, 32 `0`s.
 - R-3JD6-XOUE: When `Run` calls `server.Serve`, the first event it records MUST be one named `service.started`, with an empty request id, an empty user, and attributes exactly `version`, whose value is `p.Version`, recorded only after `Run` has sent the `READY=1` datagram R-T3IQ-CERT requires, when it requires one, and before `Run` records any event for a request.
-- R-BYKK-IO0S: When `Run` returns without having called `server.Serve`, and `Args` does not begin with the two arguments `token` and `create` — whatever else `Args` holds, and whether it returns after a command, a usage error, a failure to take file descriptor 3, a failure of `db.Open`, or a failure to send `READY=1` — it MUST NOT have called `p.Sink`'s `Deliver`, and MUST NOT have written to `Stderr` any line beginning `auth: undelivered event: ` or `auth: malformed event: `.
+- R-S6CK-LEB2: When `Run` returns without having called `server.Serve`, and `Args` does not begin with the two arguments `token` and `create` — whatever else `Args` holds, and whether it returns after a command, a usage error, a failure to take file descriptor 3, a failure of `db.Open`, or a failure to send `READY=1` — it MUST NOT have called `p.Sink`'s `Deliver`, and MUST NOT have written to `Stderr` an undelivered-event or malformed-event diagnostic of its own, a line it writes about an event it recorded. Text `Run` echoes from `Args`, from its environment or from an error is part of the diagnostic that echoes it, not an undelivered-event or malformed-event diagnostic, and `Run` MUST write it unescaped, as that diagnostic's requirement states, whatever lines it forms.
 - R-BKJK-AKDE: When `ctx` is done and `server.Serve` returns nil to `Run`, `Run` MUST record an event named `service.stopping`, with an empty request id, an empty user, and attributes exactly `reason`, whose value is the `Error()` text of `context.Cause(ctx)`, after every other event it records, the `request.finished` of every request served included; and `Run` MUST NOT return before every event it recorded has been handed to `p.Sink`'s `Deliver` and that call has returned, or the event has been written to `Stderr` as an undelivered event.
 - R-2P7K-86TT: Once `ctx` is done and `server.Serve` has returned nil, `Run` MUST NOT wait for a `Deliver` call to return, or for an event to be delivered, beyond the moment `drain` (R-MP8L-UD28) has elapsed since `ctx` was done: given a `p.Sink` whose `Deliver` returns only once its context is done, `Run` MUST return `0` once that moment has passed, having written to `Stderr`, in the form R-2MRR-GNCF states, the line of every event it recorded and did not deliver, `service.stopping` included.
 - R-KON7-OYQU: When `server.Serve` returns a `*server.DrainError` to `Run`, and `p.Sink`'s `Deliver` answers every call whose context is done with a non-nil error and every other call with a nil error, that sink MUST NOT have answered nil for `service.stopping` or for any event recorded after `Serve` returned, so that a sink that fails on a done context never stores them; `Run` MUST write to `Stderr`, in the form R-2MRR-GNCF states and in the order recorded, except that where the line of an event appkit's writer does not queue (appkit D12, R-W9YY-0F39 and R-WDMN-5QBC) falls among them is not fixed, the line of every event it recorded before `Serve` returned and the sink did not answer nil for, then the line of `service.stopping`, with its `reason` as R-BKJK-AKDE states, and MUST write the line R-N8QZ-YOXC states after the line of `service.stopping`; where the line of an event recorded after `Serve` returned falls among these lines is not fixed.
