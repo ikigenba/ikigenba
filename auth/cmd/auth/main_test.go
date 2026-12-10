@@ -31,7 +31,7 @@ import (
 // the real process boundary, including socket activation and both signals.
 func TestMainWiring(t *testing.T) {
 	// R-3WNI-4FXO
-	// R-P2IH-IN1T R-7KD6-KDOH
+	// R-P2IH-IN1T
 	// R-6M7B-8W67
 	// R-3FKW-RNJY: this test imports the module's packages by their
 	// github.com/ikigenba/ikigenba/auth/internal/... paths.
@@ -61,6 +61,7 @@ func TestMainWiring(t *testing.T) {
 		{name: "version", args: []string{"--version"}, env: identityEnv, wantOut: display + "\n"},
 		{name: "version without identity", args: []string{"--version"}, wantOut: "\n"},
 		{name: "manifest", args: []string{"manifest"}, wantOut: wantManifest},
+		// R-P9T2-UIFP
 		{name: "bogus", args: []string{"bogus"}, wantErr: "auth: unknown command 'bogus'\n\nsee 'auth --help' for usage\n", wantCode: 2},
 		{name: "bare", env: googleEnv(), wantErr: "auth: no socket was passed in\n\nrun it under systemd, with a listening socket passed in\n", wantCode: 2},
 	} {

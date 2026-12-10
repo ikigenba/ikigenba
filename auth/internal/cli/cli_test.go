@@ -121,12 +121,20 @@ func TestCommands(t *testing.T) {
 		{[]string{"--version"}, "test display\n", "", 0},                                                // R-8JXQ-OEIU
 		{[]string{"--help"}, wantUsage, "", 0},                                                          // R-P1AL-4VB4 R-P8L6-GQP0
 		{[]string{"manifest"}, wantManifest, "", 0},                                                     // R-P2IH-IN1T R-6M7B-8W67
-		{[]string{"bogus"}, "", "auth: unknown command 'bogus'\n\nsee 'auth --help' for usage\n", 2},    // R-7KD6-KDOH R-P8LZ-FHRA
 		{[]string{"--bogus"}, "", "auth: unknown option '--bogus'\n\nsee 'auth --help' for usage\n", 2}, // R-P7E3-1Q0L
 		{[]string{"manifest", "extra"}, "", "auth: unknown command 'extra'\n\nsee 'auth --help' for usage\n", 2},
+		// R-P9T2-UIFP R-P8LZ-FHRA: report the first unknown command verbatim.
+		{[]string{"bogus"}, "", "auth: unknown command 'bogus'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"-h"}, "", "auth: unknown command '-h'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{""}, "", "auth: unknown command ''\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"bogus\ncommand", "--help"}, "", "auth: unknown command 'bogus\ncommand'\n\nsee 'auth --help' for usage\n", 2},
+		// R-PB0Z-8A6E: report token itself or its first unrecognized operand verbatim.
 		{[]string{"token"}, "", "auth: unknown command 'token'\n\nsee 'auth --help' for usage\n", 2},
 		{[]string{"token", "list", "create"}, "", "auth: unknown command 'list'\n\nsee 'auth --help' for usage\n", 2},
 		{[]string{"token", "--help", "create"}, "", "auth: unknown option '--help'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token", ""}, "", "auth: unknown command ''\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token", "-h\ncommand"}, "", "auth: unknown command '-h\ncommand'\n\nsee 'auth --help' for usage\n", 2},
+		{[]string{"token", "--other\noption"}, "", "auth: unknown option '--other\noption'\n\nsee 'auth --help' for usage\n", 2},
 	}
 	// R-P7DA-2YYB R-7LL2-Y5F6 R-O01O-W2QW R-PC8V-M1X3 R-ZIUQ-Z3D6
 	for _, tt := range tests {

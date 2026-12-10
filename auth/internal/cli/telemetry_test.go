@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
+	"github.com/ikigenba/ikigenba/auth"
 )
 
 type rejectingSink struct{}
@@ -189,53 +191,98 @@ func TestRunTrailDelivery(t *testing.T) {
 }
 
 func TestRunTrailBeforeServe(t *testing.T) {
-	// R-8B6Y-ZBZR
-	for _, kind := range []string{"command", "status", "usage", "token usage", "config", "inherit", "database", "notify"} {
-		t.Run(kind, func(t *testing.T) {
+	// R-S6CK-LEB2: exact diagnostics preserve the input even when it looks like a trail.
+	const echo = "bad input\nauth: undelivered event: caller's text\nauth: malformed event: more caller text\nlast line"
+	const usage = "'\n\nsee 'auth --help' for usage\n"
+	for _, tc := range []struct {
+		name, envKey, envValue string
+		args                   []string
+		code                   int
+		stderr                 string
+	}{
+		{name: "version", args: []string{"--version"}},
+		{name: "help", args: []string{"--help"}},
+		{name: "manifest", args: []string{"manifest"}},
+		{name: "status", args: []string{"db", "status"}},
+		{name: "unknown command", args: []string{echo}, code: 2, stderr: "auth: unknown command '" + echo + usage},
+		{name: "unknown option", args: []string{"--" + echo}, code: 2, stderr: "auth: unknown option '--" + echo + usage},
+		{name: "extra command argument", args: []string{"manifest", echo}, code: 2, stderr: "auth: unknown command '" + echo + usage},
+		{name: "extra status argument", args: []string{"db", "status", echo}, code: 2, stderr: "auth: unknown command '" + echo + usage},
+		{name: "token usage", args: []string{"token", "--" + echo}, code: 2, stderr: "auth: unknown option '--" + echo + usage},
+		{name: "missing setting", envKey: "GOOGLE_CLIENT_ID", code: 2, stderr: "auth: GOOGLE_CLIENT_ID is not set\n"},
+		{name: "invalid drain", envKey: "DRAIN_SECONDS", envValue: echo, code: 2, stderr: "auth: DRAIN_SECONDS is '" + echo + "', not a positive whole number of seconds\n"},
+		{name: "invalid public origin", envKey: "IKIGENBA_PUBLIC_URL", envValue: echo, code: 2, stderr: "auth: IKIGENBA_PUBLIC_URL is '" + echo + "', not an origin\n"},
+		{name: "invalid callback origin", envKey: "IKIGENBA_CALLBACK_URL", envValue: echo, code: 2, stderr: "auth: IKIGENBA_CALLBACK_URL is '" + echo + "', not an origin\n"},
+		{name: "no socket", envKey: "LISTEN_FDS", code: 2, stderr: "auth: no socket was passed in\n\nrun it under systemd, with a listening socket passed in\n"},
+		{name: "extra socket", envKey: "LISTEN_FDS", envValue: "2", code: 2, stderr: "auth: 2 sockets were passed in, expected 1\n\nrun it under systemd, with a listening socket passed in\n"},
+		{name: "inherit failure", code: 1, stderr: "auth: " + echo + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			env := goodEnv()
-			p := baseProcess(env, testSource(t), nil)
-			switch kind {
-			case "command":
-				p.Args = []string{"--version"}
-			case "status":
-				p.Args = []string{"db", "status"}
-			case "usage":
-				p.Args = []string{"bogus"}
-			case "token usage":
-				p.Args = []string{"token", "--help"}
-			case "config":
-				delete(env, "GOOGLE_CLIENT_ID")
-			case "inherit":
-				p.Inherit = func(uintptr) (net.Listener, error) { return nil, errors.New("bad descriptor") }
-			case "database", "notify":
-				ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = ln.Close() })
-				p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
-				if kind == "database" {
-					p.Dir = t.TempDir()
-					if err := os.Mkdir(filepath.Join(p.Dir, "state"), 0700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(p.Dir, "state", "auth.db"), []byte("not sqlite"), 0600); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					env["NOTIFY_SOCKET"] = filepath.Join(t.TempDir(), "missing.sock")
-				}
+			if tc.envKey != "" {
+				env[tc.envKey] = tc.envValue
 			}
-			_ = Run(t.Context(), p)
-			if len(p.Sink.(*telemetry.Capture).Events()) != 0 {
-				t.Fatal("event before Serve")
-			}
-			for line := range strings.SplitSeq(p.Stderr.(*countWriter).String(), "\n") {
-				if strings.HasPrefix(line, "auth: undelivered event: ") || strings.HasPrefix(line, "auth: malformed event: ") {
-					t.Fatalf("trail output before Serve: %q", line)
-				}
-			}
+			p := baseProcess(env, t.TempDir(), nil)
+			p.Args = tc.args
+			p.Inherit = func(uintptr) (net.Listener, error) { return nil, errors.New(echo) }
+			assertRunWithoutTrail(t, p, tc.code, tc.stderr)
 		})
+	}
+
+	for _, kind := range []string{"db status failure", "db open failure"} {
+		t.Run(kind, func(t *testing.T) {
+			p := baseProcess(goodEnv(), t.TempDir(), &brokenListener{err: errors.New("unexpected accept")})
+			state := filepath.Join(p.Dir, "state")
+			if err := os.Mkdir(state, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(state, "auth.db")
+			if err := os.WriteFile(path, []byte("not a database"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "db status failure" {
+				p.Args = []string{"db", "status"}
+				_, err := statusOf(t, p)
+				if err == nil {
+					t.Fatal("db.Status accepted invalid database")
+				}
+				assertRunWithoutTrail(t, p, 1, "auth: "+strings.ReplaceAll(err.Error(), "\n", " ")+"\n")
+				return
+			}
+			var dbStderr bytes.Buffer
+			h, err := db.Open(t.Context(), db.Config{Path: path, Migrations: auth.Migrations(), Now: p.Now, Service: "auth", Stderr: &dbStderr})
+			if err == nil {
+				_ = h.Close()
+				t.Fatal("db.Open accepted invalid database")
+			}
+			assertRunWithoutTrail(t, p, 1, "auth: cannot open database state/auth.db: "+strings.ReplaceAll(err.Error(), "\n", " ")+"\n")
+		})
+	}
+
+	t.Run("notify failure", func(t *testing.T) {
+		env := goodEnv()
+		p := baseProcess(env, t.TempDir(), &brokenListener{err: errors.New("unexpected accept")})
+		addr := filepath.Join(p.Dir, "missing.sock")
+		env["NOTIFY_SOCKET"] = addr
+		conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("missing notification socket accepted a connection")
+		}
+		assertRunWithoutTrail(t, p, 1, "auth: "+err.Error()+"\n")
+	})
+}
+
+func assertRunWithoutTrail(t *testing.T, p Process, wantCode int, wantStderr string) {
+	t.Helper()
+	sink := &observedSink{reject: true}
+	p.Sink = sink
+	code := Run(t.Context(), p)
+	if events := sink.capture.Events(); len(events) != 0 {
+		t.Errorf("delivered before Serve: %+v", events)
+	}
+	if got := p.Stderr.(*countWriter).String(); got != wantStderr || code != wantCode {
+		t.Errorf("Run returned %d with stderr %q, want %d and %q", code, got, wantCode, wantStderr)
 	}
 }
 
