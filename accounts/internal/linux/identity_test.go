@@ -202,7 +202,7 @@ func TestApplyLockBeforeAnyHardeningFailure(t *testing.T) {
 }
 
 func TestApplyAbortsWhenStoppingUserSliceFails(t *testing.T) {
-	// R-AXUQ-0YCB R-3IBF-JNPJ
+	// R-AXUQ-0YCB R-VPPQ-RV4K
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "shell:x:990:alice,bob\n", 0o644)
 	f.put("/etc/passwd", "alice:x:20001:20001::/home/alice:/bin/bash\nbob:x:20002:20002::/home/bob:/bin/bash\n", 0o644)
@@ -296,7 +296,7 @@ func largeIdentityAllocationBytes() uint64 {
 }
 
 func TestApplyAccountsAndUsers(t *testing.T) {
-	// R-J5KE-XC6F R-J1WP-S0YC R-0FNF-5G1G R-703S-5LE5 R-WSQJ-0IUS R-82VL-4Z30 R-XYXQ-0KLZ
+	// R-J5KE-XC6F R-VQXN-5MV9 R-0FNF-5G1G R-703S-5LE5 R-WSQJ-0IUS R-82VL-4Z30 R-XYXQ-0KLZ
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	groups := fmt.Sprintf("willow:x:21000:\nperry:x:%d:maia\nmaia:x:21003:\nwheel:x:10:maia\nperry_legacy:x:21010:maia\n", gid)
@@ -743,7 +743,7 @@ func TestApplySecuresUnlistedUsersKeysAndPreservesOtherFiles(t *testing.T) {
 }
 
 func TestApplySlicesAndPAM(t *testing.T) {
-	// R-HXNW-RUI8 R-W0OU-7SST R-BU0D-L2QY
+	// R-HXNW-RUI8 R-W0OU-7SST R-VOHU-E3DV
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"

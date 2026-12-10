@@ -66,7 +66,7 @@ func TestApplyRejectsMalformedHostnameAfterLocks(t *testing.T) {
 	})
 }
 
-// R-J1WP-S0YC R-VY91-G9BF R-6YVV-RTNG.
+// R-VQXN-5MV9 R-VY91-G9BF R-6YVV-RTNG.
 func TestApplyHostnameWithoutDataOrUsers(t *testing.T) {
 	f := newHardeningFixture(t)
 	f.put("/etc/group", "", 0o644)

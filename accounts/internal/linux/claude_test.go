@@ -455,7 +455,7 @@ type failingKeyReader struct{ err error }
 func (r failingKeyReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestApplyClaudeDownloadsKey(t *testing.T) {
-	// R-FKNN-X12D R-39S4-V9IO R-VN9Y-0BN6 R-SSM0-A1YK R-X65F-800F
+	// R-FKNN-X12D R-VS5J-JELY R-VN9Y-0BN6 R-SSM0-A1YK R-X65F-800F
 	const pinnedListing = "pub:fixture\nfpr:::::::::" + linux.ClaudeKeyFingerprint + ":\nsub:fixture\nfpr:::::::::SUBKEY:\n"
 	for _, tc := range []struct {
 		name, listing string
@@ -662,7 +662,7 @@ func TestApplyClaudeFailureIsNonfatalAndPaced(t *testing.T) {
 }
 
 func TestApplyClaudeReportsOtherFailures(t *testing.T) {
-	// R-R7Q6-ONTR R-39S4-V9IO
+	// R-R7Q6-ONTR R-VS5J-JELY
 	f := newClaudeFixture(t)
 	cmdErr := errors.New("cannot execute\r\ncommand")
 	execute := f.env.Execute
@@ -742,7 +742,7 @@ func stagedStampPath(f *hardeningFixture, command linux.Command) string {
 }
 
 func TestApplyClaudePreparesStampOwnershipBeforeFailedUpgrade(t *testing.T) {
-	// R-KWQG-UW9Z R-BU0D-L2QY R-MES0-8WL2 R-R7Q6-ONTR
+	// R-KWQG-UW9Z R-VOHU-E3DV R-MES0-8WL2 R-R7Q6-ONTR
 	f := newClaudeFixture(t)
 	var staged string
 	var inode fs.FileInfo
@@ -793,7 +793,7 @@ func TestApplyClaudePreparesStampOwnershipBeforeFailedUpgrade(t *testing.T) {
 }
 
 func TestApplyClaudeKeepsIdenticalStampWhenClockChangesDuringUpgrade(t *testing.T) {
-	// R-BU0D-L2QY R-MES0-8WL2
+	// R-VOHU-E3DV R-MES0-8WL2
 	f := newClaudeFixture(t)
 	const existing = "2026-11-24T13:00:00Z\n"
 	f.put(linux.ClaudeStamp, existing, 0o600)

@@ -442,7 +442,7 @@ func assertHostChanges(t *testing.T, before, after map[string]applyHostFile, man
 }
 
 func TestApplyChangesOnlyManagedFiles(t *testing.T) {
-	// R-XTBI-HN3M R-J1WP-S0YC
+	// R-XTBI-HN3M R-VQXN-5MV9
 	f := newHardeningFixture(t)
 	seedApplySudoers(f)
 	before := snapshotApplyHost(t, f.root)
@@ -525,7 +525,7 @@ func hardeningPaths() []string {
 }
 
 func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
-	// R-XTBI-HN3M R-J1WP-S0YC R-VN9Y-0BN6
+	// R-XTBI-HN3M R-VQXN-5MV9 R-VN9Y-0BN6
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	const unitDir = "/etc/systemd/system/"
@@ -630,6 +630,7 @@ func TestApplyChangesOnlyManagedFilesWithUsersAndData(t *testing.T) {
 	want = appendSecureCommands(f, want, after, chromeRepo, linux.ChromiumPath, linux.ChromeStamp)
 	want = append(want, []string{"rpm", "-q", "gpg-pubkey-641307a7"}, []string{"rpm", "-q", "rex"})
 	want = appendSecureCommands(f, want, after, rexRepo, linux.RexStamp)
+	want = appendSecureCommands(f, want, after, quietCodexPaths()...)
 	expectApplyCommands(t, commands, want...)
 }
 

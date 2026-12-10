@@ -81,7 +81,7 @@ type backupInstaller func(context.Context, linux.Env, string, string) error
 const fixtureVersion = "1.2.3"
 
 func TestInstallBackupPrograms(t *testing.T) {
-	// R-Z64U-WWKX R-CJHS-YRMB R-CLXL-QB3P R-39S4-V9IO
+	// R-Z64U-WWKX R-CJHS-YRMB R-CLXL-QB3P R-VS5J-JELY
 	const resticELF = "\x7fELFrestic-test\n"
 	const streamELF = "\x7fELFlitestream-test\n"
 	const resticArchive = "QlpoOTFBWSZTWedO3sMAAAfVgAAQAAIDBAogHACgADEDQNAgAMgs5fUG4ISx8XckU4UJDnTt7DA="

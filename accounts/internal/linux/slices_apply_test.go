@@ -13,7 +13,7 @@ import (
 )
 
 func TestApplyReconcilesSlicesForCurrentMemory(t *testing.T) {
-	// R-HXNW-RUI8 R-BU0D-L2QY
+	// R-HXNW-RUI8 R-VOHU-E3DV
 	f := newHardeningFixture(t)
 	gid := fixtureFolderID(t)
 	f.put("/etc/group", fmt.Sprintf("shell:x:990:alice,bob\ncitron:x:%d:alice,bob\nalice:x:20001:\nbob:x:20002:\n", gid), 0o644)

@@ -70,7 +70,7 @@ func TestPackageRetryClocksAreIndependent(t *testing.T) {
 			requiredOwnership = append(requiredOwnership, call)
 		}
 	}
-	got := slices.Clone(f.commands[from+1:])
+	got := slices.Clone(f.trimQuietCodex(f.commands[from+1:]))
 	for _, want := range requiredOwnership {
 		i := slices.Index(got, want)
 		if i < 0 {
@@ -189,7 +189,7 @@ func TestPackageUpgradeWritesPersistentStampOnEveryAttempt(t *testing.T) {
 }
 
 func TestPackageFailuresPreserveDoneWorkAndRunLaterParts(t *testing.T) {
-	// R-XDGT-IMGL R-3IBF-JNPJ
+	// R-XDGT-IMGL R-VPPQ-RV4K
 	f := newPackageFixture(t)
 	gid := fixtureFolderID(t)
 	node, browser, rex := clientPackages[0], clientPackages[1], clientPackages[2]

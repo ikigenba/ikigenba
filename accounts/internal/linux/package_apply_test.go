@@ -121,6 +121,7 @@ func newPackageFixture(t *testing.T) *packageFixture {
 		f.put(p.stamp, stampText(f.now), 0o644)
 	}
 	f.maskRexUnits()
+	f.putCodex(f.now)
 	f.host = linux.New(f.env)
 	return f
 }
@@ -253,7 +254,7 @@ func TestApplyMachinePackagePlan(t *testing.T) {
 	}
 	var queries []string
 	ownership := map[string]int{}
-	for _, call := range f.commands[from+1:] {
+	for _, call := range f.trimQuietCodex(f.commands[from+1:]) {
 		if strings.HasPrefix(call, "chown ") {
 			ownership[call]++
 		} else {
@@ -392,7 +393,7 @@ func TestPackageStampEligibility(t *testing.T) {
 }
 
 func TestApplyPackageValidationRunsFirst(t *testing.T) {
-	// R-J1WP-S0YC
+	// R-VQXN-5MV9
 	f := newPackageFixture(t)
 	f.put("/etc/group", "shell:x:990:alice\n", 0o644)
 	f.put("/etc/passwd", "alice:x:24001:24001::/home/alice:/bin/bash\n", 0o644)

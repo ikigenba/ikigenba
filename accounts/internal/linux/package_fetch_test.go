@@ -14,7 +14,7 @@ import (
 )
 
 func TestPackageAndClaudeFetchDeadlines(t *testing.T) {
-	// R-39S4-V9IO
+	// R-VS5J-JELY
 	f := newPackageFixture(t)
 	node, browser := clientPackages[0], clientPackages[1]
 	f.answer = func(call string) (linux.Result, bool) {
@@ -39,7 +39,7 @@ func TestPackageAndClaudeFetchDeadlines(t *testing.T) {
 }
 
 func TestBackupPassesUseInstallerFetches(t *testing.T) {
-	// R-39S4-V9IO
+	// R-VS5J-JELY
 	f := newBackupPassFixture(t)
 	f.put("/srv/acme/data/app.db", walSQLite, 0o600)
 	for _, path := range []string{linux.ResticPath, linux.LitestreamPath} {
@@ -70,7 +70,7 @@ func TestBackupPassesUseInstallerFetches(t *testing.T) {
 }
 
 func TestPackageFailureWithNilDiagnosticSink(t *testing.T) {
-	// R-39S4-V9IO R-XDGT-IMGL
+	// R-VS5J-JELY R-XDGT-IMGL
 	f := newPackageFixture(t)
 	node, browser := clientPackages[0], clientPackages[1]
 	f.env.Stderr = nil

@@ -92,7 +92,7 @@ func TestTemplateContract(t *testing.T) {
 }
 
 func TestApplyTemplateCommandSequence(t *testing.T) {
-	// R-WUP1-E552 R-WBNX-NQH2 R-VN9Y-0BN6 R-39S4-V9IO R-2YBD-HLHU
+	// R-WUP1-E552 R-WBNX-NQH2 R-VN9Y-0BN6 R-VS5J-JELY R-2YBD-HLHU
 	for _, setting := range []struct{ url, ref string }{
 		{}, {"https://example.test/my/team", "refs/branch"}, {"", "custom"}, {"https://example.test/other", ""},
 	} {
@@ -700,7 +700,7 @@ func TestApplyCloneFailureLeavesExistingPendingSeed(t *testing.T) {
 }
 
 func TestApplyTemplateDeadlineSkipsCreationButLaunchFailureStops(t *testing.T) {
-	// R-WBNX-NQH2 R-WGJJ-6TFU R-3IBF-JNPJ
+	// R-WBNX-NQH2 R-WGJJ-6TFU R-VPPQ-RV4K
 	for _, tc := range []struct {
 		name     string
 		cause    error

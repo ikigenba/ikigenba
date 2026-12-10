@@ -156,6 +156,47 @@ func (f *hardeningFixture) putPackageStamps(now time.Time) {
 	f.put(linux.ChromeStamp, stamp, 0o644)
 	f.put(linux.RexStamp, stamp, 0o644)
 	f.maskRexUnits()
+	f.putCodex(now)
+}
+
+// quietCodexDigest is a well-formed installed digest for a Codex tree no test downloads.
+const quietCodexDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+// putCodex installs Codex as the part leaves it, checked at now, so Apply does no Codex work.
+func (f *hardeningFixture) putCodex(now time.Time) {
+	f.t.Helper()
+	f.put(linux.CodexDir+"/bin/codex", "\x7fELF", 0o755)
+	f.put(linux.CodexDigest, quietCodexDigest+"\n", 0o644)
+	f.put(linux.CodexStamp, now.UTC().Format(time.RFC3339)+"\n", 0o644)
+	for _, program := range linux.CodexPrograms() {
+		f.link(filepath.Join(linux.CodexLinkDir, program), filepath.Join(linux.CodexDir, "bin", program))
+	}
+}
+
+// quietCodexPaths are the paths whose ownership the Codex part corrects over putCodex's state, in order.
+func quietCodexPaths() []string {
+	var paths []string
+	for _, program := range linux.CodexPrograms() {
+		paths = append(paths, filepath.Join(linux.CodexLinkDir, program))
+	}
+	return append(paths, linux.CodexDigest, linux.CodexStamp, linux.CodexDir, linux.CodexDir+"/bin", linux.CodexDir+"/bin/codex")
+}
+
+// trimQuietCodex checks that calls end with the Codex part's quiet cycle over putCodex's state
+// and returns the calls before it.
+func (f *hardeningFixture) trimQuietCodex(calls []string) []string {
+	f.t.Helper()
+	paths := quietCodexPaths()
+	if len(calls) < len(paths) {
+		f.t.Fatalf("calls %v lack the Codex part's quiet cycle", calls)
+	}
+	rest, tail := calls[:len(calls)-len(paths)], calls[len(calls)-len(paths):]
+	for i, path := range paths {
+		if want := "chown --no-dereference root:root " + f.path(path); tail[i] != want {
+			f.t.Fatalf("Codex quiet cycle call %d = %q, want %q", i+1, tail[i], want)
+		}
+	}
+	return rest
 }
 
 // rexUnitPaths are the system unit paths the Rex part keeps masked.
@@ -351,7 +392,7 @@ func TestApplyPackages(t *testing.T) {
 }
 
 func TestApplyStopsAtCommandFailure(t *testing.T) {
-	// R-3IBF-JNPJ R-VVT8-OPU1
+	// R-VPPQ-RV4K R-VVT8-OPU1
 	launchError := errors.New("executable unavailable")
 	for _, tc := range []struct {
 		name, command, label string
@@ -409,7 +450,7 @@ func TestApplyStopsAtCommandFailure(t *testing.T) {
 }
 
 func TestApplyStopsAtHostFilesystemFailure(t *testing.T) {
-	// R-3IBF-JNPJ
+	// R-VPPQ-RV4K
 	f := newHardeningFixture(t)
 	const path = "/etc/dnf/vars/releasever"
 	if err := os.MkdirAll(f.path(path), 0o700); err != nil {

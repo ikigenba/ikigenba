@@ -397,7 +397,7 @@ func TestMarkerSocket(t *testing.T) {
 }
 
 func TestApplyStopsWhenHeadQueryFails(t *testing.T) {
-	// R-TM26-8AU5 R-3IBF-JNPJ
+	// R-TM26-8AU5 R-VPPQ-RV4K
 	f := newSeedFixture(t)
 	f.put(seedMarker, seedPending, 0o600)
 	f.fail = f.headQuery()
@@ -427,7 +427,7 @@ func TestApplyLeavesSeedWritesToRunuser(t *testing.T) {
 }
 
 func TestApplyLeavesMarkerPendingOnCommitFailure(t *testing.T) {
-	// R-W984-W6ZO R-3IBF-JNPJ R-W808-IF8Z
+	// R-W984-W6ZO R-VPPQ-RV4K R-W808-IF8Z
 	f := newSeedFixture(t)
 	f.head = 1
 	f.put(seedMarker, seedPending, 0o600)
