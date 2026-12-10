@@ -250,27 +250,32 @@ func coreReadyForCommand(f *coreFixture, args []string) {
 func TestEveryCommandIgnoresProcessLocations(t *testing.T) {
 	sentinel := newCoreFixture(t)
 	before := coreSnapshot(t, sentinel.base)
+	keys := []string{"GOOGLE_LOCALHOST_CLIENT_ID", "GOOGLE_LOCALHOST_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}
 	for _, args := range coreCommands {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			f := newCoreFixture(t)
 			coreReadyForCommand(f, args)
 			if args[0] == "up" {
 				coreWrite(t, filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app=\"dummy\"\nsecrets=[\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
-				getenv := f.deps.Getenv
-				f.deps.Getenv = func(key string) string {
-					if key == "GOOGLE_LOCALHOST_CLIENT_ID" || key == "GOOGLE_LOCALHOST_CLIENT_SECRET" {
-						return "injected-secret"
+				exec := f.deps.Exec
+				f.deps.Exec = func(ctx context.Context, cmd seam.Cmd) (seam.Result, error) {
+					if cmd.Path == "secret-tool" {
+						value := []byte("fixture-value\n")
+						return seam.Result{Stdout: value, Output: value}, nil
 					}
-					return getenv(key)
+					return exec(ctx, cmd)
 				}
 			}
 			input := coreSnapshot(t, f.base)
+			for _, key := range keys {
+				t.Setenv(key, "")
+			}
 			c1, o1, e1 := coreCall(t, args, f.deps)
 			if c1 != 0 {
 				t.Fatalf("baseline command failed: %d %q %q", c1, o1, e1)
 			}
 			coreRestore(t, f.base, input)
-			for _, key := range []string{"GOOGLE_LOCALHOST_CLIENT_ID", "GOOGLE_LOCALHOST_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"} {
+			for _, key := range keys {
 				t.Setenv(key, "sentinel secret")
 			}
 			t.Setenv("HOME", sentinel.base)

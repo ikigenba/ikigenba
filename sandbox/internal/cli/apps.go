@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ikigenba/ikigenba/sandbox/internal/seam"
 )
 
 type appInfo struct {
@@ -493,35 +494,88 @@ func secretSource(secret string) string {
 	}
 }
 
-func checkSecrets(getenv func(string) string, apps []appInfo) error {
-	var missing []string
+const maxSecretSize = 65536
+
+type appSecret struct {
+	app          int
+	name, source string
+}
+
+func (i invocation) checkSecrets(worktree string, apps []appInfo) int {
+	var secrets []appSecret
+	var sources []string
+	firstUse := make(map[string]appSecret)
 	for i := range apps {
-		a := &apps[i]
-		a.SecretValues = map[string]string{}
-		keys := append([]string(nil), a.Secrets...)
+		keys := append([]string(nil), apps[i].Secrets...)
 		sort.Strings(keys)
-		last := ""
-		for _, k := range keys {
-			if k == last {
+		for j, key := range keys {
+			if j > 0 && key == keys[j-1] {
 				continue
 			}
-			last = k
-			source := secretSource(k)
-			value := getenv(source)
-			if invalidValue(value) {
-				return fmt.Errorf("environment variable %s, read for %s's %s, holds a character an env file cannot hold", source, a.Name, k)
-			}
-			if value == "" {
-				missing = append(missing, a.Name+" "+k+" from "+source)
-			} else {
-				a.SecretValues[k] = value
+			source := secretSource(key)
+			ref := appSecret{app: i, name: key, source: source}
+			secrets = append(secrets, ref)
+			if _, exists := firstUse[source]; !exists {
+				firstUse[source] = ref
+				sources = append(sources, source)
 			}
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("secrets missing from the environment\n\n%s", strings.Join(missing, "\n"))
+	sort.Strings(sources)
+	values := make(map[string]string, len(sources))
+	var valueFault string
+	for _, source := range sources {
+		result, err := i.deps.Exec(i.ctx, seam.Cmd{
+			Path: "secret-tool", Args: []string{"lookup", "name", source}, Dir: worktree, Limit: maxSecretSize + 1,
+		})
+		if err != nil {
+			lines := strings.TrimSuffix(err.Error(), "\n")
+			return i.report(failure{1, "read secrets: secret-tool could not be run\n\n> " + strings.ReplaceAll(lines, "\n", "\n> ")})
+		}
+		if result.ExitCode != 0 {
+			if len(result.Output) != 0 {
+				if len(result.Stdout) != 0 {
+					result.Output = nil
+				}
+				return i.externalFailure("read secrets from the keyring", result, "")
+			}
+			continue
+		}
+		// A failed later lookup takes precedence over any earlier value fault.
+		if valueFault != "" {
+			continue
+		}
+		ref := firstUse[source]
+		value := strings.TrimSuffix(string(result.Stdout), "\n")
+		switch {
+		case result.Overflow || len(value) > maxSecretSize:
+			valueFault = fmt.Sprintf("keyring entry name=%s, read for %s's %s, is longer than %d bytes", source, apps[ref.app].Name, ref.name, maxSecretSize)
+		case invalidValue(value):
+			valueFault = fmt.Sprintf("keyring entry name=%s, read for %s's %s, holds a character an env file cannot hold", source, apps[ref.app].Name, ref.name)
+		default:
+			values[source] = value
+		}
 	}
-	return nil
+	if valueFault != "" {
+		return i.diagnostic(valueFault)
+	}
+	var missing []string
+	for _, ref := range secrets {
+		app := &apps[ref.app]
+		value := values[ref.source]
+		if value == "" {
+			missing = append(missing, app.Name+" "+ref.name+" from keyring entry name="+ref.source)
+			continue
+		}
+		if app.SecretValues == nil {
+			app.SecretValues = make(map[string]string)
+		}
+		app.SecretValues[ref.name] = value
+	}
+	if len(missing) > 0 {
+		return i.diagnostic("secrets missing from the keyring\n\n" + strings.Join(missing, "\n"))
+	}
+	return 0
 }
 func appEnvironment(data, name, commit string, port int, a appInfo) []string {
 	entry := registryEntry{Name: name, Port: port}

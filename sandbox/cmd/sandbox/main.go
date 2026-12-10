@@ -18,7 +18,7 @@ func main() {
 		dir = ""
 	}
 	code := cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, seam.Deps{
-		Dir: dir, EUID: os.Geteuid(), Getenv: os.Getenv, Exec: seam.Exec, Stream: seam.Stream,
+		Dir: dir, EUID: os.Geteuid(), Getenv: os.Getenv, Exec: seam.Exec, Stream: seam.Stream, Request: seam.Request,
 	})
 	stop()
 	os.Exit(code)

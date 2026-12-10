@@ -534,10 +534,7 @@ func TestDataClashingUpDoesNothing(t *testing.T) {
 func dataRun(t *testing.T, args []string, input string, deps seam.Deps) (int, string, string) {
 	t.Helper()
 	var out, errout bytes.Buffer
-	code := Run(context.Background(), args, strings.NewReader(input), &out, &errout, deps)
-	if code < 0 || code > 3 {
-		t.Fatalf("invalid exit %d", code)
-	}
+	code := runChecked(context.Background(), t, args, strings.NewReader(input), &out, &errout, deps)
 	return code, out.String(), errout.String()
 }
 

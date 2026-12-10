@@ -42,6 +42,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if deps.Stream == nil {
 		deps.Stream = seam.Stream
 	}
+	if deps.Request == nil {
+		deps.Request = seam.Request
+	}
 	call := invocation{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, deps: deps}
 	switch command.name {
 	case "up":

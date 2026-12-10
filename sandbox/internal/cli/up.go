@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ikigenba/ikigenba/sandbox/internal/seam"
 )
@@ -30,8 +35,8 @@ func (i invocation) runUp() (code int) {
 	if err = checkManifests(t.worktree, apps); err != nil {
 		return i.diagnostic(err.Error())
 	}
-	if err = checkSecrets(i.deps.Getenv, apps); err != nil {
-		return i.diagnostic(err.Error())
+	if code = i.checkSecrets(t.worktree, apps); code != 0 {
+		return code
 	}
 	recorded := make([]registryApp, 0, len(apps))
 	for _, app := range apps {
@@ -219,7 +224,7 @@ func (i invocation) runUp() (code int) {
 		return code
 	}
 	if authEnv != nil {
-		if code = i.upCreateToken(p, entry.Name, authEnv); code != 0 {
+		if code = i.upToken(p, entry, authEnv); code != 0 {
 			return code
 		}
 	}
@@ -230,13 +235,78 @@ func (i invocation) runUp() (code int) {
 	return 0
 }
 
-func (i invocation) upCreateToken(p paths, name string, env []string) int {
-	path := p.token(name)
-	if _, err := os.Lstat(path); err == nil {
-		return 0
-	} else if !os.IsNotExist(err) {
+const maxStoredToken = 65536
+
+func (i invocation) upToken(p paths, entry registryEntry, env []string) int {
+	path := p.token(entry.Name)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return i.upCreateToken(p, entry.Name, env)
+	} else if err != nil {
 		return i.fileError(path, err)
 	}
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return i.fileError(path, err)
+	}
+	token, err := io.ReadAll(io.LimitReader(file, maxStoredToken+1))
+	closeErr := file.Close()
+	if err != nil {
+		return i.fileError(path, err)
+	}
+	if closeErr != nil {
+		return i.fileError(path, closeErr)
+	}
+	if len(token) > maxStoredToken {
+		return i.fileError(path, errors.New("is longer than 65536 bytes"))
+	}
+	if !bearerToken(token) {
+		return i.fileError(path, errors.New("does not hold a bearer token"))
+	}
+	status, err := i.upCheckToken(socketPath(i.deps.EUID, entry.Port, "auth"), token)
+	if err != nil {
+		return i.runnerError("check token", err)
+	}
+	switch status {
+	case http.StatusOK:
+		return 0
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return i.upCreateToken(p, entry.Name, env)
+	default:
+		return i.runnerError("check token", fmt.Errorf("auth answered %d", status))
+	}
+}
+
+// tokenRequestContext reports the request's own deadline while inheriting
+// cancellation from its caller, which may end sooner.
+type tokenRequestContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (ctx tokenRequestContext) Deadline() (time.Time, bool) {
+	return ctx.deadline, true
+}
+
+func (i invocation) upCheckToken(socket string, token []byte) (int, error) {
+	req, err := http.NewRequest(http.MethodGet, "http://localhost/check", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+string(token))
+	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(i.ctx, deadline)
+	defer cancel()
+	response, err := i.deps.Request(socket, req.WithContext(tokenRequestContext{Context: ctx, deadline: deadline}))
+	if response != nil && response.Body != nil {
+		_ = response.Body.Close()
+	}
+	if err != nil {
+		return 0, err
+	}
+	return response.StatusCode, nil
+}
+
+func (i invocation) upCreateToken(p paths, name string, env []string) int {
 	const action = "create token"
 	result, err := i.deps.Exec(i.ctx, seam.Cmd{
 		Path: p.binary(name, "auth"),
@@ -255,7 +325,7 @@ func (i invocation) upCreateToken(p paths, name string, env []string) int {
 		i.diagnostic(action + ": auth did not print a bearer token\n\na bearer token is one line beginning 'ikp_'")
 		return 1
 	}
-	return i.writeTokenFile(p.data(name), path, token)
+	return i.writeTokenFile(p.data(name), p.token(name), token)
 }
 
 func pruneGenerated(dir string, keep map[string]bool) error {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,9 +24,22 @@ type appFixture struct {
 	t                         *testing.T
 	root, work, config, state string
 	commands                  []seam.Cmd
+	streams                   []seam.Cmd
+	observeExec               func()
+	secrets                   map[string]lookupAnswer
+	defaultLookup             lookupAnswer
 	environment               map[string]string
 	getenvKeys                []string
 	getenvOther               string
+}
+
+type lookupAnswer struct {
+	result seam.Result
+	err    error
+}
+
+func keyringValue(stdout string) lookupAnswer {
+	return lookupAnswer{result: seam.Result{Stdout: []byte(stdout), Output: []byte(stdout)}}
 }
 
 func newAppFixture(t *testing.T) *appFixture {
@@ -53,6 +67,7 @@ func (f *appFixture) manifest(app, body string) { f.write(app+"/etc/manifest.tom
 func (f *appFixture) run() (int, string, string) {
 	f.t.Helper()
 	f.commands = nil
+	f.streams = nil
 	f.getenvKeys = nil
 	deps := seam.Deps{Dir: f.work, EUID: 1000, Getenv: func(k string) string {
 		f.getenvKeys = append(f.getenvKeys, k)
@@ -70,9 +85,21 @@ func (f *appFixture) run() (int, string, string) {
 		return f.getenvOther
 	}, Exec: func(_ context.Context, c seam.Cmd) (seam.Result, error) {
 		f.commands = append(f.commands, c)
+		if f.observeExec != nil {
+			f.observeExec()
+		}
 		switch c.Path {
 		case "git":
 			return fixtureGitResult(c, f.work), nil
+		case "secret-tool":
+			if len(c.Args) != 3 {
+				f.t.Fatalf("invalid lookup arguments: %v", c.Args)
+			}
+			result, ok := f.secrets[c.Args[2]]
+			if !ok {
+				result = f.defaultLookup
+			}
+			return result.result, result.err
 		case "go":
 			if err := os.WriteFile(c.Args[2], []byte("fixture executable"), 0600); err != nil {
 				return seam.Result{}, err
@@ -85,9 +112,12 @@ func (f *appFixture) run() (int, string, string) {
 			return seam.Result{Stdout: []byte("ikp_a\n")}, nil
 		}
 		return seam.Result{}, nil
-	}, Stream: func(context.Context, seam.Cmd, io.Writer) (seam.Result, error) {
-		f.t.Fatal("unexpected stream")
+	}, Stream: func(_ context.Context, cmd seam.Cmd, _ io.Writer) (seam.Result, error) {
+		f.streams = append(f.streams, cmd)
+		f.t.Fatalf("unexpected Stream command %q", cmd.Path)
 		return seam.Result{}, nil
+	}, Request: func(string, *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}}
 	var out, err bytes.Buffer
 	code := runChecked(context.Background(), f.t, []string{"up"}, strings.NewReader(""), &out, &err, deps)
@@ -418,7 +448,7 @@ func TestManifestReadKeys(t *testing.T) {
 	if f.read("env/dummy.env") != beforeEnv || f.read("services.json") != beforeServices {
 		t.Fatal("absent keys did not use empty defaults")
 	}
-	f.environment = map[string]string{"TOKEN": "from-environment"}
+	f.secrets = map[string]lookupAnswer{"TOKEN": keyringValue("from-keyring\n")}
 	f.manifest("dummy", appManifest("dummy")+"description=\"Demo service\"\ndefault=true\nmcp=true\nsecrets=[\"TOKEN\"]\n[env]\nSETTING=\"configured\"\n[resources]\ncpu_weight=50\n")
 	code, out, stderr := f.run()
 	if code != 0 || stderr != "" || !strings.Contains(out, "http://wip.localhost:7400\n") {
@@ -437,7 +467,7 @@ func TestManifestReadKeys(t *testing.T) {
 		t.Fatalf("read keys missing from services: %#v", services)
 	}
 	env := f.read("env/dummy.env")
-	if !strings.Contains(env, "SETTING=\"configured\"\n") || !strings.Contains(env, "TOKEN=\"from-environment\"\n") {
+	if !strings.Contains(env, "SETTING=\"configured\"\n") || !strings.Contains(env, "TOKEN=\"from-keyring\"\n") {
 		t.Fatal("manifest env or secret was not read")
 	}
 }
@@ -732,80 +762,297 @@ func svgOfSize(n int) string {
 	return "<svg>" + strings.Repeat(" ", n-11) + "</svg>"
 }
 
-// R-HVN4-BJYL
-func TestAppNoSecretsEnvironment(t *testing.T) {
-	f := newAppFixture(t)
-	f.manifest("dummy", appManifest("dummy"))
-	f.getenvOther = "non-empty"
-	f.success()
-	for _, key := range f.getenvKeys {
-		if key != "HOME" && key != "XDG_CONFIG_HOME" && key != "XDG_STATE_HOME" {
-			t.Fatalf("unlisted secret consulted: %s", key)
+const (
+	lookupID              = "GOOGLE_LOCALHOST_CLIENT_ID"
+	lookupSecret          = "GOOGLE_LOCALHOST_CLIENT_SECRET"
+	keyringUnavailable    = "sandbox: read secrets: secret-tool could not be run\n\n> exec: \"secret-tool\": executable file not found in $PATH\n"
+	keyringFailed         = "sandbox: read secrets from the keyring: exit status 1\n\n> secret-tool: Could not connect: No such file or directory\n"
+	keyringFailedLine     = "sandbox: read secrets from the keyring: exit status 1\n"
+	missingSecrets        = "sandbox: secrets missing from the keyring\n\n"
+	missingAuthID         = "auth GOOGLE_CLIENT_ID from keyring entry name=GOOGLE_LOCALHOST_CLIENT_ID\n"
+	missingAuthOAuthValue = "auth GOOGLE_CLIENT_SECRET from keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET\n"
+	missingDummyID        = "dummy GOOGLE_CLIENT_ID from keyring entry name=GOOGLE_LOCALHOST_CLIENT_ID\n"
+	missingFoo            = "dummy FOO from keyring entry name=FOO\n"
+	badSecret             = "sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, holds a character an env file cannot hold\n"
+	longSecret            = "sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, is longer than 65536 bytes\n"
+	badFoo                = "sandbox: keyring entry name=FOO, read for dummy's FOO, holds a character an env file cannot hold\n"
+)
+
+func unavailableLookup() lookupAnswer {
+	return lookupAnswer{err: errors.New("exec: \"secret-tool\": executable file not found in $PATH")}
+}
+
+func failedLookup() lookupAnswer {
+	return lookupAnswer{result: seam.Result{ExitCode: 1, Output: []byte("secret-tool: Could not connect: No such file or directory\n")}}
+}
+
+func (f *appFixture) requireLookups(variables ...string) {
+	f.t.Helper()
+	var lookups []seam.Cmd
+	for _, command := range f.commands {
+		if command.Path == "secret-tool" {
+			lookups = append(lookups, command)
 		}
 	}
+	var want []seam.Cmd
+	for _, variable := range variables {
+		want = append(want, seam.Cmd{Path: "secret-tool", Args: []string{"lookup", "name", variable}, Dir: f.work, Limit: 65537})
+	}
+	if !reflect.DeepEqual(lookups, want) || len(f.streams) != 0 {
+		f.t.Fatalf("lookups: %+v, want %+v; streamed: %+v", lookups, want, f.streams)
+	}
 }
 
-// R-A0RL-IX8T R-A1ZH-WOZI R-PKCY-6WJV
-func TestAppSecretUsableValues(t *testing.T) {
-	for _, value := range []string{"local-secret\n", "local-secret\r\n", "local-\rsecret", "local-secret\x00", "local-secret\ufffe"} {
-		f := newAppFixture(t)
-		f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
-		f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_SECRET": value}
-		f.refuse("environment variable GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, holds a character an env file cannot hold")
+func (f *appFixture) expectLookupRefusal(code int, diagnostic string) {
+	f.t.Helper()
+	got, out, stderr := f.run()
+	if got != code || out != "" || stderr != diagnostic {
+		f.t.Fatalf("up: (%d, %q, %q), want (%d, empty, %q)", got, out, stderr, code, diagnostic)
 	}
-	f := newAppFixture(t)
-	f.manifest("dummy", appManifest("dummy")+"secrets=[\"FOO\"]\n")
+}
+
+func (f *appFixture) googleSecrets() {
+	f.t.Helper()
 	f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_CLIENT_SECRET\",\"GOOGLE_CLIENT_ID\"]\n")
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_ID": "x\n", "GOOGLE_LOCALHOST_CLIENT_SECRET": "x\n", "FOO": "x\n"}
-	f.refuse("environment variable GOOGLE_LOCALHOST_CLIENT_ID, read for auth's GOOGLE_CLIENT_ID, holds a character an env file cannot hold")
-	f = newAppFixture(t)
-	f.manifest("dummy", appManifest("dummy")+"secrets=[\"FOO\"]\n")
-	f.environment = map[string]string{"FOO": "x\n"}
-	f.refuse("environment variable FOO, read for dummy's FOO, holds a character an env file cannot hold")
+	f.secrets = map[string]lookupAnswer{
+		lookupID:     keyringValue("1234-abc.apps.googleusercontent.com\n"),
+		lookupSecret: keyringValue("local-secret\n"),
+	}
 }
 
-// R-PMSQ-YG19 R-A5N7-207L
-func TestAppMissingSecrets(t *testing.T) {
-	for _, values := range []map[string]string{nil, {"GOOGLE_LOCALHOST_CLIENT_ID": "", "GOOGLE_LOCALHOST_CLIENT_SECRET": ""}, {"GOOGLE_CLIENT_ID": "9999-web.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "production-secret"}} {
-		f := newAppFixture(t)
-		f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_CLIENT_SECRET\",\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_ID\"]\n")
-		f.environment = values
-		f.refuse("secrets missing from the environment\n\nauth GOOGLE_CLIENT_ID from GOOGLE_LOCALHOST_CLIENT_ID\nauth GOOGLE_CLIENT_SECRET from GOOGLE_LOCALHOST_CLIENT_SECRET")
+func shellGoogleSecrets() map[string]string {
+	const desktopValue = "GOCSPX-shell"
+	const webValue = "production-secret"
+	return map[string]string{
+		lookupID: "9999-shell.apps.googleusercontent.com", lookupSecret: desktopValue,
+		"GOOGLE_CLIENT_ID": "9999-web.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": webValue,
+	}
+}
+
+// R-RV7C-47QX R-KT4Q-REJB
+func TestAppGetenvDoesNotConsultSecrets(t *testing.T) {
+	for _, withSecrets := range []bool{false, true} {
+		t.Run(strconv.FormatBool(withSecrets), func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("dummy", appManifest("dummy"))
+			f.getenvOther = "non-empty"
+			f.defaultLookup = unavailableLookup()
+			if withSecrets {
+				f.googleSecrets()
+				f.manifest("dummy", appManifest("dummy")+"secrets=[\"FOO\"]\n")
+				f.secrets["FOO"] = keyringValue("bar\n")
+			}
+			f.success()
+			for _, key := range f.getenvKeys {
+				if key != "HOME" && key != "XDG_CONFIG_HOME" && key != "XDG_STATE_HOME" {
+					t.Fatalf("unexpected getenv key: %s", key)
+				}
+			}
+			if !withSecrets {
+				f.requireLookups()
+			}
+		})
+	}
+}
+
+// R-RP3U-7D1G R-KT4Q-REJB R-KUCN-56A0 R-RYV1-9IZ0
+func TestAppSecretLookupOrderAndPrecedence(t *testing.T) {
+	longID := "sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_ID, read for auth's GOOGLE_CLIENT_ID, is longer than 65536 bytes\n"
+	badID := "sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_ID, read for auth's GOOGLE_CLIENT_ID, holds a character an env file cannot hold\n"
+	full := []string{"FOO", lookupID, lookupSecret}
+	long := keyringValue(strings.Repeat("x", 65537))
+	badCharacter := keyringValue("bad\r\n")
+	notFound := lookupAnswer{result: seam.Result{ExitCode: 1}}
+	for _, test := range []struct {
+		name       string
+		answers    map[string]lookupAnswer
+		variables  []string
+		code       int
+		diagnostic string
+	}{
+		{"all found", nil, full, 0, ""},
+		{"unavailable after missing", map[string]lookupAnswer{"FOO": notFound, lookupID: unavailableLookup()}, full[:2], 1, keyringUnavailable},
+		{"failed before last lookup", map[string]lookupAnswer{lookupID: failedLookup()}, full[:2], 1, keyringFailed},
+		{"unavailable first", map[string]lookupAnswer{"FOO": unavailableLookup()}, full[:1], 1, keyringUnavailable},
+		{"failed after bad value", map[string]lookupAnswer{"FOO": badCharacter, lookupSecret: failedLookup()}, full, 1, keyringFailed},
+		{"missing first", map[string]lookupAnswer{"FOO": notFound}, full, 2, missingSecrets + missingFoo},
+		{"too long first", map[string]lookupAnswer{"FOO": long}, full, 2, "sandbox: keyring entry name=FOO, read for dummy's FOO, is longer than 65536 bytes\n"},
+		{"long after missing", map[string]lookupAnswer{"FOO": notFound, lookupSecret: long}, full, 2, longSecret},
+		{"first value fault", map[string]lookupAnswer{"FOO": badCharacter, lookupID: long}, full, 2, badFoo},
+		{"length before character", map[string]lookupAnswer{lookupID: keyringValue("\x00" + strings.Repeat("x", 65536))}, full, 2, longID},
+		{"first app for source", map[string]lookupAnswer{lookupID: badCharacter}, full, 2, badID},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.googleSecrets()
+			f.manifest("dummy", appManifest("dummy")+"secrets=[\"GOOGLE_CLIENT_ID\",\"FOO\"]\n")
+			f.secrets["FOO"] = keyringValue("bar\n")
+			for name, answer := range test.answers {
+				f.secrets[name] = answer
+			}
+			if test.code == 0 {
+				f.success()
+			} else {
+				f.expectLookupRefusal(test.code, test.diagnostic)
+			}
+			f.requireLookups(test.variables...)
+		})
 	}
 	f := newAppFixture(t)
-	f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_ID": "valid"}
-	f.refuse("secrets missing from the environment\n\nauth GOOGLE_CLIENT_SECRET from GOOGLE_LOCALHOST_CLIENT_SECRET")
-	f.manifest("dummy", appManifest("dummy")+"secrets=[\"GOOGLE_CLIENT_ID\",\"FOO\"]\n")
-	f.environment = nil
-	f.refuse("secrets missing from the environment\n\nauth GOOGLE_CLIENT_ID from GOOGLE_LOCALHOST_CLIENT_ID\nauth GOOGLE_CLIENT_SECRET from GOOGLE_LOCALHOST_CLIENT_SECRET\ndummy FOO from FOO\ndummy GOOGLE_CLIENT_ID from GOOGLE_LOCALHOST_CLIENT_ID")
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_ID": "valid", "GOOGLE_LOCALHOST_CLIENT_SECRET": "valid", "FOO": "bar", "GOOGLE_CLIENT_SECRET": "x\n", "SIGNING_KEY": "x\n"}
-	f.success()
+	f.googleSecrets()
+	f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_LOCALHOST_CLIENT_ID\",\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
+	f.secrets[lookupID] = badCharacter
+	f.expectLookupRefusal(2, badID)
+	f.requireLookups(lookupID, lookupSecret)
 }
 
-// R-9X3W-DM0Q R-S32R-VW8K
+// R-29QH-ITWP
+func TestAppSecretLookupResult(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		answer     lookupAnswer
+		code       int
+		diagnostic string
+	}{
+		{"start error", unavailableLookup(), 1, keyringUnavailable},
+		{"silent nonzero", lookupAnswer{result: seam.Result{ExitCode: 1}}, 2, missingSecrets + missingAuthOAuthValue},
+		{"stderr with status 1", failedLookup(), 1, keyringFailed},
+		{"stderr with status 3", lookupAnswer{result: seam.Result{ExitCode: 3, Output: []byte("secret-tool: failed\n")}}, 1, "sandbox: read secrets from the keyring: exit status 3\n\n> secret-tool: failed\n"},
+		{"nonzero with stdout", lookupAnswer{result: seam.Result{ExitCode: 1, Stdout: []byte("sentinel-value\n"), Output: []byte("sentinel-value\nsecret-tool: failed\n")}}, 1, keyringFailedLine},
+		{"nonzero with overflowing stdout", lookupAnswer{result: seam.Result{ExitCode: 1, Stdout: []byte(strings.Repeat("x", 65537)), Overflow: true, Output: []byte("secret-tool: failed\n")}}, 1, keyringFailedLine},
+		{"zero with stderr", lookupAnswer{result: seam.Result{Stdout: []byte("value\n"), Output: []byte("value\nsecret-tool: message\n")}}, 0, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.googleSecrets()
+			f.secrets[lookupSecret] = test.answer
+			if test.code == 0 {
+				f.success()
+				if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\"value\"\n") {
+					t.Fatal("the env file did not receive the value from stdout")
+				}
+			} else {
+				f.expectLookupRefusal(test.code, test.diagnostic)
+			}
+		})
+	}
+}
+
+// R-RSRJ-CO9J R-S1AU-12GE
+func TestAppSecretTrimsOneLineFeed(t *testing.T) {
+	for _, value := range []string{"GOCSPX-example\n", "GOCSPX-example"} {
+		f := newAppFixture(t)
+		f.googleSecrets()
+		f.secrets[lookupSecret] = keyringValue(value)
+		f.success()
+		if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\"GOCSPX-example\"\n") {
+			t.Fatal("the env file did not receive the trimmed secret")
+		}
+	}
+	for _, value := range []string{"local-secret\n\n", "local-secret\r\n", "local-\rsecret\n", "local-secret\x00\n", "local-secret\ufffe\n"} {
+		f := newAppFixture(t)
+		f.googleSecrets()
+		f.secrets[lookupSecret] = keyringValue(value)
+		f.expectLookupRefusal(2, badSecret)
+	}
+	f := newAppFixture(t)
+	f.manifest("dummy", appManifest("dummy")+"secrets=[\"FOO\"]\n")
+	f.secrets = map[string]lookupAnswer{"FOO": keyringValue("x\n\n")}
+	f.expectLookupRefusal(2, badFoo)
+}
+
+// R-RTZF-QG08 R-S02X-NAPP R-S8M8-BOWK
+func TestAppSecretLookupLength(t *testing.T) {
+	value := strings.Repeat("zq", 32768)
+	for _, test := range []struct {
+		name, stdout      string
+		overflow, tooLong bool
+	}{
+		{"max with newline", value + "\n", false, false},
+		{"max without newline", value, false, false},
+		{"too long", value + "z", false, true},
+		{"overflow with newline", value + "\n", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.googleSecrets()
+			answer := keyringValue(test.stdout)
+			answer.result.Overflow = test.overflow
+			f.secrets[lookupSecret] = answer
+			if test.tooLong {
+				f.expectLookupRefusal(2, longSecret)
+			} else {
+				f.success()
+				if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\""+value+"\"\n") {
+					t.Fatal("expected the full 65536-byte value in the env file")
+				}
+			}
+			f.requireLookups(lookupID, lookupSecret)
+		})
+	}
+}
+
+// R-S2IQ-EU73 R-S3QM-SLXS
+func TestAppMissingSecrets(t *testing.T) {
+	notFound := lookupAnswer{result: seam.Result{ExitCode: 1}}
+	for _, test := range []struct {
+		name, dummy, diagnostic string
+		answers                 map[string]lookupAnswer
+	}{
+		{"both absent", "", missingAuthID + missingAuthOAuthValue, map[string]lookupAnswer{lookupID: notFound, lookupSecret: notFound}},
+		{"only secret absent", "", missingAuthOAuthValue, map[string]lookupAnswer{lookupSecret: notFound}},
+		{"three missing", "FOO", missingAuthID + missingAuthOAuthValue + missingFoo, map[string]lookupAnswer{lookupID: notFound, lookupSecret: notFound, "FOO": notFound}},
+		{"shared missing", "GOOGLE_CLIENT_ID", missingAuthID + missingDummyID, map[string]lookupAnswer{lookupID: notFound}},
+		{"single line feed", "", missingAuthID + missingAuthOAuthValue, map[string]lookupAnswer{lookupID: notFound, lookupSecret: keyringValue("\n")}},
+		{"empty stdout", "", missingAuthID + missingAuthOAuthValue, map[string]lookupAnswer{lookupID: keyringValue(""), lookupSecret: keyringValue("")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.googleSecrets()
+			if test.dummy != "" {
+				f.manifest("dummy", appManifest("dummy")+"secrets=["+strconv.Quote(test.dummy)+"]\n")
+			}
+			f.environment = shellGoogleSecrets()
+			for name, answer := range test.answers {
+				f.secrets[name] = answer
+			}
+			f.expectLookupRefusal(2, missingSecrets+test.diagnostic)
+		})
+	}
+}
+
+// R-9X3W-DM0Q R-S9U4-PGN9
 func TestAppSecretEnvironment(t *testing.T) {
 	f := newAppFixture(t)
-	f.manifest("auth", appManifest("auth")+"secrets=[\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
+	f.googleSecrets()
 	f.manifest("dummy", appManifest("dummy")+"secrets=[\"FOO\",\"GOOGLE_CLIENT_ID\"]\n")
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_ID": "1234-abc.apps.googleusercontent.com", "GOOGLE_LOCALHOST_CLIENT_SECRET": "local-secret", "GOOGLE_CLIENT_ID": "9999-web.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "production-secret", "FOO": "bar"}
+	f.environment = shellGoogleSecrets()
+	f.secrets["FOO"] = keyringValue("bar\n")
 	f.success()
+	f.requireLookups("FOO", lookupID, lookupSecret)
 	for _, app := range []string{"auth", "dummy"} {
-		if !strings.Contains(f.read("env/"+app+".env"), "GOOGLE_CLIENT_ID=\"1234-abc.apps.googleusercontent.com\"\n") {
+		env := f.read("env/" + app + ".env")
+		if !strings.Contains(env, "GOOGLE_CLIENT_ID=\"1234-abc.apps.googleusercontent.com\"\n") {
 			t.Fatal("wrong Google source")
+		}
+		for _, value := range f.environment {
+			if strings.Contains(env, value) {
+				t.Fatalf("%s env file contains a shell value", app)
+			}
 		}
 	}
 	if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\"local-secret\"\n") || !strings.Contains(f.read("env/dummy.env"), "FOO=\"bar\"\n") {
 		t.Fatal("secret not delivered")
 	}
-	f.environment["GOOGLE_LOCALHOST_CLIENT_SECRET"] = "rotated-secret"
+	f.secrets[lookupSecret] = keyringValue("rotated-secret\n")
 	f.success()
+	f.requireLookups("FOO", lookupID, lookupSecret)
 	if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\"rotated-secret\"\n") {
 		t.Fatal("secret not refreshed")
 	}
 }
 
-// R-VESI-D57U R-O2UQ-1WEJ R-R23U-IUXG R-B43S-E58Y R-R3BQ-WMO5 R-W0QP-90KC R-MFOP-UHMV
+// R-VESI-D57U R-O2UQ-1WEJ R-R23U-IUXG R-B43S-E58Y R-SB21-38DY R-W0QP-90KC R-MFOP-UHMV
 func TestAppDeploymentFiles(t *testing.T) {
 	for _, def := range []bool{false, true} {
 		f := newAppFixture(t)
@@ -813,7 +1060,14 @@ func TestAppDeploymentFiles(t *testing.T) {
 		f.manifest("dummy", appManifest("dummy")+fmt.Sprintf("default=%t\nmcp=true\ndescription=\"Demo widgets to list and create\"\n", def))
 		icon := "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>\n"
 		f.write("dummy/share/icon.svg", icon)
-		f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_ID": "1234-abc.apps.googleusercontent.com", "GOOGLE_LOCALHOST_CLIENT_SECRET": "local-secret", "GOOGLE_CLIENT_ID": "9999-web.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "production-secret", "SIGNING_KEY": "ignored", "STRIPE_KEY": "ignored", "IKIGENBA_RELEASE": "ignored"}
+		f.environment = shellGoogleSecrets()
+		for _, name := range []string{"SIGNING_KEY", "STRIPE_KEY", "IKIGENBA_RELEASE"} {
+			f.environment[name] = "ignored"
+		}
+		f.secrets = map[string]lookupAnswer{
+			lookupID:     keyringValue("1234-abc.apps.googleusercontent.com\n"),
+			lookupSecret: keyringValue("local-secret\n"),
+		}
 		f.success()
 		servicesPath := filepath.Join(f.state, "ikigenba/sandbox/wip/services.json")
 		base := func(app string) string {
@@ -866,67 +1120,65 @@ func TestAppDeploymentFiles(t *testing.T) {
 	}
 }
 
-// R-A6V3-FRYA
 func TestAppSecretNonLeakage(t *testing.T) {
-	sentinel := "SENTINEL-secret-token"
-	for _, kind := range []string{"success", "invalidValue", "missing"} {
-		f := newAppFixture(t)
-		f.manifest("auth", appManifest("auth")+"secrets=[\"TOKEN\",\"Z\"]\n")
-		f.environment = map[string]string{"TOKEN": sentinel, "Z": "good"}
-		if kind == "invalidValue" {
-			f.environment["Z"] = "bad\n"
-		}
-		if kind == "missing" {
-			delete(f.environment, "Z")
-		}
-
-		code, out, stderr := f.run()
-		if kind == "success" && code != 0 || kind != "success" && code != 2 {
-			t.Fatalf("%s: %d %s", kind, code, stderr)
-		}
-		if strings.Contains(out+stderr, sentinel) {
-			t.Fatalf("secret in output %s", kind)
-		}
-		for _, c := range f.commands {
-			if strings.Contains(c.Path+strings.Join(c.Args, " ")+c.Dir, sentinel) {
-				t.Fatalf("secret in command %#v", c)
+	sentinels := []string{"SENTINEL-auth-token", "SENTINEL-dummy-token"}
+	for _, kind := range []string{"success", "invalidValue", "tooLong", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("auth", appManifest("auth")+"secrets=[\"TOKEN\",\"Z\"]\n")
+			f.manifest("dummy", appManifest("dummy")+"secrets=[\"DUMMY_TOKEN\"]\n")
+			f.secrets = map[string]lookupAnswer{
+				"TOKEN":       keyringValue(sentinels[0] + "\n"),
+				"DUMMY_TOKEN": keyringValue(sentinels[1] + "\n"),
+				"Z":           keyringValue("good\n"),
 			}
-		}
-		for _, root := range []string{f.state, filepath.Join(f.config, "systemd")} {
-			if _, err := os.Stat(root); os.IsNotExist(err) {
-				continue
+			switch kind {
+			case "invalidValue":
+				f.secrets["Z"] = keyringValue("bad\n\n")
+			case "tooLong":
+				f.secrets["Z"] = keyringValue(strings.Repeat("z", 65537))
+			case "missing":
+				f.secrets["Z"] = lookupAnswer{result: seam.Result{ExitCode: 1}}
 			}
-			scoped, openErr := os.OpenRoot(root)
-			if openErr != nil {
-				f.t.Fatal(openErr)
+			hasSentinel := func(s string) bool {
+				return strings.Contains(s, sentinels[0]) || strings.Contains(s, sentinels[1])
 			}
-			err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if !d.Type().IsRegular() {
-					return nil
-				}
-				relative, relErr := filepath.Rel(root, p)
-				if relErr != nil {
-					return relErr
-				}
-				b, readErr := scoped.ReadFile(relative)
-				if readErr != nil {
-					return readErr
-				}
-				if strings.Contains(string(b), sentinel) && p != filepath.Join(f.state, "ikigenba/sandbox/wip/env/auth.env") {
-					t.Fatalf("secret leaked into %s", p)
-				}
-				return nil
-			})
-			if closeErr := scoped.Close(); closeErr != nil {
-				t.Error(closeErr)
+			data := filepath.Join(f.state, "ikigenba", "sandbox", "wip")
+			envFiles := map[string]bool{
+				filepath.Join(data, "env", "auth.env"):           true,
+				filepath.Join(data, "env", "dummy.env"):          true,
+				filepath.Join(data, "stage", "env", "auth.env"):  true,
+				filepath.Join(data, "stage", "env", "dummy.env"): true,
 			}
-			if err != nil {
-				t.Fatal(err)
+			checkFiles := func() {
+				for rel, contents := range upSnapshot(t, f.root) {
+					if hasSentinel(contents) && !envFiles[filepath.Join(f.root, rel)] {
+						t.Fatalf("secret leaked into %s", rel)
+					}
+				}
 			}
-		}
+			f.observeExec = checkFiles
+			environment := os.Environ()
+			code, out, stderr := f.run()
+			if kind == "success" && code != 0 || kind != "success" && code != 2 {
+				t.Fatalf("%s: %d %s", kind, code, stderr)
+			}
+			if hasSentinel(out) || hasSentinel(stderr) {
+				t.Fatal("secret in process output")
+			}
+			if !reflect.DeepEqual(os.Environ(), environment) {
+				t.Fatal("the caller's environment changed")
+			}
+			for _, command := range append(f.commands, f.streams...) {
+				if hasSentinel(command.Path) || hasSentinel(command.Dir) || hasSentinel(strings.Join(command.Args, "\n")) {
+					t.Fatalf("secret in command %q", command.Path)
+				}
+				if command.Path != filepath.Join(data, "bin", "auth") && hasSentinel(strings.Join(command.Env, "\n")) {
+					t.Fatalf("secret in command environment for %q", command.Path)
+				}
+			}
+			checkFiles()
+		})
 	}
 }
 

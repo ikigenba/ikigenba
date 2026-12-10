@@ -608,7 +608,7 @@ func TestDataCommandWaitReread(t *testing.T) {
 	}
 }
 func TestDataCommandReadOnlyUnderLocks(t *testing.T) {
-	// R-GPRW-0CU0 R-FVAE-G3AN R-K3E9-AYM5
+	// R-GPRW-0CU0 R-FVAE-G3AN R-ETR4-OUWN
 	for _, args := range [][]string{{"ls"}, {"url"}, {"status"}, {"logs"}, {"token"}} {
 		f := dcNew(t)
 		f.seed()
@@ -618,6 +618,7 @@ func TestDataCommandReadOnlyUnderLocks(t *testing.T) {
 		if err := os.WriteFile(f.p.token("wip"), []byte("ikp_original"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		tokenBefore := tokenEntryInfo(t, f.p.token("wip"))
 		a, err := lockFile(f.p.lock("wip"))
 		if err != nil {
 			t.Fatal(err)
@@ -651,10 +652,13 @@ func TestDataCommandReadOnlyUnderLocks(t *testing.T) {
 		if !reflect.DeepEqual(before, dcSnapshot(t, f.base)) {
 			t.Fatal("report changed filesystem")
 		}
+		if !os.SameFile(tokenBefore, tokenEntryInfo(t, f.p.token("wip"))) {
+			t.Fatal("report replaced the token")
+		}
 	}
 }
 func TestDataCommandFilesystemLifecycle(t *testing.T) {
-	// R-RE8P-UOUP R-FP6W-J8L6 R-RFGM-8GLE R-LG0T-Y097 R-K3E9-AYM5 R-LIGM-PJQL R-LJOJ-3BHA R-G3TP-4HHI R-LS7T-RPO5 R-G69H-W0YW R-GG0O-Y6WG R-DFBL-HYKY R-D807-7C4S
+	// R-RE8P-UOUP R-FP6W-J8L6 R-RFGM-8GLE R-LG0T-Y097 R-ETR4-OUWN R-LIGM-PJQL R-LJOJ-3BHA R-G3TP-4HHI R-LS7T-RPO5 R-G69H-W0YW R-GG0O-Y6WG R-DFBL-HYKY R-D807-7C4S
 	f := newUpFixture(t, "auth")
 	f.registry(registryApp{Name: "auth"})
 	f.put(filepath.Join(f.data, "apps/auth/state/keep"), "state contents", 0600)
@@ -939,5 +943,32 @@ func TestDataUnitStateRunSupportsSandboxSlice(t *testing.T) {
 		if err != nil || state != "active" || len(f.calls) != 1 {
 			t.Fatalf("state: %q %v calls %+v", state, err, f.calls)
 		}
+	}
+}
+
+func TestTokenCommandsDoNotRequestAuth(t *testing.T) {
+	// R-JFE3-SS1A
+	f := dcNew(t)
+	f.seed()
+	deps := f.deps()
+	deps.Request = rejectTokenRequest(t)
+	ctx := context.Background()
+	path := f.p.token("wip")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ikp_old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostic bytes.Buffer
+	code := runChecked(ctx, t, []string{"token"}, forbiddenReader{t}, &out, &diagnostic, deps)
+	if code != 0 || out.String() != "ikp_old\n" || diagnostic.Len() != 0 {
+		t.Fatalf("token: %d %q %q", code, out.String(), diagnostic.String())
+	}
+	out.Reset()
+	code = runChecked(ctx, t, []string{"token", "set"}, strings.NewReader("ikp_new"), &out, &diagnostic, deps)
+	dcWant(t, code, out.String(), diagnostic.String(), 0, "")
+	if upRead(t, path) != "ikp_new" {
+		t.Fatal("expected token set to store the new token")
 	}
 }

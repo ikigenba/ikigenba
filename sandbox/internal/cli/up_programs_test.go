@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -41,10 +42,13 @@ func (f *upFixture) chmodDir(path string, mode os.FileMode) {
 	})
 }
 
-func (f *upFixture) requireOnlyToplevel() {
+func (f *upFixture) requireRefusalRuns(lookups ...string) {
 	f.t.Helper()
 	want := []seam.Cmd{{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree}}
-	if !slices.EqualFunc(f.calls, want, sameUpCommand) {
+	for _, variable := range lookups {
+		want = append(want, seam.Cmd{Path: "secret-tool", Args: []string{"lookup", "name", variable}, Dir: f.worktree, Limit: 65537})
+	}
+	if !reflect.DeepEqual(f.calls, want) {
 		f.t.Fatalf("runs after refusal: %+v", f.calls)
 	}
 }
@@ -89,7 +93,7 @@ func TestUpDiscoversExtraCommandDirectories(t *testing.T) {
 }
 
 func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
-	// R-6H6P-CNLI R-6S5S-SL9R
+	// R-6H6P-CNLI R-SS46-CTBN
 	for _, first := range []string{"dummy", "auth"} {
 		t.Run(first, func(t *testing.T) {
 			f := newUpFixture(t, "dummy", "auth", "worker")
@@ -104,13 +108,13 @@ func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
 			if code != 1 || out != "" || diagnostic != want {
 				t.Fatalf("up: %d %q %q, want %q", code, out, diagnostic, want)
 			}
-			f.requireOnlyToplevel()
+			f.requireRefusalRuns()
 		})
 	}
 }
 
 func TestUpRefusesDuplicateProgramNames(t *testing.T) {
-	// R-6IEL-QFC7 R-6EQW-L444 R-6S5S-SL9R R-6TDP-6D0G
+	// R-6IEL-QFC7 R-6EQW-L444 R-SS46-CTBN R-IS80-J4Y3
 	for _, test := range []struct {
 		name            string
 		auth, dummy     []string
@@ -136,6 +140,7 @@ func TestUpRefusesDuplicateProgramNames(t *testing.T) {
 						f.active = true
 						f.calls = nil
 					}
+					f.request = rejectTokenRequest(t)
 					f.commandDirs("auth", test.auth...)
 					f.commandDirs("dummy", test.dummy...)
 					if test.worker {
@@ -154,7 +159,7 @@ func TestUpRefusesDuplicateProgramNames(t *testing.T) {
 					if code != 2 || out != "" || diagnostic != want {
 						t.Fatalf("up: %d %q %q, want %q", code, out, diagnostic, want)
 					}
-					f.requireOnlyToplevel()
+					f.requireRefusalRuns()
 					upCheckRefusalSnapshot(t, f, before)
 					if f.active {
 						if !maps.Equal(upStable(t, f, false), deployed) {

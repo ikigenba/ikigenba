@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,7 @@ import (
 	"github.com/ikigenba/ikigenba/sandbox/internal/seam"
 )
 
-// R-08X8-B3J2: All command tests share this exit-domain assertion.
+// R-ERBB-XBF9: In-package command tests use this exit-domain assertion.
 func runChecked(ctx context.Context, t testing.TB, args []string, stdin io.Reader, stdout, stderr io.Writer, deps seam.Deps) int {
 	t.Helper()
 	code := Run(ctx, args, stdin, stdout, stderr, deps)
@@ -27,10 +28,26 @@ type forbiddenReader struct{ t testing.TB }
 func (f forbiddenReader) Read([]byte) (int, error) { f.t.Fatal("stdin read"); return 0, io.EOF }
 func parseOnlyDeps(t testing.TB, euid int) seam.Deps {
 	t.Helper()
-	return seam.Deps{Dir: t.TempDir(), EUID: euid, Getenv: func(string) string { t.Fatal("environment lookup"); return "" }, Exec: func(context.Context, seam.Cmd) (seam.Result, error) { t.Fatal("exec"); return seam.Result{}, nil }, Stream: func(context.Context, seam.Cmd, io.Writer) (seam.Result, error) {
-		t.Fatal("stream")
-		return seam.Result{}, nil
-	}}
+	return seam.Deps{
+		Dir:  t.TempDir(),
+		EUID: euid,
+		Getenv: func(string) string {
+			t.Error("environment lookup")
+			return ""
+		},
+		Exec: func(context.Context, seam.Cmd) (seam.Result, error) {
+			t.Fatal("exec")
+			return seam.Result{}, nil
+		},
+		Stream: func(context.Context, seam.Cmd, io.Writer) (seam.Result, error) {
+			t.Fatal("stream")
+			return seam.Result{}, nil
+		},
+		Request: func(string, *http.Request) (*http.Response, error) {
+			t.Fatal("request")
+			return nil, nil
+		},
+	}
 }
 func parseOutput(t testing.TB, args []string, uid int) (int, string, string) {
 	t.Helper()
@@ -39,7 +56,7 @@ func parseOutput(t testing.TB, args []string, uid int) (int, string, string) {
 	return code, out.String(), err.String()
 }
 
-// R-Z3GN-AWBG R-Z4OJ-OO25 R-Z5WG-2FSU R-YD16-JZIC R-Z8C8-TZA8 R-Z9K5-7R0X R-YE92-XR91 R-YFGZ-BIZQ R-ZEFQ-QTZP R-ZFNN-4LQE R-ZGVJ-IDH3 R-YGOV-PAQF R-ZJBC-9WYH R-ZKJ8-NOP6 R-ZLR5-1GFV R-YHWS-32H4 R-YBTA-67RN R-041M-S0KA R-06HF-JK1O
+// R-Z3GN-AWBG R-Z4OJ-OO25 R-Z5WG-2FSU R-YD16-JZIC R-Z8C8-TZA8 R-Z9K5-7R0X R-YE92-XR91 R-YFGZ-BIZQ R-ZEFQ-QTZP R-ZFNN-4LQE R-ZGVJ-IDH3 R-YGOV-PAQF R-ZJBC-9WYH R-ZKJ8-NOP6 R-ZLR5-1GFV R-YHWS-32H4 R-YBTA-67RN R-EOVJ-5RXV R-06HF-JK1O
 func TestParseUsage(t *testing.T) {
 	cases := []struct {
 		args             []string
@@ -148,7 +165,7 @@ func TestParseUsage(t *testing.T) {
 	}
 }
 
-// R-ZPEU-6RNY R-ZQMQ-KJEN R-ZRUM-YB5C R-ZT2J-C2W1 R-ZUAF-PUMQ R-ZVIC-3MDF R-ZWQ8-HE44 R-ZZ61-8XLI R-00DX-MPC7 R-01LU-0H2W R-02TQ-E8TL R-041M-S0KA R-059J-5SAZ R-Z5WG-2FSU R-Z3GN-AWBG R-Z4OJ-OO25
+// R-ZPEU-6RNY R-ZQMQ-KJEN R-ZRUM-YB5C R-ZT2J-C2W1 R-ZUAF-PUMQ R-ZVIC-3MDF R-ZWQ8-HE44 R-ZZ61-8XLI R-00DX-MPC7 R-01LU-0H2W R-02TQ-E8TL R-EOVJ-5RXV R-059J-5SAZ R-Z5WG-2FSU R-Z3GN-AWBG R-Z4OJ-OO25
 func TestParseHelpVersion(t *testing.T) {
 	for _, command := range []string{"", "up", "down", "wipe", "ls", "url", "status", "logs", "token", "version"} {
 		want := expectedHelpText(command)
@@ -190,7 +207,7 @@ func TestParseHelpVersion(t *testing.T) {
 	}
 }
 
-// R-0Z2H-78UM R-YHWS-32H4
+// R-EQ3F-JJOK R-YHWS-32H4
 func TestRootRefusal(t *testing.T) {
 	readable := t.TempDir()
 	locked := t.TempDir()

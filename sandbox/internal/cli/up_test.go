@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,9 @@ type upFixture struct {
 	active                                     bool
 	commit, treeStatus                         string
 	exec                                       func(seam.Cmd) (seam.Result, error)
+	request                                    seam.Requester
 	environment                                map[string]string
+	secrets                                    map[string]lookupAnswer
 }
 
 func newUpFixture(t *testing.T, names ...string) *upFixture {
@@ -80,6 +83,11 @@ func (f *upFixture) records() []registryEntry {
 
 func (f *upFixture) run(args ...string) (int, string, string) {
 	f.t.Helper()
+	return f.runContext(context.Background(), args...)
+}
+
+func (f *upFixture) runContext(ctx context.Context, args ...string) (int, string, string) {
+	f.t.Helper()
 	var out, diagnostic bytes.Buffer
 	deps := seam.Deps{Dir: f.worktree, EUID: 1000, Getenv: func(key string) string {
 		switch key {
@@ -100,8 +108,13 @@ func (f *upFixture) run(args ...string) (int, string, string) {
 	}, Stream: func(context.Context, seam.Cmd, io.Writer) (seam.Result, error) {
 		f.t.Fatal("unexpected Stream")
 		return seam.Result{}, nil
+	}, Request: func(socket string, req *http.Request) (*http.Response, error) {
+		if f.request != nil {
+			return f.request(socket, req)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}}
-	code := runChecked(context.Background(), f.t, args, strings.NewReader(""), &out, &diagnostic, deps)
+	code := runChecked(ctx, f.t, args, strings.NewReader(""), &out, &diagnostic, deps)
 	return code, out.String(), diagnostic.String()
 }
 
@@ -116,6 +129,15 @@ func (f *upFixture) answer(c seam.Cmd) (seam.Result, error) {
 			return seam.Result{Stdout: []byte(f.treeStatus)}, nil
 		}
 		return fixtureGitResult(c, f.worktree), nil
+	case "secret-tool":
+		if len(c.Args) != 3 {
+			f.t.Fatalf("invalid lookup arguments: %v", c.Args)
+		}
+		answer, ok := f.secrets[c.Args[2]]
+		if !ok {
+			return seam.Result{ExitCode: 1}, nil
+		}
+		return answer.result, answer.err
 	case "go":
 		f.put(c.Args[2], "new:"+filepath.Base(c.Args[3]), 0755)
 	case "systemctl":
@@ -212,16 +234,18 @@ func upSnapshot(t *testing.T, root string) map[string]string {
 }
 
 func TestUpSuccessfulDeployment(t *testing.T) {
+	// R-JGM0-6JRZ
 	// R-6B37-FSW1 R-6JMI-472W R-6FYS-YVUT R-6KUE-HYTL
 	// R-RHWF-002S R-XXC9-Z9PP R-XYK6-D1GE R-Y0ZZ-4KXS
 	// R-Y4NO-9W5V R-RQFP-OE9N R-RRNM-260C R-ZFIX-V9WF
-	// R-YRTR-JJ92 R-MGWM-89DK R-YU9K-B2QG R-YVHG-OUH5 R-Z2SU-ZGXB R-IJUW-KM7L
-	// R-S1ET-4BXW R-RP7T-AMIY R-AYGJ-86CV R-D807-7C4S
+	// R-YRTR-JJ92 R-YU9K-B2QG R-YVHG-OUH5 R-Z2SU-ZGXB R-IJUW-KM7L
+	// R-S1ET-4BXW R-RP7T-AMIY R-JHTW-KBIO R-D807-7C4S
 	f := newUpFixture(t, "dummy", "auth")
 	f.commandDirs("auth", "worker", "auth")
 	f.commandDirs("dummy", "dummyd", "dummy", "beta")
 	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app=\"auth\"\nsecrets=[\"GOOGLE_CLIENT_SECRET\"]\n[env]\nWORKSPACE_DOMAIN=\"example.test\"\nX='a\"b\\c$d`e'\n[home]\ngroup=\"core\"\n", 0644)
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_SECRET": "desktop-secret", "PATH": "/fixture/bin"}
+	f.environment = map[string]string{"PATH": "/fixture/bin"}
+	f.secrets = map[string]lookupAnswer{lookupSecret: keyringValue("desktop-secret\n")}
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
 		if c.Path != "git" || !reflect.DeepEqual(c.Args, []string{"rev-parse", "--show-toplevel"}) {
 			dcLockFree(t, filepath.Join(filepath.Dir(f.data), "wip.lock"), false)
@@ -290,7 +314,12 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 	if code != 0 || diagnostic != "" || out != "auth   http://auth.wip.localhost:7400\ndummy  http://dummy.wip.localhost:7400\n" {
 		t.Fatalf("%d %q %q", code, out, diagnostic)
 	}
-	want := []seam.Cmd{{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree}, {Path: "git", Args: []string{"rev-parse", "HEAD"}, Dir: f.worktree}, {Path: "git", Args: []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"}, Dir: f.worktree}}
+	want := []seam.Cmd{
+		{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree},
+		{Path: "secret-tool", Args: []string{"lookup", "name", lookupSecret}, Dir: f.worktree, Limit: 65537},
+		{Path: "git", Args: []string{"rev-parse", "HEAD"}, Dir: f.worktree},
+		{Path: "git", Args: []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"}, Dir: f.worktree},
+	}
 	for _, program := range [][2]string{{"auth", "auth"}, {"auth", "worker"}, {"dummy", "dummy"}, {"dummy", "beta"}, {"dummy", "dummyd"}} {
 		want = append(want, f.buildCommand(program[0], program[1]))
 	}
@@ -339,8 +368,9 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 }
 
 func TestUpWithoutAuthAndReload(t *testing.T) {
-	// R-9VP6-LI8K R-XZS2-QT73 R-YZ55-U5P8 R-Z0D2-7XFX R-AZOF-LY3K
+	// R-9VP6-LI8K R-XZS2-QT73 R-YZ55-U5P8 R-Z0D2-7XFX R-J1Z7-LAVN
 	f := newUpFixture(t, "dummy")
+	f.request = rejectTokenRequest(t)
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
 		if filepath.Base(c.Path) == "auth" {
 			t.Fatal("ran a token command without auth")
@@ -742,7 +772,7 @@ func TestUpIgnoresFragmentContents(t *testing.T) {
 }
 
 func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
-	// R-6S5S-SL9R
+	// R-SS46-CTBN
 	for _, fault := range []string{"earlier-icon", "later-manifest", "icon-before-defaults"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
@@ -768,9 +798,9 @@ func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
 }
 
 func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
-	// R-6S5S-SL9R R-6TDP-6D0G
+	// R-SS46-CTBN R-IS80-J4Y3
 	for _, known := range []bool{false, true} {
-		for _, fault := range []string{"noapps", "manifest", "icon", "defaults", "badvalue", "secrets", "clash", "ports"} {
+		for _, fault := range []string{"noapps", "manifest", "icon", "defaults", "badvalue", "secrets", "unavailable", "failed", "clash", "ports"} {
 			if known && fault == "ports" {
 				continue
 			}
@@ -781,10 +811,12 @@ func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.data = filepath.Join(f.state, "ikigenba", "sandbox", "a")
+				f.request = rejectTokenRequest(t)
 				reg := registry{Sandboxes: []registryEntry{}}
 				if known {
 					reg.Sandboxes = append(reg.Sandboxes, registryEntry{Name: "a", Port: 7400, Worktree: f.worktree, Apps: []registryApp{{Name: "b-c"}}})
 					f.put(filepath.Join(f.data, "bin", "b-c"), "previous", 0755)
+					f.put(filepath.Join(f.data, "token"), "ikp_b", 0600)
 					f.put(filepath.Join(f.units, "sandbox-a-b-c.service"), "previous", 0644)
 					f.active = true
 				}
@@ -817,6 +849,8 @@ func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
 					f.put(filepath.Join(f.state, "ikigenba", "sandbox", "registry.json"), string(b), 0600)
 				}
 				manifest := filepath.Join(f.worktree, "b-c", "etc", "manifest.toml")
+				var lookups []string
+				wantCode := 2
 				want := ""
 				switch fault {
 				case "noapps":
@@ -837,14 +871,32 @@ func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
 					want = "sandbox: more than one default app: b-c, zeta\n"
 				case "badvalue":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"BAD\"]\n", 0644)
-					f.environment = map[string]string{"BAD": "x\n"}
-					want = "sandbox: environment variable BAD, read for b-c's BAD, holds a character an env file cannot hold\n"
+					f.secrets = map[string]lookupAnswer{"BAD": keyringValue("x\n\n")}
+					lookups = []string{"BAD"}
+					want = "sandbox: keyring entry name=BAD, read for b-c's BAD, holds a character an env file cannot hold\n"
 				case "secrets":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"MISSING\"]\n", 0644)
-					want = "sandbox: secrets missing from the environment\n\nb-c MISSING from MISSING\n"
+					lookups = []string{"MISSING"}
+					want = "sandbox: secrets missing from the keyring\n\nb-c MISSING from keyring entry name=MISSING\n"
+				case "unavailable", "failed":
+					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
+					lookups = []string{"KEY"}
+					wantCode = 1
+					f.secrets = map[string]lookupAnswer{"KEY": unavailableLookup()}
+					want = keyringUnavailable
+					if fault == "failed" {
+						f.secrets["KEY"] = failedLookup()
+						want = keyringFailed
+					}
 				case "clash":
+					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
+					f.secrets = map[string]lookupAnswer{"KEY": keyringValue("value\n")}
+					lookups = []string{"KEY"}
 					want = "sandbox: unit 'sandbox-a-b-c.service' would also belong to sandbox 'a-b'\n\nrename this worktree or the app, or wipe sandbox 'a-b' once it is down\n"
 				case "ports":
+					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
+					f.secrets = map[string]lookupAnswer{"KEY": keyringValue("value\n")}
+					lookups = []string{"KEY"}
 					want = "sandbox: no free port: every port from 7400 to 7499 belongs to a sandbox\n\nrun 'sandbox ls' and wipe a sandbox you no longer need\n"
 				}
 				beforeData := upSnapshot(t, f.data)
@@ -854,10 +906,10 @@ func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
 				before := upRefusalEntries(t, f.root)
 				code, out, diagnostic := f.run("up")
 				upCheckRefusalSnapshot(t, f, before)
-				if code != 2 || out != "" || diagnostic != want {
+				if code != wantCode || out != "" || diagnostic != want {
 					t.Fatalf("%d %q %q want %q", code, out, diagnostic, want)
 				}
-				f.requireOnlyToplevel()
+				f.requireRefusalRuns(lookups...)
 				if !reflect.DeepEqual(upSnapshot(t, f.data), beforeData) || !reflect.DeepEqual(upSnapshot(t, f.units), beforeUnits) {
 					t.Fatal("checks changed deployed files")
 				}
@@ -1126,33 +1178,47 @@ func TestUpRecordsAppsBeforeInstallingFiles(t *testing.T) {
 }
 
 func TestUpCheckRefusalsLeaveAbsentRegistry(t *testing.T) {
-	// R-6TDP-6D0G
-	for _, fault := range []string{"noapps", "manifest", "icon", "badvalue", "secrets"} {
+	// R-IS80-J4Y3
+	for _, fault := range []string{"noapps", "manifest", "icon", "badvalue", "secrets", "unavailable", "failed"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newUpFixture(t, "dummy")
+			f.request = rejectTokenRequest(t)
 			manifest := filepath.Join(f.worktree, "dummy", "etc", "manifest.toml")
+			var lookups []string
+			wantCode := 2
 			switch fault {
 			case "noapps":
 				if err := os.Remove(manifest); err != nil {
 					t.Fatal(err)
 				}
 			case "manifest":
-				f.put(manifest, "app = 1\n", 0644)
+				f.put(manifest, "app = 1\nsecrets = [\"KEY\"]\n", 0644)
 			case "icon":
+				f.put(manifest, "app = \"dummy\"\nsecrets = [\"KEY\"]\n", 0644)
 				f.put(filepath.Join(f.worktree, "dummy", "share", "icon.svg"), "<svg/>", 0000)
 			case "badvalue":
 				f.put(manifest, "app = \"dummy\"\nsecrets = [\"BAD\"]\n", 0644)
-				f.environment = map[string]string{"BAD": "x\n"}
+				f.secrets = map[string]lookupAnswer{"BAD": keyringValue("x\n\n")}
+				lookups = []string{"BAD"}
 			case "secrets":
 				f.put(manifest, "app = \"dummy\"\nsecrets = [\"MISSING\"]\n", 0644)
+				lookups = []string{"MISSING"}
+			case "unavailable", "failed":
+				f.put(manifest, "app = \"dummy\"\nsecrets = [\"KEY\"]\n", 0644)
+				lookups = []string{"KEY"}
+				wantCode = 1
+				f.secrets = map[string]lookupAnswer{"KEY": unavailableLookup()}
+				if fault == "failed" {
+					f.secrets["KEY"] = failedLookup()
+				}
 			}
 			before := upRefusalEntries(t, f.root)
 			code, out, diagnostic := f.run("up")
 			upCheckRefusalSnapshot(t, f, before)
-			if code != 2 || out != "" || diagnostic == "" {
+			if code != wantCode || out != "" || diagnostic == "" {
 				t.Fatalf("%d %q %q", code, out, diagnostic)
 			}
-			f.requireOnlyToplevel()
+			f.requireRefusalRuns(lookups...)
 			upMissing(t, filepath.Join(f.state, "ikigenba", "sandbox", "registry.json"))
 			upMissing(t, f.data)
 			upMissing(t, f.units)
