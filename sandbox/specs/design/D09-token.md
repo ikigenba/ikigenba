@@ -10,6 +10,8 @@ The token is written to a complete new file that is renamed over `<data>/token`,
 
 `token` prints the stored token and a newline, so `$(sandbox token)` is exactly the token. With no token stored it says so and tells the agent to run `sandbox up`, which makes one; the words are the same whether or not an `auth` app is recorded. A stored file that does not hold a bearer token is reported as a broken file, not printed.
 
+Auth accepts a personal token only while its user has signed in within the last 30 days, and running auth's `token create` again counts as signing in and renews the user (auth D10). `up` runs that command only when no token is stored, so the token it made is refused once its made-up user last signed in more than 30 days ago, and every app behind auth refuses the agent. The remedy is `wipe` then `up`, or deleting `<data>/token` then `up`: either leaves no token stored, so `up` makes a fresh one and renews the user. An agent may do either on its own worktree's sandbox without asking. `up` does not check a stored token, by choice: sandboxes are short-lived, and checking would add a call to auth on every `up`.
+
 ## REQUIREMENTS
 
 - R-QF57-E042: A bearer token MUST be a byte string of `ikp_` followed by one or more bytes each in the range 0x21 through 0x7E (printable ASCII other than space).
