@@ -1,6 +1,6 @@
 # Stories — token
 
-A sandbox holds one bearer token: the credential an agent working in the worktree sends as `Authorization: Bearer <token>` to reach the sandbox's apps, `/mcp` included, through auth's check. A human signs in at the sandbox's auth app, creates the token there, and hands it over; the sandbox only keeps it. A token is one line beginning `ikp_` with no whitespace, such as `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3`. It lives at `<data>/token`, mode 0600, in the sandbox's data directory; for the sandbox `wip` of the worktree `/home/me/src/ikigenba/wip` that is `/home/me/.local/state/ikigenba/sandbox/wip/token`. `token set` stores it, `token` prints it. Both act on this worktree's sandbox, found from the current directory as `up` finds it; the sandbox must be known to the registry, but it may be up or down. The token survives `down` and is deleted by `wipe`. `token set` takes the sandbox's lock: a second command that changes the same sandbox waits for the first to finish, then runs.
+A sandbox holds one bearer token: the credential an agent working in the worktree sends as `Authorization: Bearer <token>` to reach the sandbox's apps, `/mcp` included, through auth's check. `up` makes it as its last step, when none is stored and the checkout holds `auth`, as the up group tells, so an agent has a credential without waiting on a human. The token `up` makes belongs to a made-up user, the same in every sandbox: issuer `sandbox`, subject `agent`, email `agent@sandbox.localhost`, token name `sandbox`; the issuer is not a URL, so it never matches Google's issuer and the made-up user is never taken for someone who signed in with Google. That user is not the owner, so a Google account the owner connected in the browser, for gmail or gdrive, is not usable with this token. A human who wants the agent to act as them signs in at the sandbox's auth app, creates a token there, and stores it with `token set`, which replaces the one `up` made; `up` never replaces a stored token, so theirs stays. A token is one line beginning `ikp_` with no whitespace, such as `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3`. It lives at `<data>/token`, mode 0600, in the sandbox's data directory; for the sandbox `wip` of the worktree `/home/me/src/ikigenba/wip` that is `/home/me/.local/state/ikigenba/sandbox/wip/token`. `token set` stores it, `token` prints it. Both act on this worktree's sandbox, found from the current directory as `up` finds it; the sandbox must be known to the registry, but it may be up or down. The token survives `down` and is deleted by `wipe`. `token set` takes the sandbox's lock: a second command that changes the same sandbox waits for the first to finish, then runs.
 
 ## An agent asks what `token` does
 
@@ -48,7 +48,7 @@ Postconditions:
 
 ## An agent stores the token a human gave it
 
-The token arrives on stdin so it never appears on a command line. A single trailing newline, `\n` or `\r\n`, is dropped, so a token echoed or pasted with its line ending stores the same as one written with `printf '%s'`. A token already stored is replaced.
+A human who wants the agent to act as them, with the Google accounts they connected, creates a token of their own at auth and hands it over. The token arrives on stdin so it never appears on a command line. A single trailing newline, `\n` or `\r\n`, is dropped, so a token echoed or pasted with its line ending stores the same as one written with `printf '%s'`. A token already stored is replaced.
 
 Command:
 
@@ -261,7 +261,7 @@ Postconditions:
 
 ## An agent asks for a token none has stored
 
-The agent cannot create a token itself; only a signed-in human can. The diagnostic tells the agent exactly what to ask for and how to store the answer, naming this sandbox's auth URL. The diagnostic and exit code are the same whether or not the sandbox's last `up` recorded `auth`: the URL is made from the sandbox's name and port.
+A known sandbox holds no token when no `up` of it has reached its last step, as when its first `up` failed to build or failed to make the token. `up` is what makes the token, so the diagnostic tells the agent to run it rather than to ask a human. The diagnostic and exit code are the same whether the sandbox is up or down.
 
 Command:
 
@@ -274,8 +274,7 @@ Output:
 ```
 sandbox: no token stored for sandbox 'wip'
 
-Ask the human to sign in at http://auth.wip.localhost:7400, create a bearer
-token, and store it with: printf '%s' '<token>' | sandbox token set
+run 'sandbox up' to make one
 ```
 
 Exits 2. The text is on stderr; stdout is empty.
@@ -283,7 +282,7 @@ Exits 2. The text is on stderr; stdout is empty.
 Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
-- The registry holds `wip` with port `7400`; no token is stored for it.
+- The registry holds `wip` with port `7400`; no token is stored for it, because its only `up` failed before it made one.
 
 Postconditions:
 
@@ -452,9 +451,9 @@ Postconditions:
 
 - Nothing has changed.
 
-## An agent asks for its token after the sandbox was wiped
+## An agent asks for its token after the sandbox was wiped and brought up again
 
-`wipe` deletes the sandbox's data, the token included. Once the sandbox is brought up again it is known, but holds no token until a human creates a new one.
+`wipe` deletes the sandbox's data, the token and auth's database included, and its registry entry. The next `up` is a first `up` again: it finds no token stored and makes a new one, so the agent gets a fresh credential, never the wiped one, which auth's new database does not know.
 
 Command:
 
@@ -465,18 +464,15 @@ $ sandbox token
 Output:
 
 ```
-sandbox: no token stored for sandbox 'wip'
-
-Ask the human to sign in at http://auth.wip.localhost:7400, create a bearer
-token, and store it with: printf '%s' '<token>' | sandbox token set
+ikp_7d2e5b9c1f4a8e3060b7c2d9a5f1e8b4
 ```
 
-Exits 2. The text is on stderr; stdout is empty.
+Exits 0. The line is on stdout; stderr is empty.
 
 Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
-- A token was stored for `wip`; then `sandbox down`, `sandbox wipe` and `sandbox up` ran, and the new `up` took port `7400`.
+- `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3` was stored for `wip`; then `sandbox down`, `sandbox wipe` and `sandbox up` ran, and the new `up` made and stored `ikp_7d2e5b9c1f4a8e3060b7c2d9a5f1e8b4`.
 
 Postconditions:
 

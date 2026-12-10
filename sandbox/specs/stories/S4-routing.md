@@ -237,7 +237,7 @@ Postconditions:
 
 ## An agent reaches an app with a bearer token
 
-A program that cannot sign in through a browser sends the bearer token a human created at auth. auth's `/check` sees the `Authorization` header and decides the request exactly as it decides a session. Here the program is an MCP client asking dummy's `/mcp` for its tools; `/mcp` answers only `POST`.
+A program that cannot sign in through a browser sends a bearer token: the one `up` made for the sandbox, or one a human created at auth and stored with `sandbox token set`. auth's `/check` sees the `Authorization` header and decides the request exactly as it decides a session. Here the program is an MCP client asking dummy's `/mcp` for its tools; `/mcp` answers only `POST`.
 
 Request:
 

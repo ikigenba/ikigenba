@@ -2,7 +2,7 @@
 
 Bringing a worktree's sandbox up and asking where it answers: `up` and `url`. Both act on this worktree's sandbox. They find the worktree with `git rev-parse --show-toplevel` from the current directory, so any subdirectory of the checkout works. The sandbox's name is the basename of that toplevel, lowercased, with every run of characters other than `a-z` and `0-9` turned into one `-` and any leading or trailing `-` dropped: `wip` stays `wip`, `Feature_X` becomes `feature-x`. Sandboxes are recorded in a registry at `$XDG_STATE_HOME/ikigenba/sandbox/registry.json`, one entry per sandbox holding its name, its port, its worktree path, and the apps of its last `up` whose builds all succeeded and whose configuration nginx accepted (the default app marked among them), recorded once nginx accepts the staged configuration, before any file or unit is moved into place; a sandbox is known while the registry holds its name. `url` prints from that list of apps, so it survives `down`. Its data lives in `$XDG_STATE_HOME/ikigenba/sandbox/<name>/`, and each app's working directory, where its `state/` lives, is `<data>/apps/<app>/`. An unset, empty or relative `XDG_STATE_HOME` or `XDG_CONFIG_HOME` means `~/.local/state` or `~/.config`. The first `up` of a sandbox takes the lowest port from `7400` to `7499` that no registry entry holds and records it; the sandbox keeps that port until `wipe`. The registry entry is written when that port is taken, and stays even if a later step of the same `up` fails.
 
-An app is an immediate subdirectory of the checkout holding `etc/manifest.toml`; its directory name is the app's name and its `main` package is `cmd/<app>/`. Every other immediate subdirectory of an app's `cmd/` is one of the app's extra commands, built beside the app as the apps group tells. `up` runs in a fixed order: first it checks, in this order, the worktree, the name, that the registry does not give the name to another worktree, the apps, every manifest, and the secrets each manifest declares (the manifest and secrets checks are told in the apps group); last it takes a port, if the sandbox has none yet. Then it builds every app in name order with `go build` from the worktree as it is, uncommitted edits included, each app's extra commands right after the app itself, then it writes the generated files and units to `<data>/stage/`, has nginx test the configuration staged there, moves the staged files and units into place, runs `systemctl --user daemon-reload`, and starts or restarts the units. A check that fails changes nothing: a sandbox not yet known gets no registry entry. A build that fails writes no unit or generated file and starts nothing; a first `up` that fails there keeps the registry entry and port it has just been given, with no apps recorded, and a sandbox that was already up keeps running its previous build. A configuration nginx refuses moves nothing into place and starts nothing, so a sandbox that was already up keeps running its previous deployment. A step after the move into place that fails leaves what it had done so far. Units go in `$XDG_CONFIG_HOME/systemd/user/`, named `sandbox-<name>-<app>.socket` and `sandbox-<name>-<app>.service` per app and `sandbox-<name>-nginx.service` for the sandbox's nginx; they are never enabled, so nothing starts at login. A sandbox is up while `sandbox-<name>-nginx.service` is active and down otherwise. `up` takes the sandbox's lock, so a second `up` (or `down`, `wipe`, `token set`) on the same sandbox waits for it to finish; ports are handed out one sandbox at a time. Both commands print the same text: one line per app in name order, the app's name padded to the longest name plus two spaces, then its URL; the app whose manifest sets `default = true` gets a second line with the sandbox's bare URL directly after its own.
+An app is an immediate subdirectory of the checkout holding `etc/manifest.toml`; its directory name is the app's name and its `main` package is `cmd/<app>/`. Every other immediate subdirectory of an app's `cmd/` is one of the app's extra commands, built beside the app as the apps group tells. `up` runs in a fixed order: first it checks, in this order, the worktree, the name, that the registry does not give the name to another worktree, the apps, every manifest, and the secrets each manifest declares (the manifest and secrets checks are told in the apps group); last it takes a port, if the sandbox has none yet. Then it builds every app in name order with `go build` from the worktree as it is, uncommitted edits included, each app's extra commands right after the app itself, then it writes the generated files and units to `<data>/stage/`, has nginx test the configuration staged there, moves the staged files and units into place, runs `systemctl --user daemon-reload`, and starts or restarts the units. Last of all, once nginx has started or been reloaded and before it prints anything, when the checkout holds `auth` and no token is stored at `<data>/token`, it makes the sandbox's bearer token, so a sandbox comes up with a credential an agent can use; it is made only once the sandbox has come up, by when auth's own service has applied auth's migrations to its database. It runs auth's command `auth token create --issuer sandbox --subject agent --email agent@sandbox.localhost --name sandbox` with `<data>/bin/auth`, in auth's working directory `<data>/apps/auth/` and with the environment auth's service runs with, so the command finds the database auth's service uses; auth adds the made-up user if it is missing and prints the token's secret alone on one line. `up` stores that line as `sandbox token set` stores a token, as the token group tells, and prints nothing about it: an agent reads it with `sandbox token`. A token already stored is left alone and auth is not run, so a token a human stored with `token set` stays; with no `auth` in the checkout nothing checks a token, so none is made. A check that fails changes nothing: a sandbox not yet known gets no registry entry. A build that fails writes no unit or generated file and starts nothing; a first `up` that fails there keeps the registry entry and port it has just been given, with no apps recorded, and a sandbox that was already up keeps running its previous build. A configuration nginx refuses moves nothing into place and starts nothing, so a sandbox that was already up keeps running its previous deployment. A step after the move into place that fails leaves what it had done so far. Units go in `$XDG_CONFIG_HOME/systemd/user/`, named `sandbox-<name>-<app>.socket` and `sandbox-<name>-<app>.service` per app and `sandbox-<name>-nginx.service` for the sandbox's nginx; they are never enabled, so nothing starts at login. A sandbox is up while `sandbox-<name>-nginx.service` is active and down otherwise. `up` takes the sandbox's lock, so a second `up` (or `down`, `wipe`, `token set`) on the same sandbox waits for it to finish; ports are handed out one sandbox at a time. Both commands print the same text: one line per app in name order, the app's name padded to the longest name plus two spaces, then its URL; the app whose manifest sets `default = true` gets a second line with the sandbox's bare URL directly after its own.
 
 The examples use the worktree `/home/me/src/ikigenba/wip` (sandbox `wip`), the developer `me` with home `/home/me`, and a checkout holding two apps, `auth` and `dummy`:
 
@@ -135,6 +135,7 @@ Postconditions:
 - `/home/me/.config/systemd/user/` holds `sandbox-wip-auth.socket`, `sandbox-wip-auth.service`, `sandbox-wip-dummy.socket`, `sandbox-wip-dummy.service` and `sandbox-wip-nginx.service`; none is enabled.
 - Every one of those units is active, so the sandbox is up. nginx listens on `127.0.0.1:7400` and routes each app's host to its socket, as the routing group tells; each app's service runs with the environment and services file the apps group tells.
 - Each app's socket is `/run/user/<uid>/sandbox/7400/<app>.sock`, where `<uid>` is the developer's user id, bound by systemd in the developer's own runtime directory and kept out of the data directory because a Unix socket path may hold at most 108 bytes; it is the same whatever `XDG_RUNTIME_DIR` holds.
+- auth ran `token create` once, after nginx had started. `/home/me/.local/state/ikigenba/sandbox/wip/token` holds the secret it printed, such as `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3`, with no newline, and has mode 0600; `sandbox token` prints it. auth's database `apps/auth/state/auth.db` holds the user with issuer `sandbox`, subject `agent` and email `agent@sandbox.localhost`, and a token of that user's named `sandbox`, so auth's `/check` admits the stored token as that user.
 - Nothing was written under `/etc`, `/opt` or `/var`, nor under `/run` outside `/run/user/<uid>/`, and nothing in the worktree changed.
 
 ## A developer runs up from deep inside the worktree
@@ -248,6 +249,7 @@ Preconditions:
 
 - The current directory is inside `/home/me/src/ikigenba/wip`.
 - `wip` is known with port `7400` and is up, and its last `up` recorded `auth` and `dummy`; the worktree has changed since that `up`.
+- A token is stored for `wip`.
 - A client requests `http://dummy.wip.localhost:7400/` while the `up` runs.
 
 Postconditions:
@@ -255,6 +257,7 @@ Postconditions:
 - `sandbox-wip-auth.service` and `sandbox-wip-dummy.service` run the new builds, each told the worktree's commit as it is at this `up` in `IKIGENBA_COMMIT`, so a commit made or a tree made dirty or clean since the last `up` shows in it now. `sandbox-wip-auth.socket` and `sandbox-wip-dummy.socket` stayed active throughout, and nginx was reloaded, not stopped.
 - The client's request was answered, not refused.
 - The registry entry, the port and each app's `apps/<app>/` directory, its `state/` included, are as they were.
+- The token stored by the earlier `up`, or by `sandbox token set`, is unchanged, and auth was not run to make one.
 
 ## A developer brings up a sandbox after adding an app
 
@@ -342,12 +345,14 @@ Preconditions:
 - The current directory is inside `/home/me/src/ikigenba/wip`.
 - The registry holds `wip` with port `7400`, worktree `/home/me/src/ikigenba/wip`, and the apps `auth` and `dummy` from its last `up`.
 - `sandbox-wip-nginx.service` is not active, so `wip` is down.
+- A token is stored for `wip`.
 - The registry also holds `other` with port `7401`.
 
 Postconditions:
 
 - `wip` is up on `7400`, every one of its units active. The registry is unchanged.
-- Each app's `apps/<app>/` directory, its `state/` included, and any stored token are as they were.
+- Each app's `apps/<app>/` directory, its `state/` included, is as it was.
+- The token stored for `wip` is unchanged, and auth was not run to make one. Had none been stored, as after a first `up` that failed before its last step, this `up` would have made one as the first `up` does.
 
 ## A developer brings up a sandbox that has a default app
 
@@ -386,6 +391,33 @@ Preconditions:
 Postconditions:
 
 - As for the first `up`; nginx also sends `wip.localhost:7400` to dummy.
+
+## A developer brings up a sandbox without auth
+
+A checkout with no app named `auth` has no authenticator, as the routing group tells, so nothing checks a token and nothing could make one. `up` makes none and finishes as any other `up`.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+dummy  http://dummy.wip.localhost:7400
+```
+
+Exits 0. The text is on stdout; stderr is empty.
+
+Preconditions:
+
+- As for the first `up`, except that the checkout holds only `dummy`.
+
+Postconditions:
+
+- `wip` is up with `dummy` recorded, as for the first `up`.
+- No token is stored and nothing was run to make one; none is needed, since nothing in this sandbox checks one.
 
 ## Two agents bring up the same sandbox at once
 
@@ -847,7 +879,7 @@ Preconditions:
 Postconditions:
 
 - `/home/me/.local/state/ikigenba/sandbox/registry.json` holds an entry for `wip` with port `7400`, worktree `/home/me/src/ikigenba/wip`, and no apps.
-- No unit file or generated file was written for `wip`, and no unit was started; `wip` is down.
+- No unit file or generated file was written for `wip`, and no unit was started; `wip` is down. No token was made, so `sandbox token` says none is stored.
 - `sandbox ls` lists `wip` on `7400` as `down`.
 
 ## A developer brings up a sandbox whose app fails to start
@@ -916,6 +948,65 @@ Postconditions:
 
 - `sandbox-wip-nginx.service` is failed, so `wip` is down, and `sandbox status` shows `nginx failed`.
 - Units started before the failure stay started. The registry entry, the port, the generated files and the unit files stay.
+
+## A developer brings up a sandbox whose token cannot be made
+
+Everything came up, but auth's `token create` failed, as when its database cannot be opened. auth's output, stdout and stderr together, is quoted so the developer sees why; it is shown here as an example. Nothing is printed on stdout, since the listing is printed only by an `up` that finished. The sandbox stays up as it was brought up, because a sandbox without a token still serves a browser that signs in, and the next `up` tries again, since no token is stored.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: create token: exit status 1
+
+> auth: open state/auth.db: unable to open database file
+```
+
+Exits 1. The text is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is inside `/home/me/src/ikigenba/wip`.
+- The preconditions of the first `up` hold, except that auth's `token create` fails.
+
+Postconditions:
+
+- The registry entry for `wip`, with `auth` and `dummy` recorded, the generated files and the unit files are written, every unit is active and `wip` is up; `sandbox url` prints the listing the first `up` prints.
+- No token is stored: `/home/me/.local/state/ikigenba/sandbox/wip/token` does not exist, and `sandbox token` says none is stored.
+
+## A developer brings up a sandbox whose auth prints no token
+
+auth's `token create` exited 0 but its stdout, once a single trailing newline, `\n` or `\r\n`, is dropped, is not a bearer token as the token group defines one: one line beginning `ikp_` with no whitespace. What auth printed is never shown, since it may be a secret, and nothing is stored, so a malformed credential never reaches an agent. The sandbox stays up, and the next `up` tries again.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: create token: auth did not print a bearer token
+
+a bearer token is one line beginning 'ikp_'
+```
+
+Exits 1. The text is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is inside `/home/me/src/ikigenba/wip`.
+- The preconditions of the first `up` hold, except that auth's `token create` exits 0 with stdout that, once a single trailing newline, `\n` or `\r\n`, is dropped, is not one line beginning `ikp_` with no whitespace.
+
+Postconditions:
+
+- As when the token cannot be made: `wip` is up with `auth` and `dummy` recorded, and no token is stored.
 
 ## A developer brings up a sandbox whose app's nginx configuration nginx refuses
 
