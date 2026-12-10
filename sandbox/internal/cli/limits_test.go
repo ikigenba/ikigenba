@@ -9,7 +9,7 @@ import (
 	"github.com/ikigenba/ikigenba/sandbox/internal/seam"
 )
 
-// R-9JHD-YZCU
+// R-08X2-BFBI
 func TestCommandExecRunsUseNoCaptureLimit(t *testing.T) {
 	t.Run("up", func(t *testing.T) {
 		f := newUpFixture(t, "auth", "dummy")

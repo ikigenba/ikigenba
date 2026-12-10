@@ -526,10 +526,10 @@ func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 	var valueFault string
 	for _, source := range sources {
 		result, err := i.deps.Exec(i.ctx, seam.Cmd{
-			Path: "secret-tool", Args: []string{"lookup", "name", source}, Dir: worktree, Limit: maxSecretSize + 1,
+			Path: "secret", Args: []string{"get", source}, Dir: worktree, Limit: maxSecretSize + 1,
 		})
 		if err != nil {
-			if _, writeErr := fmt.Fprintln(i.stderr, "sandbox: read secrets: secret-tool could not be run"); writeErr == nil {
+			if _, writeErr := fmt.Fprintln(i.stderr, "sandbox: read secrets: secret could not be run"); writeErr == nil {
 				_ = writeQuotedBlock(i, err.Error())
 			}
 			return 1
@@ -539,7 +539,7 @@ func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 				if len(result.Stdout) != 0 {
 					result.Output = nil
 				}
-				return i.externalFailure("read secrets from the keyring", result, "")
+				return i.externalFailure("read secrets", result, "")
 			}
 			continue
 		}
@@ -552,9 +552,9 @@ func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 		ref := firstUse[source]
 		switch {
 		case result.Overflow || len(value) > maxSecretSize:
-			valueFault = fmt.Sprintf("keyring entry name=%s, read for %s's %s, is longer than %d bytes", source, apps[ref.app].Name, ref.name, maxSecretSize)
+			valueFault = fmt.Sprintf("secret %s, read for %s's %s, is longer than %d bytes", source, apps[ref.app].Name, ref.name, maxSecretSize)
 		case invalidValue(value):
-			valueFault = fmt.Sprintf("keyring entry name=%s, read for %s's %s, holds a character an env file cannot hold", source, apps[ref.app].Name, ref.name)
+			valueFault = fmt.Sprintf("secret %s, read for %s's %s, holds a character an env file cannot hold", source, apps[ref.app].Name, ref.name)
 		default:
 			values[source] = value
 		}
@@ -567,7 +567,7 @@ func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 		app := &apps[ref.app]
 		value := values[ref.source]
 		if value == "" {
-			missing = append(missing, app.Name+" "+ref.name+" from keyring entry name="+ref.source)
+			missing = append(missing, app.Name+" "+ref.name+" from secret "+ref.source)
 			continue
 		}
 		if app.SecretValues == nil {
@@ -576,7 +576,7 @@ func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 		app.SecretValues[ref.name] = value
 	}
 	if len(missing) > 0 {
-		return i.diagnostic("secrets missing from the keyring\n\n" + strings.Join(missing, "\n"))
+		return i.diagnostic("secrets missing\n\n" + strings.Join(missing, "\n"))
 	}
 	return 0
 }

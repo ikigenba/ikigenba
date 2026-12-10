@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the source-declared version reported by sandbox.
-var Version = "v0.3.1"
+var Version = "v0.4.0"
 
 type invocation struct {
 	ctx             context.Context

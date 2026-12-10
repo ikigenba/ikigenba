@@ -788,13 +788,13 @@ func TestUpTokenDiagnosticRedaction(t *testing.T) {
 	for _, tc := range []struct {
 		name, stored, diagnostic string
 		requestErr, buildOutput  string
-		tokenOutput, keyring     string
+		tokenOutput, secret      string
 	}{
 		{name: "token run echoes stored token", stored: storedDiagnosticToken, tokenOutput: "auth rejected " + storedDiagnosticToken + "\n",
 			diagnostic: "sandbox: create token: exit status 1\n\n> auth rejected [secret]\n"},
 		{name: "request echoes stored token", stored: storedDiagnosticToken, requestErr: "rejected " + storedDiagnosticToken,
 			diagnostic: "sandbox: check token: rejected [secret]\n"},
-		{name: "replacement is not rescanned", stored: "ikp_[secret]", requestErr: "rejected ikp_XYZ", keyring: "XYZ",
+		{name: "replacement is not rescanned", stored: "ikp_[secret]", requestErr: "rejected ikp_XYZ", secret: "XYZ",
 			diagnostic: "sandbox: check token: rejected ikp_[secret]\n"},
 		{name: "build fails before token is read", stored: storedDiagnosticToken, buildOutput: "bad " + storedDiagnosticToken + "\n",
 			diagnostic: "sandbox: build dummy: exit status 1\n\n> bad " + storedDiagnosticToken + "\n"},
@@ -802,9 +802,9 @@ func TestUpTokenDiagnosticRedaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
 			f.put(filepath.Join(f.data, "token"), tc.stored, 0600)
-			if tc.keyring != "" {
+			if tc.secret != "" {
 				f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = 'dummy'\nsecrets = ['FOO']\n", 0644)
-				f.secrets = map[string]lookupAnswer{"FOO": {result: seam.Result{Stdout: []byte(tc.keyring + "\n")}}}
+				f.secrets = map[string]lookupAnswer{"FOO": {result: seam.Result{Stdout: []byte(tc.secret + "\n")}}}
 			}
 			f.request = func(string, *http.Request) (*http.Response, error) {
 				if tc.requestErr != "" {
@@ -850,7 +850,7 @@ func TestUpKeepsManifestValueMatchingStoredToken(t *testing.T) {
 }
 
 func TestUpAndURLUseUnlimitedProgramCapture(t *testing.T) {
-	// R-ITFW-WWOS
+	// R-YSHD-VAFN
 	f := newUpFixture(t, "auth", "dummy")
 	f.put(filepath.Join(f.data, "token"), "ikp_b", 0600)
 	f.request = func(string, *http.Request) (*http.Response, error) {

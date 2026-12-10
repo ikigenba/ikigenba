@@ -46,7 +46,7 @@ func (f *upFixture) requireRefusalRuns(lookups ...string) {
 	f.t.Helper()
 	want := []seam.Cmd{{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree}}
 	for _, variable := range lookups {
-		want = append(want, seam.Cmd{Path: "secret-tool", Args: []string{"lookup", "name", variable}, Dir: f.worktree, Limit: 65537})
+		want = append(want, seam.Cmd{Path: "secret", Args: []string{"get", variable}, Dir: f.worktree, Limit: 65537})
 	}
 	if !reflect.DeepEqual(f.calls, want) {
 		f.t.Fatalf("runs after refusal: %+v", f.calls)
@@ -93,7 +93,7 @@ func TestUpDiscoversExtraCommandDirectories(t *testing.T) {
 }
 
 func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
-	// R-6H6P-CNLI R-SS46-CTBN
+	// R-6H6P-CNLI R-YW53-0LNQ
 	for _, first := range []string{"dummy", "auth"} {
 		t.Run(first, func(t *testing.T) {
 			f := newUpFixture(t, "dummy", "auth", "worker")
@@ -114,7 +114,7 @@ func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
 }
 
 func TestUpRefusesDuplicateProgramNames(t *testing.T) {
-	// R-6IEL-QFC7 R-6EQW-L444 R-SS46-CTBN R-IS80-J4Y3
+	// R-6IEL-QFC7 R-6EQW-L444 R-YW53-0LNQ R-YZSS-5WVT
 	for _, test := range []struct {
 		name            string
 		auth, dummy     []string

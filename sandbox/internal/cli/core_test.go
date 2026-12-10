@@ -284,7 +284,7 @@ func TestEveryCommandIgnoresProcessLocations(t *testing.T) {
 				coreWrite(t, filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app=\"dummy\"\nsecrets=[\"GOOGLE_CLIENT_ID\",\"GOOGLE_CLIENT_SECRET\"]\n")
 				exec := f.deps.Exec
 				f.deps.Exec = func(ctx context.Context, cmd seam.Cmd) (seam.Result, error) {
-					if cmd.Path == "secret-tool" {
+					if cmd.Path == "secret" {
 						value := []byte("fixture-value\n")
 						return seam.Result{Stdout: value, Output: value}, nil
 					}

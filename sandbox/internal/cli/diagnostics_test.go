@@ -80,11 +80,11 @@ func TestUpRestartDiagnostics(t *testing.T) {
 			f.secrets = map[string]lookupAnswer{}
 			if tc.foo != "" {
 				manifest += "secrets = [\"FOO\"]\n"
-				f.secrets["FOO"] = keyringValue(tc.foo + "\n")
+				f.secrets["FOO"] = storedValue(tc.foo + "\n")
 			}
 			if tc.bar != "" {
 				manifest = "app = \"dummy\"\nsecrets = [\"BAR\", \"FOO\"]\n"
-				f.secrets["BAR"] = keyringValue(tc.bar + "\n")
+				f.secrets["BAR"] = storedValue(tc.bar + "\n")
 			}
 			f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), manifest, 0600)
 			f.exec = func(c seam.Cmd) (seam.Result, error) {
@@ -133,7 +133,7 @@ func TestUpTokenDiagnosticsRedactLookupValuesBeforeEscaping(t *testing.T) {
 	const value = "g\ts"
 	f := newUpFixture(t, "auth")
 	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app = \"auth\"\nsecrets = [\"GOOGLE_CLIENT_SECRET\"]\n", 0600)
-	f.secrets = map[string]lookupAnswer{"GOOGLE_LOCALHOST_CLIENT_SECRET": keyringValue(value + "\n")}
+	f.secrets = map[string]lookupAnswer{"GOOGLE_LOCALHOST_CLIENT_SECRET": storedValue(value + "\n")}
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
 		if c.Path == filepath.Join(f.data, "bin", "auth") {
 			if !slices.Contains(c.Env, "GOOGLE_CLIENT_SECRET="+value) {
@@ -153,7 +153,7 @@ func TestUpTokenDiagnosticsRedactLookupValuesBeforeEscaping(t *testing.T) {
 func TestUpRedactionLeavesRunnerArgumentsUnchanged(t *testing.T) {
 	f := newUpFixture(t, "auth")
 	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app = \"auth\"\nsecrets = [\"FOO\"]\n", 0600)
-	f.secrets = map[string]lookupAnswer{"FOO": keyringValue("agent\n")}
+	f.secrets = map[string]lookupAnswer{"FOO": storedValue("agent\n")}
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
 		if c.Path == filepath.Join(f.data, "bin", "auth") {
 			want := []string{"token", "create", "--issuer", "sandbox", "--subject", "agent", "--email", "agent@sandbox.localhost", "--name", "sandbox"}
@@ -175,10 +175,10 @@ func TestUpRedactionIgnoresEmptyLookupValues(t *testing.T) {
 	f := newUpFixture(t, "dummy")
 	f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = \"dummy\"\nsecrets = [\"BAR\", \"FOO\"]\n", 0600)
 	f.secrets = map[string]lookupAnswer{
-		"BAR": keyringValue("\n"),
+		"BAR": storedValue("\n"),
 		"FOO": {result: seam.Result{ExitCode: 1, Output: []byte("failed lookup\n")}},
 	}
-	want := "sandbox: read secrets from the keyring: exit status 1\n\n> failed lookup\n"
+	want := "sandbox: read secrets: exit status 1\n\n> failed lookup\n"
 	if code, out, got := f.run("up"); code != 1 || out != "" || got != want {
 		t.Fatalf("up: %d %q %q, want 1 with no stdout and %q", code, out, got, want)
 	}
@@ -190,10 +190,10 @@ func TestUpDiagnosticsRedactBeforeSplittingLines(t *testing.T) {
 	f := newUpFixture(t, "dummy")
 	f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = \"dummy\"\nsecrets = [\"BAR\", \"FOO\"]\n", 0600)
 	f.secrets = map[string]lookupAnswer{
-		"BAR": keyringValue(value + "\n"),
+		"BAR": storedValue(value + "\n"),
 		"FOO": {result: seam.Result{ExitCode: 1, Output: []byte("failed " + value + "\nretry\n")}},
 	}
-	want := "sandbox: read secrets from the keyring: exit status 1\n\n> failed [secret]\n> retry\n"
+	want := "sandbox: read secrets: exit status 1\n\n> failed [secret]\n> retry\n"
 	if code, out, got := f.run("up"); code != 1 || out != "" || got != want {
 		t.Fatalf("up: %d %q %q, want 1 with no stdout and %q", code, out, got, want)
 	}
@@ -211,7 +211,7 @@ func TestUpDiagnosticFormattingSpace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFixture(t, "dummy")
 			f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = \"dummy\"\nsecrets = [\"FOO\"]\n", 0600)
-			f.secrets = map[string]lookupAnswer{"FOO": keyringValue("s\n")}
+			f.secrets = map[string]lookupAnswer{"FOO": storedValue("s\n")}
 			f.exec = func(c seam.Cmd) (seam.Result, error) {
 				if c.Path == "git" && slices.Equal(c.Args, []string{"rev-parse", "HEAD"}) {
 					return tc.result, tc.err
@@ -248,7 +248,7 @@ func TestUpStateDiagnosticsRedactLookupValues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFixture(t, "dummy")
 			f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = \"dummy\"\nsecrets = [\"FOO\"]\n", 0600)
-			f.secrets = map[string]lookupAnswer{"FOO": keyringValue("agent\n")}
+			f.secrets = map[string]lookupAnswer{"FOO": storedValue("agent\n")}
 			f.exec = func(c seam.Cmd) (seam.Result, error) {
 				if c.Path == "systemctl" && slices.Equal(c.Args, []string{"--user", "show", "--property=ActiveState", "--value", "sandbox-wip-nginx.service"}) {
 					return tc.result, tc.err

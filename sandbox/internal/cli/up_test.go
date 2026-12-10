@@ -132,11 +132,11 @@ func (f *upFixture) answer(c seam.Cmd) (seam.Result, error) {
 			return seam.Result{Stdout: []byte(f.treeStatus)}, nil
 		}
 		return fixtureGitResult(c, f.worktree), nil
-	case "secret-tool":
-		if len(c.Args) != 3 {
+	case "secret":
+		if len(c.Args) != 2 {
 			f.t.Fatalf("invalid lookup arguments: %v", c.Args)
 		}
-		answer, ok := f.secrets[c.Args[2]]
+		answer, ok := f.secrets[c.Args[1]]
 		if !ok {
 			return seam.Result{ExitCode: 1}, nil
 		}
@@ -248,7 +248,7 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 	f.commandDirs("dummy", "dummyd", "dummy", "beta")
 	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app=\"auth\"\nsecrets=[\"GOOGLE_CLIENT_SECRET\"]\n[env]\nWORKSPACE_DOMAIN=\"example.test\"\nX='a\"b\\c$d`e'\n[home]\ngroup=\"core\"\n", 0644)
 	f.environment = map[string]string{"PATH": "/fixture/bin"}
-	f.secrets = map[string]lookupAnswer{lookupSecret: keyringValue("desktop-secret\n")}
+	f.secrets = map[string]lookupAnswer{lookupSecret: storedValue("desktop-secret\n")}
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
 		if c.Path != "git" || !reflect.DeepEqual(c.Args, []string{"rev-parse", "--show-toplevel"}) {
 			dcLockFree(t, filepath.Join(filepath.Dir(f.data), "wip.lock"), false)
@@ -319,7 +319,7 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 	}
 	want := []seam.Cmd{
 		{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree},
-		{Path: "secret-tool", Args: []string{"lookup", "name", lookupSecret}, Dir: f.worktree, Limit: 65537},
+		{Path: "secret", Args: []string{"get", lookupSecret}, Dir: f.worktree, Limit: 65537},
 		{Path: "git", Args: []string{"rev-parse", "HEAD"}, Dir: f.worktree},
 		{Path: "git", Args: []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"}, Dir: f.worktree},
 	}
@@ -774,7 +774,7 @@ func TestUpIgnoresFragmentContents(t *testing.T) {
 }
 
 func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
-	// R-SS46-CTBN
+	// R-YW53-0LNQ
 	for _, fault := range []string{"earlier-icon", "later-manifest", "icon-before-defaults"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
@@ -800,7 +800,7 @@ func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
 }
 
 func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
-	// R-SS46-CTBN R-IS80-J4Y3
+	// R-YW53-0LNQ R-YZSS-5WVT
 	for _, known := range []bool{false, true} {
 		for _, fault := range []string{"noapps", "manifest", "icon", "defaults", "badvalue", "secrets", "unavailable", "failed", "clash", "ports"} {
 			if known && fault == "ports" {
@@ -873,31 +873,31 @@ func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
 					want = "sandbox: more than one default app: b-c, zeta\n"
 				case "badvalue":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"BAD\"]\n", 0644)
-					f.secrets = map[string]lookupAnswer{"BAD": keyringValue("x\n\n")}
+					f.secrets = map[string]lookupAnswer{"BAD": storedValue("x\n\n")}
 					lookups = []string{"BAD"}
-					want = "sandbox: keyring entry name=BAD, read for b-c's BAD, holds a character an env file cannot hold\n"
+					want = "sandbox: secret BAD, read for b-c's BAD, holds a character an env file cannot hold\n"
 				case "secrets":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"MISSING\"]\n", 0644)
 					lookups = []string{"MISSING"}
-					want = "sandbox: secrets missing from the keyring\n\nb-c MISSING from keyring entry name=MISSING\n"
+					want = "sandbox: secrets missing\n\nb-c MISSING from secret MISSING\n"
 				case "unavailable", "failed":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
 					lookups = []string{"KEY"}
 					wantCode = 1
 					f.secrets = map[string]lookupAnswer{"KEY": unavailableLookup()}
-					want = keyringUnavailable
+					want = storeUnavailable
 					if fault == "failed" {
 						f.secrets["KEY"] = failedLookup()
-						want = keyringFailed
+						want = storeFailed
 					}
 				case "clash":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
-					f.secrets = map[string]lookupAnswer{"KEY": keyringValue("value\n")}
+					f.secrets = map[string]lookupAnswer{"KEY": storedValue("value\n")}
 					lookups = []string{"KEY"}
 					want = "sandbox: unit 'sandbox-a-b-c.service' would also belong to sandbox 'a-b'\n\nrename this worktree or the app, or wipe sandbox 'a-b' once it is down\n"
 				case "ports":
 					f.put(manifest, "app = \"b-c\"\nsecrets = [\"KEY\"]\n", 0644)
-					f.secrets = map[string]lookupAnswer{"KEY": keyringValue("value\n")}
+					f.secrets = map[string]lookupAnswer{"KEY": storedValue("value\n")}
 					lookups = []string{"KEY"}
 					want = "sandbox: no free port: every port from 7400 to 7499 belongs to a sandbox\n\nrun 'sandbox ls' and wipe a sandbox you no longer need\n"
 				}
@@ -1180,7 +1180,7 @@ func TestUpRecordsAppsBeforeInstallingFiles(t *testing.T) {
 }
 
 func TestUpCheckRefusalsLeaveAbsentRegistry(t *testing.T) {
-	// R-IS80-J4Y3
+	// R-YZSS-5WVT
 	for _, fault := range []string{"noapps", "manifest", "icon", "badvalue", "secrets", "unavailable", "failed"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newUpFixture(t, "dummy")
@@ -1200,7 +1200,7 @@ func TestUpCheckRefusalsLeaveAbsentRegistry(t *testing.T) {
 				f.put(filepath.Join(f.worktree, "dummy", "share", "icon.svg"), "<svg/>", 0000)
 			case "badvalue":
 				f.put(manifest, "app = \"dummy\"\nsecrets = [\"BAD\"]\n", 0644)
-				f.secrets = map[string]lookupAnswer{"BAD": keyringValue("x\n\n")}
+				f.secrets = map[string]lookupAnswer{"BAD": storedValue("x\n\n")}
 				lookups = []string{"BAD"}
 			case "secrets":
 				f.put(manifest, "app = \"dummy\"\nsecrets = [\"MISSING\"]\n", 0644)
