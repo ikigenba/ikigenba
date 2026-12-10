@@ -1,8 +1,8 @@
 # Stories — token
 
-A sandbox holds one bearer token: the credential an agent working in the worktree sends as `Authorization: Bearer <token>` to reach the sandbox's apps, `/mcp` included, through auth's check. `up` makes it as its last step, when none is stored and the checkout holds `auth`, as the up group tells, so an agent has a credential without waiting on a human. The token `up` makes belongs to a made-up user, the same in every sandbox: issuer `sandbox`, subject `agent`, email `agent@sandbox.localhost`, token name `sandbox`; the issuer is not a URL, so it never matches Google's issuer and the made-up user is never taken for someone who signed in with Google. That user is not the owner, so a Google account the owner connected in the browser, for gmail or gdrive, is not usable with this token. A human who wants the agent to act as them signs in at the sandbox's auth app, creates a token there, and stores it with `token set`, which replaces the one `up` made; `up` never replaces a stored token, so theirs stays. A token is one line beginning `ikp_` with no whitespace, such as `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3`. It lives at `<data>/token`, mode 0600, in the sandbox's data directory; for the sandbox `wip` of the worktree `/home/me/src/ikigenba/wip` that is `/home/me/.local/state/ikigenba/sandbox/wip/token`. `token set` stores it, `token` prints it. Both act on this worktree's sandbox, found from the current directory as `up` finds it; the sandbox must be known to the registry, but it may be up or down. The token survives `down` and is deleted by `wipe`. `token set` takes the sandbox's lock: a second command that changes the same sandbox waits for the first to finish, then runs.
+A sandbox holds one bearer token: the credential an agent working in the worktree sends as `Authorization: Bearer <token>` to reach the sandbox's apps, `/mcp` included, through auth's check. `up` makes it as its last step, when the checkout holds `auth` and none is stored or auth refuses the one stored, as the up group tells, so an agent has a credential without waiting on a human. The token `up` makes belongs to a made-up user, the same in every sandbox: issuer `sandbox`, subject `agent`, email `agent@sandbox.localhost`, token name `sandbox`; the issuer is not a URL, so it never matches Google's issuer and the made-up user is never taken for someone who signed in with Google. That user is not the owner, so a Google account the owner connected in the browser, for gmail or gdrive, is not usable with this token. A human who wants the agent to act as them signs in at the sandbox's auth app, creates a token there, and stores it with `token set`, which replaces the one `up` made; `up` leaves a stored token alone while auth accepts it, so theirs stays until auth refuses it, and then `up` replaces it with one of the made-up user's. A token is one line beginning `ikp_` with no whitespace, such as `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3`. It lives at `<data>/token`, mode 0600, in the sandbox's data directory; for the sandbox `wip` of the worktree `/home/me/src/ikigenba/wip` that is `/home/me/.local/state/ikigenba/sandbox/wip/token`. `token set` stores it, `token` prints it. Both act on this worktree's sandbox, found from the current directory as `up` finds it; the sandbox must be known to the registry, but it may be up or down. The token survives `down` and is deleted by `wipe`. `token set` takes the sandbox's lock: a second command that changes the same sandbox waits for the first to finish, then runs.
 
-Auth accepts a personal token only while its user has signed in within the last 30 days, and making a token counts as signing in. `up` makes the token only when none is stored, so a sandbox whose token was made more than 30 days ago finds it refused by every app behind auth. The remedy is `sandbox wipe` then `sandbox up`, or deleting `<data>/token` then `sandbox up`: `up` finds no token stored, makes a fresh one and so renews the made-up user. An agent may do either on its own worktree's sandbox without asking. `up` does not check a stored token, by choice: sandboxes are short-lived, and checking would add a call to auth on every `up`.
+Auth accepts a personal token only while its user has signed in within the last 30 days, and making a token counts as signing in. A token stored more than 30 days ago, whose user has not signed in since, is refused by every app behind auth. So each `up` asks auth whether it accepts the stored token and, when auth refuses it, makes a new one in its place, which renews the made-up user: a sandbox whose token has gone stale has a working one again after its next `up`.
 
 ## An agent asks what `token` does
 
@@ -475,6 +475,33 @@ Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
 - `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3` was stored for `wip`; then `sandbox down`, `sandbox wipe` and `sandbox up` ran, and the new `up` made and stored `ikp_7d2e5b9c1f4a8e3060b7c2d9a5f1e8b4`.
+
+Postconditions:
+
+- Nothing has changed.
+
+## An agent reads its token after `up` replaced a human's token auth refused
+
+A token a human stored with `token set` stays only while auth accepts it. Once its user has gone more than 30 days without signing in, auth refuses it, and the next `up` replaces it with a new token of the made-up user's, as it replaces a token of its own, so the agent again has a credential that works, though it no longer acts as the human. A human who wants the agent to act as them again signs in, creates a token and stores it with `token set` once more.
+
+Command:
+
+```
+$ sandbox token
+```
+
+Output:
+
+```
+ikp_7d2e5b9c1f4a8e3060b7c2d9a5f1e8b4
+```
+
+Exits 0. The line is on stdout; stderr is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- A human's token `ikp_3f9a2c7e1b4d8f60a5c2e9b7d4f1a8c3` was stored for `wip` with `sandbox token set`; its user has since gone more than 30 days without signing in, so auth refuses it. Then `sandbox up` ran, asked auth about it, and made and stored `ikp_7d2e5b9c1f4a8e3060b7c2d9a5f1e8b4`.
 
 Postconditions:
 

@@ -1,6 +1,6 @@
 # Stories — apps
 
-What `up` does with the checkout's apps: which directories it takes for apps, how it builds them, where each one runs, what each one is given, and every manifest or secret it refuses. The stories share one setting unless they say otherwise: the worktree is `/home/me/src/ikigenba/wip`, its sandbox is `wip` on port `7400`, its data is under `/home/me/.local/state/ikigenba/sandbox/wip/`, the developer is `me` with `XDG_CONFIG_HOME` and `XDG_STATE_HOME` unset, and the checkout holds two apps, `auth` and `dummy`, whose manifests are below. An app is an immediate subdirectory of the checkout root holding `etc/manifest.toml`; its directory name is the app's name, and its `main` package is `cmd/<app>/` inside it. Every other immediate subdirectory `cmd/<x>/` of an app is one of the app's extra commands, named `<x>`: `up` builds it as it builds the app, with the same `go build` settings, environment and working directory, right after the app's own build and in name order among the app's extra commands, and its binary lands beside the apps' at `<data>/bin/<x>`, staged and moved into place as theirs are and removed by `down` as theirs are. After a successful `up`, `<data>/bin/` holds exactly the programs that `up` built: the binary of an app or extra command gone from the checkout is removed. A failed build of an extra command is reported as the build of its app and has the same consequences. An extra command is only built: it has no unit, socket, route, env file or services entry, and `up` and `url` print nothing for it. Only an app has extra commands; a directory that is not an app is never built, whatever its `cmd/` holds. Every program `up` builds, app or extra command, has a name of its own; a name claimed by more than one program is refused while `up` checks the apps, before any manifest is read. When more than one name is claimed by more than one program, the first by program name is reported. Each app runs as a socket unit and a service unit, `sandbox-wip-<app>.socket` and `sandbox-wip-<app>.service`. Manifests are checked in app-name order, and `up` reports the first fault it finds and stops there. Every refusal in this group is found while `up` checks the checkout, before a port is taken and before anything is built, so nothing has changed: no app is built, no file, unit or registry entry is written (a sandbox not yet known stays unknown), nothing is started or restarted, and a sandbox that is already up keeps running its previous build unchanged. An app's secrets come from the environment `sandbox up` itself runs with: each secret a manifest lists is read from the environment variable of the same name, except that `GOOGLE_CLIENT_ID` is read from `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from `GOOGLE_LOCALHOST_CLIENT_SECRET`, for whichever app lists them; no other name is translated. A variable is consulted only for a secret some app's manifest lists.
+What `up` does with the checkout's apps: which directories it takes for apps, how it builds them, where each one runs, what each one is given, and every manifest or secret it refuses. The stories share one setting unless they say otherwise: the worktree is `/home/me/src/ikigenba/wip`, its sandbox is `wip` on port `7400`, its data is under `/home/me/.local/state/ikigenba/sandbox/wip/`, the developer is `me` with `XDG_CONFIG_HOME` and `XDG_STATE_HOME` unset, and the checkout holds two apps, `auth` and `dummy`, whose manifests are below. An app is an immediate subdirectory of the checkout root holding `etc/manifest.toml`; its directory name is the app's name, and its `main` package is `cmd/<app>/` inside it. Every other immediate subdirectory `cmd/<x>/` of an app is one of the app's extra commands, named `<x>`: `up` builds it as it builds the app, with the same `go build` settings, environment and working directory, right after the app's own build and in name order among the app's extra commands, and its binary lands beside the apps' at `<data>/bin/<x>`, staged and moved into place as theirs are and removed by `down` as theirs are. After a successful `up`, `<data>/bin/` holds exactly the programs that `up` built: the binary of an app or extra command gone from the checkout is removed. A failed build of an extra command is reported as the build of its app and has the same consequences. An extra command is only built: it has no unit, socket, route, env file or services entry, and `up` and `url` print nothing for it. Only an app has extra commands; a directory that is not an app is never built, whatever its `cmd/` holds. Every program `up` builds, app or extra command, has a name of its own; a name claimed by more than one program is refused while `up` checks the apps, before any manifest is read. When more than one name is claimed by more than one program, the first by program name is reported. Each app runs as a socket unit and a service unit, `sandbox-wip-<app>.socket` and `sandbox-wip-<app>.service`. Manifests are checked in app-name order, and `up` reports the first fault it finds and stops there. Every refusal in this group is found while `up` checks the checkout, before a port is taken and before anything is built, so nothing has changed: no app is built, no file, unit or registry entry is written (a sandbox not yet known stays unknown), nothing is started or restarted, and a sandbox that is already up keeps running its previous build unchanged. An app's secrets come from the developer's keyring, the gnome-keyring, and from nowhere else. Each secret a manifest lists has a source variable: the secret's own name, except that `GOOGLE_CLIENT_ID` has `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` has `GOOGLE_LOCALHOST_CLIENT_SECRET`, for whichever app lists them; no other name is translated. The secret's value is that of the keyring entry whose attribute `name` is the source variable, which `up` reads by running `secret-tool lookup name <variable>`, once for each source variable some app's manifest lists, in name order, whichever and however many apps list it. secret-tool ends the value it prints with a line feed, and `up` drops exactly that one. The environment `sandbox up` runs with is never a source of secrets: a variable set there, whether named after a source variable or after a secret, is ignored. Secrets are read while `up` checks the checkout, after every manifest and before a port is taken.
 
 `auth/etc/manifest.toml`:
 
@@ -27,11 +27,11 @@ mcp = true
 secrets = []
 ```
 
-The developer's shell exports, for every sandbox alike:
+The developer has stored, once, for every sandbox alike, a keyring entry for each of Google's two, typing `1234-abc.apps.googleusercontent.com` and `GOCSPX-example` at the prompts:
 
 ```
-export GOOGLE_LOCALHOST_CLIENT_ID=1234-abc.apps.googleusercontent.com
-export GOOGLE_LOCALHOST_CLIENT_SECRET=GOCSPX-example
+$ secret-tool store --label=GOOGLE_LOCALHOST_CLIENT_ID name GOOGLE_LOCALHOST_CLIENT_ID
+$ secret-tool store --label=GOOGLE_LOCALHOST_CLIENT_SECRET name GOOGLE_LOCALHOST_CLIENT_SECRET
 ```
 
 ## A developer brings up every app the checkout holds
@@ -58,7 +58,7 @@ Preconditions:
 - The current directory is `/home/me/src/ikigenba/wip` or any directory below it.
 - `auth/etc/manifest.toml` and `dummy/etc/manifest.toml` hold the manifests above, and `auth/cmd/auth/` and `dummy/cmd/dummy/` are `main` packages that build.
 - `sandbox/` and `docs/` sit beside them and hold no `etc/manifest.toml`; `tools/widget/etc/manifest.toml` exists, one level deeper than an app.
-- The environment `sandbox up` runs with exports `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET` as above.
+- The developer's keyring holds the entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` as above.
 
 Postconditions:
 
@@ -88,7 +88,7 @@ Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip` or any directory below it.
 - `auth/etc/manifest.toml` and `dummy/etc/manifest.toml` hold the manifests above; `auth/cmd/` holds only `auth/`, and `dummy/cmd/` holds `dummy/` and `dummyd/`, each a `main` package that builds.
-- The environment `sandbox up` runs with exports `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET` as above.
+- The developer's keyring holds the entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` as above.
 
 Postconditions:
 
@@ -285,7 +285,7 @@ Postconditions:
 
 ## auth reads its secrets and its own settings
 
-An app also gets its manifest's `[env]` entries and the secrets its manifest lists, by name, and no others. sandbox takes secrets the way everything else on the developer's machine gets them, from variables exported in the developer's shell, and the way production does, from the variable the manifest's secret names. The one exception is Google's: production signs in through a web OAuth client, whose redirect URIs cannot cover a sandbox's arbitrary port, so a sandbox signs in through a Google Desktop OAuth client, which accepts any `localhost` port, and the developer exports its credentials as `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET`. The app still receives them as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, so neither app code nor manifest changes. A secret is given only to the app whose manifest declares it, and no other variable of the developer's environment reaches an app. Secrets are read each time `up` runs, so a changed variable reaches the app at the next `up`. Secret values reach the app's environment and nowhere else: no output of `sandbox`, no unit file, and no command line carries them.
+An app also gets its manifest's `[env]` entries and the secrets its manifest lists, by name, and no others. sandbox takes every secret from the developer's keyring, one path for all of them, from the entry named after the manifest's secret, as production takes it from the variable of that name. The keyring and not the environment, because an agent's shell does not hold the secrets: the developer's shell holds `ANTHROPIC_API_KEY` back from non-interactive shells on purpose, so that `claude -p` uses the subscription, so a variable in the environment `up` runs with cannot be where secrets come from. The one exception to the name is Google's: production signs in through a web OAuth client, whose redirect URIs cannot cover a sandbox's arbitrary port, so a sandbox signs in through a Google Desktop OAuth client, which accepts any `localhost` port, and the developer stores its credentials in the keyring entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET`. The app still receives them as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, so neither app code nor manifest changes. A secret is given only to the app whose manifest declares it, and no variable of the developer's environment reaches an app. Secrets are read each time `up` runs, so a changed keyring entry reaches the app at the next `up`. Secret values reach the app's environment and nowhere else: no output of `sandbox`, no unit file, no command line, and neither the environment of `sandbox` nor that of any program it runs carries them.
 
 Command:
 
@@ -312,11 +312,12 @@ Exits 0. The text is on stdout; stderr is empty.
 Preconditions:
 
 - `wip` is up, with `auth` and `dummy`, and `sandbox-wip-auth.service` is active.
+- The developer's keyring holds the entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` as above.
 - The `sandbox up` that brought it up ran with an environment exporting:
 
   ```
-  GOOGLE_LOCALHOST_CLIENT_ID=1234-abc.apps.googleusercontent.com
-  GOOGLE_LOCALHOST_CLIENT_SECRET=GOCSPX-example
+  GOOGLE_LOCALHOST_CLIENT_ID=9999-shell.apps.googleusercontent.com
+  GOOGLE_LOCALHOST_CLIENT_SECRET=GOCSPX-shell
   GOOGLE_CLIENT_ID=9999-web.apps.googleusercontent.com
   GOOGLE_CLIENT_SECRET=GOCSPX-production
   SIGNING_KEY=unused
@@ -327,7 +328,8 @@ Preconditions:
 Postconditions:
 
 - Nothing has changed.
-- auth's `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` hold the values of `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET`; the developer's own `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` were not read.
+- auth's `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` hold the values of the keyring entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET`, which `up` read with `secret-tool lookup name GOOGLE_LOCALHOST_CLIENT_ID` and `secret-tool lookup name GOOGLE_LOCALHOST_CLIENT_SECRET`, once each.
+- Every variable of the environment `up` ran with was ignored as a source of a secret, those named `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET` included: neither `9999-shell.apps.googleusercontent.com`, `GOCSPX-shell`, `9999-web.apps.googleusercontent.com` nor `GOCSPX-production` is in any app's environment.
 - auth's environment holds no `GOOGLE_LOCALHOST_CLIENT_ID`, `GOOGLE_LOCALHOST_CLIENT_SECRET` or `SIGNING_KEY`.
 - dummy's environment holds none of these variables.
 - auth's working directory is `/home/me/.local/state/ikigenba/sandbox/wip/apps/auth/`, so its database is `/home/me/.local/state/ikigenba/sandbox/wip/apps/auth/state/auth.db`.
@@ -1495,7 +1497,7 @@ Postconditions:
 
 ## A developer brings up an app whose secrets they have not provided
 
-Every secret a manifest lists must have a value. A secret whose variable is unset, or set to the empty string, in the environment `sandbox up` runs with is missing; sandbox looks nowhere else for it. `up` names every missing secret at once, one line each, sorted by app and then by secret name, each naming the variable it was read from, so the developer can export them all before trying again. A secret listed by several apps is read from the same variable for each, and is named once for each app that lists it. A secret not translated is read from its own name: had dummy also listed `FOO` with `FOO` unset, the line `dummy FOO from FOO` would follow. Had only `GOOGLE_LOCALHOST_CLIENT_SECRET` been missing, only its line would follow. It never prints a secret's value.
+Every secret a manifest lists must have a value. A secret is missing when the keyring holds no entry whose `name` is its source variable, so that `secret-tool lookup` prints nothing and exits 1, or when the entry's value is empty once secret-tool's line feed is dropped; sandbox looks nowhere else for it, and a variable of that name in the environment `sandbox up` runs with makes no difference. `up` names every missing secret at once, one line each, sorted by app and then by secret name, each naming the keyring entry it looked for, so the developer can store them all before trying again. A secret listed by several apps is looked up once and is named once for each app that lists it. A secret not translated is looked up under its own name: had dummy also listed `FOO` with no entry `name=FOO`, the line `dummy FOO from keyring entry name=FOO` would follow. Had only `name=GOOGLE_LOCALHOST_CLIENT_SECRET` been missing, only its line would follow. It never prints a secret's value.
 
 Command:
 
@@ -1506,10 +1508,10 @@ $ sandbox up
 Output:
 
 ```
-sandbox: secrets missing from the environment
+sandbox: secrets missing from the keyring
 
-auth GOOGLE_CLIENT_ID from GOOGLE_LOCALHOST_CLIENT_ID
-auth GOOGLE_CLIENT_SECRET from GOOGLE_LOCALHOST_CLIENT_SECRET
+auth GOOGLE_CLIENT_ID from keyring entry name=GOOGLE_LOCALHOST_CLIENT_ID
+auth GOOGLE_CLIENT_SECRET from keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET
 ```
 
 Exits 2. The text is on stderr; stdout is empty.
@@ -1518,16 +1520,16 @@ Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
 - auth's manifest lists `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `secrets`.
-- Neither `GOOGLE_LOCALHOST_CLIENT_ID` nor `GOOGLE_LOCALHOST_CLIENT_SECRET` is set in the environment `sandbox up` runs with, or both are set to the empty string; whether `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set, and to what, makes no difference.
+- `secret-tool` is installed and the keyring can be reached, but it holds no entry `name=GOOGLE_LOCALHOST_CLIENT_ID` nor `name=GOOGLE_LOCALHOST_CLIENT_SECRET`, or holds both with empty values. Whether `GOOGLE_LOCALHOST_CLIENT_ID`, `GOOGLE_LOCALHOST_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` or `GOOGLE_CLIENT_SECRET` is set in the environment `sandbox up` runs with, and to what, makes no difference.
 - `wip` is up from an earlier `up`, or is not yet known.
 
 Postconditions:
 
 - Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
 
-## A developer brings up the sandbox with a secret that holds a line break
+## A developer brings up an app with secrets on a machine without secret-tool
 
-A secret pasted with its line ending is easy to miss. The platform refuses a secret whose value holds a carriage return or a line feed, and the sandbox refuses those too, along with a byte-order mark (U+FEFF) and a Unicode noncharacter, which systemd cannot read from an env file. A line break anywhere in the value is refused, a trailing one included. The refusal names the variable, the app and the secret, never the value. It is made only for a variable read for a secret some app's manifest lists; any other variable is ignored whatever it holds.
+`up` reads secrets only through `secret-tool`, so without it every secret is missing. That is told apart from an entry not found, since storing entries would not help: the fault is the machine's. The runner's error is quoted so the developer sees why; it is shown here as an example. `up` stops looking up at the first lookup that cannot run, and this is reported in place of any secret found missing before it.
 
 Command:
 
@@ -1538,7 +1540,70 @@ $ sandbox up
 Output:
 
 ```
-sandbox: environment variable GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, holds a character an env file cannot hold
+sandbox: read secrets: secret-tool could not be run
+
+> exec: "secret-tool": executable file not found in $PATH
+```
+
+Exits 1. The text is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- auth's manifest lists `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `secrets`.
+- `secret-tool` is not installed, so it cannot be run. Whether `GOOGLE_LOCALHOST_CLIENT_ID` or `GOOGLE_LOCALHOST_CLIENT_SECRET` is set in the environment `sandbox up` runs with makes no difference.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app with secrets while the keyring cannot be reached
+
+secret-tool reaches the keyring through the developer's session bus. When it cannot, as when no session bus or keyring daemon is running, it exits non-zero and says why, and every secret is missing. That is told apart from an entry not found, as for a machine without secret-tool. What secret-tool said is quoted, shown here as an example; it is quoted only when secret-tool wrote nothing on stdout, so a secret's value can never be quoted, and had it written anything there the diagnostic would be its first line alone. `up` stops looking up at the first lookup that fails this way, and this is reported in place of any secret found missing before it.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: read secrets from the keyring: exit status 1
+
+> secret-tool: Could not connect: No such file or directory
+```
+
+Exits 1. The text is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- auth's manifest lists `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `secrets`.
+- `secret-tool` is installed, but `secret-tool lookup name GOOGLE_LOCALHOST_CLIENT_ID` exits 1, printing nothing on stdout and `secret-tool: Could not connect: No such file or directory` on stderr.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+- `secret-tool lookup name GOOGLE_LOCALHOST_CLIENT_SECRET` was not run.
+
+## A developer brings up the sandbox with a secret longer than the sandbox reads
+
+A secret's value may be at most 65536 bytes. `up` reads at most what secret-tool prints for a value that long followed by its line feed, so a value of exactly 65536 bytes is accepted; an entry that prints more is refused, not taken as missing, and its value is not shown, nor any part of it. The refusal names the keyring entry, the app and the secret. Value faults, this one and a character an env file cannot hold, are found entry by entry in name order of source variable, and for each entry its length is checked before its characters; the first fault found is the one reported, and it is reported ahead of any secret found missing. secret-tool that cannot be run, or a keyring that cannot be reached, is reported ahead of all of these.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, is longer than 65536 bytes
 ```
 
 Exits 2. The line is on stderr; stdout is empty.
@@ -1546,7 +1611,36 @@ Exits 2. The line is on stderr; stdout is empty.
 Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
-- The environment `sandbox up` runs with exports `GOOGLE_LOCALHOST_CLIENT_ID` as above and `GOOGLE_LOCALHOST_CLIENT_SECRET` holding `GOCSPX-example` followed by a line feed, or by a carriage return and a line feed.
+- The developer's keyring holds the entry `name=GOOGLE_LOCALHOST_CLIENT_ID` as above, and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` holding a value of 100000 bytes, such as a file stored by mistake.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+- Nothing `sandbox` printed holds any part of the entry's value.
+
+## A developer brings up the sandbox with a secret that holds a line break
+
+A secret stored with its line ending is easy to miss. The platform refuses a secret whose value holds a carriage return or a line feed, and the sandbox refuses those too, along with a NUL, a byte-order mark (U+FEFF) and a Unicode noncharacter, which systemd cannot read from an env file. The one line feed secret-tool ends its output with is not part of the value and is dropped first; a line break left anywhere in the value is refused, a trailing one included. The refusal names the keyring entry, the app and the secret, never the value. It is made only for an entry looked up for a secret some app's manifest lists, after that entry's length is checked, and is reported in the order of value faults the over-length story tells: the first fault by name order of source variable, ahead of any secret found missing.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: keyring entry name=GOOGLE_LOCALHOST_CLIENT_SECRET, read for auth's GOOGLE_CLIENT_SECRET, holds a character an env file cannot hold
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- The developer's keyring holds the entry `name=GOOGLE_LOCALHOST_CLIENT_ID` as above, and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` holding `GOCSPX-example` followed by a line feed, or by a carriage return and a line feed, so that secret-tool prints the value and then its own line feed.
 - `wip` is up from an earlier `up`, or is not yet known.
 
 Postconditions:
@@ -1554,9 +1648,39 @@ Postconditions:
 - Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
 - Nothing `sandbox` printed holds `GOCSPX-example`.
 
+## A developer's secret reaches the app without the line feed secret-tool prints
+
+secret-tool prints an entry's value followed by a line feed that is not part of it. `up` drops exactly that one line feed, so the app gets the value as the developer typed it at `secret-tool store`.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+auth   http://auth.wip.localhost:7400
+dummy  http://dummy.wip.localhost:7400
+```
+
+Exits 0. The text is on stdout; stderr is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- The developer's keyring holds the entries `name=GOOGLE_LOCALHOST_CLIENT_ID` and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` as above, and `secret-tool lookup name GOOGLE_LOCALHOST_CLIENT_SECRET` prints `GOCSPX-example` followed by one line feed.
+- The other preconditions of a first `up` hold.
+
+Postconditions:
+
+- `wip` is up with `auth` and `dummy`.
+- auth's `GOOGLE_CLIENT_SECRET` is exactly `GOCSPX-example`, with no line feed, and its `GOOGLE_CLIENT_ID` exactly `1234-abc.apps.googleusercontent.com`.
+
 ## A developer brings up apps that declare no secrets
 
-When no app's manifest lists a secret, `up` consults no secret variable at all, so it does not matter whether `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET` are set, or what they hold.
+When no app's manifest lists a secret, `up` looks up no keyring entry and does not run secret-tool at all, so it does not matter whether secret-tool is installed, whether the keyring can be reached, or what its entries hold.
 
 Command:
 
@@ -1577,10 +1701,11 @@ Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
 - The checkout holds `auth` and `dummy`: auth's manifest is the one above with `secrets = []` in place of its `secrets` line, dummy's is the one above (`secrets = []`), and both `auth/cmd/auth/` and `dummy/cmd/dummy/` build.
-- `GOOGLE_LOCALHOST_CLIENT_ID` and `GOOGLE_LOCALHOST_CLIENT_SECRET` are unset in the environment `sandbox up` runs with; or `GOOGLE_LOCALHOST_CLIENT_SECRET` holds `GOCSPX-example` followed by a line feed.
+- `secret-tool` is not installed; or the keyring holds no entry `name=GOOGLE_LOCALHOST_CLIENT_ID`, and `name=GOOGLE_LOCALHOST_CLIENT_SECRET` holds `GOCSPX-example` followed by a line feed.
 - The other preconditions of a first `up` hold.
 
 Postconditions:
 
 - `wip` is up with `auth` and `dummy`.
+- secret-tool was not run.
 - No app's environment holds `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_LOCALHOST_CLIENT_ID` or `GOOGLE_LOCALHOST_CLIENT_SECRET`.
