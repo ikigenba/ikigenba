@@ -72,7 +72,7 @@ func TestUpCommitRunsAndEnvironment(t *testing.T) {
 }
 
 func TestUpCommitFailuresPreserveDeployment(t *testing.T) {
-	// R-QZO1-RBG2 R-9S1H-G70H R-9T9D-TYR6 R-9UHA-7QHV
+	// R-IAZQ-ZP2H R-9S1H-G70H R-9T9D-TYR6 R-9UHA-7QHV
 	fatal := "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\nHEAD\n"
 	cases := []struct {
 		name, target string
@@ -155,6 +155,24 @@ func TestUpCommitFailuresPreserveDeployment(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUpInvalidCommitRedactsHeadOutput(t *testing.T) {
+	// R-IAZQ-ZP2H
+	f := newUpFixture(t, "dummy")
+	f.put(filepath.Join(f.worktree, "dummy", "etc", "manifest.toml"), "app = \"dummy\"\ndefault = false\nsecrets = [\"FOO\"]\n", 0644)
+	f.secrets = map[string]lookupAnswer{"FOO": {result: seam.Result{Stdout: []byte("s3cr3t\n")}}}
+	f.exec = func(c seam.Cmd) (seam.Result, error) {
+		if c.Path == "git" && reflect.DeepEqual(c.Args, []string{"rev-parse", "HEAD"}) {
+			return seam.Result{Stdout: []byte("HEAD\n"), Output: []byte("s3cr3t\n")}, nil
+		}
+		return f.answer(c)
+	}
+
+	const want = "sandbox: git rev-parse HEAD: printed no commit name\n\n> [secret]\n"
+	if code, out, diagnostic := f.run("up"); code != 1 || out != "" || diagnostic != want {
+		t.Fatalf("up: %d %q %q, want %q", code, out, diagnostic, want)
 	}
 }
 

@@ -13,10 +13,11 @@ import (
 var Version = "v0.3.1"
 
 type invocation struct {
-	ctx            context.Context
-	stdin          io.Reader
-	stdout, stderr io.Writer
-	deps           seam.Deps
+	ctx             context.Context
+	stdin           io.Reader
+	stdout, stderr  io.Writer
+	deps            seam.Deps
+	protectedValues []string
 }
 
 // Run executes args, excluding the program name, and returns the command's exit code.

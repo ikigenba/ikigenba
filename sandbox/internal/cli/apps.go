@@ -501,7 +501,7 @@ type appSecret struct {
 	name, source string
 }
 
-func (i invocation) checkSecrets(worktree string, apps []appInfo) int {
+func (i *invocation) checkSecrets(worktree string, apps []appInfo) int {
 	var secrets []appSecret
 	var sources []string
 	firstUse := make(map[string]appSecret)
@@ -529,8 +529,10 @@ func (i invocation) checkSecrets(worktree string, apps []appInfo) int {
 			Path: "secret-tool", Args: []string{"lookup", "name", source}, Dir: worktree, Limit: maxSecretSize + 1,
 		})
 		if err != nil {
-			lines := strings.TrimSuffix(err.Error(), "\n")
-			return i.report(failure{1, "read secrets: secret-tool could not be run\n\n> " + strings.ReplaceAll(lines, "\n", "\n> ")})
+			if _, writeErr := fmt.Fprintln(i.stderr, "sandbox: read secrets: secret-tool could not be run"); writeErr == nil {
+				_ = writeQuotedBlock(i, err.Error())
+			}
+			return 1
 		}
 		if result.ExitCode != 0 {
 			if len(result.Output) != 0 {
@@ -541,12 +543,13 @@ func (i invocation) checkSecrets(worktree string, apps []appInfo) int {
 			}
 			continue
 		}
+		value := strings.TrimSuffix(string(result.Stdout), "\n")
+		i.protectedValues = append(i.protectedValues, value)
 		// A failed later lookup takes precedence over any earlier value fault.
 		if valueFault != "" {
 			continue
 		}
 		ref := firstUse[source]
-		value := strings.TrimSuffix(string(result.Stdout), "\n")
 		switch {
 		case result.Overflow || len(value) > maxSecretSize:
 			valueFault = fmt.Sprintf("keyring entry name=%s, read for %s's %s, is longer than %d bytes", source, apps[ref.app].Name, ref.name, maxSecretSize)

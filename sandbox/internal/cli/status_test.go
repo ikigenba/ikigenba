@@ -146,7 +146,7 @@ func TestStatusStatesVerbatim(t *testing.T) {
 	f.expect(f.run(context.Background(), []string{"status"}, nil), 0, "UNIT   STATE\nnginx  inactive\na      inactive\nb      inactive\nc      inactive\nd      inactive\ndummy  inactive\n", "")
 }
 
-// R-XVYL-774M R-XX6H-KYVB R-Y0U6-QA3E
+// R-XVYL-774M R-WN9L-BZSC R-WQXA-HB0F
 func TestStatusFailures(t *testing.T) {
 	cases := []struct {
 		unit   string
@@ -157,6 +157,7 @@ func TestStatusFailures(t *testing.T) {
 		{"auth", seam.Result{}, errors.New("boom"), "sandbox: systemctl --user: boom\n"},
 		{"auth", seam.Result{ExitCode: 1}, nil, "sandbox: systemctl --user: exit status 1\n"},
 		{"nginx", seam.Result{ExitCode: 1, Output: []byte("Failed to connect to bus: No medium found\n")}, nil, "sandbox: systemctl --user: exit status 1\n\n> Failed to connect to bus: No medium found\n"},
+		{"nginx", seam.Result{ExitCode: 1, Output: []byte("ignored\n")}, errors.New("a\nb"), "sandbox: systemctl --user: a\\x0ab\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.want, func(t *testing.T) {

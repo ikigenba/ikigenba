@@ -9,7 +9,6 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -24,6 +23,13 @@ type failure struct {
 
 func (f failure) Error() string { return f.message }
 func (r *invocation) report(err error) int {
+	var run externalRunFailure
+	if errors.As(err, &run) {
+		if run.err != nil {
+			return r.runnerError(run.action, run.err)
+		}
+		return r.externalFailure(run.action, run.result, "")
+	}
 	var f failure
 	if errors.As(err, &f) {
 		_, _ = fmt.Fprintf(r.stderr, "sandbox: %s\n", f.message)
@@ -458,7 +464,7 @@ func (r *invocation) resolve(command, explicitName string, allowNew, mutate bool
 		}
 		result, err := r.deps.Exec(r.ctx, seam.Cmd{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: r.deps.Dir})
 		if err != nil {
-			return t, failure{1, "git rev-parse --show-toplevel: " + dataPrinted(err.Error(), false)}
+			return t, externalRunFailure{action: "git rev-parse --show-toplevel", err: err}
 		}
 		if result.ExitCode != 0 {
 			return t, failure{2, "'" + dataPrinted(r.deps.Dir, false) + "' is not inside a git checkout"}
@@ -515,22 +521,8 @@ func (r *invocation) resolve(command, explicitName string, allowNew, mutate bool
 }
 func (r *invocation) unitState(unit, action string) (string, error) {
 	res, err := r.deps.Exec(r.ctx, seam.Cmd{Path: "systemctl", Args: []string{"--user", "show", "--property=ActiveState", "--value", unit}, Dir: "/"})
-	if err != nil {
-		return "", failure{1, action + ": " + dataPrinted(err.Error(), false)}
-	}
-	if res.ExitCode != 0 {
-		msg := action + ": exit status " + strconv.Itoa(res.ExitCode)
-		if len(res.Output) > 0 {
-			msg += "\n\n"
-			lines := strings.Split(strings.TrimSuffix(string(res.Output), "\n"), "\n")
-			for i, line := range lines {
-				if i > 0 {
-					msg += "\n"
-				}
-				msg += "> " + line
-			}
-		}
-		return "", failure{1, msg}
+	if err != nil || res.ExitCode != 0 {
+		return "", externalRunFailure{action: action, result: res, err: err}
 	}
 	return strings.TrimSuffix(string(res.Stdout), "\n"), nil
 }

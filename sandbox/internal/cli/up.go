@@ -229,10 +229,7 @@ func (i invocation) runUp() (code int) {
 		}
 	}
 	entry.Apps = recorded
-	if _, err = fmt.Fprint(i.stdout, urlListing(entry)); err != nil {
-		return i.runnerError("write stdout", err)
-	}
-	return 0
+	return i.writeURLListing(entry)
 }
 
 const maxStoredToken = 65536
@@ -259,6 +256,7 @@ func (i invocation) upToken(p paths, entry registryEntry, env []string) int {
 	if len(token) > maxStoredToken {
 		return i.fileError(path, errors.New("is longer than 65536 bytes"))
 	}
+	i.protectedValues = append(i.protectedValues, string(token))
 	if !bearerToken(token) {
 		return i.fileError(path, errors.New("does not hold a bearer token"))
 	}
@@ -272,7 +270,8 @@ func (i invocation) upToken(p paths, entry registryEntry, env []string) int {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return i.upCreateToken(p, entry.Name, env)
 	default:
-		return i.runnerError("check token", fmt.Errorf("auth answered %d", status))
+		i.diagnostic(fmt.Sprintf("check token: auth answered %d", status))
+		return 1
 	}
 }
 
@@ -370,13 +369,8 @@ func (i invocation) upCommit(worktree string) (string, int) {
 			return "", 1
 		}
 		if len(head.Output) > 0 {
-			if _, err = fmt.Fprintln(i.stderr); err != nil {
+			if err = writeQuotedBlock(&i, head.Output); err != nil {
 				return "", 1
-			}
-			for _, line := range strings.Split(strings.TrimSuffix(string(head.Output), "\n"), "\n") {
-				if _, err = fmt.Fprintf(i.stderr, "> %s\n", line); err != nil {
-					return "", 1
-				}
 			}
 		}
 		return "", 1
@@ -491,6 +485,14 @@ func urlListing(entry registryEntry) string {
 	return text
 }
 
+func (i invocation) writeURLListing(entry registryEntry) int {
+	if _, err := fmt.Fprint(i.stdout, urlListing(entry)); err != nil {
+		i.diagnostic("write stdout: " + printedName(err.Error()))
+		return 1
+	}
+	return 0
+}
+
 func (i invocation) runURL() int {
 	t, err := i.resolve("url", "", false, false)
 	if err != nil {
@@ -504,8 +506,5 @@ func (i invocation) runURL() int {
 	if !up {
 		return i.diagnostic(fmt.Sprintf("sandbox '%s' is down\n\nrun 'sandbox up' to start it", t.entry.Name))
 	}
-	if _, err = fmt.Fprint(i.stdout, urlListing(t.entry)); err != nil {
-		return i.runnerError("write stdout", err)
-	}
-	return 0
+	return i.writeURLListing(t.entry)
 }

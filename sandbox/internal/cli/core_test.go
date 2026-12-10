@@ -161,6 +161,31 @@ func TestNilStream(t *testing.T) {
 	}
 }
 
+// R-5T0Y-TDQP
+func TestNilRequest(t *testing.T) {
+	f := newUpFixture(t, "auth", "dummy")
+	f.put(filepath.Join(f.data, "token"), "ikp_b", 0600)
+	start := coreSnapshot(t, f.root)
+	deps := f.dependencies()
+	// The design reserves this nonexistent user's socket path for the fallback proof.
+	deps.EUID = 4294967294
+	deps.Request = seam.Request
+	explicitCode, explicitOut, explicitErr := coreCall(t, []string{"up"}, deps)
+	if explicitCode != 1 || explicitOut != "" ||
+		!strings.HasPrefix(explicitErr, "sandbox: check token: ") ||
+		!strings.Contains(explicitErr, "/run/user/4294967294/sandbox/7400/auth.sock") ||
+		!strings.Contains(explicitErr, "no such file or directory") {
+		t.Fatalf("explicit request did not reach the missing socket: %d %q %q", explicitCode, explicitOut, explicitErr)
+	}
+	coreRestore(t, f.root, start)
+	deps.Request = nil
+	code, out, diagnostic := coreCall(t, []string{"up"}, deps)
+	if code != explicitCode || out != explicitOut || diagnostic != explicitErr {
+		t.Fatalf("nil Request got (%d, %q, %q), explicit Request got (%d, %q, %q)",
+			code, out, diagnostic, explicitCode, explicitOut, explicitErr)
+	}
+}
+
 type coreEntry struct {
 	mode fs.FileMode
 	data string

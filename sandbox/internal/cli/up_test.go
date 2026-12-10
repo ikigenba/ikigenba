@@ -89,7 +89,12 @@ func (f *upFixture) run(args ...string) (int, string, string) {
 func (f *upFixture) runContext(ctx context.Context, args ...string) (int, string, string) {
 	f.t.Helper()
 	var out, diagnostic bytes.Buffer
-	deps := seam.Deps{Dir: f.worktree, EUID: 1000, Getenv: func(key string) string {
+	code := runChecked(ctx, f.t, args, strings.NewReader(""), &out, &diagnostic, f.dependencies())
+	return code, out.String(), diagnostic.String()
+}
+
+func (f *upFixture) dependencies() seam.Deps {
+	return seam.Deps{Dir: f.worktree, EUID: 1000, Getenv: func(key string) string {
 		switch key {
 		case "HOME":
 			return f.root
@@ -114,8 +119,6 @@ func (f *upFixture) runContext(ctx context.Context, args ...string) (int, string
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}}
-	code := runChecked(ctx, f.t, args, strings.NewReader(""), &out, &diagnostic, deps)
-	return code, out.String(), diagnostic.String()
 }
 
 func (f *upFixture) answer(c seam.Cmd) (seam.Result, error) {
@@ -676,7 +679,6 @@ func TestUpConfigurationRefusalIsolation(t *testing.T) {
 
 func TestUpPostConfigurationProgramFailures(t *testing.T) {
 	// R-Z8WC-WBMS R-ZA49-A3DH R-ZBC5-NV46 R-ZCK2-1MUV R-ZDRY-FELK R-ZEZU-T6C9 R-S3UL-VVFA
-	// R-Y39Z-HTKS
 	for _, step := range []string{"daemon-reload", "show", "dummy.socket", "dummy.service", "nginx.start", "nginx.reload"} {
 		for _, runnerErr := range []bool{false, true} {
 			t.Run(step+fmt.Sprint(runnerErr), func(t *testing.T) {

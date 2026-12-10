@@ -20,6 +20,7 @@ import (
 )
 
 const upAuthAndDummyURLs = "auth   http://auth.wip.localhost:7400\ndummy  http://dummy.wip.localhost:7400\n"
+const storedDiagnosticToken = "ikp_0123456789abcdef0123456789abcdef"
 
 func rejectTokenRequest(t *testing.T) seam.Requester {
 	t.Helper()
@@ -195,14 +196,14 @@ func TestUpStoresAuthToken(t *testing.T) {
 }
 
 func TestUpTokenFailureLeavesDeployment(t *testing.T) {
-	// R-DS4E-MLQZ R-DUK7-E58D R-AW0Q-GMVH R-DX00-5OPR R-JCYB-18JW
+	// R-IH38-WJRY R-IIB5-ABIN R-IC7N-DGT6 R-AW0Q-GMVH R-DX00-5OPR R-JCYB-18JW
 	const invalid = "sandbox: create token: auth did not print a bearer token\n\na bearer token is one line beginning 'ikp_'\n"
 	type tokenFailure struct {
-		name, want string
-		result     seam.Result
-		err        error
-		directory  bool
-		stored     bool
+		name, want, stored string
+		result             seam.Result
+		err                error
+		directory          bool
+		refusal            int
 	}
 	cases := []tokenFailure{
 		{
@@ -218,9 +219,26 @@ func TestUpTokenFailureLeavesDeployment(t *testing.T) {
 	}
 	for _, failure := range []tokenFailure{cases[0], cases[1], cases[3]} {
 		failure.name += " after refusal"
-		failure.stored = true
+		failure.stored = "ikp_b"
+		failure.refusal = http.StatusUnauthorized
 		cases = append(cases, failure)
 	}
+	cases = append(cases,
+		tokenFailure{
+			name:    "exit output echoes refused token",
+			stored:  storedDiagnosticToken,
+			refusal: http.StatusForbidden,
+			result:  seam.Result{ExitCode: 1, Output: []byte(storedDiagnosticToken + " is refused\n")},
+			want:    "sandbox: create token: exit status 1\n\n> [secret] is refused\n",
+		},
+		tokenFailure{
+			name:    "runner error echoes refused token",
+			stored:  storedDiagnosticToken,
+			refusal: http.StatusUnauthorized,
+			err:     errors.New("start " + storedDiagnosticToken),
+			want:    "sandbox: create token: start [secret]\n",
+		},
+	)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
@@ -230,18 +248,18 @@ func TestUpTokenFailureLeavesDeployment(t *testing.T) {
 			var tokenRun int
 			var stored os.FileInfo
 			f.request = rejectTokenRequest(t)
-			if tc.stored {
-				f.put(path, "ikp_b", 0600)
+			if tc.stored != "" {
+				f.put(path, tc.stored, 0600)
 				stored = tokenEntryInfo(t, path)
 				f.request = func(string, *http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+					return &http.Response{StatusCode: tc.refusal, Body: http.NoBody}, nil
 				}
 			}
 			f.exec = func(c seam.Cmd) (seam.Result, error) {
 				if c.Path != filepath.Join(f.data, "bin", "auth") {
 					return f.answer(c)
 				}
-				if !tc.stored {
+				if tc.stored == "" {
 					upMissing(t, path)
 				}
 				tokenRun = len(f.calls)
@@ -275,9 +293,9 @@ func TestUpTokenFailureLeavesDeployment(t *testing.T) {
 				if err != nil || !os.SameFile(directory, after) || !after.IsDir() {
 					t.Fatalf("token directory changed: %v", err)
 				}
-			case tc.stored:
+			case tc.stored != "":
 				after := tokenEntryInfo(t, path)
-				if !os.SameFile(stored, after) || after.Mode().Perm() != 0600 || upRead(t, path) != "ikp_b" {
+				if !os.SameFile(stored, after) || after.Mode().Perm() != 0600 || upRead(t, path) != tc.stored {
 					t.Fatal("refused token changed during failed replacement")
 				}
 			default:
@@ -607,7 +625,7 @@ func TestUpTokenResponse(t *testing.T) {
 }
 
 func TestUpTokenCheckFailureLeavesDeployment(t *testing.T) {
-	// R-XGOJ-HSUI R-J1Z7-LAVN
+	// R-IFVC-IS19 R-IC7N-DGT6 R-XGOJ-HSUI R-J1Z7-LAVN
 	for _, tc := range []struct {
 		name, old, want string
 		response        int
@@ -616,6 +634,7 @@ func TestUpTokenCheckFailureLeavesDeployment(t *testing.T) {
 		{name: "unexpected status", old: "ikp_a", response: 502, want: "sandbox: check token: auth answered 502\n"},
 		{name: "request error", old: "ikp_a", err: errors.New("boom"), want: "sandbox: check token: boom\n"},
 		{name: "error with newline", old: "ikp_a", err: errors.New("a\nb"), want: "sandbox: check token: a\\x0ab\n"},
+		{name: "error echoes stored token", old: storedDiagnosticToken, err: errors.New("rejected " + storedDiagnosticToken), want: "sandbox: check token: rejected [secret]\n"},
 		{name: "invalid file", old: "hunter2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -114,7 +114,7 @@ func TestLogsImmediateBytes(t *testing.T) {
 	f.expect(f.run(context.Background(), []string{"logs"}, nil), 0, string(want), "")
 }
 
-// R-Y4HV-VLBH R-YP86-DOXA R-SCWG-TDPY
+// R-WUKZ-MM8I R-WX0S-E5PW R-SCWG-TDPY
 func TestLogsFailuresAndFollowCancellation(t *testing.T) {
 	cases := []struct {
 		follow, cancel bool
@@ -135,12 +135,15 @@ func TestLogsFailuresAndFollowCancellation(t *testing.T) {
 			f := newReportFixture(t, "wip", nil, 7400)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			f.deps.Stream = func(_ context.Context, _ seam.Cmd, w io.Writer) (seam.Result, error) {
+			f.deps.Stream = func(ctx context.Context, _ seam.Cmd, w io.Writer) (seam.Result, error) {
 				if _, err := io.WriteString(w, tc.output); err != nil {
 					t.Fatal(err)
 				}
 				if tc.cancel {
 					cancel()
+					if tc.err != nil {
+						return tc.result, ctx.Err()
+					}
 				}
 				return tc.result, tc.err
 			}
