@@ -91,7 +91,7 @@ func TestRunHelpIsExactAndDependencyFree(t *testing.T) {
 
 func TestRunSuccessfulCreateUsesCurrentContracts(t *testing.T) {
 	// R-3DP6-EC5H R-3G4Z-5VMV R-3IKR-XF49 R-3M8H-2QCC R-3PW6-81KF R-3R42-LTB4 R-3X7K-IO0L R-O3FU-P7QO R-UCSX-0DZL
-	//  R-V5AB-BWF1 R-V6I7-PO5Q R-V7Q4-3FWF R-V8Y0-H7N4
+	//  R-RPCT-BPGJ R-V6I7-PO5Q R-V7Q4-3FWF R-V8Y0-H7N4
 	// R-VA5W-UZDT
 	//
 	//

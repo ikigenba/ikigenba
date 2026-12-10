@@ -10,8 +10,8 @@ import (
 
 	"github.com/ikigenba/ikigenba/devctl/internal/checkout"
 	"github.com/ikigenba/ikigenba/devctl/internal/cloud"
-	"github.com/ikigenba/ikigenba/devctl/internal/keyring"
 	"github.com/ikigenba/ikigenba/devctl/internal/seam"
+	"github.com/ikigenba/ikigenba/devctl/internal/secretstore"
 )
 
 type pushWrite struct {
@@ -33,7 +33,7 @@ func (ssm *pushSSM) PutSecureParameter(_ context.Context, name, value string) er
 func (*pushSSM) ListParameters(context.Context, string) ([]cloud.Parameter, error) { return nil, nil }
 func (*pushSSM) DeleteParameter(context.Context, string) error                     { return nil }
 
-// R-GEUR-2NW1
+// R-RI1F-130D
 func TestPushGathersEveryValueBeforeWriting(t *testing.T) {
 	t.Parallel()
 
@@ -72,16 +72,16 @@ func TestPushGathersEveryValueBeforeWriting(t *testing.T) {
 	if want := []string{"CRM_TOKEN", "DASHBOARD_TOKEN", "GMAIL_TOKEN"}; !reflect.DeepEqual(lookedUp, want) {
 		t.Fatalf("lookups = %#v, want %#v", lookedUp, want)
 	}
-	var noValue *keyring.NoValueError
+	var noValue *secretstore.NoValueError
 	if !errors.As(err, &noValue) {
-		t.Fatalf("error %T does not wrap *keyring.NoValueError: %v", err, err)
+		t.Fatalf("error %T does not wrap *secretstore.NoValueError: %v", err, err)
 	}
 	if !strings.HasPrefix(err.Error(), "gmail: ") {
 		t.Fatalf("error = %q, want gmail prefix", err)
 	}
 }
 
-// R-GG2N-GFMQ
+// R-RKH7-SMHR
 func TestPushWritesOneExactJSONObjectPerApp(t *testing.T) {
 	t.Parallel()
 

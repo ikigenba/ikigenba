@@ -20,7 +20,7 @@ func (err *d05CodedError) ExitCode() int  { return err.code }
 func (err *d05CodedError) Detail() string { return err.detail }
 
 func TestOperationErrorReportsUnknownErrorDirectly(t *testing.T) {
-	// R-0D99-FN33
+	// R-RD5T-I01L
 	root := t.TempDir()
 	writeD05CLIRootFile(t, root)
 	err := fmt.Errorf("outer: %w", errors.New("specific failure"))

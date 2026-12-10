@@ -42,14 +42,14 @@ line of their own: only the lines the stories show.
 
 - R-0C1D-1VCE: `cli.Run` MUST dispatch the command `secrets` to `secrets.Run`, passing the arguments that follow `secrets`, the `stdout` writer `cli.Run` was given, and `deps`, and MUST return 0 when `secrets.Run` returns a nil error.
 
-- R-0D99-FN33: When a command's `Run` returns a non-nil error that `errors.As` matches to none of `interface{ ExitCode() int }`, `*cloud.Error`, `*cloud.NotFoundError`, `*cloud.NoSpaceError`, `*checkout.NotInCheckoutError`, `*checkout.NoRootFileError`, `*checkout.RootFileError`, `*checkout.NoAppError`, `*checkout.ManifestError`, `*checkout.GitError`, and `*keyring.NoValueError`, `cli.Run` MUST write `devctl: ` followed by that error's message as the only line of stderr, write nothing further to stdout, and return 1.
+- R-RD5T-I01L: When a command's `Run` returns a non-nil error that `errors.As` matches to none of `interface{ ExitCode() int }`, `*cloud.Error`, `*cloud.NotFoundError`, `*cloud.NoSpaceError`, `*checkout.NotInCheckoutError`, `*checkout.NoRootFileError`, `*checkout.RootFileError`, `*checkout.NoAppError`, `*checkout.ManifestError`, `*checkout.GitError`, and `*secretstore.NoValueError`, `cli.Run` MUST write `devctl: ` followed by that error's message as the only line of stderr, write nothing further to stdout, and return 1.
 
-- R-0EH5-TETS: `devctl secrets --help` and `devctl secrets -h` MUST print exactly this text to stdout, write nothing to stderr, and exit 0:
+- R-34R3-S1IS: `devctl secrets --help` and `devctl secrets -h` MUST print exactly this text to stdout, write nothing to stderr, and exit 0:
 
   ```
   Usage: devctl secrets <subcommand> <space> [<app>]
 
-  Push the values an app's manifest names from this machine's keyring to the
+  Push the values an app's manifest names from this machine's secret store to the
   space's Parameter Store entry, or list which names a space holds. Values are
   never printed.
 
@@ -60,15 +60,15 @@ line of their own: only the lines the stories show.
   Run 'devctl secrets <subcommand> --help' for details.
   ```
 
-- R-0FP2-76KH: `devctl secrets push --help` and `devctl secrets push -h` MUST print exactly this text, once, to stdout, write nothing to stderr, and exit 0:
+- R-39MP-B4HK: `devctl secrets push --help` and `devctl secrets push -h` MUST print exactly this text, once, to stdout, write nothing to stderr, and exit 0:
 
   ```
   Usage: devctl secrets push <space> [<app>]
 
-  Write the space's Parameter Store entry for an app from this machine's keyring:
+  Write the space's Parameter Store entry for an app from this machine's secret store:
   a SecureString at /<space domain>/<app> holding a JSON object whose keys are
   the names the app's manifest declares. Each value comes from the environment
-  variable of that name, or from the login keyring. Values are never printed.
+  variable of that name, or from the secret store. Values are never printed.
 
   With <app> omitted, every app in the checkout is written, in name order. Every
   value is gathered before anything is written, so one missing value leaves every
@@ -112,13 +112,13 @@ line of their own: only the lines the stories show.
 
 - R-267W-YMZ0: `secrets push` and `secrets list` MUST each obtain the space from the `<space>` operand by `spaceref.Parse` as R-ST4K-APZN requires, with the `Domain` of the `RootFile` they read, and MUST then call `cloud.Connect` exactly once, with `deps.Cloud` as `open`, that `RootFile`'s `Domain` as `profile`, and its `Region` as `region`, MUST return `Connect`'s error unchanged, and MUST pass the `SSM` of the returned `Session.Clients` to `Push`, `List`, or `Names`; verified at least through `cli.Run`, in a temporary checkout whose root file holds `{"domain": "ikigenba.dev", "region": "us-east-2"}`, by a recording fake `Opener` receiving `ikigenba.dev` and `us-east-2` from `devctl secrets push sbx1` and from `devctl secrets list sbx1.ikigenba.dev`, and by `devctl secrets push crm.sbx1` and `devctl secrets list crm.sbx1` each writing the single line `devctl: 'crm.sbx1' is not a space: a space is one label under 'ikigenba.dev'` to stderr, exiting 2, and leaving that fake `Opener` with no call.
 
-- R-G1RO-WSVQ: `secrets push` MUST call `cloud.LookupInstance` with the `EC2` of the session's `Clients`, the `RootFile`'s `Domain`, and the parsed `Space.Domain`, after `cloud.Connect` and before `secrets.Push`, and when it returns an error MUST return that error unchanged and MUST call `keyring.Lookup` and `PutSecureParameter` not at all, verified at least, each with nothing written to stdout, no `ssh` or `scp` command run, and a recording fake `SSM` left with no call, by `devctl secrets push gone` against a fake `EC2` that lists no instance that is not terminated and no address carrying `gone.ikigenba.dev` writing the single stderr line `devctl: no space at 'gone.ikigenba.dev'` and exiting 1; by `devctl secrets push sbx1` while the only resource carrying `sbx1.ikigenba.dev` is the address `18.118.7.42` associated with nothing writing the single stderr line `devctl: 'sbx1.ikigenba.dev' has no instance` and exiting 1; and by `devctl secrets push sbx1` while the two addresses `18.118.7.42` and `18.190.33.61` and one running instance carry `sbx1.ikigenba.dev` writing the single stderr line `devctl: 'sbx1.ikigenba.dev' has more than one Elastic IP (18.118.7.42, 18.190.33.61)` and exiting 2.
+- R-RFLM-9JIZ: `secrets push` MUST call `cloud.LookupInstance` with the `EC2` of the session's `Clients`, the `RootFile`'s `Domain`, and the parsed `Space.Domain`, after `cloud.Connect` and before `secrets.Push`, and when it returns an error MUST return that error unchanged and MUST call `secretstore.Lookup` and `PutSecureParameter` not at all, verified at least, each with nothing written to stdout, no `ssh` or `scp` command run, and a recording fake `SSM` left with no call, by `devctl secrets push gone` against a fake `EC2` that lists no instance that is not terminated and no address carrying `gone.ikigenba.dev` writing the single stderr line `devctl: no space at 'gone.ikigenba.dev'` and exiting 1; by `devctl secrets push sbx1` while the only resource carrying `sbx1.ikigenba.dev` is the address `18.118.7.42` associated with nothing writing the single stderr line `devctl: 'sbx1.ikigenba.dev' has no instance` and exiting 1; and by `devctl secrets push sbx1` while the two addresses `18.118.7.42` and `18.190.33.61` and one running instance carry `sbx1.ikigenba.dev` writing the single stderr line `devctl: 'sbx1.ikigenba.dev' has more than one Elastic IP (18.118.7.42, 18.190.33.61)` and exiting 2.
 
 - R-0PG9-9CI1: `secrets push <space>` MUST push every app `(*Checkout).Apps` returns, in the ascending `Name` order `Apps` returns them in, and `secrets push <space> <app>` MUST push only the one app `(*Checkout).App` returns for `<app>`, in either case by one call to `secrets.Push` with the parsed `Space.Domain` as `domain`.
 
-- R-GEUR-2NW1: `secrets.Push` MUST obtain the value of every name in `Manifest.Secrets` of every app in `apps` through `keyring.Lookup` before it calls `PutSecureParameter` for any app, and when any of those lookups returns an error it MUST call `PutSecureParameter` not at all and MUST return an error that wraps the lookup's error and whose message begins `<that app's Name>: `, verified at least with three apps whose missing value belongs to the last of them in name order and a fake `SSM` that records every write.
+- R-RI1F-130D: `secrets.Push` MUST obtain the value of every name in `Manifest.Secrets` of every app in `apps` through `secretstore.Lookup` before it calls `PutSecureParameter` for any app, and when any of those lookups returns an error it MUST call `PutSecureParameter` not at all and MUST return an error that wraps the lookup's error and whose message begins `<that app's Name>: `, verified at least with three apps whose missing value belongs to the last of them in name order and a fake `SSM` that records every write.
 
-- R-GG2N-GFMQ: For each app it pushes, `secrets.Push` MUST call `PutSecureParameter` exactly once, with `Parameter(domain, app.Name)` as the name and a value that is a JSON object whose keys are exactly the distinct names of `app.Manifest.Secrets` and whose value for each is that name's `keyring.Lookup` value byte for byte, and that value MUST be exactly `{}` when `app.Manifest.Secrets` has no name.
+- R-RKH7-SMHR: For each app it pushes, `secrets.Push` MUST call `PutSecureParameter` exactly once, with `Parameter(domain, app.Name)` as the name and a value that is a JSON object whose keys are exactly the distinct names of `app.Manifest.Secrets` and whose value for each is that name's `secretstore.Lookup` value byte for byte, and that value MUST be exactly `{}` when `app.Manifest.Secrets` has no name.
 
 - R-GHAJ-U7DF: `secrets push` MUST write, for each app whose parameter was written and in the order they were written, exactly the line `<app>: ok (<n> keys)` to stdout, where `<app>` is the app's name and `<n>` is the decimal count of the keys of the object written — `0 keys` for an app with no names and `1 keys` for an app with one — and MUST write nothing else to stdout, verified at least by reproducing `crm: ok (3 keys)` alone and the three lines `crm: ok (3 keys)`, `dashboard: ok (0 keys)`, `gmail: ok (2 keys)`.
 
@@ -136,7 +136,7 @@ line of their own: only the lines the stories show.
 
 - R-0VJR-677I: `secrets list` MUST read the root file through `checkout.ReadRootFile`, MUST NOT call `(*Checkout).Apps`, `(*Checkout).App`, or `cloud.LookupSpace`, MUST call no method of the session's `EC2`, and MUST pass no `seam.Cmd` to `deps.Exec` other than the one `checkout.Open` passes, verified at least by `devctl secrets list sbx1` leaving a recording fake `Deps.Exec` with exactly one `seam.Cmd`, whose `Path` is `git`, and a recording fake `EC2` with no call.
 
-- R-870Q-W892: `Entry.Keys`, the result of `Names`, and every byte `Run` writes MUST hold only parameter key names, app names and the fixed text this design declares, verified by running `secrets push` and `secrets list` through `cli.Run` with every `keyring.Lookup` value and every value of every `cloud.Parameter` the fake `SSM` returns set to a distinct sentinel, and asserting that no sentinel appears in stdout, in stderr, or in any `Entry` or name the package returned.
+- R-RMX0-K5Z5: `Entry.Keys`, the result of `Names`, and every byte `Run` writes MUST hold only parameter key names, app names and the fixed text this design declares, verified by running `secrets push` and `secrets list` through `cli.Run` with every `secretstore.Lookup` value and every value of every `cloud.Parameter` the fake `SSM` returns set to a distinct sentinel, and asserting that no sentinel appears in stdout, in stderr, or in any `Entry` or name the package returned.
 
 - R-D209-R4QN: `secrets push` MUST resolve the space before looking up secret values or writing parameters and return the lookup error unchanged; `secrets list` MUST read the requested parameters without requiring an instance, allowing retained objects to be listed after destruction.
 

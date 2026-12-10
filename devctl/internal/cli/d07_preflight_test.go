@@ -429,7 +429,7 @@ func fakeCreateBuild(t *testing.T, root string, c seam.Cmd) (seam.Result, bool, 
 		data, err := os.ReadFile(filepath.Join(c.Dir, "etc", "manifest.toml"))
 		return seam.Result{Stdout: data}, true, err
 	}
-	if c.Path == "secret-tool" {
+	if c.Path == "secret" {
 		return seam.Result{ExitCode: 1}, true, nil
 	}
 	return seam.Result{}, false, nil
@@ -724,7 +724,7 @@ func createInitialLines() string {
 }
 
 func TestCreateDeploysReleaseThroughCLI(t *testing.T) {
-	// R-O101-XO9A R-O73J-UIYR R-V5AB-BWF1
+	// R-O101-XO9A R-O73J-UIYR R-RPCT-BPGJ
 	for _, tc := range []struct {
 		operand      string
 		wholeSeconds bool
@@ -846,7 +846,7 @@ func TestCreateDeploysReleaseThroughCLI(t *testing.T) {
 }
 
 func TestCreateFailuresKeepCompletedStepsThroughCLI(t *testing.T) {
-	// R-3G4Z-5VMV R-O8BG-8APG R-V5AB-BWF1 R-V7Q4-3FWF
+	// R-3G4Z-5VMV R-O8BG-8APG R-RPCT-BPGJ R-V7Q4-3FWF
 	for _, stop := range []string{"build", "secret", "launch", "init", "activate"} {
 		t.Run(stop, func(t *testing.T) {
 			f := newCompleteCreateFake(t)
@@ -882,7 +882,7 @@ func TestCreateFailuresKeepCompletedStepsThroughCLI(t *testing.T) {
 			case "build":
 				assertResult(t, got, 1, "account: ok (ikigenba.dev, us-east-2, 123)\ndomain: ok (zone ikigenba.dev Z)\n", "devctl: build dashboard: exit status 1\n\n> # github.com/ikigenba/ikigenba/dashboard/cmd/dashboard\n> cmd/dashboard/main.go:41:2: undefined: render\n")
 			case "secret":
-				assertResult(t, got, 2, createInitialLines(), "devctl: auth: no value for 'GOOGLE_CLIENT_ID' in the keyring or the environment\n")
+				assertResult(t, got, 2, createInitialLines(), "devctl: auth: no value for 'GOOGLE_CLIENT_ID' in the secret store or the environment\n")
 				if _, err := os.Stat(filepath.Join(f.checkoutRoot, "dist", createSHA+".tar.xz")); err != nil {
 					t.Fatal(err)
 				}

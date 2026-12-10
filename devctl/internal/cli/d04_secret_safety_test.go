@@ -13,7 +13,7 @@ import (
 )
 
 func TestSecretValuesNeverReachCLIStreamsOrCommands(t *testing.T) {
-	// R-WFYX-IAD9
+	// R-R72B-L5C4
 	const sentinel = "secret-value-sentinel-fab8"
 
 	t.Run("secrets push", func(t *testing.T) {
@@ -55,8 +55,8 @@ func TestSecretValuesNeverReachCLIStreamsOrCommands(t *testing.T) {
 }
 
 func TestMissingManifestSecretHasContextualCLIDiagnostic(t *testing.T) {
-	// R-WKUJ-1DC1
-	const want = "devctl: crm: no value for 'CRM_API_KEY' in the keyring or the environment\n"
+	// R-RAQ0-QGK7
+	const want = "devctl: crm: no value for 'CRM_API_KEY' in the secret store or the environment\n"
 
 	t.Run("secrets push", func(t *testing.T) {
 		root := writeD04SecretApp(t)
@@ -66,7 +66,7 @@ func TestMissingManifestSecretHasContextualCLIDiagnostic(t *testing.T) {
 			switch command.Path {
 			case "git":
 				return seam.Result{Stdout: []byte(root + "\n")}, nil
-			case "secret-tool":
+			case "secret":
 				return seam.Result{ExitCode: 1}, nil
 			default:
 				t.Fatalf("unexpected command: %#v", command)

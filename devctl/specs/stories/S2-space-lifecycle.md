@@ -323,10 +323,10 @@ wrong address is only discovered when a certificate quietly expires.
 
 The `secrets` step writes the same objects `secrets push` writes, one per app
 in the release, the apps whose manifests the built tarball holds, reading
-each value from the developer's keyring as `secrets push` does. It is the one
+each value from the developer's secret store as `secrets push` does. It is the one
 writer that does not require the space's instance to exist, because create
 is what is about to launch it. The step comes before the role and the
-instance so that a create refused for a missing keyring value leaves nothing
+instance so that a create refused for a missing secret store value leaves nothing
 in the account.
 
 The `records` step waits for Route 53 to report the change `INSYNC`, and the
@@ -443,7 +443,7 @@ Preconditions:
   `S4-build.md` says and holds the apps `auth`, `dummy`, `events`, `mcp`,
   `repos`, `scripts`, `sites` and `telemetry`.
 - Every app in the release has the values its manifest's `secrets` array
-  names in the developer's keyring (see `S3-secrets.md`).
+  names in the developer's secret store (see `S3-secrets.md`).
 - `--acme-email` names an address the CA will accept.
 - The developer's ssh configuration holds one block for `ikigenba.dev` and
   `*.ikigenba.dev` that sets `ec2-user` and the `ikigenba.dev` key pair's
@@ -1195,9 +1195,9 @@ Postconditions:
 
 - Nothing has changed.
 
-## A developer creates a space with a secret missing from the keyring
+## A developer creates a space with a secret missing from the secret store
 
-The names come from the manifests in the built release, so the keyring is
+The names come from the manifests in the built release, so the secret store is
 read once the build has succeeded, and every value is found before any
 object is written.
 
@@ -1213,7 +1213,7 @@ Output:
 account: ok (ikigenba.dev, us-east-2, 295229566359)
 domain: ok (zone ikigenba.dev Z09565073GHK8BYWQ1A78)
 build: ok (release-87, dist/4b22285f0c1d9e2a7b6c5d4e3f2a1b0c9d8e7f6a.tar.xz)
-devctl: auth: no value for 'GOOGLE_CLIENT_ID' in the keyring or the environment
+devctl: auth: no value for 'GOOGLE_CLIENT_ID' in the secret store or the environment
 ```
 
 Exits 2. The `ok` lines are on stdout; the last line is on stderr.
@@ -1223,7 +1223,7 @@ Preconditions:
 - The working directory is inside the checkout, and a live SSO session for
   the profile `ikigenba.dev`.
 - The release create chose builds, and its `auth/etc/manifest.toml` lists
-  `GOOGLE_CLIENT_ID` in `secrets`; neither the keyring nor the environment
+  `GOOGLE_CLIENT_ID` in `secrets`; neither the secret store nor the environment
   has it.
 
 Postconditions:

@@ -15,7 +15,7 @@ import (
 const (
 	wantUsageText = `Usage: devctl secrets <subcommand> <space> [<app>]
 
-Push the values an app's manifest names from this machine's keyring to the
+Push the values an app's manifest names from this machine's secret store to the
 space's Parameter Store entry, or list which names a space holds. Values are
 never printed.
 
@@ -27,10 +27,10 @@ Run 'devctl secrets <subcommand> --help' for details.
 `
 	wantPushUsage = `Usage: devctl secrets push <space> [<app>]
 
-Write the space's Parameter Store entry for an app from this machine's keyring:
+Write the space's Parameter Store entry for an app from this machine's secret store:
 a SecureString at /<space domain>/<app> holding a JSON object whose keys are
 the names the app's manifest declares. Each value comes from the environment
-variable of that name, or from the login keyring. Values are never printed.
+variable of that name, or from the secret store. Values are never printed.
 
 With <app> omitted, every app in the checkout is written, in name order. Every
 value is gathered before anything is written, so one missing value leaves every
@@ -98,8 +98,8 @@ func TestUsageErrorHasExactFieldsAndBehavior(t *testing.T) {
 }
 
 func TestRunHelp(t *testing.T) {
-	// R-0EH5-TETS
-	// R-0FP2-76KH
+	// R-34R3-S1IS
+	// R-39MP-B4HK
 	// R-0GWY-KYB6
 	tests := []struct {
 		name string

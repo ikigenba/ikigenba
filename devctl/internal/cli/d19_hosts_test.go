@@ -146,7 +146,7 @@ func identicalHostsError(got, want error) bool {
 }
 
 func TestHostsErrorShapes(t *testing.T) {
-	// R-OHFO-9B19 R-OINK-N2RY
+	// R-S8V7-G1BN R-OINK-N2RY
 	missing := hosts.NoRoleError(struct{ Domain string }{Domain: "gone.ikigenba.dev"})
 	if got := missing.Error(); got != "no role for 'gone.ikigenba.dev'" {
 		t.Fatal(got)

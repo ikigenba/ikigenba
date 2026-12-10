@@ -8,8 +8,8 @@ import (
 
 	"github.com/ikigenba/ikigenba/devctl/internal/checkout"
 	"github.com/ikigenba/ikigenba/devctl/internal/cloud"
-	"github.com/ikigenba/ikigenba/devctl/internal/keyring"
 	"github.com/ikigenba/ikigenba/devctl/internal/seam"
+	"github.com/ikigenba/ikigenba/devctl/internal/secretstore"
 )
 
 // Push gathers and writes the secret object for each app.
@@ -24,7 +24,7 @@ func Push(ctx context.Context, deps seam.Deps, ssm cloud.SSM, domain string, app
 	for _, app := range apps {
 		values := make(map[string]string, len(app.Manifest.Secrets))
 		for _, name := range app.Manifest.Secrets {
-			value, err := keyring.Lookup(ctx, deps, name)
+			value, err := secretstore.Lookup(ctx, deps, name)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", app.Name, err)
 			}

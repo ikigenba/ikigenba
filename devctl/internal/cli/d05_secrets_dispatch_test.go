@@ -155,7 +155,7 @@ func TestSecretsCLIParsesSpaceAndConnectsFromRootFile(t *testing.T) {
 }
 
 func TestSecretsPushMissingSpaceStopsBeforeValuesAndWrites(t *testing.T) {
-	// R-G1RO-WSVQ
+	// R-RFLM-9JIZ
 	for _, tc := range []struct {
 		name, operand, diagnostic string
 		code                      int

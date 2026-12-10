@@ -15,11 +15,11 @@ import (
 	"github.com/ikigenba/ikigenba/devctl/internal/deploy"
 	"github.com/ikigenba/ikigenba/devctl/internal/golden"
 	"github.com/ikigenba/ikigenba/devctl/internal/hosts"
-	"github.com/ikigenba/ikigenba/devctl/internal/keyring"
 	"github.com/ikigenba/ikigenba/devctl/internal/restore"
 	"github.com/ikigenba/ikigenba/devctl/internal/rollback"
 	"github.com/ikigenba/ikigenba/devctl/internal/seam"
 	"github.com/ikigenba/ikigenba/devctl/internal/secrets"
+	"github.com/ikigenba/ikigenba/devctl/internal/secretstore"
 	"github.com/ikigenba/ikigenba/devctl/internal/seed"
 	"github.com/ikigenba/ikigenba/devctl/internal/space"
 	"github.com/ikigenba/ikigenba/devctl/internal/spaceapps"
@@ -279,7 +279,7 @@ func operationError(stderr io.Writer, err error) int {
 		writeDiagnostic(stderr, gitError.Error(), gitError.Stderr, "", false)
 		return 1
 	}
-	var noValueError *keyring.NoValueError
+	var noValueError *secretstore.NoValueError
 	if errors.As(err, &noValueError) {
 		writeDiagnostic(stderr, err.Error(), "", "", false)
 		return 2

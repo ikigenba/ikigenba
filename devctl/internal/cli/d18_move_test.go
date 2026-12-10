@@ -198,7 +198,7 @@ func (f *replaceFake) checkTransport(c seam.Cmd) {
 }
 func (f *replaceFake) exec(ctx context.Context, c seam.Cmd) (seam.Result, error) {
 	f.allCommands = append(f.allCommands, c)
-	if c.Path == "secret-tool" {
+	if c.Path == "secret" {
 		f.t.Fatal("replace accessed secrets")
 	}
 	if c.Path == "git" && c.Args[0] == "tag" {

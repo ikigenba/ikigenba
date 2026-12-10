@@ -26,7 +26,7 @@ Output:
 ```
 Usage: devctl secrets <subcommand> <space> [<app>]
 
-Push the values an app's manifest names from this machine's keyring to the
+Push the values an app's manifest names from this machine's secret store to the
 space's Parameter Store entry, or list which names a space holds. Values are
 never printed.
 
@@ -51,7 +51,7 @@ Postconditions:
 
 An app has gained a secret name in its manifest and the space's object lacks
 the key, so a deploy would be refused. The developer puts the value in their
-keyring and pushes that one app, named by its directory.
+secret store and pushes that one app, named by its directory.
 
 An app is a sub-project of the checkout that has a `main` package and a
 committed `etc/manifest.toml`; its name is the directory name. The manifest's
@@ -72,9 +72,9 @@ engine = "sqlite"
 path = "state/crm.db"
 ```
 
-Each value comes from the developer's login keyring, read with
-`secret-tool lookup name <NAME>`; an environment variable named `<NAME>`
-overrides the keyring. A value is kept byte for byte except for trailing
+Each value comes from the developer's secret store, read with
+`secret get <NAME>`; an environment variable named `<NAME>`
+overrides the store. A value is kept byte for byte except for trailing
 newlines, must be non-empty, is never printed, and never appears on a command
 line.
 
@@ -98,13 +98,13 @@ Preconditions:
   the profile `ikigenba.dev`.
 - The space exists (an instance tagged `Space=sbx1.ikigenba.dev`).
 - `crm/etc/manifest.toml` is in the checkout.
-- Every name in its `secrets` array has a value in the keyring or the
+- Every name in its `secrets` array has a value in the secret store or the
   environment.
 
 Postconditions:
 
 - `/sbx1.ikigenba.dev/crm` is a SecureString whose value is a JSON object
-  with exactly the `secrets` names as keys and the keyring values as values,
+  with exactly the `secrets` names as keys and the secret store values as values,
   overwriting whatever was there.
 - No other parameter has changed.
 
@@ -134,7 +134,7 @@ Preconditions:
 - The working directory is inside the checkout, and a live SSO session for
   the profile `ikigenba.dev`.
 - The space exists.
-- Every name in every app's `secrets` array has a value in the keyring or
+- Every name in every app's `secrets` array has a value in the secret store or
   the environment.
 
 Postconditions:
@@ -142,7 +142,7 @@ Postconditions:
 - `/sbx1.ikigenba.dev/<app>` is written for every app, as above. An app
   with no `secret` lines gets `{}`.
 
-## A developer pushes with a value missing from the keyring
+## A developer pushes with a value missing from the secret store
 
 Command:
 
@@ -153,7 +153,7 @@ $ devctl secrets push sbx1
 Output:
 
 ```
-devctl: crm: no value for 'CRM_API_KEY' in the keyring or the environment
+devctl: crm: no value for 'CRM_API_KEY' in the secret store or the environment
 ```
 
 Exits 2. The line is on stderr; stdout is empty.
@@ -164,7 +164,7 @@ Preconditions:
   the profile `ikigenba.dev`.
 - The space exists.
 - `crm/etc/manifest.toml` lists `CRM_API_KEY` in `secrets` and neither the
-  keyring nor the environment has it.
+  secret store nor the environment has it.
 
 Postconditions:
 
@@ -230,7 +230,7 @@ Postconditions:
 ## A developer rotates a secret
 
 A value has to change: it leaked, it expired, the provider issued a new one.
-The developer puts the new value in their keyring, or the environment, and
+The developer puts the new value in their secret store, or the environment, and
 pushes the one app. That changes the parameter and nothing on the host: the
 host read the parameter when the release was activated and wrote what it
 found into the app's environment, and the running app has that. What carries
@@ -278,7 +278,7 @@ Preconditions:
   the commit `4b22285f0c1d9e2a7b6c5d4e3f2a1b0c9d8e7f6a`, whose `auth` manifest
   lists `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `secrets` and whose
   other apps list none; `auth` is not disabled.
-- The keyring or the environment holds the new value for
+- The secret store or the environment holds the new value for
   `GOOGLE_CLIENT_SECRET`, and a value for `GOOGLE_CLIENT_ID`.
 
 Postconditions:

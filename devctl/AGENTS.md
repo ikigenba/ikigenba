@@ -17,7 +17,7 @@ devctl is the developer's CLI; it creates and destroys spaces on the substrate. 
 
 Prefer the standard library, then a widely used public module; adding one needs approval, the user's or a delivery's.
 
-The gates fake every external process. Running the built `devctl` also needs on `PATH`: `git` (finds the checkout), `ssh`, `scp` and `ssh-keygen` (`ssh` and `scp` reach a space's host as `ec2-user`, `deploy` copies a release with `scp`, and `space create` runs `ssh-keygen -R` to clear a stale `known_hosts` entry), `tar` with `xz` support (`build` writes the `.tar.xz` release with `tar -J`), and `secret-tool` (libsecret, the developer's keyring).
+The gates fake every external process. Running the built `devctl` also needs on `PATH`: `git` (finds the checkout), `ssh`, `scp` and `ssh-keygen` (`ssh` and `scp` reach a space's host as `ec2-user`, `deploy` copies a release with `scp`, and `space create` runs `ssh-keygen -R` to clear a stale `known_hosts` entry), `tar` with `xz` support (`build` writes the `.tar.xz` release with `tar -J`), and `secret`, the developer's own command over their secret store.
 
 ## Operator setup
 
@@ -42,7 +42,7 @@ grep -rhoE 'R-[A-Z0-9]{4}-[A-Z0-9]{4}' --include='*_test.go' cmd internal | sort
 
 These rules govern everything `go test ./...` runs. Tests are offline (loopback only, no real credentials), deterministic (time, randomness and environment are injected; nothing sleeps to wait), bind no fixed port (`127.0.0.1:0` or a Unix socket in a temporary directory), and touch only their own temporary directory, never the developer's home, config or real state.
 
-**No network and no real identity in the gates.** Tests never make a network call, never load the AWS SDK's default credential chain, and never read `~/.aws`, the developer's home, environment, keyring, ssh configuration or checkout, the real `infra/terraform.tfvars.json` and git checkout included. The working directory, the effective uid, the environment, the clock, every cloud client and every process runner come in through the run seam D01 defines (`seam.Deps`), and tests inject fakes. A test that needs a checkout builds a temporary one, with its own root file, and passes a directory inside it as the working directory. A test that reaches a real AWS endpoint, or whose result depends on the developer's credentials, checkout or machine, is a bug. The gates run offline as an ordinary user.
+**No network and no real identity in the gates.** Tests never make a network call, never load the AWS SDK's default credential chain, and never read `~/.aws`, the developer's home, environment, secret store, ssh configuration or checkout, the real `infra/terraform.tfvars.json` and git checkout included. The working directory, the effective uid, the environment, the clock, every cloud client and every process runner come in through the run seam D01 defines (`seam.Deps`), and tests inject fakes. A test that needs a checkout builds a temporary one, with its own root file, and passes a directory inside it as the working directory. A test that reaches a real AWS endpoint, or whose result depends on the developer's credentials, checkout or machine, is a bug. The gates run offline as an ordinary user.
 
 ## Live tests
 

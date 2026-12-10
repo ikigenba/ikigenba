@@ -1,4 +1,4 @@
-package keyring
+package secretstore
 
 import (
 	"context"
@@ -11,18 +11,18 @@ import (
 )
 
 func TestLookupAPI(t *testing.T) {
-	// R-VU0Q-MF0R
+	// R-QYJ0-WR59
 	_ = []func(context.Context, seam.Deps, string) (string, error){Lookup}
 
 	_ = NoValueError(struct{ Name string }{})
 	err := &NoValueError{Name: "CRM_API_KEY"}
-	if got, want := err.Error(), "no value for 'CRM_API_KEY' in the keyring or the environment"; got != want {
+	if got, want := err.Error(), "no value for 'CRM_API_KEY' in the secret store or the environment"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
 
 func TestLookupPrefersEnvironment(t *testing.T) {
-	// R-WDJ4-QQVV
+	// R-R0YT-OAMN
 	var gotName string
 	calledExec := false
 	deps := seam.Deps{
@@ -50,8 +50,8 @@ func TestLookupPrefersEnvironment(t *testing.T) {
 	}
 }
 
-func TestLookupFallsBackToKeyring(t *testing.T) {
-	// R-WER1-4IMK
+func TestLookupFallsBackToSecretStore(t *testing.T) {
+	// R-R4MI-TLUQ
 	tests := []struct {
 		name        string
 		result      seam.Result
@@ -60,7 +60,7 @@ func TestLookupFallsBackToKeyring(t *testing.T) {
 		wantNoValue bool
 		wantWrapped error
 	}{
-		{name: "value", result: seam.Result{Stdout: []byte("keyring-value\n\n")}, want: "keyring-value"},
+		{name: "value", result: seam.Result{Stdout: []byte("stored-value\n\n")}, want: "stored-value"},
 		{name: "empty output", result: seam.Result{}, wantNoValue: true},
 		{name: "newline-only output", result: seam.Result{Stdout: []byte("\r\n")}, wantNoValue: true},
 		{name: "nonzero exit", result: seam.Result{Stdout: []byte("ignored"), ExitCode: 1}, wantNoValue: true},
@@ -94,8 +94,8 @@ func TestLookupFallsBackToKeyring(t *testing.T) {
 				t.Fatalf("Exec calls = %d, want 1", len(commands))
 			}
 			wantCommand := seam.Cmd{
-				Path: "secret-tool",
-				Args: []string{"lookup", "name", "CRM_API_KEY"},
+				Path: "secret",
+				Args: []string{"get", "CRM_API_KEY"},
 				Dir:  "/checkout/app",
 			}
 			if !reflect.DeepEqual(commands[0], wantCommand) {
@@ -109,8 +109,8 @@ func TestLookupFallsBackToKeyring(t *testing.T) {
 					t.Fatalf("error = %v, want *NoValueError for CRM_API_KEY", err)
 				}
 			case test.wantWrapped != nil:
-				if err == nil || !strings.Contains(err.Error(), "secret-tool") || !strings.Contains(err.Error(), "cannot execute") {
-					t.Fatalf("error = %v, want wrapped secret-tool error", err)
+				if err == nil || !strings.HasPrefix(err.Error(), "secret: ") || !strings.Contains(err.Error(), "cannot execute") {
+					t.Fatalf("error = %v, want wrapped secret error", err)
 				}
 			case err != nil:
 				t.Fatalf("Lookup: %v", err)

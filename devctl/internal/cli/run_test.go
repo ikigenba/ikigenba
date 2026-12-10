@@ -59,7 +59,7 @@ Run 'devctl <command> --help' for details on a command.
 
 const expectedD05Usage = `Usage: devctl secrets <subcommand> <space> [<app>]
 
-Push the values an app's manifest names from this machine's keyring to the
+Push the values an app's manifest names from this machine's secret store to the
 space's Parameter Store entry, or list which names a space holds. Values are
 never printed.
 
@@ -72,10 +72,10 @@ Run 'devctl secrets <subcommand> --help' for details.
 
 const expectedD05PushUsage = `Usage: devctl secrets push <space> [<app>]
 
-Write the space's Parameter Store entry for an app from this machine's keyring:
+Write the space's Parameter Store entry for an app from this machine's secret store:
 a SecureString at /<space domain>/<app> holding a JSON object whose keys are
 the names the app's manifest declares. Each value comes from the environment
-variable of that name, or from the login keyring. Values are never printed.
+variable of that name, or from the secret store. Values are never printed.
 
 With <app> omitted, every app in the checkout is written, in name order. Every
 value is gathered before anything is written, so one missing value leaves every
@@ -657,12 +657,12 @@ func TestSecretsHelpThroughCLI(t *testing.T) {
 	for _, args := range [][]string{{"secrets", "--help"}, {"secrets", "-h"}} {
 		assertResult(t, invoke(args...), 0, expectedD05Usage, "")
 	}
-	// R-0EH5-TETS
+	// R-34R3-S1IS
 
 	for _, option := range []string{"--help", "-h"} {
 		assertResult(t, invoke("secrets", "push", option), 0, expectedD05PushUsage, "")
 	}
-	// R-0FP2-76KH
+	// R-39MP-B4HK
 
 	for _, option := range []string{"--help", "-h"} {
 		assertResult(t, invoke("secrets", "list", option), 0, expectedD05ListUsage, "")
@@ -869,7 +869,7 @@ func (fake *cliSTS) CallerAccountID(context.Context) (string, error) {
 }
 
 func TestSecretsNeverExposeValuesThroughCLIOrExports(t *testing.T) {
-	// R-870Q-W892
+	// R-RMX0-K5Z5
 	const (
 		pushSentinel  = "push-value-sentinel-7fdf"
 		listSentinel  = "list-value-sentinel-a9c2"

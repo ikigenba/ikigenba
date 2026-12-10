@@ -1,6 +1,6 @@
 # D04-checkout-and-apps
 
-Checkout discovery and keyring lookup supply local inputs. Only app identity and
+Checkout discovery and secret store lookup supply local inputs. Only app identity and
 secret names are decoded from manifests; host-specific settings remain opaque.
 The one exception is `port`: no app listens on a port any more, because the
 host hands each app its socket, so a manifest that still names one is refused
@@ -90,7 +90,7 @@ looked up.
 
 - R-VSSU-8NA2: Package `internal/checkout` MUST export a `GitError` struct whose fields are exactly `Args []string`, `ExitCode int`, and `Stderr string`, whose `Error()` returns `git <Args joined by single spaces>: exit status <ExitCode>`.
 
-- R-VU0Q-MF0R: Package `internal/keyring` MUST export `Lookup(ctx context.Context, deps seam.Deps, name string) (string, error)` and a `NoValueError` struct whose only field is `Name string` and whose `Error()` returns `no value for '<Name>' in the keyring or the environment`.
+- R-QYJ0-WR59: Package `internal/secretstore` MUST export `Lookup(ctx context.Context, deps seam.Deps, name string) (string, error)` and a `NoValueError` struct whose only field is `Name string` and whose `Error()` returns `no value for '<Name>' in the secret store or the environment`.
 
 - R-VV8N-06RG: `checkout.Open` MUST pass exactly one `seam.Cmd` to `deps.Exec`, whose `Path` is `git`, whose `Args` are exactly `rev-parse` and `--show-toplevel`, and whose `Dir` is `deps.Dir`, and when that process exits 0 with a non-empty standard output MUST return a `*Checkout` whose `Root` is that standard output with its trailing newlines removed and whose `Deps` is `deps`.
 
@@ -106,15 +106,15 @@ looked up.
 
 - R-W3RX-OKYB: `(*Checkout).App` MUST return the `App` whose `Name` equals `name` among those `Apps` returns, MUST return a `*NoAppError` for `name` when there is none, and MUST return the error `Apps` returned when `Apps` failed.
 
-- R-WDJ4-QQVV: `keyring.Lookup` MUST return the value of `deps.Getenv(name)` with its trailing newlines removed, and MUST pass no `seam.Cmd` to `deps.Exec`, when that value is not empty after that removal.
+- R-R0YT-OAMN: `secretstore.Lookup` MUST return the value of `deps.Getenv(name)` with its trailing newlines removed, and MUST pass no `seam.Cmd` to `deps.Exec`, when that value is not empty after that removal.
 
-- R-WER1-4IMK: When `deps.Getenv(name)` is empty after its trailing newlines are removed, `keyring.Lookup` MUST pass exactly one `seam.Cmd` to `deps.Exec`, whose `Path` is `secret-tool`, whose `Args` are exactly `lookup`, `name` and `name`'s value, and whose `Dir` is `deps.Dir`; MUST return that process's standard output with its trailing newlines removed when it exits 0 and that output is not empty after the removal; MUST return an empty string and a `*NoValueError` for `name` when it exits non-zero or that output is empty after the removal; and MUST return an empty string and an error whose message contains `secret-tool` when `deps.Exec` returns a non-nil error.
+- R-R4MI-TLUQ: When `deps.Getenv(name)` is empty after its trailing newlines are removed, `secretstore.Lookup` MUST pass exactly one `seam.Cmd` to `deps.Exec`, whose `Path` is `secret`, whose `Args` are exactly `get` and `name`'s value, and whose `Dir` is `deps.Dir`; MUST return that process's standard output with its trailing newlines removed when it exits 0 and that output is not empty after the removal; MUST return an empty string and a `*NoValueError` for `name` when it exits non-zero or that output is empty after the removal; and MUST return an empty string and an error whose message begins `secret: ` when `deps.Exec` returns a non-nil error.
 
-- R-WFYX-IAD9: A value `keyring.Lookup` returns MUST NOT appear in the `Path`, `Args`, `Dir`, or `Env` of any `seam.Cmd` passed to `Deps.Exec`, and MUST NOT appear in anything any command writes to stdout or stderr, verified by running `secrets push` and `space create` through `cli.Run` with a sentinel value reachable through `Deps.Getenv` and asserting that the sentinel appears in neither stream nor in any recorded `seam.Cmd`.
+- R-R72B-L5C4: A value `secretstore.Lookup` returns MUST NOT appear in the `Path`, `Args`, `Dir`, or `Env` of any `seam.Cmd` passed to `Deps.Exec`, and MUST NOT appear in anything any command writes to stdout or stderr, verified by running `secrets push` and `space create` through `cli.Run` with a sentinel value reachable through `Deps.Getenv` and asserting that the sentinel appears in neither stream nor in any recorded `seam.Cmd`.
 
 - R-EX3T-CTOO: When a command fails because `checkout.Open`, `checkout.ReadRootFile`, `(*Checkout).ReadRootFile`, `(*Checkout).Apps`, or `(*Checkout).App` returned an error that `errors.As` matches to a `*NotInCheckoutError`, a `*NoRootFileError`, a `*RootFileError`, a `*NoAppError`, or a `*ManifestError`, `cli.Run` MUST write `devctl: ` followed by that error's message as the only line on stderr, write nothing further to stdout, and return 2, verified at least by `devctl secrets push sbx1 bogus` writing the single line `devctl: no app 'bogus' in the checkout`, and by `devctl space list` writing the single line `devctl: '<Deps.Dir>' is not inside a git checkout` when the fake `git` process exits non-zero, `devctl: no infra/terraform.tfvars.json in the checkout` in a temporary checkout that has no root file, and `devctl: infra/terraform.tfvars.json: missing 'region'` in one whose root file holds `{"domain": "ikigenba.dev"}`.
 
-- R-WKUJ-1DC1: When a command fails because `keyring.Lookup` of a name that an app's `Manifest.Secrets` lists returned a `*NoValueError`, `cli.Run` MUST write the single line `devctl: <app>: no value for '<name>' in the keyring or the environment` to stderr, where `<app>` is that app's `Name`, write nothing further to stdout, and return 2, verified at least for `secrets push` and `space create` each reproducing `devctl: crm: no value for 'CRM_API_KEY' in the keyring or the environment`.
+- R-RAQ0-QGK7: When a command fails because `secretstore.Lookup` of a name that an app's `Manifest.Secrets` lists returned a `*NoValueError`, `cli.Run` MUST write the single line `devctl: <app>: no value for '<name>' in the secret store or the environment` to stderr, where `<app>` is that app's `Name`, write nothing further to stdout, and return 2, verified at least for `secrets push` and `space create` each reproducing `devctl: crm: no value for 'CRM_API_KEY' in the secret store or the environment`.
 
 - R-CJPS-0KM8: Package `internal/checkout` MUST export `ManifestFile = "etc/manifest.toml"`.
 

@@ -287,7 +287,7 @@ func TestCommandsParseSpaceAndConnectFromRootFile(t *testing.T) {
 }
 
 func TestPushLooksUpSpaceBeforeSecrets(t *testing.T) {
-	// R-G1RO-WSVQ
+	// R-RFLM-9JIZ
 	// R-D209-R4QN
 	root := d05Checkout(t)
 	ssm := &d05SSM{}
@@ -308,7 +308,7 @@ func TestPushLooksUpSpaceBeforeSecrets(t *testing.T) {
 		t.Fatalf("space lookup = calls %d root %q", ec2.calls, ec2.rootDomain)
 	}
 	if lookups != 0 || ssm.attempts != 0 {
-		t.Fatalf("before failed space lookup: keyring calls %d, writes %d", lookups, ssm.attempts)
+		t.Fatalf("before failed space lookup: lookup calls %d, writes %d", lookups, ssm.attempts)
 	}
 
 	lookupErr := errors.New("space lookup failed")
@@ -324,7 +324,7 @@ func TestPushLooksUpSpaceBeforeSecrets(t *testing.T) {
 		t.Fatalf("Run lookup error = %T %v, want original", err, err)
 	}
 	if lookups != 0 || ssm.attempts != 0 {
-		t.Fatalf("before errored space lookup: keyring calls %d, writes %d", lookups, ssm.attempts)
+		t.Fatalf("before errored space lookup: lookup calls %d, writes %d", lookups, ssm.attempts)
 	}
 }
 

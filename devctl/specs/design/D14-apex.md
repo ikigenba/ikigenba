@@ -85,7 +85,7 @@ or `*cloud.NotFoundError` to one line and exit 1 (D03 R-QZSL-ZMJL); the
 checkout and root-file errors to exit 2 (D04 R-EX3T-CTOO); every error carrying
 `ExitCode()` and `Detail()` (D05 R-D4G2-IO81); the fallback that turns a
 `*space.NotRunningError` into `devctl: '<domain>' is stopped`, exit 1 (D05
-R-0D99-FN33); and every step line written through `space.Step` (D06
+R-RD5T-I01L); and every step line written through `space.Step` (D06
 R-SR5Y-JN2E). The host runner is D06's `internal/host`: `host.Host{Domain,
 Deps}` with an empty `KnownHosts`, so every host is reached by its space
 domain through the developer's own known hosts, `Wait`, `Sudo`,
