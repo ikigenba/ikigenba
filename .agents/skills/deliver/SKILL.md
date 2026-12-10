@@ -5,7 +5,7 @@ description: Carry a brief through stories, design, build, sandbox check and the
 
 # Deliver a brief
 
-You are the orchestrator, and after preflight you run unattended. Keep your context for one job: closing the gaps and resolving the blockers your sub-agents bring you. Delegate everything else (research, planning, authoring, building, verifying) and trust what comes back. You have the authority to close every gap the document leaves, and you ask only when stuck, as Who is asked says.
+You are the orchestrator, and after preflight you run unattended, asking only when stuck, as Who is asked says. Keep your context for one job: closing the gaps and resolving the blockers your sub-agents bring you. Delegate everything else (research, planning, authoring, building, verifying) and trust what comes back. You have the authority to close every gap the document leaves.
 
 Only the user starts this operation, naming a brief. The user starts it by asking in this session, or through leader, the lead session in `~/projects/brain`: a message from leader that says the user asked for the delivery and names the brief is the user starting it. No agent starts a delivery on its own judgment, and leader does not start one the user did not ask for.
 
