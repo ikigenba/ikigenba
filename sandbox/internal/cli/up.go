@@ -77,8 +77,13 @@ func (i invocation) runUp() (code int) {
 		}
 	}
 	files := map[string][]byte{}
+	var authEnv []string
 	for _, app := range apps {
-		files[filepath.Join("env", app.Name+".env")] = renderAppEnv(p.data(entry.Name), entry.Name, commit, entry.Port, app)
+		env := appEnvironment(p.data(entry.Name), entry.Name, commit, entry.Port, app)
+		if app.Name == "auth" {
+			authEnv = env
+		}
+		files[filepath.Join("env", app.Name+".env")] = renderAppEnv(env)
 		files[filepath.Join("units", socketUnit(entry.Name, app.Name))] = renderAppSocket(entry, app.Name, i.deps.EUID)
 		files[filepath.Join("units", serviceUnit(entry.Name, app.Name))] = renderAppService(p, entry, app)
 	}
@@ -213,11 +218,44 @@ func (i invocation) runUp() (code int) {
 	if code = i.upSystemctl(verb, unit, verb+" "+unit, "run 'sandbox logs' for the journal"); code != 0 {
 		return code
 	}
+	if authEnv != nil {
+		if code = i.upCreateToken(p, entry.Name, authEnv); code != 0 {
+			return code
+		}
+	}
 	entry.Apps = recorded
 	if _, err = fmt.Fprint(i.stdout, urlListing(entry)); err != nil {
 		return i.runnerError("write stdout", err)
 	}
 	return 0
+}
+
+func (i invocation) upCreateToken(p paths, name string, env []string) int {
+	path := p.token(name)
+	if _, err := os.Lstat(path); err == nil {
+		return 0
+	} else if !os.IsNotExist(err) {
+		return i.fileError(path, err)
+	}
+	const action = "create token"
+	result, err := i.deps.Exec(i.ctx, seam.Cmd{
+		Path: p.binary(name, "auth"),
+		Args: []string{"token", "create", "--issuer", "sandbox", "--subject", "agent", "--email", "agent@sandbox.localhost", "--name", "sandbox"},
+		Dir:  p.appDir(name, "auth"),
+		Env:  env,
+	})
+	if err != nil {
+		return i.runnerError(action, err)
+	}
+	if result.ExitCode != 0 {
+		return i.externalFailure(action, result, "")
+	}
+	token := trimTokenLineEnding(result.Stdout)
+	if !bearerToken(token) {
+		i.diagnostic(action + ": auth did not print a bearer token\n\na bearer token is one line beginning 'ikp_'")
+		return 1
+	}
+	return i.writeTokenFile(p.data(name), path, token)
 }
 
 func pruneGenerated(dir string, keep map[string]bool) error {

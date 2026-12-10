@@ -22,6 +22,13 @@ func bearerToken(token []byte) bool {
 	return true
 }
 
+func trimTokenLineEnding(token []byte) []byte {
+	if bytes.HasSuffix(token, []byte("\r\n")) {
+		return token[:len(token)-2]
+	}
+	return bytes.TrimSuffix(token, []byte("\n"))
+}
+
 func (i *invocation) runToken(set bool) int {
 	command := "token"
 	if set {
@@ -36,7 +43,7 @@ func (i *invocation) runToken(set bool) int {
 	if !set {
 		token, readErr := os.ReadFile(filepath.Clean(path))
 		if errors.Is(readErr, os.ErrNotExist) {
-			if _, writeErr := fmt.Fprintf(i.stderr, "sandbox: no token stored for sandbox '%s'\n\nAsk the human to sign in at http://auth.%s.localhost:%d, create a bearer\ntoken, and store it with: printf '%%s' '<token>' | sandbox token set\n", t.entry.Name, t.entry.Name, t.entry.Port); writeErr != nil {
+			if _, writeErr := fmt.Fprintf(i.stderr, "sandbox: no token stored for sandbox '%s'\n\nrun 'sandbox up' to make one\n", t.entry.Name); writeErr != nil {
 				return 1
 			}
 			return 2
@@ -57,11 +64,7 @@ func (i *invocation) runToken(set bool) int {
 		i.diagnostic("stdin: " + err.Error())
 		return 1
 	}
-	if bytes.HasSuffix(token, []byte("\r\n")) {
-		token = token[:len(token)-2]
-	} else if bytes.HasSuffix(token, []byte("\n")) {
-		token = token[:len(token)-1]
-	}
+	token = trimTokenLineEnding(token)
 	if len(token) == 0 {
 		i.diagnostic("no token on stdin")
 		return 2
@@ -83,6 +86,10 @@ func (i *invocation) runToken(set bool) int {
 	if !info.IsDir() {
 		return i.fileError(data, syscall.ENOTDIR)
 	}
+	return i.writeTokenFile(data, path, token)
+}
+
+func (i *invocation) writeTokenFile(data, path string, token []byte) int {
 	file, err := os.CreateTemp(data, ".token-")
 	if err != nil {
 		return i.fileError(path, err)

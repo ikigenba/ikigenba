@@ -65,7 +65,7 @@ func TestArgumentsDirectory(t *testing.T) {
 	p := script(t, "printf '%s\\n' \"$@\"; pwd\n")
 	t.Setenv("PATH", filepath.Dir(p))
 	dir := t.TempDir()
-	cmd := seam.Cmd{Path: "helper", Args: []string{"a b", "x"}, Dir: dir}
+	cmd := seam.Cmd{Path: "helper", Args: []string{"a b", "x"}, Dir: dir, Env: []string{"PATH=/nonexistent"}}
 	r, err := seam.Exec(context.Background(), cmd)
 	want := "a b\nx\n" + dir + "\n"
 	if err != nil || string(r.Stdout) != want {
@@ -78,28 +78,55 @@ func TestArgumentsDirectory(t *testing.T) {
 	}
 }
 
-// R-OJVX-QLEL R-0FK3-2WZI
+// R-L3X8-34GP R-L554-GW7E R-L6D0-UNY3
 func TestEnvironment(t *testing.T) {
 	t.Setenv("SANDBOX_TEST_ENV", "unaltered value")
-	want := environment(os.Environ())
-	cmd := seam.Cmd{Path: "/usr/bin/env", Args: []string{"-0"}, Dir: t.TempDir()}
-	r, err := seam.Exec(context.Background(), cmd)
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name string
+		env  []string
+	}{
+		{name: "inherited"},
+		{name: "explicit", env: []string{"SANDBOX_TEST_ENV=child value", "ANOTHER=value=with=equals"}},
+		{name: "empty", env: []string{}},
+		{name: "repeated key", env: []string{"SANDBOX_TEST_ENV=first", "SANDBOX_TEST_ENV=second"}},
 	}
-	if !slices.Equal(environment(strings.Split(strings.TrimSuffix(string(r.Stdout), "\x00"), "\x00")), want) {
-		t.Fatal("environment changed")
-	}
-	var b bytes.Buffer
-	_, err = seam.Stream(context.Background(), cmd, &b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(environment(strings.Split(strings.TrimSuffix(b.String(), "\x00"), "\x00")), want) {
-		t.Fatal("stream environment changed")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := seam.Cmd{Path: "/usr/bin/env", Args: []string{"-0"}, Dir: t.TempDir(), Env: tc.env}
+			executed, err := seam.Exec(context.Background(), cmd)
+			if err != nil || executed.ExitCode != 0 {
+				t.Fatalf("env exit code %d, error %v", executed.ExitCode, err)
+			}
+			entries := environmentEntries(executed.Stdout)
+			if tc.env == nil {
+				if !slices.Equal(withoutPWD(entries), withoutPWD(os.Environ())) {
+					t.Fatal("Exec changed the inherited environment")
+				}
+			} else if !slices.Equal(entries, slices.Sorted(slices.Values(tc.env))) {
+				t.Fatal("Exec environment differed from Cmd.Env")
+			}
+			var output bytes.Buffer
+			streamed, err := seam.Stream(context.Background(), cmd, &output)
+			if err != nil || streamed.ExitCode != 0 {
+				t.Fatalf("streamed env exit code %d, error %v", streamed.ExitCode, err)
+			}
+			if !slices.Equal(environmentEntries(output.Bytes()), entries) {
+				t.Fatal("Stream environment differed from Exec")
+			}
+		})
 	}
 }
-func environment(values []string) []string {
+
+func environmentEntries(output []byte) []string {
+	if len(output) == 0 {
+		return nil
+	}
+	entries := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+	slices.Sort(entries)
+	return entries
+}
+
+func withoutPWD(values []string) []string {
 	var out []string
 	for _, v := range values {
 		if !strings.HasPrefix(v, "PWD=") {

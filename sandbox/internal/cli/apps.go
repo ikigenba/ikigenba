@@ -523,7 +523,7 @@ func checkSecrets(getenv func(string) string, apps []appInfo) error {
 	}
 	return nil
 }
-func renderAppEnv(data, name, commit string, port int, a appInfo) []byte {
+func appEnvironment(data, name, commit string, port int, a appInfo) []string {
 	entry := registryEntry{Name: name, Port: port}
 	env := map[string]string{"DRAIN_SECONDS": "5", "IKIGENBA_CALLBACK_URL": callbackOrigin(entry), "IKIGENBA_COMMIT": commit, "IKIGENBA_PUBLIC_URL": appOrigin(entry, a.Name), "IKIGENBA_SANDBOX": name, "IKIGENBA_SERVICES": filepath.Join(data, "services.json")}
 	for k, v := range a.Env {
@@ -537,10 +537,19 @@ func renderAppEnv(data, name, commit string, port int, a appInfo) []byte {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	assignments := make([]string, 0, len(keys))
+	for _, key := range keys {
+		assignments = append(assignments, key+"="+env[key])
+	}
+	return assignments
+}
+
+func renderAppEnv(assignments []string) []byte {
 	var b strings.Builder
 	esc := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "`", "\\`", "$", "\\$")
-	for _, k := range keys {
-		fmt.Fprintf(&b, "%s=\"%s\"\n", k, esc.Replace(env[k]))
+	for _, assignment := range assignments {
+		key, value, _ := strings.Cut(assignment, "=")
+		fmt.Fprintf(&b, "%s=\"%s\"\n", key, esc.Replace(value))
 	}
 	return []byte(b.String())
 }

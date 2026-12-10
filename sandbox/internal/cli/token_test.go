@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -244,7 +245,7 @@ func TestTokenPreconditionRefusalsDoNotRead(t *testing.T) {
 	}
 }
 
-// R-QXFP-4K8H R-QZVH-W3PV R-R3J7-1EXY R-CRW3-6VKK
+// R-QXFP-4K8H R-K26C-X6VG R-R3J7-1EXY R-CRW3-6VKK
 func TestTokenReadAndAbsent(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -253,22 +254,22 @@ func TestTokenReadAndAbsent(t *testing.T) {
 	}{{"wip", 7400, []string{"auth"}}, {"feature-x", 7412, nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReportFixture(t, tc.name, tc.apps, tc.port)
-			want := "sandbox: no token stored for sandbox '" + tc.name + "'\n\nAsk the human to sign in at http://auth." + tc.name + ".localhost:"
-			if tc.port == 7400 {
-				want += "7400"
-			} else {
-				want += "7412"
+			wantExecs := []seam.Cmd{{Path: "git", Args: []string{"rev-parse", "--show-toplevel"}, Dir: f.worktree}}
+			expectToken := func(code int, stdout, stderr string) {
+				t.Helper()
+				f.expect(f.run(context.Background(), []string{"token"}, tokenForbiddenReader{t}), code, stdout, stderr)
+				if !reflect.DeepEqual(f.execs, wantExecs) || len(f.streams) != 0 {
+					t.Fatalf("Exec %v and Stream %v; want Exec %v and no Stream", f.execs, f.streams, wantExecs)
+				}
 			}
-			want += ", create a bearer\ntoken, and store it with: printf '%s' '<token>' | sandbox token set\n"
-			f.expect(f.run(context.Background(), []string{"token"}, tokenForbiddenReader{t}), 2, "", want)
-			if len(f.execs) != 1 || f.execs[0].Path != "git" || len(f.streams) != 0 {
-				t.Fatalf("calls %v %v", f.execs, f.streams)
+			want := "sandbox: no token stored for sandbox '" + tc.name + "'\n\nrun 'sandbox up' to make one\n"
+			expectToken(2, "", want)
+			if err := os.Mkdir(f.data, 0700); err != nil {
+				t.Fatal(err)
 			}
+			expectToken(2, "", want)
 			f.writeToken("ikp_!abc~", 0600)
-			f.expect(f.run(context.Background(), []string{"token"}, tokenForbiddenReader{t}), 0, "ikp_!abc~\n", "")
-			if len(f.execs) != 1 || f.execs[0].Path != "git" || len(f.streams) != 0 {
-				t.Fatalf("calls %v %v", f.execs, f.streams)
-			}
+			expectToken(0, "ikp_!abc~\n", "")
 		})
 	}
 }

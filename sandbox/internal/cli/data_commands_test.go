@@ -608,7 +608,7 @@ func TestDataCommandWaitReread(t *testing.T) {
 	}
 }
 func TestDataCommandReadOnlyUnderLocks(t *testing.T) {
-	// R-GPRW-0CU0 R-FVAE-G3AN
+	// R-GPRW-0CU0 R-FVAE-G3AN R-K3E9-AYM5
 	for _, args := range [][]string{{"ls"}, {"url"}, {"status"}, {"logs"}, {"token"}} {
 		f := dcNew(t)
 		f.seed()
@@ -654,11 +654,15 @@ func TestDataCommandReadOnlyUnderLocks(t *testing.T) {
 	}
 }
 func TestDataCommandFilesystemLifecycle(t *testing.T) {
-	// R-RE8P-UOUP R-FP6W-J8L6 R-RFGM-8GLE R-LG0T-Y097 R-LH8Q-BRZW R-LIGM-PJQL R-LJOJ-3BHA R-G3TP-4HHI R-LS7T-RPO5 R-G69H-W0YW R-GG0O-Y6WG R-DFBL-HYKY R-D807-7C4S
+	// R-RE8P-UOUP R-FP6W-J8L6 R-RFGM-8GLE R-LG0T-Y097 R-K3E9-AYM5 R-LIGM-PJQL R-LJOJ-3BHA R-G3TP-4HHI R-LS7T-RPO5 R-G69H-W0YW R-GG0O-Y6WG R-DFBL-HYKY R-D807-7C4S
 	f := newUpFixture(t, "auth")
 	f.registry(registryApp{Name: "auth"})
 	f.put(filepath.Join(f.data, "apps/auth/state/keep"), "state contents", 0600)
 	f.put(filepath.Join(f.data, "token"), "ikp_original", 0600)
+	tokenBefore, err := os.Stat(filepath.Join(f.data, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.put(filepath.Join(f.units, "sandbox-wip-x-auth.service"), "other sandbox", 0644)
 	f.put(filepath.Join(f.root, "outside"), "outside sentinel", 0644)
 	outsideBefore := dcOutside(t, f.root, filepath.Join(f.state, "ikigenba/sandbox"), f.units)
@@ -686,6 +690,10 @@ func TestDataCommandFilesystemLifecycle(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(f.data, "token"))
 		if err != nil || string(b) != "ikp_original" {
 			t.Fatal("kept token changed")
+		}
+		tokenAfter, err := os.Stat(filepath.Join(f.data, "token"))
+		if err != nil || !os.SameFile(tokenBefore, tokenAfter) {
+			t.Fatalf("kept token was replaced: %v", err)
 		}
 		b, err = os.ReadFile(filepath.Join(f.units, "sandbox-wip-x-auth.service"))
 		if err != nil || string(b) != "other sandbox" {

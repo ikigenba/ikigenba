@@ -81,6 +81,8 @@ func (f *appFixture) run() (int, string, string) {
 			if len(c.Args) > 1 && c.Args[1] == "show" {
 				return seam.Result{Stdout: []byte("inactive\n")}, nil
 			}
+		case filepath.Join(f.state, "ikigenba", "sandbox", "wip", "bin", "auth"):
+			return seam.Result{Stdout: []byte("ikp_a\n")}, nil
 		}
 		return seam.Result{}, nil
 	}, Stream: func(context.Context, seam.Cmd, io.Writer) (seam.Result, error) {

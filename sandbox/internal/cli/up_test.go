@@ -126,6 +126,8 @@ func (f *upFixture) answer(c seam.Cmd) (seam.Result, error) {
 			}
 			return seam.Result{Stdout: []byte(state)}, nil
 		}
+	case filepath.Join(f.data, "bin", "auth"):
+		return seam.Result{Stdout: []byte("ikp_a\n")}, nil
 	}
 	return seam.Result{}, nil
 }
@@ -214,13 +216,16 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 	// R-RHWF-002S R-XXC9-Z9PP R-XYK6-D1GE R-Y0ZZ-4KXS
 	// R-Y4NO-9W5V R-RQFP-OE9N R-RRNM-260C R-ZFIX-V9WF
 	// R-YRTR-JJ92 R-MGWM-89DK R-YU9K-B2QG R-YVHG-OUH5 R-Z2SU-ZGXB R-IJUW-KM7L
-	// R-Z58N-R0EP R-R6ZG-1XW8 R-S1ET-4BXW R-RP7T-AMIY
+	// R-S1ET-4BXW R-RP7T-AMIY R-AYGJ-86CV R-D807-7C4S
 	f := newUpFixture(t, "dummy", "auth")
 	f.commandDirs("auth", "worker", "auth")
 	f.commandDirs("dummy", "dummyd", "dummy", "beta")
-	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app=\"auth\"\nsecrets=[\"GOOGLE_CLIENT_SECRET\"]\n[env]\nWORKSPACE_DOMAIN=\"example.test\"\n[home]\ngroup=\"core\"\n", 0644)
-	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_SECRET": "desktop-secret"}
+	f.put(filepath.Join(f.worktree, "auth", "etc", "manifest.toml"), "app=\"auth\"\nsecrets=[\"GOOGLE_CLIENT_SECRET\"]\n[env]\nWORKSPACE_DOMAIN=\"example.test\"\nX='a\"b\\c$d`e'\n[home]\ngroup=\"core\"\n", 0644)
+	f.environment = map[string]string{"GOOGLE_LOCALHOST_CLIENT_SECRET": "desktop-secret", "PATH": "/fixture/bin"}
 	f.exec = func(c seam.Cmd) (seam.Result, error) {
+		if c.Path != "git" || !reflect.DeepEqual(c.Args, []string{"rev-parse", "--show-toplevel"}) {
+			dcLockFree(t, filepath.Join(filepath.Dir(f.data), "wip.lock"), false)
+		}
 		if c.Path == "go" {
 			entries := f.records()
 			if len(entries) != 1 || entries[0].Port != 7400 || entries[0].Worktree != f.worktree || len(entries[0].Apps) != 0 {
@@ -256,6 +261,7 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 				want += "IKIGENBA_CALLBACK_URL=\"http://localhost:7400\"\nIKIGENBA_COMMIT=\"" + fixtureCommit + "\"\nIKIGENBA_PUBLIC_URL=\"http://" + app + ".wip.localhost:7400\"\nIKIGENBA_SANDBOX=\"wip\"\nIKIGENBA_SERVICES=\"" + strings.ReplaceAll(filepath.Join(f.data, "services.json"), "$", "\\$") + "\"\n"
 				if app == "auth" {
 					want += "WORKSPACE_DOMAIN=\"example.test\"\n"
+					want += "X=\"a\\\"b\\\\c\\$d\\`e\"\n"
 				}
 				if upRead(t, filepath.Join(f.data, "env", app+".env")) != want {
 					t.Fatal("deployed env mismatch")
@@ -296,6 +302,16 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 		}
 		want = append(want, seam.Cmd{Path: "systemctl", Args: []string{"--user", verb, "sandbox-wip-" + unit}, Dir: "/"})
 	}
+	want = append(want, seam.Cmd{
+		Path: filepath.Join(f.data, "bin", "auth"),
+		Args: []string{"token", "create", "--issuer", "sandbox", "--subject", "agent", "--email", "agent@sandbox.localhost", "--name", "sandbox"},
+		Dir:  filepath.Join(f.data, "apps", "auth"),
+		Env: []string{
+			"DRAIN_SECONDS=5", "GOOGLE_CLIENT_SECRET=desktop-secret", "IKIGENBA_CALLBACK_URL=http://localhost:7400",
+			"IKIGENBA_COMMIT=" + fixtureCommit, "IKIGENBA_PUBLIC_URL=http://auth.wip.localhost:7400", "IKIGENBA_SANDBOX=wip",
+			"IKIGENBA_SERVICES=" + filepath.Join(f.data, "services.json"), "WORKSPACE_DOMAIN=example.test", "X=a\"b\\c$d`e",
+		},
+	})
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("runs\n%+v\nwant\n%+v", f.calls, want)
 	}
@@ -323,12 +339,19 @@ func TestUpSuccessfulDeployment(t *testing.T) {
 }
 
 func TestUpWithoutAuthAndReload(t *testing.T) {
-	// R-9VP6-LI8K R-Z6GK-4S5E R-XZS2-QT73 R-YZ55-U5P8 R-Z0D2-7XFX
+	// R-9VP6-LI8K R-XZS2-QT73 R-YZ55-U5P8 R-Z0D2-7XFX R-AZOF-LY3K
 	f := newUpFixture(t, "dummy")
+	f.exec = func(c seam.Cmd) (seam.Result, error) {
+		if filepath.Base(c.Path) == "auth" {
+			t.Fatal("ran a token command without auth")
+		}
+		return f.answer(c)
+	}
 	code, out, diagnostic := f.run("up")
 	if code != 0 || diagnostic != "" || out != "dummy  http://dummy.wip.localhost:7400\n" {
 		t.Fatalf("%d %q %q", code, out, diagnostic)
 	}
+	upMissing(t, filepath.Join(f.data, "token"))
 	f.active = true
 	f.calls = nil
 	f.put(filepath.Join(f.data, "apps", "dummy", "state", "auth.db"), "persistent", 0600)
@@ -349,6 +372,7 @@ func TestUpWithoutAuthAndReload(t *testing.T) {
 	if !reflect.DeepEqual(f.calls[len(f.calls)-3:], want) {
 		t.Fatalf("redeploy runs: %+v", f.calls)
 	}
+	upMissing(t, filepath.Join(f.data, "token"))
 }
 
 func TestUpAppUnitText(t *testing.T) {
