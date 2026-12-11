@@ -16,7 +16,7 @@ story and design formats); `draft-stories`, `draft-design`, and the three
 internally for delegation and independent verification; the user need not
 name both skills.
 `deliver` sits above them: it takes a brief and drives the
-whole cycle, delegating each operation and dispatching `build-spec`.
+whole cycle, delegating each operation, `build-spec` included.
 
 ## Who loads this path
 

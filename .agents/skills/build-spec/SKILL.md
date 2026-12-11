@@ -14,6 +14,8 @@ Load two skills before starting:
 
 This skill supplies the goal, authority, blocker channel, and completion criteria; `fanout` supplies the method.
 
+Every sub-agent is spawned fresh with its model named, Opus unless this skill says Sonnet, never as a fork; a coordinator spawns its children under the same rule. Implementers, blocker validators, the final verifier and coordinators run on Opus.
+
 ## Goal and authority
 
 Identify the sub-project before anything else:
@@ -32,9 +34,9 @@ Design and the sub-project's `AGENTS.md` are read-only. Source and test changes 
 
 ## Build work
 
-Missing design, an incomplete sub-project `AGENTS.md`, or any open issue under `spec`'s rules halts the run. Have a sub-agent compute the gap as `spec` defines it: collect the requirement ids in `specs/design/` and the ids tagged in the test files the sub-project's `AGENTS.md` declares, then compare the two lists. Record the ids to add, the ids to remove, the ids already matched, and the commit the lists were taken from. These lists fix the work for the rest of the run.
+Missing design, an incomplete sub-project `AGENTS.md`, or any open issue under `spec`'s rules halts the run. Have a Sonnet sub-agent compute the gap as `spec` defines it: collect the requirement ids in `specs/design/` and the ids tagged in the test files the sub-project's `AGENTS.md` declares, then compare the two lists. Record the ids to add, the ids to remove, the ids already matched, and the commit the lists were taken from. These lists fix the work for the rest of the run.
 
-An independently verified empty gap ends the run with id counts: no source review, test adequacy inspection, gate execution, edits, or commits. Verification of this result checks only the declared sets and mechanical gap calculation.
+An independently verified empty gap ends the run with id counts: no source review, test adequacy inspection, gate execution, edits, or commits. A fresh Sonnet sub-agent verifies this result, checking only the declared sets and mechanical gap calculation.
 
 For a nonempty gap, partition work by design seam and overlapping source/test changes. Paired additions and removals from a replacement land together so the superseded shape is retired. Shared files, integration, commits, and gate execution need explicit owners and ordering; a passing gate must describe an identifiable integrated artifact state, not concurrent unfinished edits.
 
@@ -58,7 +60,7 @@ Verification must establish:
 - Every declared gate exits zero, in the declared order, with nothing skipped or suppressed.
 - Every commit follows the declared convention, names the gap ids it closes, and was made with every declared gate passing.
 
-Have one sub-agent measure the final gap, run the gates in the declared order and commit, all against one tree state; one fresh sub-agent re-runs both against that commit and verifies the result.
+Have one Sonnet sub-agent measure the final gap, run the gates in the declared order and commit, all against one tree state; one fresh Opus sub-agent re-runs both against that commit and verifies the result, test adequacy included.
 
 A run halted by a confirmed blocker cannot meet these criteria and does not claim to. It ends as a partial result: committed, verified work is kept, and the issue stays open for the user.
 
