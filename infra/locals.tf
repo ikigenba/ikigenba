@@ -22,6 +22,10 @@ locals {
   host_instance_type  = "t4g.medium"
   host_root_volume_gb = 20
 
+  # Test boxes, which team-box builds in this account and names in the boxes
+  # zone (dns.tf), writing each box's record itself.
+  boxes_domain = "metaspot.net"
+
   # Host backups (hosts_backups.tf): a deleted or overwritten object stays
   # recoverable this long; a multipart upload left unfinished is aborted
   # after the other.

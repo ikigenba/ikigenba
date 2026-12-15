@@ -9,3 +9,8 @@ output "hosts_zone_name_servers" {
   description = "Name servers to configure at the registrar for the hosts domain, in the mgmt account."
   value       = aws_route53_zone.hosts.name_servers
 }
+
+output "boxes_zone_name_servers" {
+  description = "Name servers to configure at the registrar for the boxes domain, in the mgmt account."
+  value       = aws_route53_zone.boxes.name_servers
+}

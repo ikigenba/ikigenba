@@ -86,3 +86,37 @@ resource "aws_route53_record" "hosts_soa" {
   allow_overwrite = true
   records         = ["${aws_route53_zone.hosts.primary_name_server}. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"]
 }
+
+# The boxes zone. team-box writes each test box's record here; Terraform holds
+# only the zone, the apex record that moved with it from the mgmt account and
+# the SOA. Registered in the mgmt account, which points the registration's name
+# servers at this zone (boxes_zone_name_servers).
+resource "aws_route53_zone" "boxes" {
+  name    = local.boxes_domain
+  comment = "${local.boxes_domain} test boxes; delegated at the registrar from the mgmt account"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# The apex, unchanged from mgmt: the parked page on the `us` space.
+resource "aws_route53_record" "boxes_apex_a" {
+  zone_id = aws_route53_zone.boxes.zone_id
+  name    = local.boxes_domain
+  type    = "A"
+  ttl     = 300
+  records = [local.us_eip]
+}
+
+# The SOA, held only to set its TTL to 60, for the reason the hosts zone's is:
+# a box's name looked up just before team-box writes it is refused for no
+# longer than a minute.
+resource "aws_route53_record" "boxes_soa" {
+  zone_id         = aws_route53_zone.boxes.zone_id
+  name            = local.boxes_domain
+  type            = "SOA"
+  ttl             = 60
+  allow_overwrite = true
+  records         = ["${aws_route53_zone.boxes.primary_name_server}. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"]
+}
