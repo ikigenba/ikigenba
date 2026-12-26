@@ -534,6 +534,8 @@ func TestReminders(t *testing.T) {
 			w.clock.set(c.now)
 			w.address("") // so that a reminder queued cannot be sent
 			w.start()
+			// One queued and then dropped as unwanted would count here too.
+			wantEqual(t, "reminders", reminders(w), len(c.want))
 			w.clock.advance(time.Hour) // what was put off is due again
 			wantEqual(t, "emails", w.drain(), c.want)
 		})

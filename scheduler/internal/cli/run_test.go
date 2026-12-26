@@ -642,6 +642,107 @@ func TestRunStopsItsEngineBeforeItsTrail(t *testing.T) {
 	assertTrailEnds(t, r)
 }
 
+// refusingSink fails the first deliveries it is asked for.
+type refusingSink struct {
+	*ringingSink
+	refusals atomic.Int32
+}
+
+func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
+	if s.refusals.Add(-1) >= 0 {
+		return errors.New("not now")
+	}
+	return s.ringingSink.Deliver(ctx, e)
+}
+
+// R-F36Y-JSLJ
+func TestRunPausesItsTrailWithSleep(t *testing.T) {
+	r := newRig(t)
+	sink := &refusingSink{ringingSink: r.sink}
+	sink.refusals.Store(2)
+	r.p.Sink = sink
+	pauses := make(chan time.Duration, 8)
+	r.p.Sleep = func(_ context.Context, d time.Duration) { pauses <- d }
+	r.start(t)
+	r.bell.wait(t, "the refused event's delivery", func() bool { return len(r.sink.named("service.started")) == 1 })
+	r.stop(t)
+	close(pauses)
+	n := 0
+	for d := range pauses {
+		n++
+		if d <= 0 {
+			t.Errorf("a pause of %s", d)
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d pauses between three attempts", n)
+	}
+}
+
+// R-F36Y-JSLJ
+func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
+	r := newRig(t)
+	r.connected(t)
+	after := r.p.After
+	asked := make(chan time.Duration, 8)
+	r.p.After = func(d time.Duration) <-chan time.Time { asked <- d; return after(d) }
+	r.start(t)
+	r.passed(t, 1)
+	r.pass(t)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+	r.hold(t, callStart, visitorForm())
+	link := linkIn(t, r.sentTo(t, 1)[0])
+	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
+	r.holds(t, callStart, store.Scheduled)
+	r.sentTo(t, 2)
+	r.stop(t)
+	close(asked)
+	for d := range asked {
+		if d != calls.Every {
+			t.Errorf("a timer of %s", d)
+		}
+	}
+	sent := r.google.count(func(seenRequest) bool { return true })
+	if told := len(r.sink.named("google.called")); r.passes() != 2 || r.google.held() != 1 || sent == 0 || told != sent {
+		t.Fatalf("%d passes; %d requests to Google, %d through HTTP", r.passes(), told, sent)
+	}
+}
+
+// R-GX1J-7EN1
+func TestRunStartsNoPassBeforeItIsReady(t *testing.T) {
+	r := newRig(t)
+	r.connected(t)
+	r.env[services.Variable] = servicesFile(t)
+	lookup := r.p.LookupEnv
+	synctest.Test(t, func(t *testing.T) {
+		ln := &idleListener{closed: make(chan struct{})}
+		r.p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
+		// Run is held where it learns whom to tell it is ready.
+		tell := make(chan struct{})
+		r.p.LookupEnv = func(key string) (string, bool) {
+			if key == "NOTIFY_SOCKET" {
+				<-tell
+			}
+			return lookup(key)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan int, 1)
+		go func() { done <- cli.Run(ctx, r.p) }()
+		// All that can happen before READY=1 has happened once Wait returns.
+		synctest.Wait()
+		early := r.passes() + len(r.sink.named("sibling.called"))
+		close(tell)
+		synctest.Wait()
+		if early != 0 || r.passes() != 1 {
+			t.Errorf("%d signs of a pass before readiness, %d passes after", early, r.passes())
+		}
+		cancel()
+		assertCode(t, <-done)
+	})
+	r.ready(t)
+}
+
 type closeObserver struct {
 	net.Listener
 	once   sync.Once
