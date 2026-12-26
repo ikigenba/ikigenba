@@ -5,8 +5,42 @@
   var form = document.getElementById('zone-form');
   if (!form) return;
   var select = document.getElementById('zone');
+  var shown = select.value;
 
-  select.addEventListener('change', function () { form.submit(); });
+  function post() {
+    if (select.value === shown) return;
+    try { sessionStorage.setItem('zone-picked', 'yes'); } catch (e) { /* storage is blocked */ }
+    form.submit();
+  }
+
+  // A choice from the open list is final and is posted at once. A key pressed
+  // on the closed list changes the choice at every press, so then it is posted
+  // on Enter or on leaving. On a Mac the up and down keys open the list.
+  var stepping = false;
+  var opens = [' ', 'F4'];
+  if (/^(Mac|iP)/.test(navigator.platform)) opens.push('ArrowUp', 'ArrowDown');
+  select.addEventListener('pointerdown', function () { stepping = false; });
+  select.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      post();
+      return;
+    }
+    stepping = !e.altKey && opens.indexOf(e.key) < 0;
+  });
+  select.addEventListener('change', function () { if (!stepping) post(); });
+  select.addEventListener('blur', function () {
+    // It is still the active element when only the window lost the focus.
+    if (document.activeElement !== select) post();
+  });
+
+  // The calendar a choice led to takes the focus back to where it was made.
+  try {
+    if (sessionStorage.getItem('zone-picked')) {
+      sessionStorage.removeItem('zone-picked');
+      select.focus();
+    }
+  } catch (e) { /* storage is blocked */ }
 
   if (!form.hasAttribute('data-detect')) return;
   var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;

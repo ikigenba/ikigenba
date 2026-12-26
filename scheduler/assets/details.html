@@ -1,12 +1,12 @@
 {{/* The form that asks the visitor who they are, for the time they picked.
-     Shown empty at first; filled in when they come back from check-email to
-     correct their address, and when what they sent is answered in place with
+     Shown empty at first; filled in when they come back from check-email, by
+     its link or the browser's Back, and when what they sent is answered in place with
      a problem. The form posts four fields, name, email, phone and note, to
      .SubmitURL. The browser holds them to 100, 254, 40 and 2000 characters.
      Data: .Owner and .Year (layout.html); .When (a When, layout.html);
      .CalendarURL (string, the calendar in the visitor's zone); .SubmitURL
      (string, where the form posts, carrying the time, the zone and, when
-     they came back to correct an address, the secret of the hold this one
+     they came back from check-email, the secret of the hold this one
      replaces); .Name, .Email, .Phone and .Note (strings, what the fields
      hold; each may be empty); .NameMissing (bool, true when it was sent
      without a name), .EmailInvalid (bool, true when it was sent without a

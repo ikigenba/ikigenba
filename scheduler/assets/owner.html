@@ -7,8 +7,9 @@
      carry the hour: an empty hour's button sends open=<.ID>, an open or
      blocked one's sends close=<.ID>. Each week has the id week-<.ID>, so the
      answer can bring him back to the week he was in. A person's name is a
-     link to this same screen with their details showing. The only other form
-     is the one that cancels a call; it has no field.
+     link to this same screen with their details showing, and lands on them:
+     they take the focus, so that a screen reader reads on from there. The
+     only other form is the one that cancels a call; it has no field.
 
      Data:
      .Owner (layout.html; only .Name is used).
@@ -87,11 +88,11 @@
 {{- else if eq .State "open"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open. Close it."><b>Open</b></button>
 {{- else if eq .State "soon"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open, but too soon to book. Close it."><b>Open</b><span>Too soon<i> to book</i></span></button>
 {{- else if eq .State "blocked"}}<button class="hour-cell blocked" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, blocked by Google Calendar. Close it."><b>Blocked</b><span class="why">Google Calendar</span></button>
-{{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}" aria-label="{{template "owner-hour" .}}, {{.Name}}, held"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held</span></a>
-{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Scheduled</span></a>
+{{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, held"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held</span></a>
+{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Scheduled</span></a>
 {{- end}}{{end}}
 {{define "owner-hour"}}{{.When.Date}}, {{.When.Time}}{{end}}
-{{define "owner-details"}}<section class="details" id="details" aria-labelledby="details-name">
+{{define "owner-details"}}<section class="details" id="details" tabindex="-1" aria-labelledby="details-name">
 <h2 id="details-name">{{.Name}}</h2>
 <p>{{.When.Date}}<br>{{.When.Time}}</p>
 {{with .Until}}<p><strong>This video call isn't confirmed yet.</strong> The time is held for {{$.FirstName}} until {{.Time}} {{template "today" .}}.</p>

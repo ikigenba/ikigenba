@@ -5,8 +5,10 @@
      A plain form that posts one field, zone, an IANA name such as
      "America/Chicago", to .ZoneURL; the answer is the calendar in that zone,
      with .ZoneChosen true. scheduler.js, which only these two pages load,
-     posts the form when the visitor changes the zone, and once by itself
-     when .ZoneChosen is false and the browser's own zone is another one.
+     posts the form when the visitor picks another zone, by keyboard only on
+     Enter or on leaving the list, and then puts the focus back on the list;
+     and once by itself when .ZoneChosen is false and the browser's own zone
+     is another one.
      Any name the browser reports may arrive. A name the server does not
      know must also be answered with .ZoneChosen true, or the browser would
      post it again without end. Without script a Change button posts it.
