@@ -313,7 +313,7 @@ func TestAnswersWhateverLearnReturns(t *testing.T) {
 	}
 }
 
-// R-GM2F-RGYS
+// R-QAMI-AY3U
 func TestNoCookies(t *testing.T) {
 	f := newFixture(t)
 	h := web.Handler(f.cfg)

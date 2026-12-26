@@ -101,14 +101,14 @@ func Event(cfg Config, b store.Booking) (title, description string, err error) {
 
 // Build writes one email as the message to send.
 func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, error) {
-	var to string
+	var toName, to string
 	var data map[string]any
 	switch kind {
 	case store.MailConfirm, store.MailAlready, store.MailReminder, store.MailCancelled:
 		if cfg.Base == "" {
 			return nil, ErrNoAddress
 		}
-		to, data = b.Email, visitorData(cfg, kind, b, now)
+		toName, to, data = b.Name, b.Email, visitorData(cfg, kind, b, now)
 	case store.MailOwnerScheduled, store.MailOwnerCancelled:
 		to, data = cfg.Settings.OwnerEmail, ownerData(cfg, b)
 	default:
@@ -135,7 +135,7 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 	var message bytes.Buffer
 	for _, field := range [][2]string{
 		{"From", address(s.OwnerName, s.SendingAccount)},
-		{"To", address("", to)},
+		{"To", address(toName, to)},
 		{"Reply-To", reply},
 		{"Subject", encodeHeader(oneLine(subject.String()))},
 		{"Date", now.UTC().Format(time.RFC1123Z)},
@@ -219,8 +219,14 @@ func encodeBody(w io.Writer, body []byte) error {
 	return q.Close()
 }
 
+// address spells one address for a header. A name that is not plain text is
+// encoded, and any other is quoted, so none is read as a part of the header.
 func address(name, addr string) string {
 	a := mail.Address{Name: oneLine(name), Address: oneLine(addr)}
+	if encoded := encodeHeader(a.Name); encoded != a.Name {
+		a.Name = ""
+		return encoded + "\r\n " + a.String()
+	}
 	return a.String()
 }
 

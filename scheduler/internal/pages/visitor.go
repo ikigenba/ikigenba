@@ -86,6 +86,9 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 	h.page(w, r, http.StatusOK, name, data)
 }
 
+// holdCookie keeps the link of the hold a browser made, for the details page.
+const holdCookie = "hold"
+
 // visit is what the address of the details page asks for.
 type visit struct {
 	start time.Time
@@ -102,19 +105,35 @@ func (h *handler) readVisit(w http.ResponseWriter, r *http.Request) (visit, bool
 		return visit{}, false
 	}
 	v := visit{start: start, zone: h.zone(query.Get("zone"))}
-	if link := query.Get("fix"); link != "" {
-		b, err := h.cfg.Calls.Find(r.Context(), link)
-		switch {
-		case err == nil:
-			if b.State == store.Held {
-				v.fix = &b
+	var err error
+	if v.fix, err = h.held(r, query.Get("fix")); err == nil && v.fix == nil {
+		if c, none := r.Cookie(holdCookie); none == nil {
+			// The browser's own hold counts for its own hour alone.
+			if v.fix, err = h.held(r, c.Value); v.fix != nil && !v.fix.Start.Equal(start) {
+				v.fix = nil
 			}
-		case !errors.Is(err, store.ErrNotFound):
-			h.fail(w, r, err)
-			return visit{}, false
 		}
 	}
+	if err != nil {
+		h.fail(w, r, err)
+		return visit{}, false
+	}
 	return v, true
+}
+
+// held returns the booking a link names while it is a hold, and nil otherwise.
+func (h *handler) held(r *http.Request, link string) (*store.Booking, error) {
+	if link == "" {
+		return nil, nil
+	}
+	b, err := h.cfg.Calls.Find(r.Context(), link)
+	if errors.Is(err, store.ErrNotFound) || err == nil && b.State != store.Held {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
 }
 
 func (v visit) link() string {
@@ -210,6 +229,15 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 	switch {
 	case err == nil:
 		now, zone := h.cfg.Now(), h.zone(b.Zone)
+		http.SetCookie(w, &http.Cookie{
+			Name:     holdCookie,
+			Value:    b.Link,
+			Path:     "/details",
+			MaxAge:   int(b.HoldEnds.Sub(now) / time.Second),
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
 		h.page(w, r, http.StatusOK, "check-email", checkEmailPage{
 			site:   h.site(now),
 			When:   when.At(b.Start, zone),

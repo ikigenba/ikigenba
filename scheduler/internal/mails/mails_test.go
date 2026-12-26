@@ -285,7 +285,7 @@ func TestVisitorEmailsNeedAnAddress(t *testing.T) {
 	}
 }
 
-// R-JK5P-1IH7
+// R-QD2B-2HL8
 func TestHeaders(t *testing.T) {
 	b := booking()
 	for _, kind := range allMails {
@@ -309,9 +309,9 @@ func TestHeaders(t *testing.T) {
 				t.Errorf("%s: %v", kind, names)
 			}
 
-			to := b.Email
+			to, toName := b.Email, b.Name
 			if slices.Contains(owner, kind) {
-				to = "sam@example.com"
+				to, toName = "sam@example.com", ""
 			}
 			reply := []string{"sam@example.com"}
 			if sending != "sam@example.com" {
@@ -332,6 +332,9 @@ func TestHeaders(t *testing.T) {
 				if name == "From" && list[0].Name != "Sam Öwner" {
 					t.Errorf("%s: from %q", kind, list[0].Name)
 				}
+				if name == "To" && list[0].Name != toName {
+					t.Errorf("%s: to %q, want %q", kind, list[0].Name, toName)
+				}
 			}
 			if date, err := h.Date(); err != nil || !date.Equal(now) {
 				t.Errorf("%s: %v %v", kind, date, err)
@@ -341,6 +344,45 @@ func TestHeaders(t *testing.T) {
 			}
 			if media, _, err := mime.ParseMediaType(h.Get("Content-Type")); err != nil || media != "multipart/alternative" {
 				t.Errorf("%s: %q %v", kind, media, err)
+			}
+		}
+	}
+}
+
+// R-QEA7-G9BX
+func TestVisitorIsAddressedByName(t *testing.T) {
+	const typed = "=?utf-8?q?Eve_=3Ceve=40example.com=3E?="
+	for name, want := range map[string]string{
+		"Pat Olson":                                "Pat Olson",
+		"Olson, Pat":                               "Olson, Pat",
+		`Pat "Patty" O'Neil \`:                     `Pat "Patty" O'Neil \`,
+		`Pat" <eve@example.com>, "Olson`:           `Pat" <eve@example.com>, "Olson`,
+		"eve@example.com, Pat":                     "eve@example.com, Pat",
+		"Pat (Olson); <eve@example.com>:":          "Pat (Olson); <eve@example.com>:",
+		"Zoë, \"李\" <eve@example.com>":             "Zoë, \"李\" <eve@example.com>",
+		"Pat\r\nBcc: eve@example.com\x00\u2028Lee": "Pat  Bcc: eve@example.com  Lee",
+		"Zoë\r\nBcc: eve@example.com":              "Zoë  Bcc: eve@example.com",
+		typed:                                      typed,
+		strings.Repeat("a", 100):                   strings.Repeat("a", 100),
+		strings.Repeat(`"`, 100):                   strings.Repeat(`"`, 100),
+		strings.Repeat("𝒫", 100):                   strings.Repeat("𝒫", 100),
+	} {
+		b := booking()
+		b.Name = name
+		for _, kind := range visitor {
+			raw := build(t, config(), kind, b)
+			for line := range strings.SplitSeq(string(raw), "\r\n") {
+				if len(line) > 998 {
+					t.Errorf("%s to %q: a line of %d bytes", kind, name, len(line))
+				}
+			}
+			to := read(t, raw).header.Get("To")
+			if strings.ContainsFunc(to, func(r rune) bool { return r < ' ' || r > '~' }) || strings.Contains(to, typed) {
+				t.Errorf("%s to %q: %q", kind, name, to)
+			}
+			list, err := mail.ParseAddressList(to)
+			if err != nil || len(list) != 1 || list[0].Name != want || list[0].Address != b.Email {
+				t.Errorf("%s to %q: %q reads as %v, %v", kind, name, to, list, err)
 			}
 		}
 	}

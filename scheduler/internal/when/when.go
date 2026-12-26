@@ -24,6 +24,29 @@ const (
 	clockLayout = "3:04 PM"
 )
 
+// renamed gives the present name of a place whose zone's name has an old one,
+// or in Ho Chi Minh City's case a short one. Some browsers send the old names.
+var renamed = map[string]string{
+	"Africa/Asmera":      "Asmara",
+	"America/Godthab":    "Nuuk",
+	"Asia/Ashkhabad":     "Ashgabat",
+	"Asia/Calcutta":      "Kolkata",
+	"Asia/Chungking":     "Chongqing",
+	"Asia/Dacca":         "Dhaka",
+	"Asia/Katmandu":      "Kathmandu",
+	"Asia/Macao":         "Macau",
+	"Asia/Rangoon":       "Yangon",
+	"Asia/Saigon":        "Ho Chi Minh City",
+	"Asia/Ho_Chi_Minh":   "Ho Chi Minh City",
+	"Asia/Thimbu":        "Thimphu",
+	"Asia/Ujung_Pandang": "Makassar",
+	"Asia/Ulan_Bator":    "Ulaanbaatar",
+	"Atlantic/Faeroe":    "Faroe",
+	"Europe/Kiev":        "Kyiv",
+	"Pacific/Ponape":     "Pohnpei",
+	"Pacific/Truk":       "Chuuk",
+}
+
 // Moment is one hour as a person reads it.
 type Moment struct{ Date, Time, Start, Zone string }
 
@@ -81,6 +104,9 @@ func Name(l *time.Location) string {
 		return MountainTime
 	case "America/Los_Angeles":
 		return PacificTime
+	}
+	if place, ok := renamed[name]; ok {
+		return place + CityTime
 	}
 	city := name[strings.LastIndexByte(name, '/')+1:]
 	return strings.ReplaceAll(city, "_", " ") + CityTime

@@ -101,7 +101,7 @@ func TestZone(t *testing.T) {
 	}
 }
 
-// R-HXMI-OIVV
+// R-QBUE-OPUJ
 func TestName(t *testing.T) {
 	for name, want := range map[string]string{
 		"America/New_York":               when.EasternTime,
@@ -112,6 +112,24 @@ func TestName(t *testing.T) {
 		"America/Port_of_Spain":          "Port of Spain" + when.CityTime,
 		"America/Argentina/Buenos_Aires": "Buenos Aires" + when.CityTime,
 		"UTC":                            "UTC" + when.CityTime,
+		"Africa/Asmera":                  "Asmara" + when.CityTime,
+		"America/Godthab":                "Nuuk" + when.CityTime,
+		"Asia/Ashkhabad":                 "Ashgabat" + when.CityTime,
+		"Asia/Calcutta":                  "Kolkata" + when.CityTime,
+		"Asia/Chungking":                 "Chongqing" + when.CityTime,
+		"Asia/Dacca":                     "Dhaka" + when.CityTime,
+		"Asia/Katmandu":                  "Kathmandu" + when.CityTime,
+		"Asia/Macao":                     "Macau" + when.CityTime,
+		"Asia/Rangoon":                   "Yangon" + when.CityTime,
+		"Asia/Saigon":                    "Ho Chi Minh City" + when.CityTime,
+		"Asia/Ho_Chi_Minh":               "Ho Chi Minh City" + when.CityTime,
+		"Asia/Thimbu":                    "Thimphu" + when.CityTime,
+		"Asia/Ujung_Pandang":             "Makassar" + when.CityTime,
+		"Asia/Ulan_Bator":                "Ulaanbaatar" + when.CityTime,
+		"Atlantic/Faeroe":                "Faroe" + when.CityTime,
+		"Europe/Kiev":                    "Kyiv" + when.CityTime,
+		"Pacific/Ponape":                 "Pohnpei" + when.CityTime,
+		"Pacific/Truk":                   "Chuuk" + when.CityTime,
 	} {
 		if got := when.Name(zone(t, name)); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
@@ -208,6 +226,11 @@ func TestChoices(t *testing.T) {
 		if got := when.Choices(zone(t, "America/Phoenix")); !reflect.DeepEqual(got, phoenix) {
 			t.Fatalf("%+v", got)
 		}
+	}
+	// A zone sent under an old name keeps it as its id.
+	calcutta := append(want(""), when.Choice{ID: "Asia/Calcutta", Name: "Kolkata" + when.CityTime, Selected: true})
+	if got := when.Choices(zone(t, "Asia/Calcutta")); !reflect.DeepEqual(got, calcutta) {
+		t.Fatalf("%+v", got)
 	}
 }
 
