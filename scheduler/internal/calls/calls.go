@@ -1,0 +1,296 @@
+// Package calls is the engine: what holding, confirming and cancelling a call
+// do and in which order, and the pass that runs behind them.
+package calls
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
+
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
+	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
+)
+
+const (
+	// Every is the wait between two passes.
+	Every = 2 * time.Minute
+	// Fresh is how long the busy times a pass read are trusted.
+	Fresh = 10 * time.Minute
+	// RemindBefore is how long before a call its reminder may go out.
+	RemindBefore = 24 * time.Hour
+)
+
+// The states of an hour.
+const (
+	Open      = "open"
+	Soon      = "soon"
+	Held      = "held"
+	Scheduled = "scheduled"
+	Blocked   = "blocked"
+)
+
+var (
+	// ErrBlocked refuses to confirm a hold whose hour the calendar has taken.
+	ErrBlocked = errors.New("calls: the hour is taken on the calendar")
+	// ErrUnavailable says that Google could not be asked, or that the engine
+	// has stopped.
+	ErrUnavailable = errors.New("calls: unavailable")
+)
+
+// slot is how long a call lasts.
+const slot = time.Hour
+
+// Config is what an engine works with.
+type Config struct {
+	Store        *store.Store
+	Google       *google.Client
+	Settings     settings.Settings
+	ServicesPath string
+	Telemetry    *telemetry.Writer
+	Now          func() time.Time
+	After        func(d time.Duration) <-chan time.Time
+}
+
+// Hour is an hour that is opened or occupied, and what it is to a visitor.
+type Hour struct {
+	Start   time.Time
+	State   string
+	Opened  bool
+	Booking *store.Booking
+}
+
+// Engine holds, confirms and cancels calls, and runs the pass behind them. It
+// is safe for concurrent use. Locks are taken in the order errand, calendar,
+// changes, mu.
+type Engine struct {
+	cfg  Config
+	zone *time.Location
+
+	// life ends when Stop gives up waiting: everything under way is then
+	// abandoned. halt is closed as soon as Stop is called.
+	life    context.Context
+	abandon context.CancelFunc
+	halt    chan struct{}
+	work    sync.WaitGroup
+
+	// errand is held by the one run of the errands there is at a time, and
+	// guards sent: the emails Gmail accepted whose rows could not be removed.
+	errand sync.Mutex
+	sent   map[int64]bool
+
+	// calendar is held over every change to the calendar: a whole Confirm, and
+	// the removal of one event.
+	calendar sync.Mutex
+
+	// changes is held over every hold, scheduling and cancellation and its
+	// record, so that the engine knows which call ended a booking and the
+	// trail tells the changes in the order they happened.
+	changes sync.Mutex
+
+	// mu guards what follows.
+	mu       sync.Mutex
+	stopped  bool
+	prompted bool // the errands are to run once more
+	running  bool // a goroutine is seeing to prompted
+	contacts [2]contact
+	busy     []google.Busy // of the last pass that read them
+	read     time.Time     // when it had, zero before the first
+}
+
+// New returns an engine that does nothing by itself until Start.
+func New(cfg Config) *Engine {
+	life, abandon := context.WithCancel(context.Background())
+	return &Engine{
+		cfg:     cfg,
+		zone:    cfg.Settings.Location(),
+		life:    life,
+		abandon: abandon,
+		halt:    make(chan struct{}),
+		sent:    make(map[int64]bool),
+	}
+}
+
+// Start begins a pass, and another Every after each one's end, until ctx is
+// done or Stop is called.
+func (e *Engine) Start(ctx context.Context) {
+	if !e.begin() {
+		return
+	}
+	go func() {
+		defer e.work.Done()
+		for ctx.Err() == nil && !e.halted() {
+			e.pass()
+			select {
+			case <-ctx.Done():
+			case <-e.halt:
+			case <-e.cfg.After(Every):
+			}
+		}
+	}()
+}
+
+// Stop begins nothing new, lets what is under way finish until ctx is done,
+// then abandons it, and returns when nothing of the engine runs any more.
+func (e *Engine) Stop(ctx context.Context) {
+	e.mu.Lock()
+	if !e.stopped {
+		e.stopped = true
+		close(e.halt)
+	}
+	e.mu.Unlock()
+
+	unhook := context.AfterFunc(ctx, e.abandon)
+	e.work.Wait()
+	unhook()
+	e.abandon()
+}
+
+// begin counts a piece of work Stop waits for, and is false once Stop was
+// called. The caller ends it with work.Done.
+func (e *Engine) begin() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopped {
+		return false
+	}
+	e.work.Add(1)
+	return true
+}
+
+func (e *Engine) halted() bool {
+	select {
+	case <-e.halt:
+		return true
+	default:
+		return false
+	}
+}
+
+// outlive returns a context with ctx's values that ends only when the engine
+// abandons its work, whatever becomes of ctx.
+func (e *Engine) outlive(ctx context.Context) (context.Context, context.CancelFunc) {
+	return e.within(context.WithoutCancel(ctx))
+}
+
+// within returns a context that ends with ctx, or when the engine abandons its
+// work.
+func (e *Engine) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(ctx)
+	unhook := context.AfterFunc(e.life, cancel)
+	return out, func() {
+		unhook()
+		cancel()
+	}
+}
+
+// Learn keeps the user id of c when c is one of the two Google accounts.
+func (e *Engine) Learn(ctx context.Context, c identity.Caller) error {
+	if c.UserID == "" ||
+		!strings.EqualFold(c.Email, e.cfg.Settings.CalendarAccount) &&
+			!strings.EqualFold(c.Email, e.cfg.Settings.SendingAccount) {
+		return nil
+	}
+	known, err := e.cfg.Store.UserID(ctx, c.Email)
+	if err != nil || known == c.UserID {
+		return err
+	}
+	return e.cfg.Store.Learn(ctx, c.Email, c.UserID)
+}
+
+// Hours returns the hours not before from that are opened or occupied, but
+// for those gone by without a call.
+func (e *Engine) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
+	stored, err := e.cfg.Store.Hours(ctx, from)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	busy := e.busy
+	e.mu.Unlock()
+	now := e.cfg.Now()
+
+	hours := make([]Hour, 0, len(stored))
+	for _, s := range stored {
+		h := Hour{Start: s.Start, Opened: s.Opened, Booking: s.Booking}
+		switch {
+		case s.Booking != nil && s.Booking.State == store.Scheduled:
+			h.State = Scheduled
+		case !s.Start.After(now):
+			continue
+		case s.Booking != nil && s.Booking.State == store.Held:
+			h.State = Held
+		case s.Booking != nil:
+			h.State, h.Booking = Blocked, nil
+		case conflicts(s.Start, busy):
+			h.State = Blocked
+		case !bookable(s.Start, now):
+			h.State = Soon
+		default:
+			h.State = Open
+		}
+		hours = append(hours, h)
+	}
+	return hours, nil
+}
+
+// OpenTimes opens the hours that start then and returns how many were not.
+func (e *Engine) OpenTimes(ctx context.Context, starts []time.Time) (int, error) {
+	return e.change(ctx, "opened", starts, e.cfg.Store.Open)
+}
+
+// CloseTimes closes the hours that start then and returns how many were open.
+func (e *Engine) CloseTimes(ctx context.Context, starts []time.Time) (int, error) {
+	return e.change(ctx, "closed", starts, e.cfg.Store.Close)
+}
+
+func (e *Engine) change(ctx context.Context, how string, starts []time.Time, apply func(context.Context, []time.Time) (int, error)) (int, error) {
+	if !e.begin() {
+		return 0, ErrUnavailable
+	}
+	defer e.work.Done()
+	ctx, cancel := e.within(ctx)
+	defer cancel()
+	n, err := apply(ctx, starts)
+	if err != nil {
+		return n, err
+	}
+	if n > 0 {
+		e.cfg.Telemetry.Emit(ctx, trail.TimesChanged, telemetry.Attrs{"change": how, "hours": int64(n)})
+	}
+	return n, nil
+}
+
+// Find returns the booking with that link.
+func (e *Engine) Find(ctx context.Context, link string) (store.Booking, error) {
+	return e.cfg.Store.ByLink(ctx, link)
+}
+
+// bookable says whether an hour from start leaves the owner his notice.
+func bookable(start, now time.Time) bool {
+	return start.After(now.Add(store.Notice))
+}
+
+// conflicts says whether one of busy takes away the hour from start.
+func conflicts(start time.Time, busy []google.Busy) bool {
+	end := start.Add(slot)
+	for _, b := range busy {
+		if b.Start.Before(end) && b.End.After(start) {
+			return true
+		}
+	}
+	return false
+}
+
+// lastDay is the midnight that ends the last day that can be opened.
+func lastDay(now time.Time, zone *time.Location) time.Time {
+	y, m, d := now.In(zone).Date()
+	return time.Date(y, m, d+when.AheadDays+1, 0, 0, 0, 0, zone)
+}

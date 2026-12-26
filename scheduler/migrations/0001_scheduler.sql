@@ -1,0 +1,10 @@
+CREATE TABLE times (start INTEGER PRIMARY KEY);
+CREATE TABLE bookings (id TEXT PRIMARY KEY, link TEXT NOT NULL UNIQUE, start INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'scheduled', 'cancelled', 'expired')), live INTEGER NOT NULL CHECK (live = 0 AND state <> 'held' OR live = 1 AND state IN ('held', 'scheduled')), hold_ends INTEGER NOT NULL, event INTEGER NOT NULL CHECK (event IN (0, 1)), reminded INTEGER NOT NULL CHECK (reminded IN (0, 1)), name TEXT NOT NULL, email TEXT NOT NULL, email_key TEXT NOT NULL, phone TEXT NOT NULL, note TEXT NOT NULL, zone TEXT NOT NULL) WITHOUT ROWID;
+CREATE UNIQUE INDEX bookings_hour ON bookings (start) WHERE state IN ('held', 'scheduled');
+CREATE UNIQUE INDEX bookings_person ON bookings (email_key) WHERE live = 1;
+CREATE INDEX bookings_event ON bookings (start) WHERE event = 1;
+CREATE TABLE mails (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, booking TEXT NOT NULL, attempts INTEGER NOT NULL, due INTEGER NOT NULL);
+CREATE INDEX mails_due ON mails (due);
+CREATE TABLE counted (kind TEXT NOT NULL, address TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX counted_at ON counted (kind, address, at);
+CREATE TABLE accounts (email TEXT PRIMARY KEY, user_id TEXT NOT NULL) WITHOUT ROWID;

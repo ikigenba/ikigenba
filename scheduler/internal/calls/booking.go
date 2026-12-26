@@ -1,0 +1,257 @@
+package calls
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
+
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
+	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
+	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
+)
+
+// Who or what cancelled a booking, as the trail tells it.
+const (
+	byVisitor    = "visitor"
+	byOwner      = "owner"
+	byCalendar   = "calendar"
+	byConflict   = "conflict"
+	byCorrection = "correction"
+)
+
+// Request holds the hour r asks for, for the client at address.
+func (e *Engine) Request(ctx context.Context, address string, r store.Request) (store.Booking, error) {
+	if !e.begin() {
+		return store.Booking{}, ErrUnavailable
+	}
+	defer e.work.Done()
+	ctx, cancel := e.outlive(ctx)
+	defer cancel()
+
+	if err := e.cfg.Store.Admit(ctx, address); err != nil {
+		return store.Booking{}, err
+	}
+	offered, err := e.offered(ctx, r.Start)
+	if err != nil {
+		return store.Booking{}, err
+	}
+	if !offered {
+		return store.Booking{}, store.ErrTaken
+	}
+	l, err := e.list(ctx, r.Start, r.Start.Add(slot), false)
+	if err != nil {
+		return store.Booking{}, unavailable(err)
+	}
+	if err := e.check(ctx); err != nil {
+		return store.Booking{}, unavailable(err)
+	}
+	if conflicts(r.Start, l.busy) {
+		return store.Booking{}, store.ErrTaken
+	}
+
+	held, err := e.hold(ctx, r)
+	if err == nil || errors.Is(err, store.ErrAlready) {
+		e.prompt()
+	}
+	return held, err
+}
+
+// offered says whether the hour from start is opened and leaves the owner his
+// notice.
+func (e *Engine) offered(ctx context.Context, start time.Time) (bool, error) {
+	if !bookable(start, e.cfg.Now()) {
+		return false, nil
+	}
+	hours, err := e.cfg.Store.Hours(ctx, start)
+	if err != nil {
+		return false, err
+	}
+	return len(hours) > 0 && hours[0].Start.Equal(start) && hours[0].Opened, nil
+}
+
+// hold makes the hold and records it, and the end of the one it replaced.
+func (e *Engine) hold(ctx context.Context, r store.Request) (store.Booking, error) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	fixed, err := e.cfg.Store.ByLink(ctx, r.Fix)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Booking{}, err
+	}
+	held, err := e.cfg.Store.Hold(ctx, r)
+	if err != nil {
+		return held, err
+	}
+	e.record(ctx, trail.BookingHeld, held)
+	// Nothing else schedules or cancels while changes is held, so the store
+	// replaced the hold if it had not ended when the new one was made.
+	made := held.HoldEnds.Add(-store.HoldFor)
+	if fixed.State == store.Held && fixed.HoldEnds.After(made) {
+		e.recordCancelled(ctx, fixed, byCorrection)
+	}
+	return held, nil
+}
+
+// Confirm schedules the held booking with that link and puts it on the
+// calendar. Any other booking is returned as it is.
+func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error) {
+	if !e.begin() {
+		return store.Booking{}, ErrUnavailable
+	}
+	defer e.work.Done()
+	ctx, cancel := e.outlive(ctx)
+	defer cancel()
+	e.calendar.Lock()
+	defer e.calendar.Unlock()
+
+	b, err := e.cfg.Store.ByLink(ctx, link)
+	if err != nil || b.State != store.Held {
+		return b, err
+	}
+	l, err := e.list(ctx, b.Start, b.Start.Add(slot), false)
+	if err != nil {
+		return b, unavailable(err)
+	}
+	if conflicts(b.Start, without(l.busy, b.ID)) {
+		return e.giveUp(ctx, b)
+	}
+	title, description, err := mails.Event(e.mails(), b)
+	if err != nil {
+		return b, ErrUnavailable
+	}
+
+	// The mark comes before the event, so that whatever happens in between
+	// the pass knows there may be one to remove.
+	marked, err := e.cfg.Store.Mark(ctx, b.ID)
+	if err != nil {
+		return b, err
+	}
+	if marked.State != store.Held {
+		return marked, nil
+	}
+	err = e.ask(ctx, calendarAccount, func(a google.Account) error {
+		return e.cfg.Google.Insert(ctx, a, google.Event{
+			ID:          b.ID,
+			Summary:     title,
+			Description: description,
+			Location:    e.cfg.Settings.MeetURL,
+			Start:       b.Start,
+			End:         b.Start.Add(slot),
+			GuestName:   b.Name,
+			GuestEmail:  b.Email,
+		})
+	})
+	if err != nil {
+		return marked, unavailable(err)
+	}
+
+	scheduled, err := e.schedule(ctx, b.ID)
+	if err != nil {
+		return marked, err
+	}
+	if scheduled.State == store.Scheduled {
+		e.prompt()
+	}
+	return scheduled, nil
+}
+
+// schedule turns a hold that Confirm found into a call and records it, unless
+// it has ended. Only Confirm schedules, one at a time.
+func (e *Engine) schedule(ctx context.Context, id string) (store.Booking, error) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	b, err := e.cfg.Store.Schedule(ctx, id)
+	if err == nil && b.State == store.Scheduled {
+		e.record(ctx, trail.BookingScheduled, b)
+	}
+	return b, err
+}
+
+// giveUp cancels a hold whose hour the calendar has taken. One that ended by
+// itself meanwhile is given up already.
+func (e *Engine) giveUp(ctx context.Context, b store.Booking) (store.Booking, error) {
+	given, err := e.cancel(ctx, b.ID, byConflict)
+	switch {
+	case err == nil:
+		e.prompt()
+	case !errors.Is(err, store.ErrNotCancellable):
+		return b, err
+	}
+	return given, ErrBlocked
+}
+
+// CancelLink cancels the booking with that link as its visitor.
+func (e *Engine) CancelLink(ctx context.Context, link string) (store.Booking, error) {
+	if !e.begin() {
+		return store.Booking{}, ErrUnavailable
+	}
+	defer e.work.Done()
+	ctx, cancel := e.outlive(ctx)
+	defer cancel()
+
+	b, err := e.cfg.Store.ByLink(ctx, link)
+	if err != nil {
+		return b, err
+	}
+	b, err = e.cancel(ctx, b.ID, byVisitor)
+	if err == nil {
+		e.prompt()
+	}
+	return b, err
+}
+
+// CancelCall cancels the scheduled booking with that id as the owner.
+func (e *Engine) CancelCall(ctx context.Context, id string) (store.Booking, error) {
+	if !e.begin() {
+		return store.Booking{}, ErrUnavailable
+	}
+	defer e.work.Done()
+	ctx, cancel := e.outlive(ctx)
+	defer cancel()
+
+	b, err := e.cancel(ctx, id, byOwner)
+	if err == nil {
+		e.prompt()
+	}
+	return b, err
+}
+
+// cancel cancels a booking in the store and records it.
+func (e *Engine) cancel(ctx context.Context, id, by string) (store.Booking, error) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	b, err := e.cfg.Store.Cancel(ctx, id, by == byOwner || by == byCalendar)
+	if err == nil {
+		e.recordCancelled(ctx, b, by)
+	}
+	return b, err
+}
+
+// mails is what an email or an event is written with, the scheduler's own
+// address read anew each time.
+func (e *Engine) mails() mails.Config {
+	return mails.Config{Settings: e.cfg.Settings, Base: urls.Own(e.cfg.ServicesPath)}
+}
+
+func (e *Engine) record(ctx context.Context, name string, b store.Booking) {
+	e.cfg.Telemetry.Emit(ctx, name, telemetry.Attrs{"booking": b.ID, "start": when.ID(b.Start)})
+}
+
+func (e *Engine) recordCancelled(ctx context.Context, b store.Booking, by string) {
+	e.cfg.Telemetry.Emit(ctx, trail.BookingCancelled, telemetry.Attrs{"booking": b.ID, "start": when.ID(b.Start), "by": by})
+}
+
+// without returns the busy times but the event with that id.
+func without(busy []google.Busy, id string) []google.Busy {
+	var rest []google.Busy
+	for _, b := range busy {
+		if b.ID != id {
+			rest = append(rest, b)
+		}
+	}
+	return rest
+}

@@ -1,0 +1,138 @@
+// Package store owns scheduler's records: opened hours, bookings, outgoing
+// mail, the counts behind the limits and the two accounts' user ids.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/ikigenba/ikigenba/appkit/db"
+)
+
+// The states of a booking.
+const (
+	Held      = "held"
+	Scheduled = "scheduled"
+	Cancelled = "cancelled"
+	Expired   = "expired"
+)
+
+// The lengths of a hold, of the notice a call needs and of the counting windows.
+const (
+	HoldFor       = 2 * time.Hour
+	Notice        = 48 * time.Hour
+	RequestWindow = time.Hour
+	EmailWindow   = 24 * time.Hour
+)
+
+// The kinds of email.
+const (
+	MailConfirm        = "confirm"
+	MailAlready        = "already-booked"
+	MailReminder       = "reminder"
+	MailCancelled      = "cancelled"
+	MailOwnerScheduled = "owner-scheduled"
+	MailOwnerCancelled = "owner-cancelled"
+)
+
+// Unreachable is the public answer when the records cannot be reached.
+const Unreachable string = "The scheduler's records are unavailable. Please try again in a few minutes."
+
+// Store errors distinguish the refusals of a change from a database failure.
+var (
+	ErrUnreachable    = errors.New("database unreachable")
+	ErrLimit          = errors.New("limit reached")
+	ErrTaken          = errors.New("hour not available")
+	ErrAlready        = errors.New("address already has a booking")
+	ErrNotFound       = errors.New("booking not found")
+	ErrNotCancellable = errors.New("booking cannot be cancelled")
+)
+
+// Config supplies the clock, the randomness and the limits; none has a default.
+type Config struct {
+	Now                                     func() time.Time
+	Rand                                    io.Reader
+	RequestsPerHour, MaxHolds, EmailsPerDay int
+}
+
+// Store owns the records over an existing database handle.
+type Store struct {
+	d    *db.DB
+	cfg  Config
+	rand sync.Mutex
+}
+
+// New builds a store without opening a database.
+func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
+
+// Booking is one person's hold on one hour; its State is its state now.
+type Booking struct {
+	ID, Link                       string
+	Start                          time.Time
+	State                          string
+	HoldEnds                       time.Time
+	Name, Email, Phone, Note, Zone string
+	Event                          bool
+}
+
+// Request asks to hold an hour; Fix is the link of the hold it corrects.
+type Request struct {
+	Start                               time.Time
+	Name, Email, Phone, Note, Zone, Fix string
+}
+
+// Hour is an hour that is opened, occupied by a booking, or both.
+type Hour struct {
+	Start   time.Time
+	Opened  bool
+	Booking *Booking
+}
+
+// Mail is a queued email.
+type Mail struct {
+	ID            int64
+	Kind, Booking string
+	Attempts      int
+}
+
+// read runs fn in a read transaction, giving it the time now in milliseconds.
+func (s *Store) read(ctx context.Context, fn func(tx *sql.Tx, now int64) error) error {
+	return reached(s.d.Read(ctx, func(tx *sql.Tx) error { return fn(tx, s.cfg.Now().UnixMilli()) }))
+}
+
+// write runs fn in the write transaction. The clock is read inside it, so a
+// change that waited for another one is judged by the time it is made.
+func (s *Store) write(ctx context.Context, fn func(tx *sql.Tx, now int64) error) error {
+	return reached(s.d.Write(ctx, func(tx *sql.Tx) error { return fn(tx, s.cfg.Now().UnixMilli()) }))
+}
+
+// reached marks every failure that is not a refusal as the database's.
+func reached(err error) error {
+	for _, refusal := range []error{ErrLimit, ErrTaken, ErrNotFound} {
+		if errors.Is(err, refusal) {
+			return refusal
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return nil
+}
+
+func exec(ctx context.Context, tx *sql.Tx, q string, args ...any) error {
+	_, err := tx.ExecContext(ctx, q, args...)
+	return err
+}
+
+func count(ctx context.Context, tx *sql.Tx, q string, args ...any) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+func instant(ms int64) time.Time { return time.UnixMilli(ms).UTC() }

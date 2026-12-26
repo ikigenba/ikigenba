@@ -1,0 +1,784 @@
+package calls_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
+
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
+	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+)
+
+const client = "192.0.2.1"
+
+func TestConflicts(t *testing.T) {
+	// R-IWZL-RVE0
+	w := newWorld(t)
+	hour := func(h, m int) time.Time {
+		return time.Date(2027, 1, 7, h, m, 0, 0, chicago())
+	}
+	nine, ten, eleven := hour(9, 0), hour(10, 0), hour(11, 0)
+	w.open(nine, ten, eleven)
+	w.start()
+	taken := func(what string, want ...time.Time) {
+		t.Helper()
+		w.pass()
+		for _, h := range []time.Time{nine, ten, eleven} {
+			state := calls.Open
+			if slices.Contains(want, h) {
+				state = calls.Blocked
+			}
+			wantEqual(t, what+" at "+h.Format(time.Kitchen), w.state(h), state)
+		}
+	}
+	taken("nothing")
+	for _, c := range []struct {
+		what     string
+		from, to time.Time
+		want     []time.Time
+	}{
+		{"an event 10:00 to 11:00", ten, eleven, []time.Time{ten}},
+		{"an event 10:30 to 10:45", hour(10, 30), hour(10, 45), []time.Time{ten}},
+		{"an event 9:59 to 11:01", hour(9, 59), hour(11, 1), []time.Time{nine, ten, eleven}},
+		{"an event over the day", hour(0, 0), hour(23, 0), []time.Time{nine, ten, eleven}},
+		{"an event 10:59 to 11:00", hour(10, 59), eleven, []time.Time{ten}},
+	} {
+		w.google.put("theirs", c.from, c.to)
+		taken(c.what, c.want...)
+		for _, h := range []time.Time{nine, ten, eleven} {
+			if slices.Contains(c.want, h) {
+				_, err := w.engine.Request(t.Context(), c.what+h.String(), ask(h, "dana@example.com"))
+				wantErr(t, err, store.ErrTaken)
+			} else {
+				b, err := w.engine.Request(t.Context(), c.what+h.String(), ask(h, "dana@example.com"))
+				w.must(err)
+				_, err = w.engine.CancelLink(t.Context(), b.Link)
+				w.must(err)
+			}
+		}
+	}
+	w.google.remove("theirs")
+
+	// The scheduler's own events take nothing, wherever the owner put them:
+	// a call's, moved over 10:00, while its booking is marked.
+	call := w.scheduled(thursday.Add(24*time.Hour), "eve@example.com")
+	w.google.put(call.ID, ten, eleven)
+	taken("a marked booking's event")
+	b, err := w.engine.Request(t.Context(), "own", ask(ten, "dana@example.com"))
+	w.must(err)
+
+	// Nor does that of the booking being confirmed, though it is not marked.
+	w.google.put(b.ID, ten, eleven)
+	b, err = w.engine.Confirm(t.Context(), b.Link)
+	w.must(err)
+	wantEqual(t, "state", b.State, store.Scheduled)
+
+	// An event of a booking that is not marked takes its hour from others.
+	finn := w.held(thursday.Add(25*time.Hour), "finn@example.com")
+	w.google.put(finn.ID, nine, ten)
+	_, err = w.engine.Request(t.Context(), "unmarked", ask(nine, "gina@example.com"))
+	wantErr(t, err, store.ErrTaken)
+
+	// And one marked only once the list was asked for is not known as ours.
+	w.google.on(opList, func(context.Context, request) verdict {
+		_, err := w.store.Mark(context.Background(), finn.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		return verdict{}
+	})
+	w.pass()
+	wantEqual(t, "marked too late", w.state(nine), calls.Blocked)
+	w.pass()
+	wantEqual(t, "marked in time", w.state(nine), calls.Open)
+}
+
+func TestRequest(t *testing.T) {
+	// R-M21P-3LIW
+	t.Run("held", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		r := ask(thursday, "dana@example.com")
+		got, err := w.engine.Request(t.Context(), client, r)
+		w.must(err)
+		wantEqual(t, "booking", got, w.booking(got.ID))
+		wantEqual(t, "request", store.Request{Start: got.Start, Name: got.Name, Email: got.Email, Phone: got.Phone, Note: got.Note, Zone: got.Zone}, r)
+		wantEqual(t, "state", got.State, store.Held)
+		listed := w.google.log(opList)[0].query
+		wantEqual(t, "from", parse(t, listed["timeMin"][0]), thursday)
+		wantEqual(t, "to", parse(t, listed["timeMax"][0]), thursday.Add(time.Hour))
+		if w.connections.asks(sendingUser, sendingEmail) == 0 {
+			t.Error("the sending account was not checked")
+		}
+	})
+	t.Run("limit", func(t *testing.T) {
+		w := newWorld(t)
+		for range 5 {
+			w.must(w.store.Admit(t.Context(), client))
+		}
+		// The limit is told before the hour, which is not even opened.
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrLimit)
+		wantEqual(t, "contacts", w.connections.total(), 0)
+	})
+	t.Run("counted", func(t *testing.T) {
+		w := newWorld(t)
+		for range 5 {
+			_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+			wantErr(t, err, store.ErrTaken)
+		}
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrLimit)
+	})
+	t.Run("not offered", func(t *testing.T) {
+		w := newWorld(t)
+		near := monday.Add(store.Notice)
+		w.open(near, thursday.Add(time.Hour))
+		for _, start := range []time.Time{near, thursday, thursday.Add(30 * time.Minute)} {
+			_, err := w.engine.Request(t.Context(), client, ask(start, "dana@example.com"))
+			wantErr(t, err, store.ErrTaken)
+		}
+		// Occupied, but closed.
+		w.held(thursday, "eve@example.com")
+		w.must(closeHour(w, thursday))
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrTaken)
+		wantEqual(t, "contacts", w.connections.total(), 0)
+	})
+	t.Run("Google failing", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		w.google.put("theirs", thursday, thursday.Add(time.Hour))
+		w.google.fail(opList, 500)
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, calls.ErrUnavailable)
+		w.google.on(opList, nil)
+		w.connections.set(sendingUser, 404)
+		// A failure is told before a conflict.
+		_, err = w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, calls.ErrUnavailable)
+		w.connections.set(sendingUser, 0)
+		wantEqual(t, "state", w.state(thursday), calls.Open)
+		wantEqual(t, "emails", w.drain(), []string{})
+	})
+	t.Run("blocked since the last pass", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		w.start()
+		w.google.put("theirs", thursday, thursday.Add(time.Hour))
+		wantEqual(t, "state", w.state(thursday), calls.Open)
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrTaken)
+	})
+	t.Run("what Hold returns", func(t *testing.T) {
+		w := newWorld(t)
+		w.held(thursday, "dana@example.com")
+		w.open(thursday.Add(time.Hour))
+		// The hour is taken as well: Hold tells the visitor the first.
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrAlready)
+		_, err = w.engine.Request(t.Context(), client, ask(thursday, "eve@example.com"))
+		wantErr(t, err, store.ErrTaken)
+	})
+	t.Run("two at once", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		errs := together(2, func(i int) error {
+			_, err := w.engine.Request(t.Context(), client, ask(thursday, []string{"dana@example.com", "eve@example.com"}[i]))
+			return err
+		})
+		if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), store.ErrTaken) {
+			t.Errorf("errors %v, want one hold and one refusal", errs)
+		}
+	})
+}
+
+func parse(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at.UTC()
+}
+
+// together runs n calls started at the same moment and returns their errors.
+func together(n int, call func(i int) error) []error {
+	errs := make([]error, n)
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-begin
+			errs[i] = call(i)
+		})
+	}
+	close(begin)
+	wg.Wait()
+	return errs
+}
+
+func TestConfirm(t *testing.T) {
+	// R-LX63-KIK4
+	confirm := func(w *world, b store.Booking) (store.Booking, error) { return w.engine.Confirm(w.t.Context(), b.Link) }
+	t.Run("not held", func(t *testing.T) {
+		w := newWorld(t)
+		_, err := w.engine.Confirm(t.Context(), "unknown")
+		wantErr(t, err, store.ErrNotFound)
+		call := w.scheduled(thursday, "a@example.com")
+		cancelled := w.scheduled(thursday.Add(time.Hour), "b@example.com")
+		_, err = w.store.Cancel(t.Context(), cancelled.ID, false)
+		w.must(err)
+		ended := w.held(thursday.Add(2*time.Hour), "c@example.com")
+		w.clock.advance(store.HoldFor)
+		for want, b := range map[string]store.Booking{store.Scheduled: call, store.Cancelled: cancelled, store.Expired: ended} {
+			got, err := confirm(w, b)
+			w.must(err)
+			wantEqual(t, "booking", got, w.booking(b.ID))
+			wantEqual(t, "state", got.State, want)
+		}
+		wantEqual(t, "contacts", w.connections.total(), 0)
+	})
+	t.Run("held", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		got, err := confirm(w, b)
+		w.must(err)
+		want := w.booking(b.ID)
+		wantEqual(t, "booking", got, want)
+		wantEqual(t, "state and mark", []any{got.State, got.Event}, []any{store.Scheduled, true})
+		listed := w.google.log(opList)[0].query
+		wantEqual(t, "from", parse(t, listed["timeMin"][0]), thursday)
+		wantEqual(t, "to", parse(t, listed["timeMax"][0]), thursday.Add(time.Hour))
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+	})
+	t.Run("blocked", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.open(thursday.Add(time.Hour))
+		w.google.put("theirs", thursday, thursday.Add(time.Hour))
+		got, err := confirm(w, b)
+		wantErr(t, err, calls.ErrBlocked)
+		wantEqual(t, "booking", got, w.booking(b.ID))
+		wantEqual(t, "state", got.State, store.Cancelled)
+		wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
+		_, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), "dana@example.com"))
+		w.must(err)
+	})
+	t.Run("blocked once it has ended", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.put("theirs", thursday, thursday.Add(time.Hour))
+		w.google.on(opList, func(context.Context, request) verdict {
+			w.clock.advance(store.HoldFor)
+			return verdict{}
+		})
+		got, err := confirm(w, b)
+		wantErr(t, err, calls.ErrBlocked)
+		wantEqual(t, "state", got.State, store.Expired)
+	})
+	t.Run("Google failing", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.fail(opList, 500)
+		got, err := confirm(w, b)
+		wantErr(t, err, calls.ErrUnavailable)
+		wantEqual(t, "booking", got, b)
+		wantEqual(t, "kept", w.booking(b.ID), b)
+		w.google.on(opList, nil)
+		for _, status := range []int{500, 403, 400} {
+			w.google.fail(opInsert, status)
+			got, err = confirm(w, b)
+			wantErr(t, err, calls.ErrUnavailable)
+			marked := b
+			marked.Event = true
+			wantEqual(t, "booking", got, marked)
+			wantEqual(t, "kept", w.booking(b.ID), marked)
+		}
+		w.google.on(opInsert, nil)
+		got, err = confirm(w, b)
+		w.must(err)
+		wantEqual(t, "state", got.State, store.Scheduled)
+	})
+	for name, end := range map[string]func(w *world, b store.Booking) string{
+		"cancelled while Google is asked": func(w *world, b store.Booking) string {
+			_, err := w.engine.CancelLink(w.t.Context(), b.Link)
+			w.must(err)
+			return store.Cancelled
+		},
+		"ended while Google is asked": func(w *world, _ store.Booking) string {
+			w.clock.advance(store.HoldFor)
+			return store.Expired
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.held(thursday, "dana@example.com")
+			gate := w.google.hold(t, opList)
+			var got store.Booking
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got, err = confirm(w, b)
+			}()
+			gate.wait(t)
+			state := end(w, b)
+			gate.release()
+			receive(t, done, "Confirm")
+			w.must(err)
+			wantEqual(t, "state and mark", []any{got.State, got.Event}, []any{state, false})
+			wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
+		})
+	}
+	t.Run("ended while the event is inserted", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.on(opInsert, func(context.Context, request) verdict {
+			w.clock.advance(store.HoldFor)
+			return verdict{}
+		})
+		got, err := confirm(w, b)
+		w.must(err)
+		wantEqual(t, "state", got.State, store.Expired)
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+		w.start()
+		wantEqual(t, "calendar after a pass", w.google.ids(), []string{})
+	})
+}
+
+func TestCancelledContexts(t *testing.T) {
+	// R-BJTH-LTXT
+	t.Run("cancelled before", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		b, err := w.engine.Request(over(), client, ask(thursday, "dana@example.com"))
+		w.must(err)
+		b, err = w.engine.Confirm(over(), b.Link)
+		w.must(err)
+		wantEqual(t, "state", b.State, store.Scheduled)
+		b, err = w.engine.CancelLink(over(), b.Link)
+		w.must(err)
+		wantEqual(t, "state", b.State, store.Cancelled)
+		call := w.scheduled(thursday.Add(time.Hour), "eve@example.com")
+		b, err = w.engine.CancelCall(over(), call.ID)
+		w.must(err)
+		wantEqual(t, "state", b.State, store.Cancelled)
+	})
+	t.Run("cancelled while Google is asked", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday)
+		w.start()
+		during := func(op string, call func(ctx context.Context) error) {
+			t.Helper()
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			w.google.on(op, func(context.Context, request) verdict {
+				leave()
+				return verdict{}
+			})
+			w.must(call(ctx))
+			wantErr(t, ctx.Err(), context.Canceled)
+			w.google.on(op, nil)
+			wantEqual(t, "ready", w.engine.Ready(), true)
+			wantEqual(t, "broken", w.engine.Broken(), []string{})
+		}
+		var b store.Booking
+		during(opList, func(ctx context.Context) (err error) {
+			b, err = w.engine.Request(ctx, client, ask(thursday, "dana@example.com"))
+			return err
+		})
+		during(opInsert, func(ctx context.Context) (err error) {
+			b, err = w.engine.Confirm(ctx, b.Link)
+			return err
+		})
+		wantEqual(t, "state", b.State, store.Scheduled)
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+	})
+	t.Run("a check abandoned by Stop", func(t *testing.T) {
+		w := newWorld(t)
+		gate := w.connections.hold(t, sendingUser)
+		w.engine.Start(context.Background())
+		gate.wait(t)
+		w.engine.Stop(over())
+		wantEqual(t, "broken", w.engine.Broken(), []string{})
+		w.wantRecorded("account.changed")
+	})
+	t.Run("abandoned by Stop", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.start()
+		w.google.hold(t, opInsert)
+		result := make(chan error, 1)
+		go func() {
+			_, err := w.engine.Confirm(t.Context(), b.Link)
+			result <- err
+		}()
+		w.google.await(t, opInsert, 1)
+		w.engine.Stop(over())
+		wantErr(t, receive(t, result, "Confirm"), calls.ErrUnavailable)
+		wantEqual(t, "broken", w.engine.Broken(), []string{})
+		w.wantRecorded("account.changed")
+	})
+}
+
+func TestConfirmTwice(t *testing.T) {
+	// R-J6QS-U1BK
+	settled := func(w *world, b store.Booking) {
+		t := w.t
+		t.Helper()
+		w.start()
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+		wantEqual(t, "state", w.booking(b.ID).State, store.Scheduled)
+		// The hold's own email is no longer wanted; the owner's is sent once.
+		wantEqual(t, "emails", w.google.recipients(t), []string{w.settings.OwnerEmail})
+	}
+	t.Run("at once", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		for _, err := range together(8, func(int) error {
+			got, err := w.engine.Confirm(t.Context(), b.Link)
+			if err == nil && got.State != store.Scheduled {
+				err = errors.New(got.State)
+			}
+			return err
+		}) {
+			w.must(err)
+		}
+		settled(w, b)
+	})
+	t.Run("one after the other", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		for range 2 {
+			_, err := w.engine.Confirm(t.Context(), b.Link)
+			w.must(err)
+		}
+		settled(w, b)
+	})
+	lose := func(w *world) {
+		var once sync.Once
+		w.google.on(opInsert, func(context.Context, request) verdict {
+			var v verdict
+			once.Do(func() { v.lost = true })
+			return v
+		})
+	}
+	t.Run("after a lost answer", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		lose(w)
+		got, err := w.engine.Confirm(t.Context(), b.Link)
+		wantErr(t, err, calls.ErrUnavailable)
+		wantEqual(t, "state", got.State, store.Held)
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+		_, err = w.engine.Confirm(t.Context(), b.Link)
+		w.must(err)
+		wantEqual(t, "inserts", len(w.google.log(opInsert)), 2)
+		settled(w, b)
+	})
+	t.Run("at once with a lost answer", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		lose(w)
+		lost := 0
+		for _, err := range together(2, func(int) error { _, err := w.engine.Confirm(t.Context(), b.Link); return err }) {
+			if err != nil {
+				wantErr(t, err, calls.ErrUnavailable)
+				lost++
+			}
+		}
+		wantEqual(t, "answers lost", lost, 1)
+		settled(w, b)
+	})
+}
+
+func TestEvent(t *testing.T) {
+	// R-774N-VXNA
+	w := newWorld(t)
+	b := w.held(thursday, "dana@example.com")
+	w.address("")
+	got, err := w.engine.Confirm(t.Context(), b.Link)
+	wantErr(t, err, calls.ErrUnavailable)
+	wantEqual(t, "booking", got, b)
+	wantEqual(t, "kept, not marked", w.booking(b.ID), b)
+	wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
+
+	w.address(ownBase)
+	_, err = w.engine.Confirm(t.Context(), b.Link)
+	w.must(err)
+	title, description, err := mails.Event(mails.Config{Settings: w.settings, Base: ownBase}, b)
+	w.must(err)
+	var inserted struct {
+		ID, Summary, Description, Location string
+		Start, End                         struct{ DateTime time.Time }
+		Attendees                          []struct{ Email, DisplayName string }
+	}
+	w.must(json.Unmarshal(w.google.log(opInsert)[0].body, &inserted))
+	wantEqual(t, "words", []string{inserted.ID, inserted.Summary, inserted.Description, inserted.Location},
+		[]string{b.ID, title, description, w.settings.MeetURL})
+	if !inserted.Start.DateTime.Equal(thursday) || !inserted.End.DateTime.Equal(thursday.Add(time.Hour)) {
+		t.Errorf("event from %v to %v", inserted.Start.DateTime, inserted.End.DateTime)
+	}
+	if len(inserted.Attendees) != 1 || inserted.Attendees[0].Email != b.Email || inserted.Attendees[0].DisplayName != b.Name {
+		t.Errorf("guests %v", inserted.Attendees)
+	}
+}
+
+func TestCancel(t *testing.T) {
+	// R-J96L-LKSY
+	w := newWorld(t)
+	theirs := w.scheduled(thursday, "a@example.com")
+	his := w.scheduled(thursday.Add(time.Hour), "b@example.com")
+	hold := w.held(thursday.Add(2*time.Hour), "c@example.com")
+	w.drain()
+	// Google answers nothing until the test lets it, yet each call returns.
+	removals, emails := w.google.hold(t, opDelete), w.google.hold(t, opSend)
+	got, err := w.engine.CancelLink(t.Context(), theirs.Link)
+	w.must(err)
+	wantEqual(t, "by link", got, w.booking(theirs.ID))
+	wantEqual(t, "state", got.State, store.Cancelled)
+	got, err = w.engine.CancelCall(t.Context(), hold.ID)
+	wantErr(t, err, store.ErrNotCancellable)
+	wantEqual(t, "a hold, by the owner", got, hold)
+	got, err = w.engine.CancelCall(t.Context(), his.ID)
+	w.must(err)
+	wantEqual(t, "by id", got, w.booking(his.ID))
+	wantEqual(t, "state", got.State, store.Cancelled)
+	got, err = w.engine.CancelLink(t.Context(), hold.Link)
+	w.must(err)
+	wantEqual(t, "a hold, by its visitor", got.State, store.Cancelled)
+	got, err = w.engine.CancelLink(t.Context(), hold.Link)
+	wantErr(t, err, store.ErrNotCancellable)
+	wantEqual(t, "a second time", got, w.booking(hold.ID))
+
+	removals.release()
+	emails.release()
+	w.start()
+	sent := w.google.recipients(t)
+	slices.Sort(sent)
+	// The owner hears of both calls, the visitor only of the one he cancelled.
+	wantEqual(t, "emails", sent, []string{"b@example.com", w.settings.OwnerEmail, w.settings.OwnerEmail})
+
+	t.Run("with Google out of reach", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.connections.set(calendarUser, 500)
+		w.connections.set(sendingUser, 500)
+		_, err := w.engine.CancelLink(t.Context(), b.Link)
+		w.must(err)
+		w.start()
+		wantEqual(t, "state", w.booking(b.ID).State, store.Cancelled)
+	})
+	t.Run("no contact while it cancels", func(t *testing.T) {
+		// A Confirm holds the calendar; cancelling does not wait for it.
+		w := newWorld(t)
+		b, other := w.held(thursday, "a@example.com"), w.scheduled(thursday.Add(time.Hour), "b@example.com")
+		gate := w.google.hold(t, opList)
+		done := make(chan error, 1)
+		go func() { _, err := w.engine.Confirm(t.Context(), b.Link); done <- err }()
+		gate.wait(t)
+		_, err := w.engine.CancelLink(t.Context(), other.Link)
+		w.must(err)
+		wantEqual(t, "state", w.booking(other.ID).State, store.Cancelled)
+		gate.release()
+		w.must(receive(t, done, "Confirm"))
+	})
+}
+
+func TestBookingEvents(t *testing.T) {
+	// R-MLK3-7XE0
+	w := newWorld(t)
+	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
+	for n := range 8 {
+		w.open(hour(n))
+	}
+	w.start()
+	ctx := identity.NewContext(t.Context(), identity.Caller{UserID: "visitor-user", Email: "v@example.com", RequestID: "request-one"})
+	book := func(n int, email, fix string) store.Booking {
+		t.Helper()
+		r := ask(hour(n), email)
+		r.Fix = fix
+		b, err := w.engine.Request(ctx, email+hour(n).String(), r)
+		w.must(err)
+		return b
+	}
+	confirm := func(b store.Booking) {
+		t.Helper()
+		_, err := w.engine.Confirm(ctx, b.Link)
+		w.must(err)
+	}
+	attrs := func(b store.Booking, start string) telemetry.Attrs {
+		return telemetry.Attrs{"booking": b.ID, "start": start}
+	}
+	by := func(b store.Booking, start, who string) telemetry.Attrs {
+		a := attrs(b, start)
+		a["by"] = who
+		return a
+	}
+	const at0, at1, at2, at3, at4 = "2027-01-07T16:00:00Z", "2027-01-07T17:00:00Z", "2027-01-07T18:00:00Z", "2027-01-07T19:00:00Z", "2027-01-07T20:00:00Z"
+
+	wrong := book(0, "a@exmple.com", "")
+	first := book(1, "a@example.com", wrong.Link) // a correction
+	_, err := w.engine.Request(ctx, client, ask(hour(5), "a@example.com"))
+	wantErr(t, err, store.ErrAlready)
+	_, err = w.engine.Request(ctx, client, ask(hour(1), "b@example.com"))
+	wantErr(t, err, store.ErrTaken)
+	confirm(first)
+	confirm(first)
+	_, err = w.engine.CancelLink(ctx, first.Link)
+	w.must(err)
+	_, err = w.engine.CancelLink(ctx, first.Link)
+	wantErr(t, err, store.ErrNotCancellable)
+
+	second := book(2, "b@example.com", first.Link) // names no hold
+	confirm(second)
+	_, err = w.engine.CancelCall(ctx, second.ID)
+	w.must(err)
+	_, err = w.engine.CancelCall(ctx, second.ID)
+	wantErr(t, err, store.ErrNotCancellable)
+
+	third := book(3, "c@example.com", "")
+	w.google.put("theirs", hour(3), hour(4))
+	_, err = w.engine.Confirm(ctx, third.Link)
+	wantErr(t, err, calls.ErrBlocked)
+
+	fourth := book(4, "d@example.com", "")
+	confirm(fourth)
+	w.google.remove(fourth.ID)
+	w.pass()
+	w.pass()
+
+	w.wantRecorded("booking.held", attrs(wrong, at0), attrs(first, at1), attrs(second, at2), attrs(third, at3), attrs(fourth, at4))
+	w.wantRecorded("booking.scheduled", attrs(first, at1), attrs(second, at2), attrs(fourth, at4))
+	w.wantRecorded("booking.cancelled", by(wrong, at0, "correction"), by(first, at1, "visitor"), by(second, at2, "owner"),
+		by(third, at3, "conflict"), by(fourth, at4, "calendar"))
+	for _, e := range w.recorded("booking.held", "booking.scheduled", "booking.cancelled") {
+		user := "visitor-user"
+		if e.Attrs["by"] == "calendar" {
+			user = "" // what the pass does, it does for nobody
+		}
+		wantEqual(t, e.Name+" user", e.User, user)
+	}
+
+	t.Run("at once", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.open(hour(1), hour(2))
+		together(4, func(int) error { _, err := w.engine.Confirm(t.Context(), b.Link); return err })
+		w.wantRecorded("booking.scheduled", attrs(b, at0))
+		together(4, func(i int) error {
+			if i%2 == 0 {
+				_, err := w.engine.CancelCall(t.Context(), b.ID)
+				return err
+			}
+			_, err := w.engine.CancelLink(t.Context(), b.Link)
+			return err
+		})
+		wantEqual(t, "cancellations", len(w.recorded("booking.cancelled")), 1)
+
+		// A correction and a cancellation of one hold leave one event of its end.
+		hold := w.held(hour(1), "eve@example.com")
+		together(2, func(i int) error {
+			if i == 0 {
+				_, err := w.engine.CancelLink(t.Context(), hold.Link)
+				return err
+			}
+			r := ask(hour(2), "eve2@example.com")
+			r.Fix = hold.Link
+			_, err := w.engine.Request(t.Context(), client, r)
+			return err
+		})
+		ends := 0
+		for _, e := range w.recorded("booking.cancelled") {
+			if e.Attrs["booking"] == hold.ID {
+				ends++
+			}
+		}
+		wantEqual(t, "ends of the corrected hold", ends, 1)
+	})
+	for name, first := range map[string]struct {
+		call   func(w *world, link string) error
+		inside string
+		want   []telemetry.Attrs // of booking.cancelled, but for the booking
+	}{
+		"a correction of a hold being scheduled": {
+			func(w *world, link string) error { _, err := w.engine.Confirm(w.t.Context(), link); return err },
+			"store.(*Store).Schedule", nil,
+		},
+		"a correction of a hold being cancelled": {
+			func(w *world, link string) error { _, err := w.engine.CancelLink(w.t.Context(), link); return err },
+			"store.(*Store).Cancel", []telemetry.Attrs{{"start": at0, "by": "visitor"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.held(thursday, "dana@example.com")
+			w.open(hour(1))
+			insert := w.google.hold(t, opInsert)
+			ended, corrected := make(chan error, 1), make(chan error, 1)
+			change := func() { ended <- first.call(w, b.Link) }
+			scheduling := first.want == nil
+			if scheduling {
+				go change()
+				insert.wait(t)
+			}
+			list := w.google.hold(t, opList)
+			go func() {
+				r := ask(hour(1), "dana2@example.com")
+				r.Fix = b.Link
+				_, err := w.engine.Request(t.Context(), client, r)
+				corrected <- err
+			}()
+			list.wait(t)
+			// The change waits for the database first, and the correction
+			// after it, for the database or for its turn.
+			writer := w.holdWriter()
+			if scheduling {
+				insert.release()
+			} else {
+				go change()
+			}
+			awaitStack(t, []string{first.inside})
+			list.release()
+			awaitStack(t, []string{"store.(*Store).Hold"}, []string{"sync.(*Mutex).Lock", "calls.(*Engine).hold"})
+			writer.release()
+			w.must(receive(t, ended, "the change"))
+			w.must(receive(t, corrected, "the correction"))
+			for _, a := range first.want {
+				a["booking"] = b.ID
+			}
+			w.wantRecorded("booking.cancelled", first.want...)
+		})
+	}
+	t.Run("a hold that ends while its event is inserted", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.on(opInsert, func(context.Context, request) verdict {
+			w.clock.advance(store.HoldFor)
+			return verdict{}
+		})
+		_, err := w.engine.Confirm(t.Context(), b.Link)
+		w.must(err)
+		w.wantRecorded("booking.scheduled")
+	})
+	t.Run("a correction of an ended hold", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.open(hour(1))
+		w.clock.advance(store.HoldFor)
+		r := ask(hour(1), "dana@example.com")
+		r.Fix = b.Link
+		_, err := w.engine.Request(t.Context(), client, r)
+		w.must(err)
+		w.wantRecorded("booking.cancelled")
+	})
+}

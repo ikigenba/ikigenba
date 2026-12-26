@@ -1,0 +1,28 @@
+app = "scheduler"
+description = "Lets visitors schedule a video call with the owner."
+default = false
+mcp = true
+guests = true
+secrets = ["SCHEDULER_MEET_URL"]
+
+[env]
+SCHEDULER_OWNER_NAME = "Michael Greenly"
+SCHEDULER_OWNER_EMAIL = "mike@michaelgreenly.dev"
+SCHEDULER_OWNER_PHONE = "(218) 380-7803"
+SCHEDULER_HOURS = "9-17"
+SCHEDULER_TIME_ZONE = "America/Chicago"
+SCHEDULER_CALENDAR_ACCOUNT = "mike@michaelgreenly.dev"
+SCHEDULER_SENDING_ACCOUNT = "bot@michaelgreenly.dev"
+SCHEDULER_REQUESTS_PER_HOUR = "5"
+SCHEDULER_MAX_HOLDS = "5"
+SCHEDULER_EMAILS_PER_DAY = "30"
+
+[database]
+engine = "sqlite"
+path = "state/scheduler.db"
+
+[resources]
+memory_max = "128M"
+
+[home]
+group = "application"

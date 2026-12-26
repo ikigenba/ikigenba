@@ -1,0 +1,322 @@
+package when_test
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
+)
+
+func zone(t *testing.T, name string) *time.Location {
+	t.Helper()
+	l, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// utc is a moment of 2027.
+func utc(m time.Month, d, h, minute int) time.Time {
+	return time.Date(2027, m, d, h, minute, 0, 0, time.UTC)
+}
+
+// R-HTYT-J7NS
+func TestTypesAndWords(t *testing.T) {
+	const ahead int = when.AheadDays
+	if ahead != 21 {
+		t.Fatal(ahead)
+	}
+	// Assigning to an unnamed struct holds the fields to these names, types and order.
+	var moment struct{ Date, Time, Start, Zone string } = when.Moment{}
+	var until struct {
+		Time, Zone, Date string
+		Tomorrow         bool
+	} = when.Until{}
+	var choice struct {
+		ID, Name string
+		Selected bool
+	} = when.Choice{}
+	var grid struct {
+		Open, Close int
+		Zone        *time.Location
+	} = when.Grid{}
+	if moment.Date != "" || until.Tomorrow || choice.Selected || grid.Zone != nil {
+		t.Fatal("zero values")
+	}
+	const words = when.EasternTime + when.CentralTime + when.MountainTime + when.PacificTime + when.CityTime
+	if strings.Contains(words, "\n") {
+		t.Fatal("a word holds a newline")
+	}
+	for _, w := range []string{when.EasternTime, when.CentralTime, when.MountainTime, when.PacificTime, when.CityTime} {
+		if w == "" {
+			t.Fatal("an empty word")
+		}
+	}
+}
+
+// R-HV6P-WZEH
+func TestIDs(t *testing.T) {
+	start := time.Date(2027, 1, 4, 10, 0, 0, 0, zone(t, "America/Chicago"))
+	if got := when.ID(start); got != "2027-01-04T16:00:00Z" {
+		t.Fatal(got)
+	}
+	got, ok := when.Parse("2027-01-04T16:00:00Z")
+	if !ok || !got.Equal(start) || got.Location() != time.UTC {
+		t.Fatal(got, ok)
+	}
+	if got, ok := when.Parse("2028-02-29T23:59:59Z"); !ok || !got.Equal(time.Date(2028, 2, 29, 23, 59, 59, 0, time.UTC)) {
+		t.Fatal(got, ok)
+	}
+	for _, id := range []string{
+		"", "x", "2027-01-04", "2027-01-04T16:00Z", "2027-01-04T16:00:00", "2027-01-04T16:00:00+00:00",
+		"2027-01-04T10:00:00-06:00", "2027-01-04T16:00:00.5Z", "2027-01-04T16:00:00.000Z", "2027-01-04T16:00:00,0Z",
+		"2027-01-04t16:00:00z", "2027-01-04 16:00:00Z", " 2027-01-04T16:00:00Z", "2027-01-04T16:00:00Z ",
+		"2027-1-4T16:00:00Z", "2027-01-04T9:00:00Z", "2027-02-29T16:00:00Z", "2027-01-04T24:00:00Z", "2027-01-04T16:00:60Z",
+	} {
+		if got, ok := when.Parse(id); ok {
+			t.Errorf("%q parsed as %v", id, got)
+		}
+	}
+}
+
+// R-HWEM-AR56
+func TestZone(t *testing.T) {
+	for _, name := range []string{"America/Chicago", "America/Phoenix", "Europe/London", "UTC"} {
+		l, ok := when.Zone(name)
+		if !ok || l == nil || l.String() != name {
+			t.Fatalf("%s: %v %v", name, l, ok)
+		}
+		at := utc(7, 1, 12, 0)
+		if at.In(l).Format(time.RFC3339) != at.In(zone(t, name)).Format(time.RFC3339) {
+			t.Fatalf("%s is another zone", name)
+		}
+	}
+	for _, name := range []string{"", "Local", "America/Nowhere", "../etc/passwd", "Central Time"} {
+		if l, ok := when.Zone(name); ok || l != nil {
+			t.Fatalf("%q: %v %v", name, l, ok)
+		}
+	}
+}
+
+// R-HXMI-OIVV
+func TestName(t *testing.T) {
+	for name, want := range map[string]string{
+		"America/New_York":               when.EasternTime,
+		"America/Chicago":                when.CentralTime,
+		"America/Denver":                 when.MountainTime,
+		"America/Los_Angeles":            when.PacificTime,
+		"America/Phoenix":                "Phoenix" + when.CityTime,
+		"America/Port_of_Spain":          "Port of Spain" + when.CityTime,
+		"America/Argentina/Buenos_Aires": "Buenos Aires" + when.CityTime,
+		"UTC":                            "UTC" + when.CityTime,
+	} {
+		if got := when.Name(zone(t, name)); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+// R-HYUF-2AMK
+func TestAt(t *testing.T) {
+	for _, tc := range []struct {
+		zone string
+		at   time.Time
+		want when.Moment
+	}{
+		{"America/Chicago", utc(1, 4, 16, 0), when.Moment{Date: "Monday, January 4", Time: "10:00–11:00 AM", Start: "10:00 AM", Zone: when.CentralTime}},
+		{"America/Chicago", utc(1, 4, 17, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 AM–12:00 PM", Start: "11:00 AM", Zone: when.CentralTime}},
+		{"America/Chicago", utc(1, 4, 18, 0), when.Moment{Date: "Monday, January 4", Time: "12:00–1:00 PM", Start: "12:00 PM", Zone: when.CentralTime}},
+		{"America/New_York", utc(1, 5, 4, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 PM–12:00 AM", Start: "11:00 PM", Zone: when.EasternTime}},
+		{"Asia/Kolkata", utc(1, 4, 20, 0), when.Moment{Date: "Tuesday, January 5", Time: "1:30–2:30 AM", Start: "1:30 AM", Zone: "Kolkata" + when.CityTime}},
+	} {
+		if got := when.At(tc.at, zone(t, tc.zone)); got != tc.want {
+			t.Errorf("%v in %s: %+v, want %+v", tc.at, tc.zone, got, tc.want)
+		}
+	}
+}
+
+// R-I1A7-TU3Y
+func TestEnds(t *testing.T) {
+	end := utc(1, 5, 6, 30)
+	for _, tc := range []struct {
+		zone string
+		now  time.Time
+		want when.Until
+	}{
+		{"America/Chicago", utc(1, 5, 4, 30), when.Until{Time: "12:30 AM", Zone: when.CentralTime, Date: "Tuesday, January 5", Tomorrow: true}},
+		{"America/Chicago", utc(1, 5, 6, 0), when.Until{Time: "12:30 AM", Zone: when.CentralTime, Date: "Tuesday, January 5"}},
+		{"America/Phoenix", utc(1, 5, 4, 30), when.Until{Time: "11:30 PM", Zone: "Phoenix" + when.CityTime, Date: "Monday, January 4"}},
+	} {
+		if got := when.Ends(end, tc.now, zone(t, tc.zone)); got != tc.want {
+			t.Errorf("%s at %v: %+v, want %+v", tc.zone, tc.now, got, tc.want)
+		}
+	}
+}
+
+// R-I2I4-7LUN
+func TestTomorrow(t *testing.T) {
+	chicago := zone(t, "America/Chicago")
+	local := func(m time.Month, d, h, minute int) time.Time { return time.Date(2027, m, d, h, minute, 0, 0, chicago) }
+	for _, tc := range []struct {
+		name   string
+		t, now time.Time
+		l      *time.Location
+		want   bool
+	}{
+		{"a minute over midnight", local(1, 5, 0, 1), local(1, 4, 23, 59), chicago, true},
+		{"nearly two days", local(1, 5, 23, 59), local(1, 4, 0, 0), chicago, true},
+		{"the same day", local(1, 4, 23, 59), local(1, 4, 0, 0), chicago, false},
+		{"two days after", local(1, 6, 0, 0), local(1, 4, 23, 59), chicago, false},
+		{"the day before", local(1, 3, 12, 0), local(1, 4, 12, 0), chicago, false},
+		{"a month on, one day later in it", local(2, 5, 12, 0), local(1, 4, 12, 0), chicago, false},
+		{"over the end of a month", local(2, 1, 9, 0), local(1, 31, 9, 0), chicago, true},
+		{"over the end of a year", time.Date(2028, 1, 1, 9, 0, 0, 0, chicago), local(12, 31, 9, 0), chicago, true},
+		{"over a day of 23 hours", local(3, 15, 0, 0), local(3, 14, 0, 0), chicago, true},
+		{"over a day of 25 hours", local(11, 8, 0, 0), local(11, 7, 0, 0), chicago, true},
+		{"one day in Chicago", utc(1, 5, 5, 0), utc(1, 4, 20, 0), chicago, false},
+		{"two days in UTC", utc(1, 5, 5, 0), utc(1, 4, 20, 0), time.UTC, true},
+	} {
+		if got := when.Tomorrow(tc.t, tc.now, tc.l); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// R-I3Q0-LDLC
+func TestChoices(t *testing.T) {
+	want := func(selected string) []when.Choice {
+		return []when.Choice{
+			{ID: "America/New_York", Name: when.EasternTime, Selected: selected == "America/New_York"},
+			{ID: "America/Chicago", Name: when.CentralTime, Selected: selected == "America/Chicago"},
+			{ID: "America/Denver", Name: when.MountainTime, Selected: selected == "America/Denver"},
+			{ID: "America/Los_Angeles", Name: when.PacificTime, Selected: selected == "America/Los_Angeles"},
+		}
+	}
+	for _, name := range []string{"America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"} {
+		got := when.Choices(zone(t, name))
+		if !reflect.DeepEqual(got, want(name)) {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		// What a caller does to one answer never shows in the next.
+		got[0] = when.Choice{}
+	}
+	phoenix := append(want(""), when.Choice{ID: "America/Phoenix", Name: "Phoenix" + when.CityTime, Selected: true})
+	for range 2 {
+		if got := when.Choices(zone(t, "America/Phoenix")); !reflect.DeepEqual(got, phoenix) {
+			t.Fatalf("%+v", got)
+		}
+	}
+}
+
+// R-I4XW-Z5C1
+func TestGridDaysAndHours(t *testing.T) {
+	chicago := zone(t, "America/Chicago")
+	g := when.Grid{Open: 9, Close: 17, Zone: chicago}
+	dates := func(now time.Time) []string {
+		var got []string
+		for _, day := range g.Days(now) {
+			if day.Location() != chicago || !day.Equal(time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, chicago)) {
+				t.Fatalf("not midnight in the zone: %v", day)
+			}
+			got = append(got, day.Format("Mon 01-02"))
+		}
+		return got
+	}
+	// Sunday evening in Chicago, already Monday in UTC. The last day, 21 days
+	// on, is a Sunday too, and daylight saving starts in between.
+	want := []string{
+		"Mon 03-01", "Tue 03-02", "Wed 03-03", "Thu 03-04", "Fri 03-05",
+		"Mon 03-08", "Tue 03-09", "Wed 03-10", "Thu 03-11", "Fri 03-12",
+		"Mon 03-15", "Tue 03-16", "Wed 03-17", "Thu 03-18", "Fri 03-19",
+	}
+	if got := dates(utc(3, 1, 3, 0)); !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+	// From a weekday, today and the day 21 days on are both among them.
+	if got := dates(time.Date(2027, 3, 1, 23, 59, 0, 0, chicago)); !reflect.DeepEqual(got, append(want, "Mon 03-22")) {
+		t.Fatal(got)
+	}
+
+	monday := time.Date(2027, 1, 4, 0, 0, 0, 0, chicago)
+	for hour, start := range map[int]time.Time{0: utc(1, 4, 6, 0), 9: utc(1, 4, 15, 0), 23: utc(1, 5, 5, 0)} {
+		if got, ok := g.Hour(monday, hour); !ok || !got.Equal(start) {
+			t.Fatalf("hour %d: %v %v", hour, got, ok)
+		}
+	}
+	for _, hour := range []int{-1, 24, 25} {
+		if got, ok := g.Hour(monday, hour); ok {
+			t.Fatalf("hour %d: %v", hour, got)
+		}
+	}
+	// 2 AM is skipped in Chicago; in Lord Howe 2:00 to 2:29 is, so 2:00 is never shown.
+	if got, ok := g.Hour(time.Date(2027, 3, 14, 0, 0, 0, 0, chicago), 2); ok {
+		t.Fatal(got)
+	}
+	howe := zone(t, "Australia/Lord_Howe")
+	if got, ok := (when.Grid{Zone: howe}).Hour(time.Date(2026, 10, 4, 0, 0, 0, 0, howe), 2); ok {
+		t.Fatal(got)
+	}
+
+	now := time.Date(2027, 1, 4, 12, 0, 0, 0, chicago)
+	for start, want := range map[time.Time]bool{
+		utc(1, 5, 15, 0):                  true,  // 9 AM, the first hour
+		utc(1, 5, 14, 0):                  false, // 8 AM
+		utc(1, 5, 22, 0):                  true,  // 4 PM, the last hour
+		utc(1, 5, 23, 0):                  false, // 5 PM, the closing hour
+		utc(1, 4, 17, 0):                  false, // earlier today
+		utc(1, 1, 17, 0):                  false, // a day gone by
+		utc(1, 5, 15, 0).Add(time.Second): false,
+	} {
+		if got := g.CanOpen(start, now); got != want {
+			t.Errorf("CanOpen(%v) = %v", start, got)
+		}
+	}
+}
+
+// R-I65T-CX2Q
+func TestHourAcrossDaylightSaving(t *testing.T) {
+	chicago := zone(t, "America/Chicago")
+	g := when.Grid{Open: 9, Close: 17, Zone: chicago}
+	for _, tc := range []struct{ day, want time.Time }{
+		{time.Date(2027, 3, 12, 0, 0, 0, 0, chicago), utc(3, 12, 16, 0)},
+		{time.Date(2027, 3, 15, 0, 0, 0, 0, chicago), utc(3, 15, 15, 0)},
+		{time.Date(2027, 11, 5, 0, 0, 0, 0, chicago), utc(11, 5, 15, 0)},
+		{time.Date(2027, 11, 8, 0, 0, 0, 0, chicago), utc(11, 8, 16, 0)},
+		// The day of the change itself, whose midnight has the other offset.
+		{time.Date(2027, 3, 14, 0, 0, 0, 0, chicago), utc(3, 14, 15, 0)},
+	} {
+		if got, ok := g.Hour(tc.day, 10); !ok || !got.Equal(tc.want) {
+			t.Errorf("%v: %v %v, want %v", tc.day, got, ok, tc.want)
+		}
+	}
+}
+
+// R-I7DP-QOTF
+func TestCanOpen(t *testing.T) {
+	chicago := zone(t, "America/Chicago")
+	g := when.Grid{Open: 9, Close: 17, Zone: chicago}
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, chicago)
+	at := func(y int, m time.Month, d, h, minute int) time.Time {
+		return time.Date(y, m, d, h, minute, 0, 0, chicago)
+	}
+	for _, start := range []time.Time{at(2026, 12, 28, 13, 0), at(2027, 1, 15, 16, 0), at(2027, 1, 18, 9, 0)} {
+		if !g.CanOpen(start, now) || !g.CanOpen(start.UTC(), now.UTC()) {
+			t.Errorf("%v cannot be opened", start)
+		}
+	}
+	refused := []time.Time{at(2026, 12, 28, 12, 0), at(2027, 1, 19, 9, 0)}
+	for d := range 22 {
+		refused = append(refused, at(2026, 12, 28+d, 17, 0), at(2026, 12, 28+d, 9, 30))
+	}
+	for h := range 24 {
+		refused = append(refused, at(2027, 1, 2, h, 0))
+	}
+	for _, start := range refused {
+		if g.CanOpen(start, now) {
+			t.Errorf("%v can be opened", start)
+		}
+	}
+}

@@ -1,0 +1,27 @@
+// Package scheduler exposes the resources shipped inside the service binary.
+package scheduler
+
+import (
+	"embed"
+	"io/fs"
+)
+
+//go:embed assets etc/manifest.toml etc/nginx.conf migrations/0001_scheduler.sql
+var resources embed.FS
+
+// Assets returns the page and email templates and the files the pages load.
+func Assets() fs.FS { return subtree("assets") }
+
+// Etc returns the deployment configuration files.
+func Etc() fs.FS { return subtree("etc") }
+
+// Migrations returns the database migrations.
+func Migrations() fs.FS { return subtree("migrations") }
+
+func subtree(dir string) fs.FS {
+	f, err := fs.Sub(resources, dir)
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
