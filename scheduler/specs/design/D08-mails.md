@@ -1,14 +1,18 @@
 # D08-mails
 
-The six emails. Each is a pair of templates under `assets/`, one HTML and one plain text, with its subject beside the text; this package decides who gets it, gives it its data, and writes the message. The templates' comments say what each takes.
+The six emails, and the words of the calendar event. Each email is a pair of templates under `assets/`, one HTML and one plain text, with its subject beside the text; this package decides who gets it, gives it its data, and writes the message. The templates' comments say what each takes.
 
 Every email is from the sending account under the owner's name, and a reply goes to the owner and to the sending account, the owner first. All of them are written at the moment they are sent, from the booking as it is then, and one that no longer has a point is dropped: a confirmation whose hold has ended, a reminder on the day of the call.
 
-The links need the scheduler's own public address, which it reads from its entry in the services file, as connections does. Without one no email with a link can be written, and it waits like any that failed.
+The event's title and description are two templates of one text file, `event.txt`. The visitor is the event's guest, so visitor and owner read the same words, which never hold the note. Google reads a description as HTML, so the template escapes what it is given; the code hands it plain values.
+
+The links need the scheduler's own public address, which it reads from its entry in the services file, as connections does. Without one neither an email with a link nor the event can be written: the email waits like any that failed, and confirming fails.
 
 ## REQUIREMENTS
 
 - R-JGHZ-W794: The `internal/mails` package MUST export `type Config struct { Settings settings.Settings; Base string }`, with exactly these fields in this order, `func Wanted(kind string, b store.Booking, now time.Time) bool`, `func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, error)` and the non-nil error `ErrNoAddress`.
+- R-7ASD-18VD: The `internal/mails` package MUST export `func Event(cfg Config, b store.Booking) (title, description string, err error)`, which returns `ErrNoAddress` when `cfg.Base` is empty.
+- R-7EG2-6K3G: `Event` MUST return, as `title` and `description`, what the templates `event-title` and `event` of the `.txt` files of `assets/` give, run by `text/template` with data having `.Owner` (`settings.Owner`), `.Name` and `.Phone` the booking's, `.When` `when.At(b.Start, …)` in `b.Zone`, `.MeetURL` the setting and `.ManageURL` `urls.Cancel(Base, b.Link)`; so that neither holds the booking's note, and in the description a name of `<b>Dana</b>` reads as `&lt;b&gt;Dana&lt;/b&gt;`.
 - R-JHPW-9YZT: `Wanted` MUST be true exactly when `b.Start` is after `now` and, by `kind`: `store.MailConfirm`, `b.State` is `store.Held`; `store.MailAlready`, it is `store.Held` or `store.Scheduled`; `store.MailReminder`, it is `store.Scheduled` and `when.Tomorrow` holds for `b.Start` in `b.Zone`; `store.MailOwnerScheduled`, it is `store.Scheduled` or `store.Cancelled`; and `store.MailCancelled` and `store.MailOwnerCancelled`, it is `store.Cancelled`.
 - R-JIXS-NQQI: `Build` MUST return `ErrNoAddress` when `cfg.Base` is empty and `kind` is one of the four visitor emails, `store.MailConfirm`, `store.MailAlready`, `store.MailReminder` and `store.MailCancelled`; the engine (`D07-calls`) MUST give it `urls.Own` of its services file as `Base`.
 - R-JK5P-1IH7: The message `Build` returns MUST be one that `mail.ReadMessage` reads, with CRLF line ends and exactly the header fields `From`, the owner's name and the sending account; `To`, `b.Email` for a visitor email and the owner's email for the other two; `Reply-To`, the owner's email and then the sending account, once when they are the same; `Subject`; `Date`, `now`; `MIME-Version` `1.0`; and `Content-Type` `multipart/alternative`.

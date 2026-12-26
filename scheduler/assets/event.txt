@@ -1,0 +1,24 @@
+{{/* The title and the description of the event on the owner's Google
+     Calendar. The visitor is its guest, so both of them read it, and it
+     never holds the visitor's note.
+     Data: .Owner (layout.html); .Name (string, the visitor's full name);
+     .Phone (string, as they typed it; empty when they gave none); .When (a
+     When, layout.html, in the zone they booked in); .MeetURL (string, as
+     scheduled.html's); and .ManageURL (string, the page that cancels the
+     call, in full, carrying its secret).
+     Google reads a description as HTML and a title as plain text, so the
+     description escapes each value and the title does not. */}}
+{{define "event-title"}}Video call: {{.Name}} and {{.Owner.Name}}{{end}}
+{{define "event"}}{{html .Name}} and {{html .Owner.Name}} have a video call:
+
+{{html .When.Date}}
+{{html .When.Time}} {{html .When.Zone}}
+
+When it's time, open this link to join on Google Meet:
+{{html .MeetURL}}
+
+If something has come up, {{html .Name}} can cancel the video call here:
+{{html .ManageURL}}
+{{if .Phone}}
+Phone number for {{html .Name}}: {{html .Phone}}
+{{end}}{{end}}
