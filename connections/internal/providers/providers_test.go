@@ -27,7 +27,7 @@ func jwt(payload string) string {
 	return "unchecked." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".unchecked"
 }
 
-// R-9LGQ-33NF R-9MOM-GVE4 R-9NWI-UN4T R-9P4F-8EVI R-BS74-J6E0 R-9RK7-ZYCW R-9SS4-DQ3L R-9WFT-J1BO R-9XNP-WT2D R-KLQG-D6VR R-XCFS-0AUJ
+// R-9LGQ-33NF R-9MOM-GVE4 R-9NWI-UN4T R-9P4F-8EVI R-BS74-J6E0 R-RC67-4Z8J R-9SS4-DQ3L R-9WFT-J1BO R-9XNP-WT2D R-KLQG-D6VR R-XCFS-0AUJ
 func TestCatalog(t *testing.T) {
 	table := providers.Table()
 	if len(table) != 1 {
@@ -37,7 +37,7 @@ func TestCatalog(t *testing.T) {
 	if p.Name != "google" || p.DisplayName == "" || p.AuthorizeURL != "https://accounts.google.com/o/oauth2/v2/auth" || p.TokenURL != "https://oauth2.googleapis.com/token" || p.RevokeURL != "https://oauth2.googleapis.com/revoke" || p.ClientIDVar != "GOOGLE_CLIENT_ID" || p.ClientSecretVar != "GOOGLE_CLIENT_SECRET" || p.Account == nil {
 		t.Fatal(p)
 	}
-	equal(t, p.Scopes, []string{"openid", "email", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"})
+	equal(t, p.Scopes, []string{"openid", "email", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/calendar.events.owned"})
 	equal(t, p.Granted, map[string]string{"email": "https://www.googleapis.com/auth/userinfo.email"})
 	equal(t, p.Extra, url.Values{"access_type": {"offline"}, "prompt": {"consent"}})
 	token := jwt(`{"email":"account@example.test","sub":"subject"}`)
@@ -108,7 +108,7 @@ func TestRequestsAndGrants(t *testing.T) {
 	c := providers.Client{Provider: p, ID: "client", Secret: "secret", HTTP: fake.Client(), Now: func() time.Time { return now }}
 	account := providers.Account{Email: "account@example.test", Subject: "subject"}
 	id := jwt(`{"email":"account@example.test","sub":"subject"}`)
-	scope := "extra " + p.GrantedName("email") + " " + p.Scopes[4] + " openid extra " + p.Scopes[3] + " " + p.Scopes[2]
+	scope := "extra " + p.Scopes[5] + " " + p.GrantedName("email") + " " + p.Scopes[4] + " openid extra " + p.Scopes[3] + " " + p.Scopes[2]
 	for _, sc := range []string{scope, "", "   "} {
 		endpoint = "/token"
 		expected = url.Values{"grant_type": {"authorization_code"}, "code": {"code"}, "code_verifier": {"verifier"}, "redirect_uri": {"https://callback.test/google/callback"}, "client_id": {"client"}, "client_secret": {"secret"}}
