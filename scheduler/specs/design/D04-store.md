@@ -16,6 +16,8 @@ The schema says so itself: one unique index allows one held or scheduled booking
 
 ## Limits
 
+They keep a script from taking every time or making the sending account send junk to strangers.
+
 Requests are counted for each client address over the last hour. Emails strangers can cause, the confirmation and the "already have a time" ones, are counted over the last 24 hours; the owner's emails, the visitors' cancellations and the reminders are never counted or stopped. Unconfirmed holds are counted as they stand. A request past a limit is not itself counted, so someone who waits an hour is let back in. A count that has left its window is removed by the next request for a time or by the next pass, whichever comes first (`D07-calls`).
 
 ## Outgoing mail
@@ -24,7 +26,7 @@ An email is a row naming its kind and its booking, written in the same transacti
 
 ## Memory
 
-Nothing here grows in memory with the records. Opened hours and future bookings are bounded by the three weeks that can be opened; due mail is read one row at a time. Bookings are kept, and nothing lists the past ones.
+Nothing here grows in memory with the records. Opened hours and future bookings are bounded by the three weeks that can be opened; due mail is read one row at a time. Bookings are kept without end, the visitors' details included: no limit was asked for, nothing deletes one, and nothing lists the past ones.
 
 ## Recorded decisions
 

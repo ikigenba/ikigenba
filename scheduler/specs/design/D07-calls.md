@@ -44,6 +44,7 @@ The engine remembers how the last contact with each account went, whoever made i
 
 - **The busy times are kept in memory, not in the database.** A start reads them again within seconds, and stale ones must not be trusted anyway.
 - **A closed hour keeps the hold or call it has**, and does not reopen when that ends.
+- **A guest who declines Google's invitation cancels nothing.** Only the cancel link or the owner does.
 - **The user ids arrive with requests** (`D03-serve`), and are kept in the store, so they are learned once.
 
 ## REQUIREMENTS

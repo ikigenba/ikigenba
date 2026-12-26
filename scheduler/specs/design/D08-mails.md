@@ -2,7 +2,9 @@
 
 The six emails, and the words of the calendar event. Each email is a pair of templates under `assets/`, one HTML and one plain text, with its subject beside the text; this package decides who gets it, gives it its data, and writes the message. The templates' comments say what each takes.
 
-Every email is from the sending account under the owner's name, one to the visitor is addressed to them by name, and a reply goes to the owner and to the sending account, the owner first. All of them are written at the moment they are sent, from the booking as it is then, and one that no longer has a point is dropped: a confirmation whose hold has ended, a reminder on the day of the call.
+Every email is from the sending account under the owner's name, one to the visitor is addressed to them by name, and a reply goes to the owner and to the sending account, the owner first. All of them are written at the moment they are sent, from the booking as it is then, and one that no longer has a point is dropped: a confirmation whose hold has ended, a reminder on the day of the call, since its words say "tomorrow" and a second wording was not worth having.
+
+A visitor who cancels gets no email from the scheduler: the page tells them, and Google tells them when the event goes. Only the owner's cancelling, whichever way, sends them one.
 
 The event's title and description are two templates of one text file, `event.txt`. The visitor is the event's guest, so visitor and owner read the same words, which never hold the note. Google reads a description as HTML, so the template escapes what it is given; the code hands it plain values.
 

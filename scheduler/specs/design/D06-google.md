@@ -26,6 +26,7 @@ A list is read a page at a time, at most 10 pages of at most 250 events and 4 Mi
 
 ## Recorded decisions
 
+- **Mail goes to Gmail from here, not through the suite's `gmail`**, which as built cannot send this kind of mail for another service.
 - **An error names the call and the status and nothing else.** Google's answers can quote the request, which holds the Meet link and a visitor's details.
 - **Nothing is retried here.** A visitor's request fails and says so; the background pass comes round again.
 

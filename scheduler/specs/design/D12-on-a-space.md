@@ -4,13 +4,13 @@ What scheduler brings to a space: its manifest, its nginx fragment, and what it 
 
 The manifest lets guests through (`guests = true`), so nginx passes a request without a credential to every path but `/mcp`, with no identity headers, and sets `X-Real-IP` to the client's address, as for campaigns. The fragment answers the bus's two paths 404 at the public name, as sessions' does.
 
-The settings are in `[env]`, so changing one is a release. The Meet link is in `secrets` as `SCHEDULER_MEET_URL`: opsctl delivers it on a space from the secrets the operator pushes, and the sandbox reads it from the developer's secret store. It is there because the repository is public and the link lets anyone ask to join the owner's calls. Its value is never written in this repository.
+The settings are in `[env]`, so changing one is a release; `AGENTS.md` says how, and what a change leaves behind. The Meet link is in `secrets` as `SCHEDULER_MEET_URL`: opsctl delivers it on a space from the secrets the operator pushes, and the sandbox reads it from the developer's secret store. It is there because the repository is public and the link lets anyone ask to join the owner's calls. Its value is never written in this repository.
 
 Before visitors see an open time, each of the two accounts must have a Google connection in connections with the scopes `D06-google` names, and its owner must have opened scheduler once since the first start, which is how it learns their user id. The owner's screen names whichever is missing.
 
 In a sandbox the app is the same, and its accounts are the ones the settings name; without their connections it runs and shows every time taken.
 
-Two things no test here can prove are checked with real mail and a real calendar on the space: that Gmail keeps both reply addresses, and that an invitation is usable at an address that is not Google's.
+What no test here can prove is checked with real accounts on the space; `AGENTS.md` lists it under Live tests, and under Deploy what the operator does before the app works.
 
 ## REQUIREMENTS
 

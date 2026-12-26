@@ -14,7 +14,7 @@ This sub-project is spec-driven: `specs/design/` defines the contract, and the b
 
 ## Assets
 
-`assets/` holds the pages and the emails, Go templates that each open with a comment naming the data they take, and the pages' stylesheet, script, font and the font's licence. The `.html` files are `html/template` and parse into one set; the `.txt` templates are the emails' plain text and subjects and the calendar event's title and description, `text/template`, and parse into another. They are written by the user or the delivering agent and are inputs to the spec: the build run reads them and never writes them. They follow the owner's site, not the repository's `design/`. The code executes them by template name; it never writes markup of its own. Go's `embed` reaches only files at or below the embedding package's directory, so the module's root package (the directory holding `go.mod`) embeds `assets/`, and design names what it exports.
+`assets/` holds the pages and the emails, Go templates that each open with a comment naming the data they take, and the pages' stylesheet, script, font and the font's licence. The `.html` files are `html/template` and parse into one set; the `.txt` templates are the emails' plain text and subjects and the calendar event's title and description, `text/template`, and parse into another. They are written by the user or the delivering agent and are inputs to the spec: the build run reads them and never writes them. They follow the owner's site, not the repository's `design/`. That site's address, navigation, social links and place are written in the templates, not settings: a change to them is an edit to the assets. The code executes them by template name; it never writes markup of its own. Go's `embed` reaches only files at or below the embedding package's directory, so the module's root package (the directory holding `go.mod`) embeds `assets/`, and design names what it exports.
 
 Every word a person or an agent reads, and every class, id and attribute, lives in exactly one place, a template under `assets/` or a named copy constant in the source; a test and a requirement never spell one. Design names each template and the data it receives, never its text, hooks, markup or styles. A test proves a page or an email by executing the named template with the data the design says and comparing, or by checking that a value the test supplied appears in the body; it never looks for a word or a tag. A change to copy or markup is an edit to the asset alone. A needed template that is missing or wrong, or a template that cannot show a state the design names, is an issue: the run files it in `specs/issues/` and never edits the asset to close it.
 
@@ -85,7 +85,16 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 ## Live tests
 
-There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only a real mailbox and calendar can show, that both reply addresses are kept and that the invitation is usable at an address that is not Google's, is checked on a space at the delivery's finish line.
+There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns:
+
+- Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails.
+- The invitation arrives and is usable at an address that is not Google's.
+- A reply to an email goes to both reply addresses. If Gmail keeps only one, the design changes to the owner's alone.
+- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the sending account's domain.
+- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told.
+- `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser.
+
+Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
 
 ## Gates
 
@@ -118,4 +127,26 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 ## Deploy
 
-scheduler ships in the suite release: `devctl build <sha|tag>` builds it with every other app, its part of the release holding `bin/scheduler`, `etc/` and `share/icon.svg`, and `devctl deploy <space> <sha|tag>` deploys that release. Its one secret, `SCHEDULER_MEET_URL`, is pushed to the space before the first deploy, as every secret is, or the app refuses to start; the sandbox reads it from the developer's secret store. Its services file names auth, telemetry, connections and scheduler itself, whose URL the emails' links are built on. It reaches Google outbound. After the first start the owner of each of the two Google accounts opens scheduler once, signed in, so that it learns the account's user id; until then visitors see every time taken. The host's backup archives `state/` whole, so `scheduler.db` is taken with it; it holds the visitors' names, addresses, phone numbers, notes and links.
+scheduler ships in the suite release: `devctl build <sha|tag>` builds it with every other app, its part of the release holding `bin/scheduler`, `etc/` and `share/icon.svg`, and `devctl deploy <space> <sha|tag>` deploys that release. Its one secret, `SCHEDULER_MEET_URL`, is put in the developer's secret store, where the sandbox reads it, and pushed with `devctl secrets push <space> scheduler` before the first deploy, which is otherwise refused. Its services file names auth, telemetry, connections and scheduler itself, whose URL the emails' links are built on. It reaches Google outbound. The host's backup archives `state/` whole, so `scheduler.db` is taken with it; it holds the visitors' names, addresses, phone numbers, notes and links.
+
+What Google and the two accounts need, once for a space:
+
+1. The Google Cloud project of the suite's OAuth client, the one connections uses, has the Calendar API enabled, besides the Gmail API; without it every calendar call is refused and the calendar account reads as broken. Its Google app is marked Internal, so both accounts belong to its Workspace organisation, and Google neither asks for the app's verification nor ends their grants after a week, as it does for an external app in testing.
+2. DKIM signing is on for the sending account's domain, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam.
+3. Each account signs in to the suite and connects Google in connections. A connection made before connections asked for the Calendar permission has to be made again.
+4. Each account opens scheduler once, signed in, after the first start, so that it learns the account's user id (`D03-serve`). The sending account sees only that the page is not its own.
+
+Until all but DKIM is done visitors see every time taken, and the owner's screen names the account that is missing. The same happens when a connection breaks later: reconnecting it in connections is the whole repair, and the next pass, within minutes, notices. Then the owner opens his first hours; nothing is open until he does.
+
+Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`.
+
+## Changing a setting
+
+`D01-layout-and-run-seam` lists the settings. All but the Meet link are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy. What a change leaves behind:
+
+- **The calendar account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar.
+- **Either account**: the new one needs steps 3 and 4 above, and a new sending domain step 2.
+- **The Meet link**: invitations already sent keep the old link; the pages and reminders show the new one.
+- **The hours or the zone**: hours already open stay open to visitors, but one outside the new hours is neither on the owner's screen nor in reach of `close_times`, so close those first.
+
+The two-hour hold, the 48 hours' notice, the three weeks, the reminder's 24 hours and Monday to Friday are not settings but rules in the design (`D04-store`, `D05-when`, `D07-calls`), and changing one is a design change.

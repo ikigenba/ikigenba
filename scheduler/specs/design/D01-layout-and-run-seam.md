@@ -38,7 +38,7 @@ Everything the owner might change is a setting, read once at start from the envi
 - `SCHEDULER_MEET_URL`: his standing Meet link.
 - `SCHEDULER_HOURS`: the hours of a day he can open, `9-17`, and `SCHEDULER_TIME_ZONE`, the zone they are in.
 - `SCHEDULER_CALENDAR_ACCOUNT` and `SCHEDULER_SENDING_ACCOUNT`: the suite accounts whose Google Calendar and Gmail are used.
-- `SCHEDULER_REQUESTS_PER_HOUR`, `SCHEDULER_MAX_HOLDS`, `SCHEDULER_EMAILS_PER_DAY`: the limits on strangers.
+- `SCHEDULER_REQUESTS_PER_HOUR`, `SCHEDULER_MAX_HOLDS`, `SCHEDULER_EMAILS_PER_DAY`: the limits on strangers. 5, 5 and 30 are a first guess, to be changed with use.
 
 All of them are required. `DRAIN_SECONDS`, the space's, is 5 when unset, as in every app.
 
@@ -49,6 +49,15 @@ All of them are required. `DRAIN_SECONDS`, the space's, is 5 when unset, as in e
 - **The owner is one email address, compared without regard to case with the identity nginx passes.** No other app limits itself to one user. A request with no user id is never the owner, whatever email it carries.
 - **`time/tzdata` is imported by `cmd/scheduler`**, so every zone a browser reports loads whether or not the host keeps zone files. No test can see the difference on a machine that has them, so it is no requirement; `AGENTS.md` makes it a gate.
 - **No banner, tools page or about screen.** The pages wear the owner's site's look, and nothing was asked for that would need them.
+
+## Left out on purpose
+
+- **Changing a call's time**, for the visitor or the owner: one cancels, and the visitor schedules again.
+- **A Meet link for each call.** Every call uses the standing one; the owner may choose otherwise later.
+- **Pages at the owner's own domain.** His site only sends visitors on to the scheduler's address; keeping them on his domain throughout is expected in a later release.
+- **Tying a call to the mailing or email that brought the visitor**, a separate, later piece.
+- **An email to the owner when a time is held or when open times run out.** He hears of a call only when it is scheduled or cancelled.
+- **A puzzle for visitors to solve.** The limits do the work against bots (`D04-store`).
 
 ## REQUIREMENTS
 
