@@ -1,0 +1,14 @@
+# D02-cli
+
+scheduler as a command. No arguments means serve (`D03-serve`). `--version` prints the display string, `manifest` the manifest, `--help` the usage text, and `db status` what appkit's `db.Status` reports of the database's migrations. Anything else is a usage error. Arguments are checked before anything else, so a command needs no socket and no setting. It is sessions' `D02-cli` unchanged in behaviour.
+
+## REQUIREMENTS
+
+- R-G4ZU-EOL2: The `internal/cli` package MUST export the untyped integer constants `ExitSuccess = 0`, `ExitServerFailed = 1` and `ExitUsage = 2`, and every call of `Run` MUST return one of them.
+- R-G67Q-SGBR: The `internal/cli` package MUST export the string constant `Usage`, a non-empty copy constant whose last byte is a newline: the help text.
+- R-G7FN-682G: The `internal/cli` package MUST export the string constant `Manifest`, whose value `D12-on-a-space` states, and the contents of `manifest.toml` in the root package's `Etc()` MUST be exactly its bytes.
+- R-G8NJ-JZT5: When `Args` is exactly `["--version"]`, `["manifest"]` or `["--help"]`, `Run` MUST write exactly `p.Version + "\n"`, `Manifest` or `Usage` to `Stdout`, nothing to `Stderr`, and return `ExitSuccess`.
+- R-G9VF-XRJU: When `Args` is exactly `["db", "status"]`, `Run` MUST write to `Stdout` exactly what appkit's `db.Status` writes for the path `state/scheduler.db` under `Dir` and the root package's `Migrations()`, and return `ExitSuccess`; and when that call returns an error `err`, MUST write exactly `"scheduler: "`, `err.Error()` with each newline replaced by a space, and a newline to `Stderr` in one write and return `ExitServerFailed`.
+- R-GB3C-BJAJ: `Run` MUST treat any other non-empty `Args` as a usage error whose offending argument `a` is `Args[0]` when that is none of `--version`, `manifest`, `--help` and `db` or when `Args` is exactly `["db"]`, `Args[2]` when `Args` begins `db status`, and `Args[1]` otherwise; and MUST write exactly `"scheduler: unknown option '" + a + "'\n\nsee 'scheduler --help' for usage\n"` when `a` begins with `-`, and the same with `command` in place of `option` when not, to `Stderr` in one write, nothing to `Stdout`, and return `ExitUsage`.
+- R-GDJ5-32RX: When `Args` is not empty, `Run` MUST call none of `LookupEnv`, `Unsetenv`, `Inherit`, `Now`, `Sleep`, `After`, `MCP`, `Rand`'s `Read` and `Sink`'s `Deliver`, and MUST leave an empty `Dir` empty.
+- R-GER1-GUIM: Run with no socket passed in, the `scheduler` binary MUST write to its standard output exactly the display string (`D01-layout-and-run-seam`) and a newline for `--version`, one empty line when neither identity variable is set, and exactly `cli.Manifest` for `manifest`, exiting 0 each time; and for `bogus` MUST write nothing there, exactly `"scheduler: unknown command 'bogus'\n\nsee 'scheduler --help' for usage\n"` to its standard error, and exit 2.
