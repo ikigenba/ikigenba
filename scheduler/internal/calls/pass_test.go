@@ -257,6 +257,65 @@ func TestStartAndStop(t *testing.T) {
 	}
 }
 
+func TestPassRemovesOldCounts(t *testing.T) {
+	// R-66XF-3S8Y
+	// used has the client reach its limit and the hour of it go by.
+	used := func(w *world) {
+		w.t.Helper()
+		for range w.settings.RequestsPerHour {
+			w.must(w.store.Admit(w.t.Context(), client))
+		}
+		wantErr(w.t, w.store.Admit(w.t.Context(), client), store.ErrLimit)
+		w.clock.advance(store.RequestWindow)
+	}
+	// wantForgotten sets the clock back to when the counts would still tell.
+	wantForgotten := func(w *world) {
+		w.t.Helper()
+		w.clock.advance(-store.RequestWindow)
+		w.must(w.store.Admit(w.t.Context(), client))
+	}
+	t.Run("before any contact", func(t *testing.T) {
+		w := newWorld(t)
+		used(w)
+		asked := w.connections.hold(t, calendarUser)
+		w.engine.Start(context.Background())
+		asked.wait(t)
+		wantForgotten(w)
+	})
+	t.Run("in a later pass", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		used(w)
+		w.pass()
+		wantForgotten(w)
+	})
+	for name, breaks := range map[string]func(w *world){
+		"no user id recorded": func(w *world) { w.must(w.db.Write(w.t.Context(), execAll("DELETE FROM accounts"))) },
+		"connections failing": func(w *world) {
+			w.connections.set(calendarUser, 503)
+			w.connections.set(sendingUser, 503)
+		},
+		"Google failing": func(w *world) { w.google.fail(opList, 503) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			breaks(w)
+			used(w)
+			w.start()
+			wantForgotten(w)
+		})
+	}
+	t.Run("a failure keeps nothing else from being done", func(t *testing.T) {
+		w := newWorld(t)
+		used(w)
+		w.held(thursday, "dana@example.com")
+		w.must(w.db.Write(t.Context(), execAll("CREATE TRIGGER refuse BEFORE DELETE ON counted BEGIN SELECT RAISE(ABORT, 'refused'); END")))
+		w.start()
+		wantEqual(t, "ready", w.engine.Ready(), true)
+		wantEqual(t, "sent", w.google.recipients(t), []string{"dana@example.com"})
+	})
+}
+
 func TestPassReadsTheCalendar(t *testing.T) {
 	// R-IY7I-5N4P
 	w := newWorld(t)
@@ -768,7 +827,7 @@ func TestErrandsFollowACall(t *testing.T) {
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-L6OV-EI2J
+	// R-69D7-VBQC
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -814,13 +873,20 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w.db.SetFailing(true)
 		w.start()
 		// The sending account's user id cannot be read either, nor its mail.
-		wantEqual(t, "steps", steps(w), []string{"calendar", "mail", "removal", "reminder", "mail"})
+		wantEqual(t, "steps", steps(w), []string{"counts", "calendar", "mail", "removal", "reminder", "mail"})
 		wantEqual(t, "broken", w.engine.Broken(), []string{})
 	})
 	for step, c := range map[string]struct {
 		prepare func(w *world)
 		trigger string
 	}{
+		"counts": {
+			func(w *world) {
+				w.must(w.store.Admit(t.Context(), client))
+				w.clock.advance(store.RequestWindow)
+			},
+			"DELETE ON counted",
+		},
 		"calendar": {
 			func(w *world) { w.google.remove(w.scheduled(thursday, "a@example.com").ID) },
 			"UPDATE OF state ON bookings",

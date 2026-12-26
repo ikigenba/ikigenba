@@ -16,8 +16,7 @@ const (
 func (s *Store) Admit(ctx context.Context, address string) error {
 	refused := false
 	err := s.write(ctx, func(tx *sql.Tx, now int64) error {
-		if err := exec(ctx, tx, "DELETE FROM counted WHERE kind = ? AND at <= ? OR kind = ? AND at <= ?",
-			countedRequest, now-RequestWindow.Milliseconds(), countedEmail, now-EmailWindow.Milliseconds()); err != nil {
+		if err := forget(ctx, tx, now); err != nil {
 			return err
 		}
 		requests, err := counted(ctx, tx, countedRequest, address, now-RequestWindow.Milliseconds())
@@ -38,6 +37,17 @@ func (s *Store) Admit(ctx context.Context, address string) error {
 		return ErrLimit
 	}
 	return err
+}
+
+// Forget removes the counts older than their window, and with them the client
+// addresses they were kept for.
+func (s *Store) Forget(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx, now int64) error { return forget(ctx, tx, now) })
+}
+
+func forget(ctx context.Context, tx *sql.Tx, now int64) error {
+	return exec(ctx, tx, "DELETE FROM counted WHERE kind = ? AND at <= ? OR kind = ? AND at <= ?",
+		countedRequest, now-RequestWindow.Milliseconds(), countedEmail, now-EmailWindow.Milliseconds())
 }
 
 func counted(ctx context.Context, tx *sql.Tx, kind, address string, after int64) (int, error) {

@@ -16,6 +16,7 @@ import (
 
 // The steps of a pass, as the trail tells a store failure in one.
 const (
+	stepCounts   = "counts"
 	stepCalendar = "calendar"
 	stepRemoval  = "removal"
 	stepReminder = "reminder"
@@ -29,10 +30,15 @@ const (
 	mailDropped = "dropped"
 )
 
-// pass reads the calendar, checks the sending account and runs the errands.
-// It is done for nobody, so it carries no caller. Once Stop is called it ends
+// pass removes the old counts, reads the calendar, checks the sending account
+// and runs the errands. The counts come first, so that the client addresses in
+// them never wait on Google. It is done for nobody, so it carries no caller. Once Stop is called it ends
 // after the exchange it is in, whose outcome is still recorded.
 func (e *Engine) pass() {
+	if e.halted() {
+		return
+	}
+	e.failed(e.life, stepCounts, e.cfg.Store.Forget(e.life))
 	if e.halted() {
 		return
 	}

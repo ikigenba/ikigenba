@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -317,6 +318,7 @@ type methods interface {
 	Close(ctx context.Context, starts []time.Time) (int, error)
 	Hours(ctx context.Context, from time.Time) ([]store.Hour, error)
 	Admit(ctx context.Context, address string) error
+	Forget(ctx context.Context) error
 	Hold(ctx context.Context, r store.Request) (store.Booking, error)
 	ByLink(ctx context.Context, link string) (store.Booking, error)
 	ByID(ctx context.Context, id string) (store.Booking, error)
@@ -333,7 +335,7 @@ type methods interface {
 	UserID(ctx context.Context, email string) (string, error)
 }
 
-// R-H1X4-QHLT R-H351-49CI: every method is called through the interface, over
+// R-64HM-C8RK R-H351-49CI: every method is called through the interface, over
 // a failing handle, over a closed one, and then over a working one again.
 func TestEveryMethodUnreachable(t *testing.T) {
 	f := newFixture(t, 1, 100, 100)
@@ -368,6 +370,7 @@ func TestEveryMethodUnreachable(t *testing.T) {
 			"Close":  func() error { _, err := s.Close(ctx, []time.Time{free}); return err },
 			"Hours":  func() error { _, err := s.Hours(ctx, noon); return err },
 			"Admit":  func() error { return s.Admit(ctx, "192.0.2.1") },
+			"Forget": func() error { return s.Forget(ctx) },
 			"Hold":   func() error { _, err := s.Hold(ctx, request("new@example.com", free)); return err },
 			"ByLink": func() error { _, err := s.ByLink(ctx, held.Link); return err },
 			"ByID":   func() error { _, err := s.ByID(ctx, held.ID); return err },
@@ -682,6 +685,56 @@ func TestAdmitRemovesOldCounts(t *testing.T) {
 	ok(t, f.s.Admit(ctx, "192.0.2.3"))
 	f.set(start.Add(2 * time.Minute))
 	ok(t, f.s.Admit(ctx, "192.0.2.1"))
+}
+
+// R-65PI-Q0I9: what Forget left is told by a clock set back to when all of it
+// still counted.
+func TestForget(t *testing.T) {
+	f := newFixture(t, 1, 100, 100)
+	start := f.clock()
+	addresses := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+	left := func(want ...string) {
+		t.Helper()
+		f.set(start.Add(2 * time.Millisecond))
+		for _, address := range addresses {
+			// One that is gone is admitted, which counts it anew.
+			var err error
+			if slices.Contains(want, address) {
+				err = store.ErrLimit
+			}
+			errIs(t, f.s.Admit(ctx, address), err)
+		}
+	}
+	for i, address := range addresses {
+		f.set(start.Add(time.Duration(i) * time.Millisecond))
+		ok(t, f.s.Admit(ctx, address))
+	}
+	f.set(start.Add(store.RequestWindow - time.Millisecond))
+	ok(t, f.s.Forget(ctx))
+	left(addresses...)
+	f.set(start.Add(store.RequestWindow + time.Millisecond))
+	ok(t, f.s.Forget(ctx))
+	left("192.0.2.3")
+}
+
+// R-65PI-Q0I9
+func TestForgetEmails(t *testing.T) {
+	f := newFixture(t, 100, 100, 2)
+	start := f.clock()
+	f.hold("one@example.com", noon)
+	f.advance(time.Millisecond)
+	f.hold("two@example.com", noon.Add(time.Hour))
+	f.set(start.Add(store.EmailWindow - time.Millisecond))
+	ok(t, f.s.Forget(ctx))
+	f.set(start.Add(time.Minute))
+	errIs(t, f.s.Admit(ctx, "192.0.2.1"), store.ErrLimit)
+	f.set(start.Add(store.EmailWindow))
+	ok(t, f.s.Forget(ctx))
+	// The first is gone and the second is not: one more reaches the limit.
+	f.set(start.Add(time.Minute))
+	ok(t, f.s.Admit(ctx, "192.0.2.1"))
+	f.hold("three@example.com", noon.Add(2*time.Hour))
+	errIs(t, f.s.Admit(ctx, "192.0.2.1"), store.ErrLimit)
 }
 
 // R-HBOB-SNJD

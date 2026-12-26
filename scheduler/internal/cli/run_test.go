@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -759,6 +761,70 @@ type failedListener struct{ net.Listener }
 
 func (failedListener) Accept() (net.Conn, error) {
 	return nil, errors.New("the listener is gone\nfor good")
+}
+
+// R-6AL4-93H1
+func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
+	const one, another = "192.0.2.10", "192.0.2.11"
+	for _, tc := range []struct {
+		setting string
+		// Whether a second request is taken from another address while the
+		// first hold stands, and a third from the first's once it is cancelled.
+		beside, after bool
+	}{
+		{"SCHEDULER_REQUESTS_PER_HOUR", true, false},
+		{"SCHEDULER_MAX_HOLDS", false, true},
+		{"SCHEDULER_EMAILS_PER_DAY", false, false},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			r := newRig(t)
+			r.connected(t)
+			r.env[tc.setting] = "1"
+			r.start(t)
+			r.open(t, "2027-01-07", "2027-01-07", 10, 13)
+			ask := func(address string, hour int, email string, taken bool) {
+				t.Helper()
+				r.address = address
+				start := callStart.Add(time.Duration(hour) * time.Hour)
+				if status, _, _ := r.do(t, http.MethodPost, details(start), url.Values{"name": {"Visitor"}, "email": {email}}, identity.Caller{}); status != http.StatusOK {
+					t.Fatalf("the request from %s answers %d", address, status)
+				}
+				state := ""
+				if taken {
+					state = store.Held
+				}
+				r.holds(t, start, state)
+			}
+			ask(one, 0, "first@visitor.example", true)
+			link := linkIn(t, r.sentTo(t, 1)[0])
+			ask(another, 1, "second@visitor.example", tc.beside)
+			r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
+			r.holds(t, callStart, "")
+			ask(one, 2, "third@visitor.example", tc.after)
+		})
+	}
+}
+
+// R-6BT0-MV7Q
+func TestRunServesItsPagesWithItsServicesFile(t *testing.T) {
+	const auth, broker = "https://sign-in.example.org", "https://accounts.example.org"
+	r := newRig(t)
+	path := servicesFile(t, entry("auth", auth, ""), entry("connections", broker, ""))
+	r.env[services.Variable] = path
+	r.start(t)
+	r.passed(t, 1) // which finds both accounts broken, so the screen links to where they are mended
+
+	status, _, header := r.do(t, http.MethodGet, "/owner", nil, identity.Caller{})
+	req := httptest.NewRequest(http.MethodGet, "/owner", nil)
+	req.Host = "scheduler.example.test"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	want := urls.SignIn(req, path)
+	if got := header.Get("Location"); status != http.StatusFound || got != want || !strings.HasPrefix(want, auth+"/") {
+		t.Fatalf("a guest is answered %d to %q; want %q", status, got, want)
+	}
+	if status, body, _ := r.do(t, http.MethodGet, "/owner", nil, owner); status != http.StatusOK || !strings.Contains(body, broker) {
+		t.Fatalf("the owner's screen, %d, does not lead to %s", status, broker)
+	}
 }
 
 // R-GVTM-TMWC

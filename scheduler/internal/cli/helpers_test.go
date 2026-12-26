@@ -94,16 +94,23 @@ func (b *bell) ring() {
 
 func (b *bell) wait(t *testing.T, what string, done func() bool) {
 	t.Helper()
+	if !b.heard(done) {
+		t.Fatalf("never happened: %s", what)
+	}
+}
+
+// heard waits until done, and reports false when that takes too long.
+func (b *bell) heard(done func() bool) bool {
 	deadline := time.After(patience)
 	for {
 		rung := b.next()
 		if done() {
-			return
+			return true
 		}
 		select {
 		case <-rung:
 		case <-deadline:
-			t.Fatalf("never happened: %s", what)
+			return false
 		}
 	}
 }
@@ -300,7 +307,9 @@ func serveSocket(t *testing.T, name string, h http.Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Second}
+	// The clock of a run stands still, so an email whose token was lost to a
+	// busy machine would never be tried again: the limit is far beyond patience.
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Minute}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); <-done })
@@ -356,6 +365,7 @@ type rig struct {
 	cancel      context.CancelCauseFunc
 	done        chan int
 	stopped     bool
+	address     string // the client address of every request
 
 	mu     sync.Mutex
 	now    time.Time
@@ -377,7 +387,7 @@ func newRig(t *testing.T) *rig {
 	b := new(bell)
 	r := &rig{
 		env: settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]json.RawMessage{}}, sink: &ringingSink{bell: b},
-		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant,
+		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant, address: "192.0.2.7",
 	}
 	r.env["LISTEN_PID"], r.env["LISTEN_FDS"], r.env["NOTIFY_SOCKET"] = "241", "1", notify.LocalAddr().String()
 	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", fakeBroker(t, nil)), entry("scheduler", ownBase, ""))
@@ -558,7 +568,7 @@ func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int,
 	}
 	req.Host = "scheduler.example.test"
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Real-IP", "192.0.2.7")
+	req.Header.Set("X-Real-IP", r.address)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -646,13 +656,19 @@ func (r *rig) holds(t *testing.T, start time.Time, state string) {
 	if state == "" && hour.Call == nil || hour.Call != nil && hour.State == state {
 		return
 	}
-	var trail []string
+	t.Fatalf("%s is %q with call %+v; want %q; trail:\n%s", when.ID(start), hour.State, hour.Call, state, r.trail())
+}
+
+// trail tells what the run asked of others and what failed, for a test that
+// has to say why something did not happen.
+func (r *rig) trail() string {
+	var lines []string
 	for _, e := range r.sink.Events() {
-		if strings.HasSuffix(e.Name, ".called") || strings.HasSuffix(e.Name, ".changed") || strings.HasSuffix(e.Name, ".failed") {
-			trail = append(trail, fmt.Sprint(e.Name, e.Attrs))
+		if strings.HasSuffix(e.Name, ".called") || strings.HasSuffix(e.Name, ".changed") || strings.HasSuffix(e.Name, ".failed") || e.Name == trail.MailFinished {
+			lines = append(lines, fmt.Sprint(e.Name, e.Attrs))
 		}
 	}
-	t.Fatalf("%s is %q with call %+v; want %q; trail:\n%s", when.ID(start), hour.State, hour.Call, state, strings.Join(trail, "\n"))
+	return strings.Join(lines, "\n")
 }
 
 func details(start time.Time) string {
@@ -689,7 +705,9 @@ func linkIn(t *testing.T, raw []byte) string {
 
 func (r *rig) sentTo(t *testing.T, n int) [][]byte {
 	t.Helper()
-	r.bell.wait(t, "an email", func() bool { return len(r.google.sent()) >= n })
+	if !r.bell.heard(func() bool { return len(r.google.sent()) >= n }) {
+		t.Fatalf("%d emails were sent; want %d; trail:\n%s", len(r.google.sent()), n, r.trail())
+	}
 	return r.google.sent()
 }
 
