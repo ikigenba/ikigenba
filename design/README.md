@@ -386,7 +386,7 @@ user's own connections.
   says the connections are the user's alone, then `table#connection-list`
   of Provider / Status / Account / Scopes / Connected and an actions column,
   one row per provider the broker knows, `tr[data-provider=<name>]`: Google,
-  connected as `ada@acme.dev` with its five scopes, each a `code`, since
+  connected as `ada@acme.dev` with its six scopes, each a `code`, since
   `2026-10-11 14:22`, with `Reconnect` and `Disconnect`; and a link to the
   about screen. Its tools (`list`, `connect`, `disconnect`) are on its tools
   page. States: not connected (no account, scopes or time; `Connect`),
