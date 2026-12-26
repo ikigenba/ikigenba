@@ -1,0 +1,64 @@
+{{/* The parts the pages share. None is a page.
+
+     The pages look like the owner's own site, which visitors come from, not
+     like the rest of the suite: header, footer and tokens are that site's,
+     and the style is scheduler.css. The site's own address, links and place
+     are written here and nowhere else.
+
+     Every page a visitor sees takes these two, besides its own data:
+     .Owner, the owner as the settings give him, with .Name (string, his full
+     name), .Email (string, his address), .Phone (string, his phone number as
+     it is shown, "(218) 555-0100") and .PhoneDial (string, the same number
+     as it is dialled, "+" and digits only, "+12185550100"); and .Year (int,
+     the current year).
+
+     Several pages take a moment for a call, called a When below: .Date
+     (string, weekday, month and day, "Monday, January 4"), .Time (string,
+     the hour's start and end, "10:00–11:00 AM", or "11:00 AM–12:00 PM" when
+     the halves of the day differ), .Start (string, the start alone,
+     "10:00 AM") and .Zone (string, the zone's name as a person says it,
+     "Central Time"). All four are in the zone the visitor chose or booked
+     in, or on the owner's pages and emails in the owner's.
+
+     Several take the end of a hold, called an Until below: .Time (string,
+     "4:10 PM"), .Zone (string, as a When's), .Date (string, as a When's) and
+     .Tomorrow (bool, true when the hold ends on the day after the one it is
+     now in that zone, false when it ends today).
+
+     head: the head's shared lines; no data. site-header: no data.
+     site-footer: the page's data. phone and mail: a link to call or email
+     the owner; .Owner. when: the head of a card, the date and the time; a
+     When. today: the word for the day a hold ends; an Until. */}}
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/assets/scheduler.css">{{end}}
+{{define "site-header"}}<header class="site-header">
+<div class="wrap">
+<a class="brand" href="https://michaelgreenly.dev/">michaelgreenly.dev</a>
+<nav class="nav" aria-label="Primary">
+<span class="nav-links">
+<a href="https://michaelgreenly.dev/#about">About</a>
+<a href="https://michaelgreenly.dev/#fit">Who I work with</a>
+<a href="https://michaelgreenly.dev/#youtube">In my own words</a>
+</span>
+<a class="btn btn-secondary btn-small" href="https://michaelgreenly.dev/#contact">Get in touch</a>
+</nav>
+</div>
+</header>{{end}}
+{{define "site-footer"}}<footer class="site-footer">
+<div class="wrap">
+<span class="small">&copy; {{.Year}} {{.Owner.Name}} &middot; Minnesota, USA</span>
+<nav class="footer-social" aria-label="Social links">
+<a href="https://www.youtube.com/@michaelgreenly42" target="_blank" rel="noopener" aria-label="YouTube"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9l5 3-5 3z" fill="currentColor" stroke="none"/></svg></a>
+<a href="https://github.com/mgreenly" target="_blank" rel="noopener" aria-label="GitHub"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6 3.6 4.9 3.9 4.9 3.9a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 3.5 10.3c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22"/></svg></a>
+<a href="https://www.linkedin.com/in/mgreenly/" target="_blank" rel="noopener" aria-label="LinkedIn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 10v7M7 7v.01M11 17v-4a2 2 0 0 1 4 0v4M11 10v7"/></svg></a>
+</nav>
+</div>
+</footer>{{end}}
+{{define "phone"}}<a class="contact" href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}
+{{define "mail"}}<a class="contact" href="mailto:{{.Email}}">{{.Email}}</a>{{end}}
+{{define "when"}}<div>
+<p class="on">{{.Date}}</p>
+<p class="at">{{.Time}} {{.Zone}}</p>
+</div>{{end}}
+{{define "today"}}{{if .Tomorrow}}tomorrow{{else}}today{{end}}{{end}}

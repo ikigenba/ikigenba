@@ -1,0 +1,25 @@
+{{/* The email sent when somebody asks for a time with an address that
+     already has one, held or scheduled. It says the same for both.
+     Data: .Owner (layout.html); .FirstName and .When (email-layout.html),
+     both from the time the address already has, never from the new request;
+     and .ManageURL (string, the page that cancels that time, in full,
+     carrying its secret). */}}
+{{define "email-already-booked"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>You already have a video call with {{.Owner.Name}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
+<tr><td style="{{template "email-row"}}">You already have a time for a video call with me:</td></tr>
+{{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">If you haven't confirmed it yet, it isn't scheduled. You can still confirm from the email I sent you earlier.</td></tr>
+<tr><td style="{{template "email-row"}}">If you'd like a different time, cancel this one first. Then you can pick a new one.</td></tr>
+<tr><td style="padding:0 0 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#2563EB" style="border-radius:4px;"><a href="{{.ManageURL}}" style="{{template "email-button-link"}}">Cancel this video call</a></td></tr></table></td></tr>
+<tr><td style="{{template "email-row"}}">If you have a question, reply to this email or call {{template "email-phone" .Owner}}.</td></tr>
+</table>
+</body>
+</html>
+{{end}}

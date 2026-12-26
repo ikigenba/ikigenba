@@ -1,0 +1,25 @@
+{{/* The email the owner gets when a call is scheduled.
+     Data: .When (a When, layout.html, in the owner's zone); .Name (string,
+     the visitor's full name); .Email (string); .Phone (string, as they typed
+     it; empty when they gave none); .PhoneDial (string, the same as it is
+     dialled, digits and at most a leading "+"); and .Note (string, empty
+     when they gave none; it may hold line breaks).
+     email-owner-person, the rows with the person's details, is shared with
+     email-owner-cancelled. */}}
+{{define "email-owner-scheduled"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>{{.Name}} scheduled a video call on {{.When.Date}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">{{.Name}} scheduled a video call with you:</td></tr>
+{{template "email-when" .When}}
+{{template "email-owner-person" .}}
+</table>
+</body>
+</html>
+{{end}}
+{{define "email-owner-person"}}<tr><td style="{{template "email-row"}}"><strong style="color:#1B2433;">{{.Name}}</strong><br><a href="mailto:{{.Email}}" style="{{template "email-link"}}">{{.Email}}</a>{{if .Phone}}<br><a href="tel:{{.PhoneDial}}" style="{{template "email-link"}}">{{.Phone}}</a>{{end}}</td></tr>
+{{if .Note}}<tr><td style="{{template "email-row"}}">They wrote:<br><span style="white-space:pre-line;">“{{.Note}}”</span></td></tr>{{end}}{{end}}

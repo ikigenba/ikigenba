@@ -1,0 +1,25 @@
+{{/* What somebody signed in to the suite who is not the owner sees at the
+     owner's screen, whatever part of it they asked for. It shows nothing of
+     the owner's.
+     Data: .Owner and .Year (layout.html); .Email (string, the address the
+     person is signed in with); and .CalendarURL (string, the calendar). */}}
+{{define "not-owner"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>Only I can use this page — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+<h1>Only I can use this page</h1>
+<div class="intro">
+<p>You're signed in as {{.Email}}, and this page is only for me, {{.Owner.Name}}. If you'd like to talk with me, you can <a href="{{.CalendarURL}}">schedule a video call</a>.</p>
+</div>
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

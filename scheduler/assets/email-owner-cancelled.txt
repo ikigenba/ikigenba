@@ -1,0 +1,9 @@
+{{/* The plain text and the subject of email-owner-cancelled. Data:
+     email-owner-scheduled.html. */}}
+{{define "email-owner-cancelled-subject"}}Your video call with {{.Name}} on {{.When.Date}} has been cancelled{{end}}
+{{define "email-owner-cancelled"}}Your video call with {{.Name}} has been cancelled:
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+{{template "email-owner-person" .}}{{end}}

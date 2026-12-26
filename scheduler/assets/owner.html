@@ -1,0 +1,103 @@
+{{/* The owner's screen: every hour he can open over the coming weeks, what
+     each one holds, and the details of one person at a time. Shown only to
+     the owner; anybody else signed in gets not-owner. All times are in the
+     owner's zone.
+
+     Each week's hours are one plain form posted to .TimesURL. Its buttons
+     carry the hour: an empty hour's button sends open=<.ID>, an open or
+     blocked one's sends close=<.ID>. Each week has the id week-<.ID>, so the
+     answer can bring him back to the week he was in. A person's name is a
+     link to this same screen with their details showing. The only other form
+     is the one that cancels a call; it has no field.
+
+     Data:
+     .Owner (layout.html; only .Name is used).
+     .Zone (string, the owner's zone as a person says it, "Central Time").
+     .TimesURL (string, where opening and closing post).
+     .Broken (a slice of strings, the email address of each Google account
+     that needs to be reconnected; empty when all is well).
+     .ConnectionsURL (string, the suite's connections service, where that is
+     done; empty when the host has none, and then it is not a link).
+     .Weeks (a slice, in order), each with:
+       .ID (string, the week's Monday, "2026-12-28");
+       .Days (a slice, its days Monday to Friday), each with .Weekday
+       (string, "Monday"), .Month (string, "December") and .Day (int, 28);
+       .Hours (a slice, one row for each hour he can open), each with .Hour
+       (string, "9 AM") and .Cells (a slice, one for each of .Days, in the
+       same order);
+       .Selected (optional: the one call whose details are showing, on the
+       week that holds it, and nil on every other week).
+     A cell has .State (string, one of the words below), .ID (string, the
+     hour as the forms send it), .When (a When, layout.html), and for held
+     and scheduled .Name (string, the person's), .URL (string, this screen
+     with their details showing) and .Selected (bool, true when they are).
+     .State is:
+       "none"       nothing opened, and it cannot be: the hour has passed or
+                    is further ahead than times can be opened;
+       "empty"      nothing opened;
+       "open"       opened, and a visitor can book it;
+       "soon"       opened, but too close to now for a visitor to book it;
+       "held"       held while somebody confirms;
+       "scheduled"  a call is scheduled;
+       "blocked"    opened, but taken away by his Google Calendar.
+     .Selected on a week has .Name (string), .FirstName (string, the name's
+     first word), .When (a When), .Email (string), .Phone (string, as they
+     typed it; empty when they gave none), .PhoneDial (string, the same as it
+     is dialled, digits and at most a leading "+"), .Note (string, empty when
+     they gave none), .Until (optional: an Until, layout.html, when the time
+     is only held; nil when the call is scheduled) and .CancelURL (string,
+     where cancelling posts; empty when it cannot be cancelled here, which is
+     while it is only held and once it has started). */}}
+{{define "owner"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>Video calls — {{.Owner.Name}}</title>
+</head>
+<body class="owner">
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="https://michaelgreenly.dev/">michaelgreenly.dev</a>
+</div>
+</header>
+<main>
+<div class="wrap">
+{{if .Broken}}<div class="notice" role="alert">
+{{range .Broken}}<p><strong>{{.}} needs to be reconnected to Google.</strong> Sign in to ikigenba as {{.}} and reconnect it in {{if $.ConnectionsURL}}<a href="{{$.ConnectionsURL}}">connections</a>{{else}}connections{{end}}.</p>
+{{end}}<p>Until then, visitors see that all of your times are taken.</p>
+</div>
+{{end}}<h1>Video calls</h1>
+<p class="lede">Click an empty hour to open it, or an open hour to close it. Click a person's name to see their details. All times are in {{.Zone}}.</p>
+{{range .Weeks}}<div class="owner-week" id="week-{{.ID}}">
+<form class="calendar" method="post" action="{{$.TimesURL}}">
+<table>
+<thead><tr><td class="hour"></td>{{range .Days}}<th scope="col">{{slice .Weekday 0 3}}<i>{{slice .Weekday 3}}</i><span>{{slice .Month 0 3}}<i>{{slice .Month 3}}</i> {{.Day}}</span></th>{{end}}</tr></thead>
+<tbody>
+{{range .Hours}}<tr><th scope="row">{{.Hour}}</th>{{range .Cells}}<td>{{template "owner-cell" .}}</td>{{end}}</tr>
+{{end}}</tbody>
+</table>
+</form>
+{{with .Selected}}{{template "owner-details" .}}{{end}}</div>
+{{end}}</div>
+</main>
+</body>
+</html>
+{{end}}
+{{define "owner-cell"}}{{if eq .State "empty"}}<button class="hour-cell empty" type="submit" name="open" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, empty. Open it."></button>
+{{- else if eq .State "open"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open. Close it."><b>Open</b></button>
+{{- else if eq .State "soon"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open, but too soon to book. Close it."><b>Open</b><span>Too soon<i> to book</i></span></button>
+{{- else if eq .State "blocked"}}<button class="hour-cell blocked" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, blocked by Google Calendar. Close it."><b>Blocked</b><span class="why">Google Calendar</span></button>
+{{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}" aria-label="{{template "owner-hour" .}}, {{.Name}}, held"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held</span></a>
+{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Scheduled</span></a>
+{{- end}}{{end}}
+{{define "owner-hour"}}{{.When.Date}}, {{.When.Time}}{{end}}
+{{define "owner-details"}}<section class="details" id="details" aria-labelledby="details-name">
+<h2 id="details-name">{{.Name}}</h2>
+<p>{{.When.Date}}<br>{{.When.Time}}</p>
+{{with .Until}}<p><strong>This video call isn't confirmed yet.</strong> The time is held for {{$.FirstName}} until {{.Time}} {{template "today" .}}.</p>
+{{end}}<p><a href="mailto:{{.Email}}">{{.Email}}</a>{{if .Phone}}<br><a href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}</p>
+{{if .Note}}<p class="note">“{{.Note}}”</p>
+{{end}}{{if .CancelURL}}<form method="post" action="{{.CancelURL}}"><button class="btn btn-secondary" type="submit">Cancel this video call</button></form>
+<p class="after">{{.FirstName}} will get an email that says it's cancelled, with a link to pick another time.</p>
+{{end}}</section>
+{{end}}

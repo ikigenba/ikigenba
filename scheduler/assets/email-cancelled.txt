@@ -1,0 +1,17 @@
+{{/* The plain text and the subject of email-cancelled. Data:
+     email-cancelled.html. */}}
+{{define "email-cancelled-subject"}}Your video call on {{.When.Date}} has been cancelled{{end}}
+{{define "email-cancelled"}}Hello {{.FirstName}},
+
+I'm sorry, but I've had to cancel our video call:
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+I'd still like to talk with you, so please pick another time that works for you.
+
+Pick another time:
+{{.CalendarURL}}
+
+If you'd rather work out a time with me directly, reply to this email or call {{.Owner.Phone}}.
+{{end}}

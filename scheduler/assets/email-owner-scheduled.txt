@@ -1,0 +1,17 @@
+{{/* The plain text and the subject of email-owner-scheduled. Data:
+     email-owner-scheduled.html. email-owner-person is shared with
+     email-owner-cancelled. */}}
+{{define "email-owner-scheduled-subject"}}{{.Name}} scheduled a video call on {{.When.Date}}{{end}}
+{{define "email-owner-scheduled"}}{{.Name}} scheduled a video call with you:
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+{{template "email-owner-person" .}}{{end}}
+{{define "email-owner-person"}}{{.Name}}
+{{.Email}}
+{{if .Phone}}{{.Phone}}
+{{end}}{{if .Note}}
+They wrote:
+“{{.Note}}”
+{{end}}{{end}}

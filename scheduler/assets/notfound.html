@@ -1,0 +1,24 @@
+{{/* The not-found page, for an address that is no page and for a link whose
+     secret belongs to no call. The same for everybody, signed in or not.
+     Data: .Owner and .Year (layout.html); and .CalendarURL (string, the
+     calendar). */}}
+{{define "notfound"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>There's no page at this address — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+<h1>There's no page at this address</h1>
+<div class="intro">
+<p>If you followed a link from an email, check that you opened all of it. If you'd like to talk with me, you can <a href="{{.CalendarURL}}">pick a time</a>.</p>
+</div>
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

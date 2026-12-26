@@ -1,0 +1,30 @@
+{{/* The parts the HTML emails share. None is an email.
+
+     Every email is one HTML template here and one plain-text template of the
+     same name in the .txt file beside it, with the same content, executed
+     with the same data. The .txt file also holds the email's subject, the
+     template named after the email with "-subject" at the end. The .txt
+     files are text/template, since nothing in them is HTML.
+
+     Mail programs read no stylesheet, so every style is inline and the
+     layout is a table.
+
+     Every email to a visitor takes .Owner (layout.html), .FirstName (string,
+     the first word of the visitor's name) and .When (a When, layout.html, in
+     the zone they booked in).
+
+     email-top and email-end: what goes before and after the rows; no data.
+     email-row and email-row-small: the style of a row of text, and of one in
+     smaller type. email-link: the style of a link.
+     email-when: the row with the date and time; a When. email-button and
+     email-button-link: the styles of a button's cell and link. email-phone:
+     a link to call the owner; .Owner. */}}
+{{define "email-top"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">{{end}}
+{{define "email-row"}}font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;color:#3A4658;padding:0 0 20px;{{end}}
+{{define "email-row-small"}}font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#3A4658;padding:0 0 20px;{{end}}
+{{define "email-link"}}color:#2563EB;{{end}}
+{{define "email-when"}}<tr><td style="{{template "email-row"}}"><strong style="font-size:20px;line-height:1.4;color:#1B2433;">{{.Date}}</strong><br>{{.Time}} {{.Zone}}</td></tr>{{end}}
+{{define "email-button-link"}}display:inline-block;padding:12px 24px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:22px;font-weight:600;color:#FFFFFF;text-decoration:none;{{end}}
+{{define "email-phone"}}<a href="tel:{{.PhoneDial}}" style="color:#2563EB;white-space:nowrap;">{{.Phone}}</a>{{end}}

@@ -1,0 +1,49 @@
+{{/* The page the link in the confirmation email opens while the time is
+     held. Opening it changes nothing: only its Confirm button, a form posted
+     to .ConfirmURL, schedules the call. A smaller button, a form posted to
+     .CancelURL, gives the time up. Neither form has a field. The same page
+     answers a press of Confirm that could not schedule the call.
+     Data: .Owner and .Year (layout.html); .When (a When, layout.html);
+     .Until (an Until, layout.html; unused when .Unavailable is true);
+     .ConfirmURL and .CancelURL (strings, each carrying the call's secret;
+     unused when .Unavailable is true); .CalendarURL (string, the calendar in
+     the visitor's zone; used only when .Unavailable is true); .Failed (bool,
+     true when Confirm was pressed and the call could not be scheduled, for
+     instance because Google could not be reached; the time is still held and
+     the button is still there); and .Unavailable (bool, true when the time
+     was blocked while it was held, which leaves nothing to confirm). At most
+     one of the two is true. */}}
+{{define "confirm"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>{{if .Unavailable}}Please pick another time{{else}}Confirm this time to schedule your video call{{end}} — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+{{if .Failed}}<p class="notice" role="alert">Something went wrong, and your video call isn't scheduled yet. Please press the button again in a few minutes. If it still doesn't work, call {{template "phone" .Owner}} and I'll help you.</p>
+{{end}}<h1>{{if .Unavailable}}Please pick another time{{else}}Confirm this time to schedule your video call{{end}}</h1>
+<div class="card">
+<div class="when">
+{{template "when" .When}}
+</div>
+<div class="card-body">
+{{if .Unavailable}}<p role="alert">I'm sorry, but that time isn't available anymore. Please pick another one.</p>
+<div class="actions">
+<a class="btn btn-primary" href="{{.CalendarURL}}">Pick a time</a>
+</div>
+{{else}}<p>I'm holding this time for you until <strong>{{.Until.Time}} {{.Until.Zone}}</strong> {{template "today" .Until}}. Press the button and your video call with me is scheduled.</p>
+<div class="actions">
+<form method="post" action="{{.ConfirmURL}}"><button class="btn btn-primary" type="submit">Confirm my video call</button></form>
+<form method="post" action="{{.CancelURL}}"><button class="btn btn-secondary btn-small" type="submit">Cancel this time</button></form>
+</div>
+{{end}}</div>
+</div>
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

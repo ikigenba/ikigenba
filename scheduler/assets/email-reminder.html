@@ -1,0 +1,25 @@
+{{/* The reminder, sent 24 hours before the call. It says tomorrow, so it is
+     sent only while the call is tomorrow in the zone they booked in.
+     Data: .Owner (layout.html); .FirstName and .When (email-layout.html);
+     .MeetURL and .MeetText (strings, as scheduled.html's); and .ManageURL
+     (string, the page that cancels the call, in full, carrying its
+     secret). */}}
+{{define "email-reminder"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>Your video call is tomorrow at {{.When.Start}} {{.When.Zone}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
+<tr><td style="{{template "email-row"}}">You have a video call with me tomorrow:</td></tr>
+{{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">When it's time, open this link to join me on Google Meet: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
+<tr><td style="{{template "email-row"}}">You don't need a Google account. If it asks for your name, type it in and choose "Ask to join," and I'll let you in. On a phone, you may need to install the Google Meet app, so open the link a few minutes early.</td></tr>
+<tr><td style="{{template "email-row"}}">If you have trouble getting in, call {{template "email-phone" .Owner}} and I'll help you.</td></tr>
+<tr><td style="{{template "email-row"}}">If something has come up, you can <a href="{{.ManageURL}}" style="{{template "email-link"}}">cancel the video call</a>.</td></tr>
+</table>
+</body>
+</html>
+{{end}}

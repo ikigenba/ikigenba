@@ -1,0 +1,25 @@
+{{/* What a visitor sees when the address they gave already has a time, held
+     or scheduled. It gives away nothing about that time; an email to the
+     address does (email-already-booked).
+     Data: .Owner and .Year (layout.html), and nothing else. */}}
+{{define "already-booked"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>You already have a time with me — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+<h1>You already have a time with me</h1>
+<div class="intro">
+<p>I just sent you an email with the day and time. If you'd like a different time, you can cancel that one from the email and then pick a new one. You can only schedule one video call at a time.</p>
+<p>If you don't see the email in a few minutes, check your spam folder, or call {{template "phone" .Owner}} and I'll help you.</p>
+</div>
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

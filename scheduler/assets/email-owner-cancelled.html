@@ -1,0 +1,18 @@
+{{/* The email the owner gets when a scheduled call is cancelled, by the
+     visitor or by him. It says the same for both.
+     Data: the same as email-owner-scheduled's. */}}
+{{define "email-owner-cancelled"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>Your video call with {{.Name}} on {{.When.Date}} has been cancelled</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">Your video call with {{.Name}} has been cancelled:</td></tr>
+{{template "email-when" .When}}
+{{template "email-owner-person" .}}
+</table>
+</body>
+</html>
+{{end}}

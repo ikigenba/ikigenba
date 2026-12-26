@@ -1,0 +1,32 @@
+{{/* The calendar a visitor picks a time from, shown while at least one time
+     is open; with none it is calendar-full. Taken times stay on it.
+     Data: .Owner and .Year (layout.html); .ZoneURL, .ZoneChosen, .Zones,
+     .Weekdays and .Weeks (weeks.html); and .JustTaken (bool, true when the
+     visitor was sent back here because somebody else got the time they
+     asked for). */}}
+{{define "calendar"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<script src="/assets/scheduler.js" defer></script>
+<title>Schedule a video call — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+{{if .JustTaken}}<p class="notice" role="alert">Someone else just took that time. I'm sorry about that. Please pick another one.</p>
+{{end}}<h1>Schedule a video call</h1>
+<div class="intro intro-wide">
+<p>Pick a time that works for you. We can talk for up to an hour on Google Meet, and the first conversation is free.</p>
+<p>You'll be talking with me, {{.Owner.Name}}. Google Meet is Google's video call service. When it's time, you'll open a link on your computer or phone to join, and you don't need a Google account.</p>
+</div>
+{{template "zone" .}}
+{{template "weeks" .}}
+<p class="after after-wide">Don't see a time that works? Email {{template "mail" .Owner}} or call {{template "phone" .Owner}} and we'll find one that does.</p>
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

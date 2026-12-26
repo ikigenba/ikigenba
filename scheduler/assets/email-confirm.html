@@ -1,0 +1,27 @@
+{{/* The email that asks the visitor to confirm, sent when their time is
+     held. Its link opens the confirm page, which has the button that
+     schedules the call; the link itself does nothing.
+     Data: .Owner (layout.html); .FirstName and .When (email-layout.html);
+     .Until (an Until, layout.html; .Tomorrow is not used, since the email may
+     be read later); and .ConfirmURL (string, the confirm page in full,
+     carrying the call's secret). */}}
+{{define "email-confirm"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>Please confirm your video call on {{.When.Date}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
+<tr><td style="{{template "email-row"}}">I'm holding this time for your video call with me:</td></tr>
+{{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">There's one more step. Please press the button below, then confirm on the page that opens, and your video call will be scheduled.</td></tr>
+<tr><td style="padding:0 0 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#2563EB" style="border-radius:4px;"><a href="{{.ConfirmURL}}" style="{{template "email-button-link"}}">Continue to the last step</a></td></tr></table></td></tr>
+<tr><td style="{{template "email-row"}}">I'll hold this time for you until {{.Until.Time}} {{.Until.Zone}} on {{.Until.Date}}. After that, someone else can take it.</td></tr>
+<tr><td style="{{template "email-row"}}">If you have a question, reply to this email or call {{template "email-phone" .Owner}}.</td></tr>
+<tr><td style="{{template "email-row-small"}}">If you didn't ask for this, you can ignore this email and I won't schedule anything.</td></tr>
+</table>
+</body>
+</html>
+{{end}}
