@@ -1,6 +1,7 @@
 // The time zone form on the calendar. The server draws every time; this only
 // posts the form, when the visitor picks another zone and once on the first
-// visit, when the browser's own zone is not the one the page is shown in.
+// visit, when the browser's own zone is not the one the page is shown in, and
+// puts the focus back on the list a zone was picked from.
 (function () {
   var form = document.getElementById('zone-form');
   if (!form) return;
@@ -9,7 +10,7 @@
 
   function post() {
     if (select.value === shown) return;
-    try { sessionStorage.setItem('zone-picked', 'yes'); } catch (e) { /* storage is blocked */ }
+    try { sessionStorage.setItem('zone-picked', select.value); } catch (e) { /* storage is blocked */ }
     form.submit();
   }
 
@@ -34,12 +35,12 @@
     if (document.activeElement !== select) post();
   });
 
-  // The calendar a choice led to takes the focus back to where it was made.
+  // The calendar a choice led to takes the focus back to where it was made. One
+  // in another zone is not that calendar: the visitor went elsewhere first.
   try {
-    if (sessionStorage.getItem('zone-picked')) {
-      sessionStorage.removeItem('zone-picked');
-      select.focus();
-    }
+    var picked = sessionStorage.getItem('zone-picked');
+    sessionStorage.removeItem('zone-picked');
+    if (picked === shown) select.focus();
   } catch (e) { /* storage is blocked */ }
 
   if (!form.hasAttribute('data-detect')) return;
