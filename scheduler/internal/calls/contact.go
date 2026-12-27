@@ -124,9 +124,9 @@ func (e *Engine) mailRefused() bool {
 
 // list is what the calendar held between two moments.
 type list struct {
-	marked []store.Booking // those Google may have had an event for
-	events map[string]bool // the ids of all it listed
-	busy   []google.Busy   // those that are not the scheduler's own
+	marked []store.Booking      // those Google may have had an event for
+	events map[string]time.Time // when each it listed starts, by id
+	busy   []google.Busy        // those that are not the scheduler's own
 }
 
 // list asks the calendar for its busy times. The marked bookings are read
@@ -151,9 +151,9 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 		e.noteCalendar(ctx, err)
 		return list{}, err
 	}
-	l := list{marked: marked, events: make(map[string]bool, len(all))}
+	l := list{marked: marked, events: make(map[string]time.Time, len(all))}
 	for _, b := range all {
-		l.events[b.ID] = true
+		l.events[b.ID] = b.Start
 		if !own[b.ID] {
 			l.busy = append(l.busy, b)
 		}

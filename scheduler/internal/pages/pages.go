@@ -33,6 +33,7 @@ const maxBody = 65536
 const (
 	htmlType  = "text/html; charset=utf-8"
 	plainType = "text/plain; charset=utf-8"
+	entryType = "text/calendar; charset=utf-8"
 )
 
 // Config supplies what the pages show and act through.
@@ -65,7 +66,7 @@ func New(cfg Config) http.Handler {
 		templates: template.Must(template.ParseFS(files, "*.html")),
 		assets:    make(map[string]asset),
 	}
-	h.grid = when.Grid{Open: cfg.Settings.OpenHour, Close: cfg.Settings.CloseHour, Zone: h.owner}
+	h.grid = when.Grid{Open: cfg.Settings.OpenHour, Close: cfg.Settings.CloseHour, First: cfg.Settings.FirstDay, Last: cfg.Settings.LastDay, Zone: h.owner}
 	for name, contentType := range map[string]string{
 		"scheduler.css":       "text/css; charset=utf-8",
 		"scheduler.js":        "text/javascript; charset=utf-8",
@@ -120,6 +121,8 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 			h.getConfirm(w, r)
 		case "/cancel":
 			h.getCancel(w, r)
+		case "/video-call.ics":
+			h.getEntry(w, r)
 		case ownerPath:
 			h.getOwner(w, r)
 		default:
@@ -198,9 +201,14 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, name 
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	keepPrivate(w)
+	write(w, r, status, htmlType, body.Bytes())
+}
+
+// keepPrivate has nothing store an answer and no other site learn its address.
+func keepPrivate(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
-	write(w, r, status, htmlType, body.Bytes())
 }
 
 func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
@@ -217,12 +225,17 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func write(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(status)
+	begin(w, status, contentType, len(body))
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
+}
+
+// begin sends all of an answer that comes before its body.
+func begin(w http.ResponseWriter, status int, contentType string, length int) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(length))
+	w.WriteHeader(status)
 }
 
 func redirect(w http.ResponseWriter, status int, location string) {
@@ -239,5 +252,8 @@ func civil(t time.Time, zone *time.Location) time.Time {
 
 // monday is the Monday of the week, Monday to Sunday, that a civil date is in.
 func monday(date time.Time) time.Time {
-	return date.AddDate(0, 0, -(int(date.Weekday())+6)%7)
+	return date.AddDate(0, 0, -afterMonday(date.Weekday()))
 }
+
+// afterMonday is how many days after its week's Monday a weekday comes.
+func afterMonday(day time.Weekday) int { return (int(day) + 6) % 7 }

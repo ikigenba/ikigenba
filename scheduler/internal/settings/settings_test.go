@@ -21,8 +21,8 @@ import (
 
 var order = []string{
 	"DRAIN_SECONDS", "SCHEDULER_OWNER_NAME", "SCHEDULER_OWNER_EMAIL", "SCHEDULER_OWNER_PHONE", "SCHEDULER_MEET_URL",
-	"SCHEDULER_HOURS", "SCHEDULER_TIME_ZONE", "SCHEDULER_GOOGLE_ACCOUNT", "SCHEDULER_GOOGLE_KEY",
-	"SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
+	"SCHEDULER_HOURS", "SCHEDULER_DAYS", "SCHEDULER_TIME_ZONE", "SCHEDULER_GOOGLE_ACCOUNT", "SCHEDULER_GOOGLE_KEY",
+	"SCHEDULER_NOTICE_HOURS", "SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
 }
 
 // keyText is a key as Google hands one over, made for this run.
@@ -52,9 +52,11 @@ func valid() map[string]string {
 		"SCHEDULER_OWNER_PHONE":       "(218) 555-0100",
 		"SCHEDULER_MEET_URL":          "https://meet.example.com/abc-defg-hij",
 		"SCHEDULER_HOURS":             "9-17",
+		"SCHEDULER_DAYS":              "tuesday-saturday",
 		"SCHEDULER_TIME_ZONE":         "America/Chicago",
 		"SCHEDULER_GOOGLE_ACCOUNT":    "calendar@example.com",
 		"SCHEDULER_GOOGLE_KEY":        keyText(),
+		"SCHEDULER_NOTICE_HOURS":      "48",
 		"SCHEDULER_REQUESTS_PER_HOUR": "5",
 		"SCHEDULER_MAX_HOLDS":         "10",
 		"SCHEDULER_EMAILS_PER_DAY":    "50",
@@ -64,9 +66,10 @@ func valid() map[string]string {
 func want() settings.Settings {
 	return settings.Settings{
 		DrainSeconds: 5, OwnerName: "Sam Owner", OwnerEmail: "sam@example.com", OwnerPhone: "(218) 555-0100",
-		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-		GoogleAccount:   "calendar@example.com",
-		RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
+		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
+		FirstDay: time.Tuesday, LastDay: time.Saturday, TimeZone: "America/Chicago",
+		GoogleAccount: "calendar@example.com",
+		NoticeHours:   48, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
 	}
 }
 
@@ -107,16 +110,17 @@ func refuses(t *testing.T, name, value, wanted string) {
 	}
 }
 
-// R-4PIX-KQMG
+// R-C1MP-KDYB
 func TestSettingsFields(t *testing.T) {
 	// Assigning to an unnamed struct holds the fields to these names, types and order.
 	var s struct {
-		DrainSeconds                               int64
-		OwnerName, OwnerEmail, OwnerPhone, MeetURL string
-		OpenHour, CloseHour                        int
-		TimeZone, GoogleAccount                    string
-		GoogleKey                                  google.Key
-		RequestsPerHour, MaxHolds, EmailsPerDay    int
+		DrainSeconds                                         int64
+		OwnerName, OwnerEmail, OwnerPhone, MeetURL           string
+		OpenHour, CloseHour                                  int
+		FirstDay, LastDay                                    time.Weekday
+		TimeZone, GoogleAccount                              string
+		GoogleKey                                            google.Key
+		NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
 	}
 	got, err := settings.Read(in(valid()))
 	s = got
@@ -150,16 +154,18 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-4QQT-YID5
+// R-C2UL-Y5P0
 func TestWants(t *testing.T) {
 	const all = settings.WantSeconds + settings.WantName + settings.WantEmail + settings.WantPhone +
-		settings.WantURL + settings.WantHours + settings.WantZone + settings.WantKey + settings.WantCount
+		settings.WantURL + settings.WantHours + settings.WantDays + settings.WantZone + settings.WantKey +
+		settings.WantNotice + settings.WantCount
 	if strings.Contains(all, "\n") {
 		t.Fatal("a newline")
 	}
 	for _, w := range []string{
 		settings.WantSeconds, settings.WantName, settings.WantEmail, settings.WantPhone,
-		settings.WantURL, settings.WantHours, settings.WantZone, settings.WantKey, settings.WantCount,
+		settings.WantURL, settings.WantHours, settings.WantDays, settings.WantZone, settings.WantKey,
+		settings.WantNotice, settings.WantCount,
 	} {
 		if w == "" {
 			t.Fatal("empty")
@@ -167,7 +173,7 @@ func TestWants(t *testing.T) {
 	}
 }
 
-// R-4T6M-Q1UJ
+// R-C42I-BXFP
 func TestReadOrderAndFirstError(t *testing.T) {
 	var keys []string
 	_, err := settings.Read(func(k string) (string, bool) { keys = append(keys, k); return in(valid())(k) })
@@ -184,9 +190,11 @@ func TestReadOrderAndFirstError(t *testing.T) {
 		"SCHEDULER_OWNER_PHONE":       {"555", settings.WantPhone},
 		"SCHEDULER_MEET_URL":          {"http://meet.example.com/private", settings.WantURL},
 		"SCHEDULER_HOURS":             {"17-9", settings.WantHours},
+		"SCHEDULER_DAYS":              {"friday-monday", settings.WantDays},
 		"SCHEDULER_TIME_ZONE":         {"Nowhere", settings.WantZone},
 		"SCHEDULER_GOOGLE_ACCOUNT":    {"calendar", settings.WantEmail},
 		"SCHEDULER_GOOGLE_KEY":        {"made-up words", settings.WantKey},
+		"SCHEDULER_NOTICE_HOURS":      {"-1", settings.WantNotice},
 		"SCHEDULER_REQUESTS_PER_HOUR": {"0", settings.WantCount},
 		"SCHEDULER_MAX_HOLDS":         {"none", settings.WantCount},
 		"SCHEDULER_EMAILS_PER_DAY":    {"-1", settings.WantCount},
@@ -366,6 +374,43 @@ func TestHoursZoneAndCounts(t *testing.T) {
 		for _, v := range []string{"0", "1000001", "99999999999999999999", "-1", "+1", "01", "1.5", "1e3", "1_000", " 1", "1 ", "x"} {
 			refuses(t, name, v, settings.WantCount)
 		}
+	}
+}
+
+// R-C6IB-3GX3
+func TestDays(t *testing.T) {
+	names := []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+	days := []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday, time.Sunday}
+	for a := range names {
+		for b := range names {
+			v := names[a] + "-" + names[b]
+			if a > b {
+				refuses(t, "SCHEDULER_DAYS", v, settings.WantDays)
+				continue
+			}
+			if s := accepts(t, "SCHEDULER_DAYS", v); s.FirstDay != days[a] || s.LastDay != days[b] {
+				t.Errorf("%q: %v %v", v, s.FirstDay, s.LastDay)
+			}
+		}
+	}
+	for _, v := range []string{
+		"Monday-Friday", "monday", "monday-", "-friday", "-", "monday-friday-sunday", "monday-Friday", "mon-fri", "1-5",
+		"monday - friday", " monday-friday", "monday-friday ", "monday–friday", "monday-noday", "noday-friday", "noday-noday",
+	} {
+		refuses(t, "SCHEDULER_DAYS", v, settings.WantDays)
+	}
+}
+
+// R-C5AE-PP6E
+func TestNotice(t *testing.T) {
+	for v, n := range map[string]int{"48": 48, "0": 0, "1": 1, "1000000": 1000000} {
+		s := accepts(t, "SCHEDULER_NOTICE_HOURS", v)
+		if s.NoticeHours != n || s.Notice() != time.Duration(n)*time.Hour {
+			t.Errorf("%q: %d %v", v, s.NoticeHours, s.Notice())
+		}
+	}
+	for _, v := range []string{"048", "-1", "1.5", "00", "-0", "+1", "1000001", "99999999999999999999", "1e3", "1_000", " 1", "1 ", "48h", "x"} {
+		refuses(t, "SCHEDULER_NOTICE_HOURS", v, settings.WantNotice)
 	}
 }
 

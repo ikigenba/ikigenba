@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -117,77 +118,85 @@ func (l listed) free() bool {
 }
 
 func (l listed) span(zone *time.Location) (start, end time.Time, err error) {
-	if l.Start.DateTime != "" || l.End.DateTime != "" {
-		start, err = time.Parse(time.RFC3339, l.Start.DateTime)
-		if err == nil {
-			end, err = time.Parse(time.RFC3339, l.End.DateTime)
-		}
-		return start, end, err
+	if (l.Start.DateTime == "") != (l.End.DateTime == "") {
+		return start, end, errors.New("google: an event with one time and one date")
 	}
-	start, err = time.ParseInLocation(time.DateOnly, l.Start.Date, zone)
+	start, err = l.Start.in(zone)
 	if err == nil {
-		end, err = time.ParseInLocation(time.DateOnly, l.End.Date, zone)
+		end, err = l.End.in(zone)
 	}
 	return start, end, err
 }
 
-// Stands reports whether the event id is still on the calendar.
-func (c *Client) Stands(ctx context.Context, id string) (bool, error) {
+// in is the time m names, a date being midnight of it in zone.
+func (m moment) in(zone *time.Location) (time.Time, error) {
+	if m.DateTime != "" {
+		return time.Parse(time.RFC3339, m.DateTime)
+	}
+	return time.ParseInLocation(time.DateOnly, m.Date, zone)
+}
+
+// Stands reports whether the event id is still on the calendar and, when it
+// is, its start, an all-day event's being midnight in zone.
+func (c *Client) Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error) {
 	token, err := c.token(ctx)
 	if err != nil {
-		return false, err
+		return time.Time{}, false, err
 	}
 	response, err := c.exchange(ctx, token, opGet, http.MethodGet, eventURL(id), nil)
 	if err != nil {
-		return false, err
+		return time.Time{}, false, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	switch response.StatusCode {
 	case http.StatusNotFound, http.StatusGone:
-		return false, nil
+		return time.Time{}, false, nil
 	case http.StatusOK:
 	default:
-		return false, c.refusal(opGet, token, response)
+		return time.Time{}, false, c.refusal(opGet, token, response)
 	}
 	var answer struct {
 		Status string `json:"status"`
+		Start  moment `json:"start"`
 	}
 	if err := decode(opGet, response.Body, MaxAnswer, &answer); err != nil {
-		return false, err
+		return time.Time{}, false, err
 	}
-	return answer.Status != cancelled, nil
+	if answer.Status == cancelled {
+		return time.Time{}, false, nil
+	}
+	start, err = answer.Start.in(zone)
+	if err != nil {
+		return time.Time{}, false, unavailable(opGet, "unreadable answer")
+	}
+	return start, true, nil
 }
 
-// Insert puts e on the calendar and has Google invite its guest. An event
+// Insert puts e on the calendar, with no guest and nobody told. An event
 // already there under e's id is an earlier attempt that succeeded.
 func (c *Client) Insert(ctx context.Context, e Event) error {
 	type at struct {
 		DateTime string `json:"dateTime"`
 	}
-	type guest struct {
-		Email       string `json:"email"`
-		DisplayName string `json:"displayName"`
-	}
 	body := struct {
-		ID          string  `json:"id"`
-		Summary     string  `json:"summary"`
-		Description string  `json:"description"`
-		Location    string  `json:"location"`
-		Start       at      `json:"start"`
-		End         at      `json:"end"`
-		Attendees   []guest `json:"attendees"`
+		ID          string `json:"id"`
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		Location    string `json:"location"`
+		Start       at     `json:"start"`
+		End         at     `json:"end"`
 	}{
 		ID: e.ID, Summary: e.Summary, Description: e.Description, Location: e.Location,
-		Start:     at{e.Start.UTC().Format(time.RFC3339)},
-		End:       at{e.End.UTC().Format(time.RFC3339)},
-		Attendees: []guest{{Email: e.GuestEmail, DisplayName: e.GuestName}},
+		Start: at{e.Start.UTC().Format(time.RFC3339)},
+		End:   at{e.End.UTC().Format(time.RFC3339)},
 	}
-	return c.act(ctx, opInsert, http.MethodPost, eventsURL+"?sendUpdates=all", body, func(status int) bool {
+	return c.act(ctx, opInsert, http.MethodPost, eventsURL+"?sendUpdates=none", body, func(status int) bool {
 		return status == http.StatusOK || status == http.StatusConflict
 	})
 }
 
-// Delete takes the event id off the calendar and has Google tell its guest.
+// Delete takes the event id off the calendar and has Google tell the guest an
+// event inserted by an earlier release has.
 func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.act(ctx, opDelete, http.MethodDelete, eventURL(id)+"?sendUpdates=all", nil, func(status int) bool {
 		return status >= 200 && status <= 299 || status == http.StatusNotFound || status == http.StatusGone

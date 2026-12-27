@@ -22,10 +22,9 @@ const (
 	Expired   = "expired"
 )
 
-// The lengths of a hold, of the notice a call needs and of the counting windows.
+// The lengths of a hold and of the counting windows.
 const (
 	HoldFor       = 2 * time.Hour
-	Notice        = 48 * time.Hour
 	RequestWindow = time.Hour
 	EmailWindow   = 24 * time.Hour
 )
@@ -34,9 +33,11 @@ const (
 const (
 	MailConfirm        = "confirm"
 	MailAlready        = "already-booked"
+	MailScheduled      = "scheduled"
 	MailReminder       = "reminder"
 	MailCancelled      = "cancelled"
 	MailOwnerScheduled = "owner-scheduled"
+	MailOwnerMoved     = "owner-moved"
 	MailOwnerCancelled = "owner-cancelled"
 )
 
@@ -53,10 +54,12 @@ var (
 	ErrNotCancellable = errors.New("booking cannot be cancelled")
 )
 
-// Config supplies the clock, the randomness and the limits; none has a default.
+// Config supplies the clock, the randomness, the notice a call needs and the
+// limits; none has a default.
 type Config struct {
 	Now                                     func() time.Time
 	Rand                                    io.Reader
+	Notice                                  time.Duration
 	RequestsPerHour, MaxHolds, EmailsPerDay int
 }
 
@@ -71,13 +74,17 @@ type Store struct {
 func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 
 // Booking is one person's hold on one hour; its State is its state now.
+// WasScheduled tells a call, cancelled or not, from a hold, NotSent that Gmail
+// refused the email with the call's link, and Moved where the call's event
+// starts when that is not Start.
 type Booking struct {
 	ID, Link                       string
 	Start                          time.Time
 	State                          string
 	HoldEnds                       time.Time
 	Name, Email, Phone, Note, Zone string
-	Event                          bool
+	Event, WasScheduled, NotSent   bool
+	Moved                          time.Time
 }
 
 // Request asks to hold an hour; Fix is the link of the hold it corrects.

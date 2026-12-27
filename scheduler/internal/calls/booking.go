@@ -65,7 +65,7 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 // offered says whether the hour from start is opened and leaves the owner his
 // notice.
 func (e *Engine) offered(ctx context.Context, start time.Time) (bool, error) {
-	if !bookable(start, e.cfg.Now()) {
+	if !e.bookable(start, e.cfg.Now()) {
 		return false, nil
 	}
 	hours, err := e.cfg.Store.Hours(ctx, start)
@@ -88,13 +88,22 @@ func (e *Engine) hold(ctx context.Context, r store.Request) (store.Booking, erro
 		return held, err
 	}
 	e.record(ctx, trail.BookingHeld, held)
-	// Nothing else schedules or cancels while changes is held, so the store
-	// replaced the hold if it had not ended when the new one was made.
-	made := held.HoldEnds.Add(-store.HoldFor)
-	if fixed.State == store.Held && fixed.HoldEnds.After(made) {
+	if fixed.State == store.Held && e.replaced(ctx, fixed) {
 		e.recordCancelled(ctx, fixed, byCorrection)
 	}
 	return held, nil
+}
+
+// replaced says whether the hold just made took the place of b, which stood
+// before it. Nothing else cancels while changes is held, so b is cancelled now
+// exactly when it had not ended by itself first. When the store cannot be read
+// the clock decides: the new hold stands, whatever becomes of its record.
+func (e *Engine) replaced(ctx context.Context, b store.Booking) bool {
+	now, err := e.cfg.Store.ByID(ctx, b.ID)
+	if err != nil {
+		return b.HoldEnds.After(e.cfg.Now())
+	}
+	return now.State == store.Cancelled
 }
 
 // Confirm schedules the held booking with that link and puts it on the
@@ -120,10 +129,6 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	if conflicts(b.Start, without(l.busy, b.ID)) {
 		return e.giveUp(ctx, b)
 	}
-	title, description, err := mails.Event(e.mails(), b)
-	if err != nil {
-		return b, ErrUnavailable
-	}
 
 	// The mark comes before the event, so that whatever happens in between
 	// the pass knows there may be one to remove.
@@ -134,6 +139,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	if marked.State != store.Held {
 		return marked, nil
 	}
+	title, description := mails.Event(e.cfg.Settings, b)
 	err = e.reached(ctx, e.cfg.Google.Insert(ctx, google.Event{
 		ID:          b.ID,
 		Summary:     title,
@@ -141,8 +147,6 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		Location:    e.cfg.Settings.MeetURL,
 		Start:       b.Start,
 		End:         b.Start.Add(slot),
-		GuestName:   b.Name,
-		GuestEmail:  b.Email,
 	}))
 	if err != nil {
 		return marked, ErrUnavailable
@@ -230,8 +234,8 @@ func (e *Engine) cancel(ctx context.Context, id, by string) (store.Booking, erro
 	return b, err
 }
 
-// mails is what an email or an event is written with, the scheduler's own
-// address read anew each time.
+// mails is what an email is written with, the scheduler's own address read anew
+// each time.
 func (e *Engine) mails() mails.Config {
 	return mails.Config{Settings: e.cfg.Settings, Base: urls.Own(e.cfg.ServicesPath)}
 }

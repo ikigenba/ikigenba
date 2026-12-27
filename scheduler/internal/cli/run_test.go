@@ -34,6 +34,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
@@ -159,7 +160,7 @@ func TestRunKeepsItsRecordsUnderDir(t *testing.T) {
 	}
 }
 
-// R-FCY5-LYJ3
+// R-C0ET-6M7M
 func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	r := newRig(t)
 	// The run lives 28 years before the other tests' week, on the same days of
@@ -210,7 +211,7 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	}
 }
 
-// R-ARV1-IOAF
+// R-BZ6W-SUGX
 func TestRunReadsOnlyItsOwnEnvironment(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
@@ -392,7 +393,7 @@ func TestRunNilDefaults(t *testing.T) {
 	link := linkIn(t, r.sentTo(t, 1)[0])
 	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 2)
+	r.sentTo(t, 3)
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
@@ -518,12 +519,12 @@ func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
 	r.clock(at[2])
 	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, owner)
 	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 2)
+	r.sentTo(t, 3)
 
 	r.clock(at[3])
 	r.call(t, "cancel_call", map[string]string{"call": r.times(t)[when.ID(callStart)].Call.ID})
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
-	r.sentTo(t, 3)
+	r.sentTo(t, 5)
 	r.stop(t)
 
 	asked := r.google.seen(isToken)
@@ -871,7 +872,7 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	link := linkIn(t, r.sentTo(t, 1)[0])
 	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 2)
+	r.sentTo(t, 3)
 	r.stop(t)
 	close(asked)
 	for d := range asked {
@@ -975,6 +976,51 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 			ask(one, 2, "third@visitor.example", tc.after)
 		})
 	}
+}
+
+// R-CA60-8S56
+func TestRunOffersWhatItsSettingsState(t *testing.T) {
+	sunday := time.Date(2027, 1, 10, 18, 0, 0, 0, time.UTC) // noon in the owner's zone
+	offering := func(t *testing.T, days, hours, notice string) *rig {
+		t.Helper()
+		r := newRig(t)
+		r.env["SCHEDULER_DAYS"], r.env["SCHEDULER_HOURS"], r.env["SCHEDULER_NOTICE_HOURS"] = days, hours, notice
+		r.clock(sunday)
+		r.start(t)
+		r.passed(t, 1)
+		return r
+	}
+	opened := func(t *testing.T, r *rig, date, day string, start, end int) []string {
+		t.Helper()
+		return decode[tools.ChangeResult](t, r.call(t, "open_times", map[string]any{
+			"from": date, "to": date, "days": []string{day}, "start_hour": start, "end_hour": end,
+		})).Times
+	}
+
+	t.Run("any hour still to come", func(t *testing.T) {
+		r := offering(t, "monday-sunday", "0-24", "0")
+		evening := sunday.Add(9 * time.Hour)
+		if got := opened(t, r, "2027-01-10", "sunday", 21, 22); !slices.Equal(got, []string{when.ID(evening)}) {
+			t.Fatalf("opened %v", got)
+		}
+		r.hold(t, evening, visitorForm())
+		r.do(t, http.MethodPost, "/confirm?k="+linkIn(t, r.sentTo(t, 1)[0]), url.Values{}, identity.Caller{})
+		r.holds(t, evening, store.Scheduled)
+	})
+	t.Run("working days two days ahead", func(t *testing.T) {
+		r := offering(t, "monday-friday", "9-17", "48")
+		if got := opened(t, r, "2027-01-10", "sunday", 9, 17); len(got) != 0 {
+			t.Fatalf("opened %v", got)
+		}
+		tuesday := sunday.Add(45 * time.Hour)
+		if got := opened(t, r, "2027-01-12", "tuesday", 9, 10); !slices.Equal(got, []string{when.ID(tuesday)}) {
+			t.Fatalf("opened %v", got)
+		}
+		if status, _, _ := r.do(t, http.MethodPost, details(tuesday), visitorForm(), identity.Caller{}); status != http.StatusOK {
+			t.Fatalf("the request answers %d", status)
+		}
+		r.holds(t, tuesday, "")
+	})
 }
 
 // R-50I1-0OAP
@@ -1111,22 +1157,22 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r.do(t, http.MethodGet, "/confirm?k="+link, nil, identity.Caller{})
 	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 2)
+	r.sentTo(t, 3)
 	if r.google.held() != 1 {
 		t.Fatal("the call is not on the calendar")
 	}
 	r.do(t, http.MethodGet, "/owner", nil, owner)
 	r.clock(callStart.Add(-calls.RemindBefore))
 	r.pass(t)
-	r.sentTo(t, 3)
+	r.sentTo(t, 4)
 	r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, "")
-	r.sentTo(t, 4)
+	r.sentTo(t, 5)
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
-	for name, n := range map[string]int{"booking.held": 1, "booking.scheduled": 1, "booking.cancelled": 1, "mail.finished": 4} {
+	for name, n := range map[string]int{"booking.held": 1, "booking.scheduled": 1, "booking.cancelled": 1, "mail.finished": 5} {
 		if got := len(r.sink.named(name)); got != n {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}

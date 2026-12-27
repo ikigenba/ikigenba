@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,23 +63,24 @@ type ownerWeek struct {
 	selected any
 }
 
-// screen is the data of the owner's page, its hours from first to last.
-func (f *fixture) screen(zoneName string, first, last int, weeks []ownerWeek, canOpen func(time.Time) bool, c cells) data {
+// screen is the data of the owner's page, its weeks of the days named and its
+// hours from first to last.
+func (f *fixture) screen(zoneName string, names []string, first, last int, weeks []ownerWeek, canOpen func(time.Time) bool, c cells) data {
 	rows := []data{}
-	names := []string{"12 AM", "1 AM", "2 AM", "3 AM", "4 AM", "5 AM", "6 AM", "7 AM", "8 AM", "9 AM", "10 AM", "11 AM", "12 PM", "1 PM", "2 PM", "3 PM", "4 PM", "5 PM", "6 PM", "7 PM", "8 PM", "9 PM", "10 PM", "11 PM"}
-	zone := zoneOf(f.settings.TimeZone)
+	clock := []string{"12 AM", "1 AM", "2 AM", "3 AM", "4 AM", "5 AM", "6 AM", "7 AM", "8 AM", "9 AM", "10 AM", "11 AM", "12 PM", "1 PM", "2 PM", "3 PM", "4 PM", "5 PM", "6 PM", "7 PM", "8 PM", "9 PM", "10 PM", "11 PM"}
+	zone, monday := zoneOf(f.settings.TimeZone), slices.Index(wholeWeek, names[0])
 	for _, week := range weeks {
 		days, hours := []data{}, []data{}
-		for i, name := range workdays {
-			day := week.monday.AddDate(0, 0, i)
+		for i, name := range names {
+			day := week.monday.AddDate(0, 0, monday+i)
 			days = append(days, data{"Weekday": name, "Month": day.Month().String(), "Day": day.Day()})
 		}
 		for hour := first; hour < last; hour++ {
 			row := []data{}
-			for i := range workdays {
-				day := week.monday.AddDate(0, 0, i)
+			for i := range names {
+				day := week.monday.AddDate(0, 0, monday+i)
 				start := time.Date(day.Year(), day.Month(), day.Day(), hour, 0, 0, 0, zone)
-				cell := data{"State": "none", "ID": start.UTC().Format("2006-01-02T15:04:05Z"), "When": when.At(start, zone), "Name": "", "URL": "", "Selected": false}
+				cell := data{"State": "none", "ID": start.UTC().Format("2006-01-02T15:04:05Z"), "When": when.At(start, zone), "Name": "", "URL": "", "Selected": false, "NotSent": false}
 				if canOpen(start) {
 					cell["State"] = "empty"
 				}
@@ -91,7 +93,7 @@ func (f *fixture) screen(zoneName string, first, last int, weeks []ownerWeek, ca
 				}
 				row = append(row, cell)
 			}
-			hours = append(hours, data{"Hour": names[hour], "Cells": row})
+			hours = append(hours, data{"Hour": clock[hour], "Cells": row})
 		}
 		rows = append(rows, data{"ID": week.monday.Format("2006-01-02"), "Days": days, "Hours": hours, "Selected": week.selected})
 	}
@@ -102,7 +104,7 @@ func date(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// R-5YN7-Q925 R-KJIS-4UZC R-KKQO-IMQ1
+// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7
 func TestOwnerScreen(t *testing.T) {
 	now := at(ownerZ, 2026, time.December, 30, 12) // a Wednesday
 	f := newFixture(t, at(ownerZ, 2026, time.December, 21, 12))
@@ -120,6 +122,7 @@ func TestOwnerScreen(t *testing.T) {
 	held := f.hold(at(ownerZ, 2027, time.January, 11, 9), "Dana <Green> Jones", "Asia/Tokyo")
 	scheduled := f.schedule(at(ownerZ, 2027, time.January, 12, 9), "Sam Reed", "Asia/Tokyo")
 	f.close(scheduled.Start)
+	scheduled = f.unsent(scheduled)
 	f.start()
 	for _, b := range []store.Booking{leaving, shut} { // whose events are still there
 		if _, err := f.store.Cancel(context.Background(), b.ID, false); err != nil {
@@ -128,7 +131,7 @@ func TestOwnerScreen(t *testing.T) {
 	}
 
 	person := func(b store.Booking) data {
-		return data{"State": b.State, "Name": b.Name, "URL": "/owner?call=" + b.ID}
+		return data{"State": b.State, "Name": b.Name, "URL": "/owner?call=" + b.ID, "NotSent": b.ID == scheduled.ID}
 	}
 	contents := func() cells {
 		return cells{
@@ -153,7 +156,7 @@ func TestOwnerScreen(t *testing.T) {
 				}
 			}
 		}
-		return f.screen(when.CentralTime, 9, 17, weeks, canOpen, c)
+		return f.screen(when.CentralTime, workdays, 9, 17, weeks, canOpen, c)
 	}
 	f.want(f.get("/owner", asOwner), "owner", show("", nil))
 	for _, call := range []string{"nobody", "", leaving.ID, held.Link} {
@@ -163,7 +166,7 @@ func TestOwnerScreen(t *testing.T) {
 	details := func(b store.Booking, first string, until any, cancel string) data {
 		return data{
 			"Name": b.Name, "FirstName": first, "When": when.At(b.Start, zoneOf(ownerZ)), "Email": b.Email,
-			"Phone": "+44 20 7946 0000", "PhoneDial": "+442079460000", "Note": b.Note, "Until": until, "CancelURL": cancel,
+			"Phone": "+44 20 7946 0000", "PhoneDial": "+442079460000", "Note": b.Note, "Until": until, "NotSent": b.ID == scheduled.ID, "CancelURL": cancel,
 		}
 	}
 	f.want(f.get("/owner?call="+held.ID, asOwner), "owner", show(held.ID,
@@ -179,15 +182,63 @@ func TestOwnerScreen(t *testing.T) {
 	f.want(f.get("/owner", asOwner), "owner", show("", nil).with("Google", calls.GoogleRefusing))
 }
 
-// R-5YN7-Q925
+// R-DVHA-7ZZT
 func TestOwnerScreenOfWholeDaysBeforeTheFirstPass(t *testing.T) {
 	f := newFixture(t, at(ownerZ, 2027, time.January, 9, 12), hours(0, 24)) // a Saturday
 	weeks := []ownerWeek{{monday: date(2027, 1, 11)}, {monday: date(2027, 1, 18)}, {monday: date(2027, 1, 25)}}
 	always := func(time.Time) bool { return true }
-	f.want(f.get("/owner", asOwner), "owner", f.screen(when.CentralTime, 0, 24, weeks, always, nil).with("Google", calls.GoogleUnknown))
+	f.want(f.get("/owner", asOwner), "owner", f.screen(when.CentralTime, workdays, 0, 24, weeks, always, nil).with("Google", calls.GoogleUnknown))
 }
 
-// R-KJIS-4UZC
+// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7
+func TestOwnerScreenOfTheDaysHeCanOpen(t *testing.T) {
+	now := at(ownerZ, 2027, time.January, 9, 12) // a Saturday
+	thisWeek, second, third, fourth := date(2027, 1, 4), date(2027, 1, 11), date(2027, 1, 18), date(2027, 1, 25)
+	for _, c := range []struct {
+		name        string
+		first, last time.Weekday
+		days        []string
+		weeks       []time.Time
+		sunday      bool // whether the screen has the hour that is held
+	}{
+		{"every day", time.Monday, time.Sunday, wholeWeek, []time.Time{thisWeek, second, third, fourth}, true},
+		{"to Saturday", time.Monday, time.Saturday, wholeWeek[:6], []time.Time{thisWeek, second, third, fourth}, false},
+		{"the weekend", time.Saturday, time.Sunday, wholeWeek[5:], []time.Time{thisWeek, second, third, fourth}, true},
+		{"Sundays", time.Sunday, time.Sunday, wholeWeek[6:], []time.Time{thisWeek, second, third}, true},
+		{"to Friday", time.Monday, time.Friday, workdays, []time.Time{second, third, fourth}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, now, days(c.first, c.last))
+			held := f.hold(at(ownerZ, 2027, time.January, 17, 10), "Dana Green", ownerZ)
+			f.start()
+			// To 21 days ahead, Saturday 2027-01-30.
+			canOpen := func(start time.Time) bool {
+				return start.After(now) && start.Before(at(ownerZ, 2027, time.January, 31, 0))
+			}
+			var details any
+			contents := cells{}
+			if c.sunday {
+				contents[held.Start] = data{"State": store.Held, "Name": held.Name, "URL": "/owner?call=" + held.ID, "Selected": true}
+				details = data{
+					"Name": held.Name, "FirstName": "Dana", "When": when.At(held.Start, zoneOf(ownerZ)), "Email": held.Email,
+					"Phone": held.Phone, "PhoneDial": "+442079460000", "Note": held.Note, "NotSent": false, "CancelURL": "",
+					"Until": data{"Time": "2:00 PM", "Zone": when.CentralTime, "Date": "Saturday, January 9", "Tomorrow": false},
+				}
+			}
+			var weeks []ownerWeek
+			for _, m := range c.weeks {
+				week := ownerWeek{monday: m}
+				if m.Equal(second) {
+					week.selected = details
+				}
+				weeks = append(weeks, week)
+			}
+			f.want(f.get("/owner?call="+held.ID, asOwner), "owner", f.screen(when.CentralTime, c.days, 9, 17, weeks, canOpen, contents))
+		})
+	}
+}
+
+// R-DWP6-LRQI
 func TestOwnerScreenSkippedHour(t *testing.T) {
 	// Cairo's clocks went from midnight to 1 AM on Friday 2027-04-30.
 	const cairo = "Africa/Cairo"
@@ -198,12 +249,12 @@ func TestOwnerScreenSkippedHour(t *testing.T) {
 	canOpen := func(start time.Time) bool {
 		return start.After(now) && start.Before(at(cairo, 2027, time.May, 18, 0))
 	}
-	d := f.screen("Cairo"+when.CityTime, 0, 3, weeks, canOpen, nil)
+	d := f.screen("Cairo"+when.CityTime, workdays, 0, 3, weeks, canOpen, nil)
 	row := d["Weeks"].([]data)[0]["Hours"].([]data)[0]["Cells"].([]data)
 	if _, offset := skipped.In(zoneOf(cairo)).Zone(); offset != 3*3600 {
 		t.Fatalf("the zone data has Cairo at %d", offset)
 	}
-	row[4] = data{"State": "none", "ID": "", "When": when.Moment{}, "Name": "", "URL": "", "Selected": false}
+	row[4] = data{"State": "none", "ID": "", "When": when.Moment{}, "Name": "", "URL": "", "Selected": false, "NotSent": false}
 	d["Zone"] = when.Name(zoneOf(cairo))
 	f.want(f.get("/owner", asOwner), "owner", d)
 }

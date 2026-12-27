@@ -15,6 +15,8 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -73,16 +75,18 @@ func TestAssets(t *testing.T) {
 func TestUnknownAddressesAndHead(t *testing.T) {
 	f := newFixture(t, noon).start()
 	held := f.hold(at(ownerZ, 2027, time.January, 4, 10), "Dana Green", ownerZ)
+	scheduled := f.schedule(at(ownerZ, 2027, time.January, 5, 10), "Sam Reed", ownerZ)
 	for _, target := range []string{"/nope", "/index.html", "/details/", "/confirm/x", "/assets", "/ownership", "/events", "//"} {
 		f.wantNotFound(f.get(target))
 		f.wantNotFound(f.post(target, nil))
 	}
-	for _, target := range []string{"/", "/details?time=2027-01-04T16:00:00Z", "/confirm?k=" + held.Link, "/cancel?k=" + held.Link, "/assets/scheduler.css"} {
+	for _, target := range []string{"/", "/details?time=2027-01-04T16:00:00Z", "/confirm?k=" + held.Link, "/cancel?k=" + held.Link, "/video-call.ics?k=" + scheduled.Link, "/assets/scheduler.css"} {
 		for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodOptions} {
 			f.wantNotFound(f.do(method, target, ""))
 		}
 	}
 	f.wantNotFound(f.post("/assets/scheduler.css", nil))
+	f.wantNotFound(f.post("/video-call.ics?k="+scheduled.Link, nil))
 	for _, target := range []string{"/owner/", "/owner/nope", "/owner/times", "/owner/cancel?call=" + held.ID} {
 		f.wantNotFound(f.get(target, asOwner))
 	}
@@ -92,7 +96,7 @@ func TestUnknownAddressesAndHead(t *testing.T) {
 		t.Error("the hold changed")
 	}
 
-	for _, target := range []string{"/", "/nope", "/details?time=2027-01-04T16:00:00Z&fix=" + held.Link, "/confirm?k=" + held.Link, "/cancel?k=" + held.Link, "/owner", "/assets/OFL.txt"} {
+	for _, target := range []string{"/", "/nope", "/details?time=2027-01-04T16:00:00Z&fix=" + held.Link, "/confirm?k=" + held.Link, "/cancel?k=" + held.Link, "/video-call.ics?k=" + scheduled.Link, "/owner", "/assets/OFL.txt"} {
 		for _, who := range []edit{func(*http.Request) {}, asOwner, as("another", "another@example.com")} {
 			get, head := f.get(target, who), f.do(http.MethodHead, target, "", who)
 			if head.Code != get.Code || !maps.EqualFunc(head.Header(), get.Header(), slices.Equal) || head.Body.Len() != 0 {
@@ -122,6 +126,7 @@ func TestLookingChangesNothing(t *testing.T) {
 				"/details?time=2027-01-07T16:00:00Z", "/details?time=2027-01-04T16:00:00Z&fix=" + held.Link,
 				"/confirm?k=" + held.Link, "/confirm?k=" + scheduled.Link, "/confirm?k=" + gone.Link, "/confirm?k=none",
 				"/cancel?k=" + held.Link, "/cancel?k=" + scheduled.Link, "/cancel?k=" + gone.Link,
+				"/video-call.ics?k=" + held.Link, "/video-call.ics?k=" + scheduled.Link, "/video-call.ics?k=" + gone.Link,
 				"/owner", "/owner?call=" + scheduled.ID, "/owner/times?close=2027-01-07T16:00:00Z", "/owner/cancel?call=" + scheduled.ID,
 			} {
 				f.do(method, target, "")
@@ -155,7 +160,7 @@ func TestStoreUnreachable(t *testing.T) {
 	id := "2027-01-05T16:00:00Z"
 	f.db.SetFailing(true)
 	unreachable := store.Unreachable + "\n"
-	for _, target := range []string{"/", "/details?time=" + id, "/details?time=" + id + "&fix=" + held.Link, "/confirm?k=" + held.Link, "/cancel?k=" + held.Link} {
+	for _, target := range []string{"/", "/details?time=" + id, "/details?time=" + id + "&fix=" + held.Link, "/confirm?k=" + held.Link, "/cancel?k=" + held.Link, "/video-call.ics?k=" + held.Link} {
 		f.wantText(f.get(target), http.StatusServiceUnavailable, unreachable)
 		f.wantText(f.get(target, header("Cookie", "hold="+held.Link)), http.StatusServiceUnavailable, unreachable)
 	}
@@ -691,13 +696,17 @@ func TestBackToOnesOwnHold(t *testing.T) {
 		slots{"January 4": {taken(start, denver)}, "January 5": {free(other, denver)}, "January 6": {free(sam.Start, denver)}}).with("JustTaken", true))
 }
 
-// R-K9RL-2P1S
+// R-DRTL-2ORQ
 func TestStatePages(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
 	expired := f.hold(at(ownerZ, 2027, time.January, 4, 9), "Dana Green", denver)
 	cancelled := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
 	if _, err := f.store.Cancel(context.Background(), cancelled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	called := f.schedule(at(ownerZ, 2027, time.January, 6, 9), "Lee Moss", denver)
+	if _, err := f.store.Cancel(context.Background(), called.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	started := f.schedule(at(ownerZ, 2026, time.December, 31, 9), "Kim Lee", denver)
@@ -713,7 +722,10 @@ func TestStatePages(t *testing.T) {
 		f.want(w, "expired", data{"CalendarURL": "/?zone=America%2FDenver"})
 	})
 	both("?k="+cancelled.Link, func(w *httptest.ResponseRecorder) {
-		f.want(w, "cancelled", data{"CalendarURL": "/?zone=America%2FDenver"})
+		f.want(w, "cancelled", data{"CalendarURL": "/?zone=America%2FDenver", "WasScheduled": false})
+	})
+	both("?k="+called.Link, func(w *httptest.ResponseRecorder) {
+		f.want(w, "cancelled", data{"CalendarURL": "/?zone=America%2FDenver", "WasScheduled": true})
 	})
 	for _, link := range []string{"?k=" + started.Link, "?k=" + strings.Repeat("a", 26), "?k=", "", "?k=" + started.ID} {
 		both(link, f.wantNotFound)
@@ -760,7 +772,7 @@ func TestConfirm(t *testing.T) {
 	blocked := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
 	f.google.add("dentist", blocked.Start, blocked.Start.Add(time.Hour))
 	f.want(f.post("/confirm?k="+blocked.Link, nil), "confirm", confirmData(blocked, denver, until).with("Unavailable", true))
-	f.want(f.get("/confirm?k="+blocked.Link), "cancelled", data{"CalendarURL": "/?zone=America%2FDenver"})
+	f.want(f.get("/confirm?k="+blocked.Link), "cancelled", data{"CalendarURL": "/?zone=America%2FDenver", "WasScheduled": false})
 
 	// One that ends while Google is asked is answered as it is by then.
 	late := f.hold(at(ownerZ, 2027, time.January, 6, 9), "Kim Lee", denver)
@@ -771,7 +783,7 @@ func TestConfirm(t *testing.T) {
 	f.want(f.post("/confirm?k="+late.Link, nil), "expired", data{"CalendarURL": "/?zone=America%2FDenver"})
 }
 
-// R-KEN6-LS0K
+// R-DT1H-GGIF
 func TestCancel(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
@@ -783,11 +795,47 @@ func TestCancel(t *testing.T) {
 		if got := f.booking(b.ID).State; got != b.State {
 			t.Errorf("opening the link made it %s", got)
 		}
-		f.want(f.post(target, nil), "cancelled", data{"CalendarURL": "/?zone=America%2FDenver"})
+		cancelled := data{"CalendarURL": "/?zone=America%2FDenver", "WasScheduled": b.ID == scheduled.ID}
+		f.want(f.post(target, nil), "cancelled", cancelled)
 		if got := f.booking(b.ID).State; got != store.Cancelled {
 			t.Errorf("it is %s", got)
 		}
+		f.want(f.get(target), "cancelled", cancelled)
+		f.want(f.post(target, nil), "cancelled", cancelled)
 	}
+}
+
+// R-DU9D-U894
+func TestCalendarFile(t *testing.T) {
+	const denver, path = "America/Denver", "/video-call.ics?k="
+	f := newFixture(t, noon).start()
+	scheduled := f.schedule(at(ownerZ, 2027, time.January, 4, 9), "Dana Green", denver)
+	held := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
+	cancelled := f.schedule(at(ownerZ, 2027, time.January, 6, 9), "Kim Lee", denver)
+	if _, err := f.store.Cancel(context.Background(), cancelled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []time.Time{noon, scheduled.Start.Add(-time.Second)} {
+		f.setClock(now)
+		w := f.get(path + scheduled.Link)
+		if want := entry.File(mails.Entry(f.settings, scheduled), now); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+			t.Errorf("answered %d %q, want %q", w.Code, w.Body, want)
+		}
+		for key, value := range map[string]string{"Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin"} {
+			if got := w.Header().Values(key); !slices.Equal(got, []string{value}) {
+				t.Errorf("%s %q, want %q", key, got, value)
+			}
+		}
+		if got := w.Header().Values("Content-Disposition"); len(got) != 0 {
+			t.Errorf("Content-Disposition %q", got)
+		}
+		// Held at first, and by the second time ended.
+		for _, link := range []string{held.Link, cancelled.Link, scheduled.ID, strings.Repeat("a", 26), ""} {
+			f.wantNotFound(f.get(path + link))
+		}
+	}
+	f.setClock(scheduled.Start)
+	f.wantNotFound(f.get(path + scheduled.Link))
 }
 
 // R-KFV2-ZJR9

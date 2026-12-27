@@ -182,8 +182,9 @@ func newRig(t *testing.T, at time.Time) *rig {
 		clock: &clock{at: at}, google: &fakeGoogle{}, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
-			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			GoogleAccount:   account,
+			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
+			FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
+			GoogleAccount: account, NoticeHours: 48,
 			RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
 		},
 	}
@@ -194,7 +195,7 @@ func newRig(t *testing.T, at time.Time) *rig {
 		t.Fatal(err)
 	}
 	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: r.capture, Stderr: io.Discard, Now: r.clock.now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
-	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: random, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
+	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: random, Notice: r.settings.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	r.engine = calls.New(calls.Config{
 		Store: r.store,
 		Google: google.New(google.Config{
@@ -324,6 +325,27 @@ func (r *rig) schedule(t *testing.T, start time.Time, name string) store.Booking
 		t.Fatal(err)
 	}
 	return b
+}
+
+// unsent has Google refuse for good the email with a call's link. The emails
+// queued before it are taken as sent.
+func (r *rig) unsent(t *testing.T, b store.Booking) {
+	t.Helper()
+	for {
+		m, queued, err := r.store.NextMail(context.Background())
+		if err != nil || !queued {
+			t.Fatalf("no email with the link of %s is queued: %v", b.Name, err)
+		}
+		if m.Booking == b.ID && m.Kind == store.MailScheduled {
+			if err := r.store.MailFailed(context.Background(), m.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if err := r.store.MailDone(context.Background(), m.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // events returns the recorded events of one name.

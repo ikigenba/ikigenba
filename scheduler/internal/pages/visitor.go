@@ -1,7 +1,9 @@
 package pages
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -11,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
@@ -268,7 +272,7 @@ func (h *handler) statePage(w http.ResponseWriter, r *http.Request, b store.Book
 	case b.State == store.Expired:
 		h.page(w, r, http.StatusOK, "expired", data)
 	case b.State == store.Cancelled:
-		h.page(w, r, http.StatusOK, "cancelled", data)
+		h.page(w, r, http.StatusOK, "cancelled", cancelledPage{linkPage: data, WasScheduled: b.WasScheduled})
 	case b.State == store.Scheduled && !b.Start.After(now):
 		h.notFound(w, r)
 	default:
@@ -366,6 +370,27 @@ func (h *handler) postCancel(w http.ResponseWriter, r *http.Request) {
 	// One that could not be cancelled has a state page of its own.
 	if !h.statePage(w, r, b) {
 		h.fail(w, r, err)
+	}
+}
+
+// getEntry answers a call still to come as a file for the visitor's own
+// calendar. The browser names it by the address, so no header does.
+func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
+	b, err := h.cfg.Calls.Find(r.Context(), r.URL.Query().Get("k"))
+	if err != nil {
+		h.linkFailed(w, r, err)
+		return
+	}
+	now := h.cfg.Now()
+	if b.State != store.Scheduled || !b.Start.After(now) {
+		h.notFound(w, r)
+		return
+	}
+	keepPrivate(w)
+	file := entry.File(mails.Entry(h.cfg.Settings, b), now)
+	begin(w, http.StatusOK, entryType, len(file))
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, bytes.NewReader(file))
 	}
 }
 

@@ -31,7 +31,7 @@ import (
 
 const (
 	events    = google.CalendarURL + "/calendars/primary/events"
-	telling   = events + "?sendUpdates=all"
+	inserting = events + "?sendUpdates=none"
 	messages  = google.GmailURL + "/users/me/messages/send"
 	grantType = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=made-up"
 	hour      = `"start":{"dateTime":"2027-01-07T16:00:00Z"},"end":{"dateTime":"2027-01-07T17:00:00Z"}`
@@ -244,7 +244,7 @@ func TestFolders(t *testing.T) {
 	if got, want := r.files(), (map[string]string{".": "folder", "events": "folder", "mails": "folder"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("made %v", got)
 	}
-	r.want(200, http.MethodPost, telling, event(id))
+	r.want(200, http.MethodPost, inserting, event(id))
 	r.want(200, http.MethodPost, messages, message([]byte("made-up")))
 	for name, mode := range map[string]fs.FileMode{
 		".": 0o700, "events": 0o700, "mails": 0o700, "events/" + id + ".json": 0o600, "mails/000001.eml": 0o600,
@@ -273,7 +273,7 @@ func TestFolders(t *testing.T) {
 func TestFolderIsReadEachTime(t *testing.T) {
 	// R-B8XM-VGO5
 	r := newRig(t)
-	r.want(200, http.MethodPost, telling, event(id))
+	r.want(200, http.MethodPost, inserting, event(id))
 	r.want(200, http.MethodPost, messages, message([]byte("made-up")))
 	before := r.files()
 
@@ -386,9 +386,11 @@ func TestTokensAndStrangers(t *testing.T) {
 		{http.MethodGet, events + "/a/b", ""},
 		{http.MethodPut, events + "/" + id, event(id)},
 		{http.MethodDelete, events + "/" + id, ""},
+		{http.MethodDelete, events + "/" + id + "?sendUpdates=none", ""},
 		{http.MethodPost, events, event(id)},
-		{http.MethodPost, telling, "words"},
-		{http.MethodPost, telling, "null"},
+		{http.MethodPost, events + "?sendUpdates=all", event(id)},
+		{http.MethodPost, inserting, "words"},
+		{http.MethodPost, inserting, "null"},
 		{http.MethodGet, messages, ""},
 		{http.MethodPost, messages, "words"},
 		{http.MethodPost, messages, "{}"},
@@ -414,7 +416,7 @@ func TestEvents(t *testing.T) {
 		t.Errorf("listed %v", got)
 	}
 
-	r.want(200, http.MethodPost, telling, event(id))
+	r.want(200, http.MethodPost, inserting, event(id))
 	r.write("events/By hand.json", `{"id":"other","summary":"<&>",`+hour+`}`)
 	var span map[string]any
 	if err := json.Unmarshal([]byte(`{`+hour+`}`), &span); err != nil {
@@ -432,8 +434,8 @@ func TestEvents(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 
-	r.want(409, http.MethodPost, telling, `{"id":"`+id+`"}`)
-	r.want(409, http.MethodPost, telling, `{"id":"By hand"}`)
+	r.want(409, http.MethodPost, inserting, `{"id":"`+id+`"}`)
+	r.want(409, http.MethodPost, inserting, `{"id":"By hand"}`)
 	if got := r.want(200, http.MethodGet, events+"/"+id, ""); !reflect.DeepEqual(got, stored) {
 		t.Errorf("the second insert left %v", got)
 	}
@@ -449,16 +451,16 @@ func TestInsertLimits(t *testing.T) {
 	// R-V7M9-R9F1
 	r := newRig(t)
 	for _, bad := range []string{"", "abcd", strings.Repeat("a", 65), "abcdw", "ABCDE", "abc-de", "../mails/x", "../../x", "abcde/", "a\\u0000bcde"} {
-		r.want(400, http.MethodPost, telling, `{"id":"`+bad+`"}`)
+		r.want(400, http.MethodPost, inserting, `{"id":"`+bad+`"}`)
 	}
-	r.want(400, http.MethodPost, telling, `{"id":12345}`)
-	r.want(400, http.MethodPost, telling, `{`+hour+`}`)
+	r.want(400, http.MethodPost, inserting, `{"id":12345}`)
+	r.want(400, http.MethodPost, inserting, `{`+hour+`}`)
 
 	sized := func(id string, n int) string {
 		const frame = `{"id":"","summary":""}`
 		return `{"id":"` + id + `","summary":"` + strings.Repeat("<", n-len(frame)-len(id)) + `"}`
 	}
-	r.want(413, http.MethodPost, telling, sized("toolong", standin.MaxFile+1))
+	r.want(413, http.MethodPost, inserting, sized("toolong", standin.MaxFile+1))
 	if got := r.files(); len(got) != 3 {
 		t.Fatalf("left %v", got)
 	}
@@ -467,7 +469,7 @@ func TestInsertLimits(t *testing.T) {
 		ids = append(ids, fmt.Sprintf("event%02d", i))
 	}
 	for _, id := range ids {
-		r.want(200, http.MethodPost, telling, sized(id, standin.MaxFile))
+		r.want(200, http.MethodPost, inserting, sized(id, standin.MaxFile))
 	}
 	// The fullest calendar still fits one page.
 	client := standin.Client(r.dir)
@@ -487,15 +489,15 @@ func TestInsertLimits(t *testing.T) {
 	if got := r.listed(); len(got) != standin.MaxEvents {
 		t.Errorf("listed %d", len(got))
 	}
-	if got := r.want(403, http.MethodPost, telling, event(id)); reason(got) != "quotaExceeded" {
+	if got := r.want(403, http.MethodPost, inserting, event(id)); reason(got) != "quotaExceeded" {
 		t.Errorf("refused with %v", got)
 	}
-	r.want(409, http.MethodPost, telling, event(ids[0]))
+	r.want(409, http.MethodPost, inserting, event(ids[0]))
 	r.write("events/onemore.json", `{}`)
 	r.want(500, http.MethodGet, list(), "")
 	r.want(204, http.MethodDelete, events+"/onemore?sendUpdates=all", "")
 	r.want(204, http.MethodDelete, events+"/"+ids[0]+"?sendUpdates=all", "")
-	r.want(200, http.MethodPost, telling, event(id))
+	r.want(200, http.MethodPost, inserting, event(id))
 }
 
 func TestFilesThatAreNoEvents(t *testing.T) {
@@ -512,8 +514,8 @@ func TestFilesThatAreNoEvents(t *testing.T) {
 		}
 		// It is in the way of its id, also of one that is otherwise refused.
 		if id, named := strings.CutSuffix(name, ".json"); named && id != "" {
-			r.want(500, http.MethodPost, telling, event(id))
-			r.want(500, http.MethodPost, telling, `{"id":"`+id+`","summary":"`+strings.Repeat("a", standin.MaxFile)+`"}`)
+			r.want(500, http.MethodPost, inserting, event(id))
+			r.want(500, http.MethodPost, inserting, `{"id":"`+id+`","summary":"`+strings.Repeat("a", standin.MaxFile)+`"}`)
 			if r.files()["events/"+name] != body {
 				t.Errorf("%s was changed", name)
 			}
@@ -569,7 +571,7 @@ func TestOnlyRegularFilesAreEvents(t *testing.T) {
 			within(t, func() {
 				r.want(500, http.MethodGet, list(), "")
 				r.want(404, http.MethodGet, events+"/"+id, "")
-				r.want(500, http.MethodPost, telling, event(id))
+				r.want(500, http.MethodPost, inserting, event(id))
 				r.want(410, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 			})
 			if _, err := os.Lstat(path); err != nil {
@@ -677,7 +679,7 @@ func TestInsertsAtOnce(t *testing.T) {
 		for i := range statuses {
 			group.Go(func() {
 				<-begin
-				statuses[i], _ = []*rig{r, other}[i%2].ask(http.MethodPost, telling, event(id))
+				statuses[i], _ = []*rig{r, other}[i%2].ask(http.MethodPost, inserting, event(id))
 			})
 		}
 		close(begin)
@@ -731,7 +733,7 @@ func TestReadsDuringWrites(t *testing.T) {
 		})
 	}
 	for range 100 {
-		r.want(200, http.MethodPost, telling, body)
+		r.want(200, http.MethodPost, inserting, body)
 		r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 	}
 	close(stop)
@@ -796,9 +798,9 @@ func TestOldMessagesGo(t *testing.T) {
 }
 
 func TestRefuse(t *testing.T) {
-	// R-VCNV-CJZ8
+	// R-E40K-WE6O
 	r := newRig(t)
-	r.want(200, http.MethodPost, telling, event("standing1"))
+	r.want(200, http.MethodPost, inserting, event("standing1"))
 	r.want(200, http.MethodPost, messages, message([]byte("made-up")))
 	asks := []struct {
 		kind, method, target, body string
@@ -807,7 +809,7 @@ func TestRefuse(t *testing.T) {
 		{"token", http.MethodPost, google.AccessURL, grantType, 200},
 		{"calendar", http.MethodGet, list(), "", 200},
 		{"calendar", http.MethodGet, events + "/standing1", "", 200},
-		{"calendar", http.MethodPost, telling, event(id), 200},
+		{"calendar", http.MethodPost, inserting, event(id), 200},
 		{"calendar", http.MethodDelete, events + "/standing1?sendUpdates=all", "", 204},
 		{"gmail", http.MethodPost, messages, message([]byte("second")), 200},
 	}
@@ -863,7 +865,63 @@ func TestRefuse(t *testing.T) {
 	r.write("refuse", "calendar")
 	r.want(200, http.MethodPost, messages, message([]byte("third")))
 	r.write("refuse", "gmail")
-	r.want(200, http.MethodPost, telling, event(id))
+	r.want(200, http.MethodPost, inserting, event(id))
+}
+
+func TestRefuseAnAddress(t *testing.T) {
+	// R-E40K-WE6O
+	to := func(field string) string {
+		return message([]byte("From: a@example.com\r\n" + field + "Subject: made-up\r\n\r\nTo: body@example.com\r\n"))
+	}
+	r := newRig(t)
+	for _, x := range []struct {
+		refuse, field string
+		refused       bool
+	}{
+		{"dana@example.com", "To: dana@example.com\r\n", true},
+		{"dana@example.com", "To: \"Made Up, Dana\" <dana@example.com>\r\n", true},
+		{"Dana@Example.com", "To: <dANA@example.COM>\r\n", true},
+		{"dana@example.com", "To: =?utf-8?b?Wm/Dqw==?=\r\n <dana@example.com>\r\n", true},
+		{"dana@example.com", "To: b@example.com, dana@example.com\r\n", true},
+		{"other\n b@example.com\tdana@example.com ", "To: dana@example.com\r\n", true},
+		{"calendar dana@example.com", "To: dana@example.com\r\n", true},
+		{"dana@example.com", "To: b@example.com\r\n", false},
+		{"dana@example.com", "To: xdana@example.com\r\n", false},
+		{"dana@example.com", "To: \"dana@example.com\" <b@example.com>\r\n", false},
+		{"dana@example.com", "To: b@example.com\r\nReply-To: dana@example.com\r\n", false},
+		{"a@example.com body@example.com", "To: b@example.com\r\n", false},
+		{"dana example.com @example.com dana@", "To: dana@example.com\r\n", false},
+		{strings.Repeat(" ", standin.MaxFile) + "dana@example.com", "To: dana@example.com\r\n", false},
+	} {
+		r.write("refuse", x.refuse)
+		before := r.files()
+		status, body := r.ask(http.MethodPost, messages, to(x.field))
+		if !x.refused {
+			if status != 200 {
+				t.Errorf("%.40q refused %q: %d %v", x.refuse, x.field, status, body)
+			}
+			continue
+		}
+		fault, _ := body["error"].(map[string]any)
+		if said, _ := fault["message"].(string); status != 400 || reason(body) != "invalidArgument" || said == "" {
+			t.Errorf("%.40q: %q answered %d %v", x.refuse, x.field, status, body)
+		}
+		if got := r.files(); !reflect.DeepEqual(got, before) {
+			t.Errorf("%.40q: a refused message changed something", x.refuse)
+		}
+	}
+
+	// The words come first, and an address refuses nothing but messages.
+	for word, want := range map[string]int{"outage": 503, "token": 401, "gmail": 403} {
+		r.write("refuse", "dana@example.com "+word)
+		r.want(want, http.MethodPost, messages, to("To: dana@example.com\r\n"))
+	}
+	r.write("refuse", "dana@example.com")
+	r.want(200, http.MethodPost, google.AccessURL, grantType)
+	r.want(200, http.MethodPost, inserting, `{"id":"`+id+`","summary":"dana@example.com",`+hour+`}`)
+	r.want(200, http.MethodGet, list(), "")
+	r.want(200, http.MethodGet, events+"/"+id, "")
+	r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 }
 
 // counted counts the bytes read of an endless body.
@@ -880,7 +938,7 @@ func (c *counted) Read(p []byte) (int, error) {
 func TestBodyLimit(t *testing.T) {
 	// R-VA22-ISWF
 	r := newRig(t)
-	for _, target := range []string{google.AccessURL, telling, messages} {
+	for _, target := range []string{google.AccessURL, inserting, messages} {
 		body := &counted{}
 		// One byte at a time, so that nothing is read ahead of the count.
 		request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, iotest.OneByteReader(body))
@@ -914,7 +972,7 @@ func TestUnusableFolder(t *testing.T) {
 	r := inTheWay("events")
 	r.want(500, http.MethodGet, list(), "")
 	r.want(500, http.MethodGet, events+"/"+id, "")
-	r.want(500, http.MethodPost, telling, event(id))
+	r.want(500, http.MethodPost, inserting, event(id))
 	r.want(500, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 	r = inTheWay("mails")
 	r.want(500, http.MethodPost, messages, message([]byte("made-up")))

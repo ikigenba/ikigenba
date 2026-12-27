@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler"
+	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
-	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -28,8 +28,8 @@ const base = "https://scheduler.example.test"
 
 var (
 	now      = time.Date(2027, 1, 1, 15, 4, 5, 0, time.UTC)
-	visitor  = []string{store.MailConfirm, store.MailAlready, store.MailReminder, store.MailCancelled}
-	owner    = []string{store.MailOwnerScheduled, store.MailOwnerCancelled}
+	visitor  = []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled}
+	owner    = []string{store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled}
 	allMails = append(slices.Clone(visitor), owner...)
 )
 
@@ -48,7 +48,8 @@ func booking() store.Booking {
 		ID: "someid", Link: "some&link", Start: time.Date(2027, 1, 5, 4, 0, 0, 0, time.UTC), State: store.Held,
 		HoldEnds: now.Add(2 * time.Hour), Name: "  Zoë <b>O'Neil</b> & Co", Email: "dana@example.org",
 		Phone: "+44 20 7946 0000", Zone: "America/Phoenix",
-		Note: "First line = one\r\nSecond line <i>é</i>   \n.\n--=_ikigenba_scheduler\n" + strings.Repeat("long ", 60),
+		Moved: time.Date(2027, 1, 7, 20, 30, 0, 0, time.UTC),
+		Note:  "First line = one\r\nSecond line <i>é</i>   \n.\n--=_ikigenba_scheduler\n" + strings.Repeat("long ", 60),
 	}
 }
 
@@ -153,17 +154,20 @@ type visitorData struct {
 	When                                                  when.Moment
 	Until                                                 when.Until
 	ConfirmURL, ManageURL, MeetURL, MeetText, CalendarURL string
+	GoogleURL, OutlookURL, AppleURL                       string
 }
 
 type ownerData struct {
 	When                                when.Moment
 	Name, Email, Phone, PhoneDial, Note string
+	Moved                               when.Moment
 }
 
 func ownerWants(b store.Booking) ownerData {
 	return ownerData{
 		When: when.Moment{Date: "Monday, January 4", Time: "10:00–11:00 PM", Start: "10:00 PM", Zone: when.CentralTime},
 		Name: b.Name, Email: b.Email, Phone: b.Phone, PhoneDial: "+442079460000", Note: b.Note,
+		Moved: when.Moment{Date: "Thursday, January 7", Time: "2:30–3:30 PM", Start: "2:30 PM", Zone: when.CentralTime},
 	}
 }
 
@@ -184,44 +188,39 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-7ASD-18VD
-func TestEventNeedsAnAddress(t *testing.T) {
-	cfg := config()
-	if _, _, err := mails.Event(cfg, booking()); err != nil {
-		t.Fatal(err)
+// R-DD6S-HFVE
+func TestCalendarDeclarations(t *testing.T) {
+	for _, event := range []func(settings.Settings, store.Booking) (title, description string){mails.Event} {
+		if title, description := event(config().Settings, booking()); title == "" || description == "" {
+			t.Errorf("%q %q", title, description)
+		}
 	}
-	cfg.Base = ""
-	if _, _, err := mails.Event(cfg, booking()); !errors.Is(err, mails.ErrNoAddress) {
-		t.Fatal(err)
+	for _, own := range []func(settings.Settings, store.Booking) entry.Entry{mails.Entry} {
+		if own(config().Settings, booking()) == (entry.Entry{}) {
+			t.Error("an empty entry")
+		}
 	}
 }
 
-// R-7EG2-6K3G
+// R-DEEO-V7M3
 func TestEvent(t *testing.T) {
-	cfg, set := config(), texts(t)
-	for _, phone := range []string{"+44 20 7946 0000", ""} {
+	s, set := config().Settings, texts(t)
+	for _, bare := range []bool{false, true} {
 		b := booking()
-		b.Name, b.Phone, b.Note = "<b>Dana</b>", phone, "a private note"
-		title, description, err := mails.Event(cfg, b)
-		if err != nil {
-			t.Fatal(err)
+		b.Name, b.Link = "<b>Dana</b>", "thelink"
+		if bare {
+			b.Phone, b.Note = "", ""
 		}
-		data := struct {
-			Owner                           settings.Owner
-			Name, Phone, MeetURL, ManageURL string
-			When                            when.Moment
-		}{
-			Owner: cfg.Settings.Owner(), Name: b.Name, Phone: phone, MeetURL: cfg.Settings.MeetURL, ManageURL: urls.Cancel(base, b.Link),
-			When: when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
-		}
+		data := struct{ Name, Email, Phone, Note, MeetURL string }{b.Name, b.Email, b.Phone, b.Note, s.MeetURL}
+		title, description := mails.Event(s, b)
 		if want := execute(t, set, "event-title", data); title != want {
 			t.Errorf("title %q, want %q", title, want)
 		}
 		if want := execute(t, set, "event", data); description != want {
 			t.Errorf("description %q, want %q", description, want)
 		}
-		if strings.Contains(title+description, b.Note) {
-			t.Error("the note is told")
+		if strings.Contains(title+description, b.Link) {
+			t.Error("the booking's link is told")
 		}
 		if !strings.Contains(description, "&lt;b&gt;Dana&lt;/b&gt;") || strings.Contains(description, b.Name) {
 			t.Errorf("the name is not escaped: %q", description)
@@ -229,13 +228,44 @@ func TestEvent(t *testing.T) {
 	}
 }
 
-// R-JHPW-9YZT
+// R-DJAA-EAKV
+func TestEntry(t *testing.T) {
+	s, set, b := config().Settings, texts(t), booking()
+	s.OwnerName = "Sam <Öwner> & Co"
+	data := struct {
+		Owner   settings.Owner
+		When    when.Moment
+		MeetURL string
+	}{
+		Owner:   settings.Owner{Name: s.OwnerName, Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
+		When:    when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
+		MeetURL: s.MeetURL,
+	}
+	got := mails.Entry(s, b)
+	if !got.Start.Equal(b.Start) || !got.End.Equal(b.Start.Add(time.Hour)) {
+		t.Errorf("from %v to %v", got.Start, got.End)
+	}
+	for _, text := range []struct{ got, want string }{
+		{got.UID, b.ID},
+		{got.Title, execute(t, set, "entry-title", data)},
+		{got.Location, execute(t, set, "entry-location", data)},
+		{got.Description, execute(t, set, "entry", data)},
+	} {
+		if text.got != text.want {
+			t.Errorf("%q, want %q", text.got, text.want)
+		}
+	}
+}
+
+// R-DKI6-S2BK
 func TestWanted(t *testing.T) {
 	wanted := map[string][]string{
 		store.MailConfirm:        {store.Held},
 		store.MailAlready:        {store.Held, store.Scheduled},
+		store.MailScheduled:      {store.Scheduled},
 		store.MailReminder:       {store.Scheduled},
 		store.MailOwnerScheduled: {store.Scheduled, store.Cancelled},
+		store.MailOwnerMoved:     {store.Scheduled},
 		store.MailCancelled:      {store.Cancelled},
 		store.MailOwnerCancelled: {store.Cancelled},
 	}
@@ -253,8 +283,17 @@ func TestWanted(t *testing.T) {
 		}
 	}
 
-	// The call is at 9 PM on January 4 in Phoenix, on January 5 in UTC.
+	// The notice of a move has no point once the event is back.
 	b.State = store.Scheduled
+	back := b
+	back.Moved = time.Time{}
+	for kind := range wanted {
+		if got, want := mails.Wanted(kind, back, dayBefore), kind != store.MailOwnerMoved && mails.Wanted(kind, b, dayBefore); got != want {
+			t.Errorf("%s of a call that is not moved: %v", kind, got)
+		}
+	}
+
+	// The call is at 9 PM on January 4 in Phoenix, on January 5 in UTC.
 	for at, want := range map[time.Time]bool{
 		time.Date(2027, 1, 3, 6, 59, 0, 0, time.UTC): false, // January 2 there
 		time.Date(2027, 1, 3, 7, 0, 0, 0, time.UTC):  true,
@@ -266,12 +305,22 @@ func TestWanted(t *testing.T) {
 		}
 	}
 	// The others do not wait for the day before.
-	if !mails.Wanted(store.MailAlready, b, b.Start.Add(-time.Minute)) || !mails.Wanted(store.MailOwnerScheduled, b, b.Start.Add(-400*time.Hour)) {
-		t.Error("an email other than the reminder is held to its day")
+	for kind, states := range wanted {
+		if kind == store.MailReminder {
+			continue
+		}
+		for _, state := range states {
+			b.State = state
+			for _, before := range []time.Duration{time.Minute, 400 * time.Hour} {
+				if !mails.Wanted(kind, b, b.Start.Add(-before)) {
+					t.Errorf("%s of a %s booking not wanted %v before it starts", kind, state, before)
+				}
+			}
+		}
 	}
 }
 
-// R-JIXS-NQQI
+// R-DLQ3-5U29
 func TestVisitorEmailsNeedAnAddress(t *testing.T) {
 	cfg := config()
 	cfg.Base = ""
@@ -285,7 +334,7 @@ func TestVisitorEmailsNeedAnAddress(t *testing.T) {
 	}
 }
 
-// R-5XFB-CHBG
+// R-DMXZ-JLSY
 func TestHeaders(t *testing.T) {
 	b := booking()
 	for _, kind := range allMails {
@@ -405,7 +454,7 @@ func TestPartsAndSubject(t *testing.T) {
 	}
 }
 
-// R-JMLH-T1YL R-JLDL-FA7W
+// R-DO5V-XDJN R-JLDL-FA7W
 func TestVisitorData(t *testing.T) {
 	cfg, b := config(), booking()
 	common := visitorData{
@@ -420,15 +469,19 @@ func TestVisitorData(t *testing.T) {
 	reminder.ManageURL = already.ManageURL
 	reminder.MeetURL = "https://meet.example.com/abc-defg-hij"
 	reminder.MeetText = "meet.example.com/abc-defg-hij"
+	scheduled := reminder
+	call := mails.Entry(cfg.Settings, b)
+	scheduled.GoogleURL, scheduled.OutlookURL = entry.Google(call), entry.Outlook(call)
+	scheduled.AppleURL = base + "/video-call.ics?k=some%26link"
 	cancelled.CalendarURL = base + "/?zone=America%2FPhoenix"
 	for kind, data := range map[string]visitorData{
-		store.MailConfirm: confirm, store.MailAlready: already, store.MailReminder: reminder, store.MailCancelled: cancelled,
+		store.MailConfirm: confirm, store.MailAlready: already, store.MailScheduled: scheduled, store.MailReminder: reminder, store.MailCancelled: cancelled,
 	} {
 		proves(t, cfg, kind, b, data)
 	}
 }
 
-// R-JNTE-6TPA
+// R-DQLO-OX11
 func TestOwnerData(t *testing.T) {
 	for _, bare := range []bool{false, true} {
 		b := booking()

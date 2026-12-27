@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -117,6 +118,9 @@ func (t *transport) answer(r *http.Request, body []byte) answer {
 		return failed()
 	}
 	refusal, refused := refuse(words, target, forToken)
+	if !refused && allowed(r) && unwanted(words, r, target, body) {
+		refusal, refused = fault(http.StatusBadRequest, "invalidArgument"), true
+	}
 	if !refused || !t.made {
 		if err := t.make(); err != nil {
 			return failed()
@@ -130,7 +134,7 @@ func (t *transport) answer(r *http.Request, body []byte) answer {
 		return fault(http.StatusRequestEntityTooLarge, "uploadTooLarge")
 	case forToken:
 		return object(http.StatusOK, map[string]any{"access_token": bearer, "expires_in": 3600, "token_type": "Bearer"})
-	case r.Header.Get("Authorization") != "Bearer "+bearer:
+	case !allowed(r):
 		return fault(http.StatusUnauthorized, "authError")
 	}
 	root, err := os.OpenRoot(t.dir)
@@ -140,6 +144,9 @@ func (t *transport) answer(r *http.Request, body []byte) answer {
 	defer func() { _ = root.Close() }()
 	return serve(folder{root}, r, target, body)
 }
+
+// allowed reports whether r carries the token.
+func allowed(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+bearer }
 
 // address is what a request is made to, without its query.
 func address(u *url.URL) string { return u.Scheme + "://" + u.Host + u.EscapedPath() }
@@ -206,6 +213,47 @@ func refuse(words []string, target string, forToken bool) (answer, bool) {
 	return answer{}, false
 }
 
+// unwanted reports whether r sends a message to an address among words.
+func unwanted(words []string, r *http.Request, target string, body []byte) bool {
+	addresses := slices.DeleteFunc(slices.Clone(words), func(word string) bool { return !strings.Contains(word, "@") })
+	if len(addresses) == 0 || len(body) > maxBody {
+		return false
+	}
+	raw, ok := sending(r, target, body)
+	if !ok {
+		return false
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	for _, field := range message.Header["To"] {
+		to, err := mail.ParseAddressList(field)
+		if err != nil {
+			continue
+		}
+		for _, one := range to {
+			if slices.ContainsFunc(addresses, func(address string) bool { return strings.EqualFold(address, one.Address) }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sending returns the message r sends, when it is the request that sends one.
+func sending(r *http.Request, target string, body []byte) (message []byte, ok bool) {
+	if r.Method != http.MethodPost || target != sendURL || r.URL.RawQuery != "" {
+		return nil, false
+	}
+	sent := members(body)
+	if len(sent) != 1 || sent["raw"] == nil {
+		return nil, false
+	}
+	message, err := base64.URLEncoding.DecodeString(text(sent["raw"]))
+	return message, err == nil
+}
+
 // serve answers the Calendar and Gmail requests the scheduler makes.
 func serve(f folder, r *http.Request, target string, body []byte) answer {
 	unknown := fault(http.StatusBadRequest, "badRequest")
@@ -213,7 +261,9 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 	if err != nil {
 		return unknown
 	}
-	telling := len(query) == 1 && slices.Equal(query["sendUpdates"], []string{"all"})
+	telling := func(whom string) bool {
+		return len(query) == 1 && slices.Equal(query["sendUpdates"], []string{whom})
+	}
 	if escaped, found := strings.CutPrefix(target, eventsURL+"/"); found {
 		id, err := url.PathUnescape(escaped)
 		switch {
@@ -221,7 +271,7 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 			return unknown
 		case r.Method == http.MethodGet && len(query) == 0:
 			return f.get(id)
-		case r.Method == http.MethodDelete && telling:
+		case r.Method == http.MethodDelete && telling("all"):
 			return f.remove(id)
 		}
 		return unknown
@@ -229,18 +279,14 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 	switch {
 	case r.Method == http.MethodGet && target == eventsURL && listing(query):
 		return f.list()
-	case r.Method == http.MethodPost && target == eventsURL && telling:
+	case r.Method == http.MethodPost && target == eventsURL && telling("none"):
 		sent := members(body)
 		if sent == nil {
 			return unknown
 		}
 		return f.insert(text(sent["id"]), body)
-	case r.Method == http.MethodPost && target == sendURL && len(query) == 0:
-		sent := members(body)
-		message, err := base64.URLEncoding.DecodeString(text(sent["raw"]))
-		if len(sent) != 1 || sent["raw"] == nil || err != nil {
-			return unknown
-		}
+	}
+	if message, ok := sending(r, target, body); ok {
 		return f.mail(message)
 	}
 	return unknown

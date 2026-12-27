@@ -98,9 +98,9 @@ var keyText = sync.OnceValue(func() string {
 func settingsEnv() map[string]string {
 	return map[string]string{
 		"SCHEDULER_OWNER_NAME": "Robin Fields", "SCHEDULER_OWNER_EMAIL": ownerEmail, "SCHEDULER_OWNER_PHONE": "(218) 555-0100",
-		"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_HOURS": "9-17", "SCHEDULER_TIME_ZONE": "America/Chicago",
+		"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_HOURS": "9-17", "SCHEDULER_DAYS": "monday-friday", "SCHEDULER_TIME_ZONE": "America/Chicago",
 		"SCHEDULER_GOOGLE_ACCOUNT": account, "SCHEDULER_GOOGLE_KEY": keyText(),
-		"SCHEDULER_REQUESTS_PER_HOUR": "1000", "SCHEDULER_MAX_HOLDS": "1000", "SCHEDULER_EMAILS_PER_DAY": "1000",
+		"SCHEDULER_NOTICE_HOURS": "48", "SCHEDULER_REQUESTS_PER_HOUR": "1000", "SCHEDULER_MAX_HOLDS": "1000", "SCHEDULER_EMAILS_PER_DAY": "1000",
 	}
 }
 
@@ -317,7 +317,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	case byID && !known:
 		return answer(r, 404, []byte(`{}`)), nil
 	case byID && r.Method == http.MethodGet:
-		return answer(r, 200, []byte(`{"status":"confirmed"}`)), nil
+		return answer(r, 200, g.events[id]), nil
 	case byID && r.Method == http.MethodDelete:
 		delete(g.events, id)
 		return answer(r, 204, nil), nil
@@ -543,7 +543,7 @@ func (r *rig) records(t *testing.T, f func(ctx context.Context, s *store.Store) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := store.New(d, store.Config{Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000})
+	s := store.New(d, store.Config{Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: 48 * time.Hour, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000})
 	if err := errors.Join(f(context.Background(), s), d.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func (r *rig) checkNames(t *testing.T) {
 	}
 }
 
-// checkKeys holds every run of this package to R-ARV1-IOAF.
+// checkKeys holds every run of this package to R-BZ6W-SUGX.
 func (r *rig) checkKeys(t *testing.T) {
 	t.Helper()
 	allowed := []string{"DRAIN_SECONDS", "IKIGENBA_SANDBOX", "IKIGENBA_SERVICES", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET"}

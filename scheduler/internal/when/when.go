@@ -62,9 +62,11 @@ type Choice struct {
 	Selected bool
 }
 
-// Grid is the hours of a day the owner can open, from Open up to Close in Zone.
+// Grid is the hours the owner can open: from Open up to Close in Zone, on the
+// days of the week from First to Last, a week running from Monday to Sunday.
 type Grid struct {
 	Open, Close int
+	First, Last time.Weekday
 	Zone        *time.Location
 }
 
@@ -163,13 +165,13 @@ func Choices(shown *time.Location) []Choice {
 	return append(choices, Choice{ID: shown.String(), Name: Name(shown), Selected: true})
 }
 
-// Days returns the start of each weekday the owner can open hours on.
+// Days returns the start of each day the owner can open hours on.
 func (g Grid) Days(now time.Time) []time.Time {
 	y, m, d := now.In(g.Zone).Date()
 	var days []time.Time
 	for i := range AheadDays + 1 {
 		date := time.Date(y, m, d+i, 0, 0, 0, 0, time.UTC)
-		if w := date.Weekday(); w == time.Saturday || w == time.Sunday {
+		if w := fromMonday(date.Weekday()); w < fromMonday(g.First) || w > fromMonday(g.Last) {
 			continue
 		}
 		days = append(days, midnight(date, g.Zone))
@@ -177,19 +179,38 @@ func (g Grid) Days(now time.Time) []time.Time {
 	return days
 }
 
+// fromMonday counts the days from a Monday to w.
+func fromMonday(w time.Weekday) int { return (int(w) + 6) % 7 }
+
+// earlier returns the first of the two moments the clock shows t's time where a
+// change of the clock repeats it, which time.Date gives either of, and
+// otherwise t.
+func earlier(t time.Time) time.Time {
+	change, _ := t.ZoneBounds()
+	if change.IsZero() {
+		return t
+	}
+	_, after := t.Zone()
+	_, before := change.Add(-time.Second).Zone()
+	if first := t.Add(time.Duration(after-before) * time.Second); first.Before(change) {
+		return first
+	}
+	return t
+}
+
 // midnight is the start of date's day in l: where a change of the clock skips
 // midnight itself, the first moment after it.
 func midnight(date time.Time, l *time.Location) time.Time {
 	y, m, d := date.Date()
-	t := time.Date(y, m, d, 0, 0, 0, 0, l)
+	t := earlier(time.Date(y, m, d, 0, 0, 0, 0, l))
 	for t.Day() != d {
 		t = t.Add(time.Minute)
 	}
 	return t
 }
 
-// Hour returns the moment the wall clock shows hour on day's date, and false
-// when it never does.
+// Hour returns the moment the wall clock shows hour on day's date, the earlier
+// when it does so twice, and false when it never does.
 func (g Grid) Hour(day time.Time, hour int) (time.Time, bool) {
 	if hour < 0 || hour > 23 {
 		return time.Time{}, false
@@ -199,7 +220,7 @@ func (g Grid) Hour(day time.Time, hour int) (time.Time, bool) {
 	if t.Day() != d || t.Hour() != hour || t.Minute() != 0 || t.Second() != 0 {
 		return time.Time{}, false
 	}
-	return t, true
+	return earlier(t), true
 }
 
 // CanOpen reports whether t is an hour the owner can open at now.

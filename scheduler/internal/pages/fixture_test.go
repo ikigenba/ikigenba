@@ -86,6 +86,9 @@ type option func(*settings.Settings)
 func hours(first, last int) option {
 	return func(s *settings.Settings) { s.OpenHour, s.CloseHour = first, last }
 }
+func days(first, last time.Weekday) option {
+	return func(s *settings.Settings) { s.FirstDay, s.LastDay = first, last }
+}
 func inZone(name string) option { return func(s *settings.Settings) { s.TimeZone = name } }
 func limits(requests, holds, emails int) option {
 	return func(s *settings.Settings) { s.RequestsPerHour, s.MaxHolds, s.EmailsPerDay = requests, holds, emails }
@@ -101,8 +104,8 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		tick: make(chan time.Time), passed: make(chan struct{}, 64),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen <Owner>", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
-			MeetURL: meetURL, OpenHour: 9, CloseHour: 17, TimeZone: ownerZ,
-			GoogleAccount:   account,
+			MeetURL: meetURL, OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: ownerZ,
+			GoogleAccount: account, NoticeHours: 48,
 			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
 		},
 	}
@@ -132,7 +135,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Close() })
-	f.store = store.New(f.db, store.Config{Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
+	f.store = store.New(f.db, store.Config{Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), Notice: f.settings.Notice(), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
 	writer := telemetry.New(telemetry.Config{Service: pages.ServiceName, Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
 	t.Cleanup(func() { writer.Shutdown(context.Background(), "test") })
 	f.engine = calls.New(calls.Config{
@@ -229,6 +232,27 @@ func (f *fixture) schedule(start time.Time, name, zone string) store.Booking {
 	}
 	f.google.add(b.ID, b.Start, b.Start.Add(time.Hour))
 	return b
+}
+
+// unsent has Google refuse for good the email with a call's link. The emails
+// queued before it are taken as sent.
+func (f *fixture) unsent(b store.Booking) store.Booking {
+	f.t.Helper()
+	for {
+		m, queued, err := f.store.NextMail(context.Background())
+		if err != nil || !queued {
+			f.t.Fatalf("no email with the link of %s is queued: %v", b.Name, err)
+		}
+		if m.Booking == b.ID && m.Kind == store.MailScheduled {
+			if err := f.store.MailFailed(context.Background(), m.ID, true); err != nil {
+				f.t.Fatal(err)
+			}
+			return f.booking(b.ID)
+		}
+		if err := f.store.MailDone(context.Background(), m.ID, true); err != nil {
+			f.t.Fatal(err)
+		}
+	}
 }
 
 func (f *fixture) booking(id string) store.Booking {
@@ -377,7 +401,10 @@ func (d data) with(key string, value any) data {
 	return d
 }
 
-var workdays = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"}
+var (
+	wholeWeek = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
+	workdays  = wholeWeek[:5]
+)
 
 func free(start time.Time, zone string) data {
 	return data{"Time": when.At(start, zoneOf(zone)).Time, "URL": "/details?time=" + url.QueryEscape(start.UTC().Format("2006-01-02T15:04:05Z")) + "&zone=" + url.QueryEscape(zone)}
@@ -496,7 +523,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	status, answer := http.StatusOK, any(map[string]any{})
 	const events = "/calendar/v3/calendars/primary/events"
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
-	_, exists := g.events[id]
+	standing, exists := g.events[id]
 	switch {
 	case g.failing != 0:
 		status = g.failing
@@ -544,7 +571,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		delete(g.events, id)
 		status = http.StatusNoContent
 	default:
-		answer = map[string]any{"id": id, "status": "confirmed"}
+		answer = map[string]any{"id": id, "status": "confirmed", "start": map[string]any{"dateTime": standing.start.Format(time.RFC3339)}, "end": map[string]any{"dateTime": standing.end.Format(time.RFC3339)}}
 	}
 	content, err := json.Marshal(answer)
 	if err != nil {

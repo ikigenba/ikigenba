@@ -71,7 +71,7 @@ func TestRefusalWords(t *testing.T) {
 	}
 }
 
-// R-KT9Z-70WW R-KPMA-1POT
+// R-DZ4Z-DB7W R-KPMA-1POT
 func TestArguments(t *testing.T) {
 	_ = tools.NoArgs(struct{}{})
 	_ = tools.TimesArgs(struct {
@@ -80,7 +80,7 @@ func TestArguments(t *testing.T) {
 		StartHour, EndHour int
 	}{})
 	_ = tools.CallArgs(struct{ Call string }{})
-	same(t, tools.Day("monday").Enum(), []string{"monday", "tuesday", "wednesday", "thursday", "friday"})
+	same(t, tools.Day("monday").Enum(), []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"})
 
 	r := newRig(t, morning)
 	infos, err := r.client.ListTools(context.Background(), owner)
@@ -94,7 +94,7 @@ func TestArguments(t *testing.T) {
 		return `{"type":"integer","description":` + encode(t, description) + `}`
 	}
 	times := `{"type":"object","properties":{"from":` + text(tools.ArgFrom) + `,"to":` + text(tools.ArgTo) +
-		`,"days":{"type":"array","items":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday"]},"description":` + encode(t, tools.ArgDays) + `}` +
+		`,"days":{"type":"array","items":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]},"description":` + encode(t, tools.ArgDays) + `}` +
 		`,"start_hour":` + number(tools.ArgStartHour) + `,"end_hour":` + number(tools.ArgEndHour) +
 		`},"required":["from","to","days","start_hour","end_hour"],"additionalProperties":false}`
 	want := map[string]string{
@@ -110,10 +110,11 @@ func TestArguments(t *testing.T) {
 	same(t, got, want)
 }
 
-// R-5ZV4-40SU
+// R-E0CV-R2YL
 func TestAnswerShapes(t *testing.T) {
 	_ = tools.Person(struct {
 		ID, Name, Email, Phone, Note, Zone string
+		LinkNotSent                        bool
 		HoldEnds                           *string
 	}{})
 	_ = tools.Time(struct {
@@ -147,13 +148,14 @@ func TestAnswerShapes(t *testing.T) {
 		`{"zone":"America/Chicago","times":["2027-01-07T16:00:00Z"],"changed":1}`)
 	held := r.hold(t, at(8, 11), "hana")
 	scheduled := r.schedule(t, at(11, 9), "sven")
-	person := func(b store.Booking, name string) string {
-		return `{"id":"` + b.ID + `","name":"` + name + `","email":"` + name + `@visitor.example.com","phone":"218-555-0142","note":"about ` + name + `","zone":"America/Denver"`
+	r.unsent(t, scheduled)
+	person := func(b store.Booking, name, notSent string) string {
+		return `{"id":"` + b.ID + `","name":"` + name + `","email":"` + name + `@visitor.example.com","phone":"218-555-0142","note":"about ` + name + `","zone":"America/Denver","link_not_sent":` + notSent
 	}
 	same(t, r.answered(t, "list_times", tools.NoArgs{}), `{"zone":"America/Chicago","times":[`+
 		`{"time":"2027-01-07T16:00:00Z","date":"Thursday, January 7","hours":"10:00–11:00 AM","state":"open","opened":true},`+
-		`{"time":"2027-01-08T17:00:00Z","date":"Friday, January 8","hours":"11:00 AM–12:00 PM","state":"held","opened":true,"call":`+person(held, "hana")+`,"hold_ends":"2027-01-04T16:00:00Z"}},`+
-		`{"time":"2027-01-11T15:00:00Z","date":"Monday, January 11","hours":"9:00–10:00 AM","state":"scheduled","opened":true,"call":`+person(scheduled, "sven")+`}}`+
+		`{"time":"2027-01-08T17:00:00Z","date":"Friday, January 8","hours":"11:00 AM–12:00 PM","state":"held","opened":true,"call":`+person(held, "hana", "false")+`,"hold_ends":"2027-01-04T16:00:00Z"}},`+
+		`{"time":"2027-01-11T15:00:00Z","date":"Monday, January 11","hours":"9:00–10:00 AM","state":"scheduled","opened":true,"call":`+person(scheduled, "sven", "true")+`}}`+
 		`],"google":{"state":"unknown"}}`)
 	same(t, r.answered(t, "cancel_call", tools.CallArgs{Call: scheduled.ID}),
 		`{"call":"`+scheduled.ID+`","time":"2027-01-11T15:00:00Z","date":"Monday, January 11","hours":"9:00–10:00 AM"}`)
@@ -196,7 +198,7 @@ func TestOnlyTheOwner(t *testing.T) {
 	}{
 		{"list_times", map[string]any{"extra": 1}},
 		{"open_times", map[string]any{}},
-		{"close_times", map[string]any{"from": "2027-01-07", "to": "2027-01-07", "days": []string{"sunday"}, "start_hour": 9, "end_hour": 10}},
+		{"close_times", map[string]any{"from": "2027-01-07", "to": "2027-01-07", "days": []string{"someday"}, "start_hour": 9, "end_hour": 10}},
 		{"cancel_call", map[string]any{"call": 7}},
 	} {
 		mine, theirs := r.call(t, owner, x.name, x.args), r.call(t, acted, x.name, x.args)
@@ -228,11 +230,12 @@ func TestStoreFailure(t *testing.T) {
 	same(t, r.answered(t, "list_times", tools.NoArgs{}), before)
 }
 
-// R-6130-HSJJ
+// R-E1KS-4UPA
 func TestListTimes(t *testing.T) {
 	r := newRig(t, at(4, 9).Add(30*time.Minute))
 	r.schedule(t, at(7, 9), "past")
-	r.schedule(t, at(7, 10), "sven")
+	r.unsent(t, r.schedule(t, at(7, 10), "sven"))
+	r.schedule(t, at(7, 11), "stig")
 	r.clock.set(at(7, 9).Add(30 * time.Minute))
 	r.open(t, at(6, 9), at(7, 9), at(8, 9), at(12, 16))
 	held := r.hold(t, at(11, 9), "hana")
@@ -263,7 +266,7 @@ func TestListTimes(t *testing.T) {
 		x := tools.Time{Time: when.ID(h.Start), Date: moment.Date, Hours: moment.Time, State: h.State, Opened: h.Opened}
 		if h.State == calls.Held || h.State == calls.Scheduled {
 			b := h.Booking
-			x.Call = &tools.Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone}
+			x.Call = &tools.Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone, LinkNotSent: b.NotSent}
 			if h.State == calls.Held {
 				ends := b.HoldEnds.UTC().Format(time.RFC3339)
 				x.Call.HoldEnds = &ends
@@ -275,30 +278,31 @@ func TestListTimes(t *testing.T) {
 
 	type row struct {
 		time, state, name string
-		opened            bool
+		opened, notSent   bool
 	}
 	var rows []row
 	for _, x := range got.Times {
-		name := ""
+		name, notSent := "", false
 		if x.Call != nil {
-			name = x.Call.Name
+			name, notSent = x.Call.Name, x.Call.LinkNotSent
 		}
-		rows = append(rows, row{x.Time, x.State, name, x.Opened})
+		rows = append(rows, row{x.Time, x.State, name, x.Opened, notSent})
 	}
 	same(t, rows, []row{
-		{when.ID(at(7, 10)), "scheduled", "sven", true},
-		{when.ID(at(8, 9)), "soon", "", true},
-		{when.ID(at(11, 9)), "held", "hana", true},
-		{when.ID(at(12, 16)), "open", "", true},
-		{when.ID(at(13, 9)), "held", "lena", false},
-		{when.ID(at(14, 9)), "blocked", "", true},
+		{when.ID(at(7, 10)), "scheduled", "sven", true, true},
+		{when.ID(at(7, 11)), "scheduled", "stig", true, false},
+		{when.ID(at(8, 9)), "soon", "", true, false},
+		{when.ID(at(11, 9)), "held", "hana", true, false},
+		{when.ID(at(12, 16)), "open", "", true, false},
+		{when.ID(at(13, 9)), "held", "lena", false, false},
+		{when.ID(at(14, 9)), "blocked", "", true, false},
 	})
-	if ends := got.Times[2].Call.HoldEnds; ends == nil || *ends != "2027-01-07T17:30:00Z" || !held.HoldEnds.Equal(at(7, 11).Add(30*time.Minute)) {
+	if ends := got.Times[3].Call.HoldEnds; ends == nil || *ends != "2027-01-07T17:30:00Z" || !held.HoldEnds.Equal(at(7, 11).Add(30*time.Minute)) {
 		t.Fatalf("hold ends %v", ends)
 	}
 }
 
-// R-6130-HSJJ R-5ZV4-40SU
+// R-E1KS-4UPA R-E0CV-R2YL
 func TestListTimesTellsHowGoogleAnswers(t *testing.T) {
 	for _, x := range []struct {
 		name, want string

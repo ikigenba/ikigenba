@@ -89,3 +89,6 @@ func Confirm(base, link string) string { return base + "/confirm?k=" + url.Query
 
 // Cancel returns the address of a booking's cancel page.
 func Cancel(base, link string) string { return base + "/cancel?k=" + url.QueryEscape(link) }
+
+// Entry returns the address of the calendar file for a booking.
+func Entry(base, link string) string { return base + "/video-call.ics?k=" + url.QueryEscape(link) }

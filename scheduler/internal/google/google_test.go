@@ -42,7 +42,7 @@ func TestConstants(t *testing.T) {
 }
 
 func TestDeclarations(t *testing.T) {
-	// R-57TF-BAQV
+	// R-CW47-4NHO
 	if google.ErrUnavailable == nil || google.ErrRefused == nil ||
 		errors.Is(google.ErrUnavailable, google.ErrRefused) || errors.Is(google.ErrRefused, google.ErrUnavailable) {
 		t.Errorf("errors %v and %v", google.ErrUnavailable, google.ErrRefused)
@@ -75,7 +75,6 @@ func TestDeclarations(t *testing.T) {
 	_ = struct {
 		ID, Summary, Description, Location string
 		Start, End                         time.Time
-		GuestName, GuestEmail              string
 	}(google.Event{})
 	declared := struct {
 		New func(google.Config) *google.Client
@@ -86,10 +85,10 @@ func TestDeclarations(t *testing.T) {
 }
 
 func TestMethods(t *testing.T) {
-	// R-5BH4-GLYY
+	// R-CXC3-IF8D
 	var client interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
-		Stands(ctx context.Context, id string) (bool, error)
+		Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error)
 		Insert(ctx context.Context, e google.Event) error
 		Delete(ctx context.Context, id string) error
 		Send(ctx context.Context, raw []byte) error
@@ -184,7 +183,7 @@ func TestForbiddenByReason(t *testing.T) {
 
 // echo is an answer that quotes everything the request held.
 func echo() string {
-	return strings.Join([]string{quoted, accessToken, call.ID, call.Summary, call.Description, call.Location, call.GuestName, call.GuestEmail, string(rawMail)}, "\n")
+	return strings.Join([]string{quoted, accessToken, call.ID, call.Summary, call.Description, call.Location, string(rawMail)}, "\n")
 }
 
 // broken gives what it holds and then fails.

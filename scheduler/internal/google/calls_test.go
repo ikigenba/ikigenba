@@ -184,32 +184,49 @@ func TestBusyEvents(t *testing.T) {
 }
 
 func TestStands(t *testing.T) {
-	// R-IICT-6MHO
+	// R-CYJZ-W6Z2
+	const timed = `"start":{"dateTime":"2027-01-05T09:00:00-06:00"}`
+	start := time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
-		reply reply
-		want  bool
+		reply  reply
+		stands bool
+		start  time.Time
 	}{
-		{answer(404, quoted), false},
-		{answer(410, quoted), false},
-		{answer(200, `{"status":"cancelled"}`), false},
-		{answer(200, `{"status":"confirmed"}`), true},
-		{answer(200, `{"status":"tentative"}`), true},
-		{answer(200, `{}`), true},
+		{answer(404, quoted), false, time.Time{}},
+		{answer(410, quoted), false, time.Time{}},
+		{answer(200, `{"status":"cancelled"}`), false, time.Time{}},
+		{answer(200, `{"status":"cancelled",`+timed+`}`), false, time.Time{}},
+		{answer(200, `{"status":"confirmed",`+timed+`}`), true, start},
+		{answer(200, `{"status":"tentative",`+timed+`}`), true, start},
+		{answer(200, `{`+timed+`}`), true, start},
+		// Midnight in Chicago, in winter and in summer.
+		{answer(200, `{"status":"confirmed","start":{"date":"2027-01-05"}}`), true, time.Date(2027, 1, 5, 6, 0, 0, 0, time.UTC)},
+		{answer(200, `{"status":"confirmed","start":{"date":"2027-07-05"}}`), true, time.Date(2027, 7, 5, 5, 0, 0, 0, time.UTC)},
 	} {
 		r := newRig(t, c.reply)
-		got, err := r.client.Stands(context.Background(), eventID)
-		if err != nil || got != c.want {
-			t.Errorf("status %d: %t, %v, want %t", c.reply.status, got, err, c.want)
+		got, stands, err := r.client.Stands(context.Background(), eventID, chicago(t))
+		if err != nil || stands != c.stands || stands && !got.Equal(c.start) {
+			t.Errorf("status %d: %v, %t, %v, want %v, %t", c.reply.status, got, stands, err, c.start, c.stands)
 		}
 		request := onlyRequest(t, r.google)
 		if request.method != http.MethodGet || request.url != google.CalendarURL+"/calendars/primary/events/"+eventID {
 			t.Errorf("asked %s %s", request.method, request.url)
 		}
 	}
+	for _, body := range []string{
+		`{}`, `{"status":"confirmed"}`, `{"status":"confirmed","start":{}}`,
+		`{"status":"confirmed","start":{"dateTime":"` + quoted + `"}}`, `{"status":"confirmed","start":{"date":"` + quoted + `"}}`,
+	} {
+		_, stands, err := newRig(t, answer(200, body)).client.Stands(context.Background(), eventID, chicago(t))
+		requireKind(t, err, google.ErrUnavailable)
+		if stands {
+			t.Errorf("%s stands", body)
+		}
+	}
 }
 
 func TestInsert(t *testing.T) {
-	// R-IJKP-KE8D
+	// R-CZRW-9YPR
 	r := newRig(t, answer(200, `{}`), answer(409, quoted))
 	event := call
 	event.Start, event.End = call.Start.In(chicago(t)), call.End.In(chicago(t))
@@ -221,16 +238,15 @@ func TestInsert(t *testing.T) {
 	}
 	want := map[string]any{
 		"id": event.ID, "summary": event.Summary, "description": event.Description, "location": event.Location,
-		"start":     map[string]any{"dateTime": "2027-01-05T15:00:00Z"},
-		"end":       map[string]any{"dateTime": "2027-01-05T16:00:00Z"},
-		"attendees": []any{map[string]any{"email": event.GuestEmail, "displayName": event.GuestName}},
+		"start": map[string]any{"dateTime": "2027-01-05T15:00:00Z"},
+		"end":   map[string]any{"dateTime": "2027-01-05T16:00:00Z"},
 	}
 	requests := r.google.seen()
 	if len(requests) != 2 {
 		t.Fatalf("%d requests, want 2", len(requests))
 	}
 	for _, request := range requests {
-		if request.method != http.MethodPost || request.url != google.CalendarURL+"/calendars/primary/events?sendUpdates=all" {
+		if request.method != http.MethodPost || request.url != google.CalendarURL+"/calendars/primary/events?sendUpdates=none" {
 			t.Errorf("asked %s %s", request.method, request.url)
 		}
 		requireObject(t, request.body, want)

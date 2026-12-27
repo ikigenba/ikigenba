@@ -23,7 +23,7 @@ func utc(m time.Month, d, h, minute int) time.Time {
 	return time.Date(2027, m, d, h, minute, 0, 0, time.UTC)
 }
 
-// R-HTYT-J7NS
+// R-CSGH-ZC9L
 func TestTypesAndWords(t *testing.T) {
 	const ahead int = when.AheadDays
 	if ahead != 21 {
@@ -41,6 +41,7 @@ func TestTypesAndWords(t *testing.T) {
 	} = when.Choice{}
 	var grid struct {
 		Open, Close int
+		First, Last time.Weekday
 		Zone        *time.Location
 	} = when.Grid{}
 	if moment.Date != "" || until.Tomorrow || choice.Selected || grid.Zone != nil {
@@ -234,11 +235,11 @@ func TestChoices(t *testing.T) {
 	}
 }
 
-// R-I4XW-Z5C1
+// R-E6GD-NXO2
 func TestGridDaysAndHours(t *testing.T) {
 	chicago := zone(t, "America/Chicago")
-	g := when.Grid{Open: 9, Close: 17, Zone: chicago}
-	dates := func(now time.Time) []string {
+	g := when.Grid{Open: 9, Close: 17, First: time.Monday, Last: time.Friday, Zone: chicago}
+	dates := func(g when.Grid, now time.Time) []string {
 		var got []string
 		for _, day := range g.Days(now) {
 			if day.Location() != chicago || !day.Equal(time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, chicago)) {
@@ -255,12 +256,31 @@ func TestGridDaysAndHours(t *testing.T) {
 		"Mon 03-08", "Tue 03-09", "Wed 03-10", "Thu 03-11", "Fri 03-12",
 		"Mon 03-15", "Tue 03-16", "Wed 03-17", "Thu 03-18", "Fri 03-19",
 	}
-	if got := dates(utc(3, 1, 3, 0)); !reflect.DeepEqual(got, want) {
+	if got := dates(g, utc(3, 1, 3, 0)); !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
 	// From a weekday, today and the day 21 days on are both among them.
-	if got := dates(time.Date(2027, 3, 1, 23, 59, 0, 0, chicago)); !reflect.DeepEqual(got, append(want, "Mon 03-22")) {
+	if got := dates(g, time.Date(2027, 3, 1, 23, 59, 0, 0, chicago)); !reflect.DeepEqual(got, append(want, "Mon 03-22")) {
 		t.Fatal(got)
+	}
+	// The week runs from Monday to Sunday, so Sunday is the last day of a range.
+	sunday := utc(3, 1, 3, 0)
+	for _, tc := range []struct {
+		first, last time.Weekday
+		want        []string
+	}{
+		{time.Monday, time.Sunday, []string{
+			"Sun 02-28", "Mon 03-01", "Tue 03-02", "Wed 03-03", "Thu 03-04", "Fri 03-05", "Sat 03-06",
+			"Sun 03-07", "Mon 03-08", "Tue 03-09", "Wed 03-10", "Thu 03-11", "Fri 03-12", "Sat 03-13",
+			"Sun 03-14", "Mon 03-15", "Tue 03-16", "Wed 03-17", "Thu 03-18", "Fri 03-19", "Sat 03-20", "Sun 03-21",
+		}},
+		{time.Saturday, time.Sunday, []string{"Sun 02-28", "Sat 03-06", "Sun 03-07", "Sat 03-13", "Sun 03-14", "Sat 03-20", "Sun 03-21"}},
+		{time.Sunday, time.Sunday, []string{"Sun 02-28", "Sun 03-07", "Sun 03-14", "Sun 03-21"}},
+		{time.Tuesday, time.Wednesday, []string{"Tue 03-02", "Wed 03-03", "Tue 03-09", "Wed 03-10", "Tue 03-16", "Wed 03-17"}},
+	} {
+		if got := dates(when.Grid{First: tc.first, Last: tc.last, Zone: chicago}, sunday); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%v to %v: %v", tc.first, tc.last, got)
+		}
 	}
 
 	monday := time.Date(2027, 1, 4, 0, 0, 0, 0, chicago)
@@ -281,6 +301,27 @@ func TestGridDaysAndHours(t *testing.T) {
 	howe := zone(t, "Australia/Lord_Howe")
 	if got, ok := (when.Grid{Zone: howe}).Hour(time.Date(2026, 10, 4, 0, 0, 0, 0, howe), 2); ok {
 		t.Fatal(got)
+	}
+
+	// An hour shown twice is the earlier one, east of Greenwich or west of it.
+	for name, tc := range map[string]struct{ day, want time.Time }{
+		"America/Chicago": {utc(11, 7, 0, 0), utc(11, 7, 6, 0)},
+		"Europe/London":   {utc(10, 31, 0, 0), utc(10, 31, 0, 0)},
+	} {
+		l := zone(t, name)
+		day := time.Date(2027, tc.day.Month(), tc.day.Day(), 0, 0, 0, 0, l)
+		twice := when.Grid{Open: 0, Close: 24, First: time.Monday, Last: time.Sunday, Zone: l}
+		if got, ok := twice.Hour(day, 1); !ok || !got.Equal(tc.want) {
+			t.Errorf("hour 1 in %s: %v %v", name, got, ok)
+		}
+		before := tc.want.Add(-24 * time.Hour)
+		if !twice.CanOpen(tc.want, before) || twice.CanOpen(tc.want.Add(time.Hour), before) {
+			t.Errorf("%s opens another hour 1 than the earlier", name)
+		}
+		// The hour after it is shown once, two hours on.
+		if got, ok := twice.Hour(day, 2); !ok || !got.Equal(tc.want.Add(2*time.Hour)) {
+			t.Errorf("hour 2 in %s: %v %v", name, got, ok)
+		}
 	}
 
 	now := time.Date(2027, 1, 4, 12, 0, 0, 0, chicago)
@@ -317,10 +358,10 @@ func TestHourAcrossDaylightSaving(t *testing.T) {
 	}
 }
 
-// R-I7DP-QOTF
+// R-CUWA-QVQZ
 func TestCanOpen(t *testing.T) {
 	chicago := zone(t, "America/Chicago")
-	g := when.Grid{Open: 9, Close: 17, Zone: chicago}
+	g := when.Grid{Open: 9, Close: 17, First: time.Monday, Last: time.Friday, Zone: chicago}
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, chicago)
 	at := func(y int, m time.Month, d, h, minute int) time.Time {
 		return time.Date(y, m, d, h, minute, 0, 0, chicago)
@@ -340,6 +381,13 @@ func TestCanOpen(t *testing.T) {
 	for _, start := range refused {
 		if g.CanOpen(start, now) {
 			t.Errorf("%v can be opened", start)
+		}
+	}
+
+	g = when.Grid{Open: 0, Close: 24, First: time.Monday, Last: time.Sunday, Zone: chicago}
+	for _, start := range []time.Time{at(2026, 12, 28, 13, 0), at(2027, 1, 2, 23, 0), at(2027, 1, 3, 0, 0)} {
+		if !g.CanOpen(start, now) {
+			t.Errorf("%v cannot be opened with every hour of every day", start)
 		}
 	}
 }

@@ -165,7 +165,7 @@ func TestStoreErrorsAreReturned(t *testing.T) {
 }
 
 func TestHours(t *testing.T) {
-	// R-IZFE-JEVE
+	// R-D27P-1I75
 	w := newWorld(t)
 	ctx := t.Context()
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
@@ -181,7 +181,7 @@ func TestHours(t *testing.T) {
 	at := func(n int) time.Time { return later.Add(time.Duration(n) * time.Hour) }
 	w.clock.set(now)
 	w.open(at(-40)) // 32 hours off: too near
-	w.open(now.Add(store.Notice), now.Add(store.Notice+time.Second))
+	w.open(now.Add(notice), now.Add(notice+time.Second))
 	w.open(at(0))
 	w.google.put("lunch", at(1), at(2))
 	w.google.put("meeting", at(4), at(5))
@@ -204,8 +204,8 @@ func TestHours(t *testing.T) {
 	want := []calls.Hour{
 		{Start: hour(0), State: calls.Scheduled, Opened: true, Booking: find(started)},
 		{Start: at(-40), State: calls.Soon, Opened: true},
-		{Start: now.Add(store.Notice), State: calls.Soon, Opened: true},
-		{Start: now.Add(store.Notice + time.Second), State: calls.Open, Opened: true},
+		{Start: now.Add(notice), State: calls.Soon, Opened: true},
+		{Start: now.Add(notice + time.Second), State: calls.Open, Opened: true},
 		{Start: at(0), State: calls.Open, Opened: true},
 		{Start: at(1), State: calls.Blocked, Opened: true},
 		{Start: at(2), State: calls.Held, Opened: false, Booking: find(held)},
@@ -223,6 +223,25 @@ func TestHours(t *testing.T) {
 	// A conflict tells before nearness.
 	w.clock.set(at(1).Add(-time.Hour))
 	wantEqual(t, "a near hour that conflicts", w.state(at(1)), calls.Blocked)
+}
+
+func TestNotice(t *testing.T) {
+	// R-D0ZS-NQGG
+	for hours, ahead := range map[int]time.Duration{0: 0, 3: 3 * time.Hour} {
+		w := newWorldWith(t, hours)
+		w.open(thursday)
+		w.clock.set(thursday.Add(-ahead))
+		if hours > 0 {
+			wantEqual(t, "at the notice", w.state(thursday), calls.Soon)
+		}
+		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrTaken)
+		w.clock.advance(-time.Second)
+		wantEqual(t, "a second before it", w.state(thursday), calls.Open)
+		b, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		w.must(err)
+		wantEqual(t, "state", b.State, store.Held)
+	}
 }
 
 func closeHour(w *world, start time.Time) error {

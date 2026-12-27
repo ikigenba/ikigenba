@@ -65,8 +65,9 @@ func newFixture(t *testing.T) *fixture {
 	t.Setenv(services.Variable, "")
 	s := settings.Settings{
 		DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
-		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-		GoogleAccount:   "account@example.com",
+		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
+		FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
+		GoogleAccount: "account@example.com", NoticeHours: 48,
 		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
 	}
 	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: now, Stderr: io.Discard})
@@ -75,7 +76,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{capture: &telemetry.Capture{}}
 	w := telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: f.capture, Stderr: io.Discard, Now: now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
-	f.store = store.New(d, store.Config{Now: now, Rand: &counting{}, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
+	f.store = store.New(d, store.Config{Now: now, Rand: &counting{}, Notice: s.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	engine := calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
@@ -243,7 +244,7 @@ func TestNoCookies(t *testing.T) {
 	for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-other", "other@example.com")} {
 		header.Set("Cookie", "made-up=value")
 		for _, method := range []string{"GET", "HEAD", "POST"} {
-			for _, path := range []string{"/", "/?zone=Asia/Tokyo", "/details?time=2027-01-11T15:00:00Z", "/confirm?k=x", "/cancel?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"} {
+			for _, path := range []string{"/", "/?zone=Asia/Tokyo", "/details?time=2027-01-11T15:00:00Z", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"} {
 				if got := do(h, method, path, "", header).Header().Values("Set-Cookie"); len(got) != 0 {
 					t.Fatalf("%s %s set %q", method, path, got)
 				}

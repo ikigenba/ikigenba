@@ -41,7 +41,7 @@ func request(host string, proto ...string) *http.Request {
 	return r
 }
 
-// R-4WUB-VD2M
+// R-C7Q7-H8NS
 func TestDeclarations(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
@@ -49,7 +49,7 @@ func TestDeclarations(t *testing.T) {
 	}
 	onRequest := []func(*http.Request, string) string{urls.Auth, urls.SignIn}
 	onServices := []func(string) string{urls.Own}
-	onTwo := []func(string, string) string{urls.Calendar, urls.Confirm, urls.Cancel}
+	onTwo := []func(string, string) string{urls.Calendar, urls.Confirm, urls.Cancel, urls.Entry}
 
 	path := servicesFile(t, "auth https://auth.example.test", "scheduler https://scheduler.example.test")
 	r := request("scheduler.example.test")
@@ -178,6 +178,19 @@ func TestPageAddresses(t *testing.T) {
 		{urls.Details("", "a&b", "c d", "e=f"), "/details?time=a%26b&zone=c+d&fix=e%3Df"},
 		{urls.Confirm(base, "a&b c"), base + "/confirm?k=a%26b+c"},
 		{urls.Cancel(base, "a&b c"), base + "/cancel?k=a%26b+c"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%q, want %q", tc.got, tc.want)
+		}
+	}
+}
+
+// R-C8Y3-V0EH
+func TestEntryAddress(t *testing.T) {
+	const base = "https://scheduler.example.test"
+	for _, tc := range []struct{ got, want string }{
+		{urls.Entry(base, "a&b c"), base + "/video-call.ics?k=a%26b+c"},
+		{urls.Entry("", "plain"), "/video-call.ics?k=plain"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%q, want %q", tc.got, tc.want)

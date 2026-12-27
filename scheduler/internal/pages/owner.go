@@ -87,7 +87,7 @@ func (h *handler) getOwner(w http.ResponseWriter, r *http.Request) {
 func (h *handler) ownerWeek(first time.Time, known map[int64]calls.Hour, call string, now time.Time) ownerWeek {
 	week := ownerWeek{ID: first.Format(time.DateOnly)}
 	var days []time.Time
-	for i := range 5 {
+	for i := afterMonday(h.grid.First); i <= afterMonday(h.grid.Last); i++ {
 		date := first.AddDate(0, 0, i)
 		days = append(days, noon(date, h.owner))
 		week.Days = append(week.Days, ownerDay{Weekday: date.Weekday().String(), Month: date.Month().String(), Day: date.Day()})
@@ -105,7 +105,7 @@ func (h *handler) ownerWeek(first time.Time, known map[int64]calls.Hour, call st
 			switch {
 			case hour.Booking != nil && (hour.State == calls.Held || hour.State == calls.Scheduled):
 				b := *hour.Booking
-				c.State, c.Name = hour.State, b.Name
+				c.State, c.Name, c.NotSent = hour.State, b.Name, b.NotSent
 				c.URL = ownerPath + "?call=" + url.QueryEscape(b.ID)
 				if b.ID == call {
 					c.Selected = true
@@ -133,6 +133,7 @@ func (h *handler) person(b store.Booking, now time.Time) *person {
 		PhoneDial: settings.Dial(b.Phone),
 		Note:      b.Note,
 		When:      when.At(b.Start, h.owner),
+		NotSent:   b.NotSent,
 	}
 	if words := strings.Fields(b.Name); len(words) > 0 {
 		p.FirstName = words[0]

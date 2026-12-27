@@ -33,6 +33,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
@@ -42,6 +43,7 @@ const (
 	token    = "made-up-access-token-of-some-length"
 	ownBase  = "https://scheduler.example.com"
 	patience = 20 * time.Second
+	notice   = 48 * time.Hour
 )
 
 // The operations of the fake Google, as its log and a refusal name them.
@@ -141,6 +143,13 @@ func (g *fakeGoogle) put(id string, start, end time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.events[id] = event{"id": id, "status": "confirmed", "start": at(start), "end": at(end)}
+}
+
+// free marks an event as one that takes no time.
+func (g *fakeGoogle) free(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.events[id]["transparency"] = "transparent"
 }
 
 func (g *fakeGoogle) remove(id string) {
@@ -511,6 +520,12 @@ type world struct {
 // newWorld builds one where no pass has run.
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	return newWorldWith(t, int(notice/time.Hour))
+}
+
+// newWorldWith builds one whose owner wants that many hours' notice.
+func newWorldWith(t *testing.T, noticeHours int) *world {
+	t.Helper()
 	w := &world{
 		t: t, clock: &clock{now: monday}, google: newGoogle(),
 		capture: &telemetry.Capture{},
@@ -518,7 +533,7 @@ func newWorld(t *testing.T) *world {
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			GoogleAccount:   account,
+			GoogleAccount: account, NoticeHours: noticeHours,
 			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20,
 		},
 	}
@@ -536,7 +551,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = w.db.Close() })
-	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
+	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, Notice: w.settings.Notice(), RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
 
 	w.services = filepath.Join(dir, "services.json")
 	w.address(ownBase)
@@ -709,7 +724,7 @@ func (w *world) drain() []string {
 			return kinds
 		}
 		kinds = append(kinds, m.Kind)
-		w.must(w.store.MailDone(w.t.Context(), m.ID))
+		w.must(w.store.MailDone(w.t.Context(), m.ID, false))
 	}
 }
 
@@ -763,6 +778,27 @@ func (w *world) wantDenied(what, op string, status int, reason string) {
 	}
 	wantEqual(w.t, "denied "+what, *got.Denied, google.DeniedError{Operation: op, Status: status, Code: reason})
 	wantEqual(w.t, "ready "+what, w.engine.Ready(), false)
+}
+
+// finished returns the kinds of the emails that ended so, in order.
+func (w *world) finished(result string) []string {
+	w.t.Helper()
+	kinds := []string{}
+	for _, e := range w.recorded("mail.finished") {
+		if e.Attrs["result"] == result {
+			kind, _ := e.Attrs["kind"].(string)
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
+}
+
+// built is an email as mails.Build writes it now.
+func (w *world) built(kind string, b store.Booking) string {
+	w.t.Helper()
+	raw, err := mails.Build(mails.Config{Settings: w.settings, Base: ownBase}, kind, b, w.clock.Now())
+	w.must(err)
+	return string(raw)
 }
 
 func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {

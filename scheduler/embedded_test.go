@@ -9,15 +9,15 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 )
 
-// R-6XDG-TRPQ R-F0R5-S945 R-NK73-EMMC
+// R-BVJ7-NJ8U R-F0R5-S945 R-BWR4-1AZJ
 func TestEmbeddedFilesIndependentOfWorkingDirectory(t *testing.T) {
 	assets := []string{
 		"InterVariable.woff2", "OFL.txt", "scheduler.css", "scheduler.js",
 		"already-booked.html", "calendar-full.html", "calendar.html", "cancelled.html", "check-email.html",
 		"confirm.html", "details.html", "expired.html", "layout.html", "manage.html", "not-owner.html",
-		"notfound.html", "owner.html", "scheduled.html", "weeks.html", "email-layout.html", "event.txt",
+		"notfound.html", "owner.html", "scheduled.html", "weeks.html", "email-layout.html", "event.txt", "entry.txt",
 	}
-	for _, name := range []string{"already-booked", "cancelled", "confirm", "owner-cancelled", "owner-scheduled", "reminder"} {
+	for _, name := range []string{"already-booked", "cancelled", "confirm", "owner-cancelled", "owner-moved", "owner-scheduled", "reminder", "scheduled"} {
 		assets = append(assets, "email-"+name+".html", "email-"+name+".txt")
 	}
 	slices.Sort(assets)
@@ -28,7 +28,7 @@ func TestEmbeddedFilesIndependentOfWorkingDirectory(t *testing.T) {
 	}{
 		{"assets", scheduler.Assets, assets},
 		{"etc", scheduler.Etc, []string{"manifest.toml", "nginx.conf"}},
-		{"migrations", scheduler.Migrations, []string{"0001_scheduler.sql", "0002_drop_accounts.sql"}},
+		{"migrations", scheduler.Migrations, []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql"}},
 	}
 	initial := make(map[string]string)
 	for range 3 {

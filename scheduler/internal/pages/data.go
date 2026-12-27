@@ -13,10 +13,15 @@ type site struct {
 	Year  int
 }
 
-// linkPage is the data of expired, cancelled and notfound.
+// linkPage is the data of expired and notfound.
 type linkPage struct {
 	site
 	CalendarURL string
+}
+
+type cancelledPage struct {
+	linkPage
+	WasScheduled bool
 }
 
 type notOwnerPage struct {
@@ -112,6 +117,7 @@ type cell struct {
 	When      when.Moment
 	Name, URL string
 	Selected  bool
+	NotSent   bool
 }
 
 // person is the call whose details are showing.
@@ -119,5 +125,6 @@ type person struct {
 	Name, FirstName, Email, Phone, PhoneDial, Note string
 	When                                           when.Moment
 	Until                                          *when.Until
+	NotSent                                        bool
 	CancelURL                                      string
 }

@@ -68,7 +68,6 @@ type Busy struct {
 type Event struct {
 	ID, Summary, Description, Location string
 	Start, End                         time.Time
-	GuestName, GuestEmail              string
 }
 
 // New builds a client without contacting anything.

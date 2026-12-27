@@ -163,7 +163,7 @@ func TestStartAndStop(t *testing.T) {
 		wantEqual(t, "state", w.booking(b.ID).State, store.Scheduled)
 		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
 		wantEqual(t, "emails sent", len(w.google.log(opSend)), 0)
-		wantEqual(t, "emails left", w.drain(), []string{store.MailOwnerScheduled})
+		wantEqual(t, "emails left", w.drain(), []string{store.MailScheduled, store.MailOwnerScheduled})
 	})
 	t.Run("an errand in progress", func(t *testing.T) {
 		w := newWorld(t)
@@ -201,6 +201,7 @@ func TestStartAndStop(t *testing.T) {
 			w.must(err)
 		}
 		call := w.scheduled(thursday.Add(2*time.Hour), "c@example.com")
+		w.drain()
 		w.clock.set(thursday.Add(-20 * time.Hour))
 		gate := w.google.hold(t, opDelete)
 		w.engine.Start(context.Background())
@@ -463,7 +464,7 @@ func deleted(w *world) []string {
 }
 
 func TestDeletedEvents(t *testing.T) {
-	// R-JBME-D4AC
+	// R-E8W6-FH5G
 	w := newWorld(t)
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	listed := w.scheduled(hour(0), "a@example.com")
@@ -475,6 +476,9 @@ func TestDeletedEvents(t *testing.T) {
 	w.google.put(away.ID, hour(24*60), hour(24*60+1))
 	unknown := w.scheduled(hour(4), "e@example.com")
 	w.google.remove(unknown.ID)
+	free := w.scheduled(hour(6), "g@example.com") // moved, and marked free
+	w.google.put(free.ID, hour(7), hour(8))
+	w.google.free(free.ID)
 	held := w.held(hour(5), "f@example.com")
 	_, err := w.store.Mark(t.Context(), held.ID)
 	w.must(err)
@@ -490,8 +494,8 @@ func TestDeletedEvents(t *testing.T) {
 	for _, r := range w.google.log(opGet) {
 		asked = append(asked, r.id)
 	}
-	wantEqual(t, "asked about", asked, []string{gone.ID, away.ID, unknown.ID})
-	for _, b := range []store.Booking{listed, moved, away, unknown} {
+	wantEqual(t, "asked about", asked, []string{gone.ID, away.ID, unknown.ID, free.ID})
+	for _, b := range []store.Booking{listed, moved, away, unknown, free} {
 		got := w.booking(b.ID)
 		wantEqual(t, "a call that stands", []any{got.State, got.Event, got.Start}, []any{store.Scheduled, true, b.Start})
 	}
@@ -501,8 +505,61 @@ func TestDeletedEvents(t *testing.T) {
 	wantEqual(t, "removals", deleted(w), []string(nil))
 	sent := w.google.recipients(t)
 	slices.Sort(sent)
-	wantEqual(t, "emails", sent, []string{"b@example.com", w.settings.OwnerEmail})
+	owner := w.settings.OwnerEmail
+	wantEqual(t, "emails", sent, []string{"b@example.com", owner, owner, owner, owner})
+	kinds := w.finished("sent")
+	slices.Sort(kinds)
+	wantEqual(t, "kinds", kinds, []string{store.MailCancelled, store.MailOwnerCancelled, store.MailOwnerMoved, store.MailOwnerMoved, store.MailOwnerMoved})
+	for b, to := range map[string]time.Time{listed.ID: {}, moved.ID: hour(5), away.ID: hour(24 * 60), unknown.ID: {}, free.ID: hour(7)} {
+		wantEqual(t, "moved to", w.booking(b).Moved, to)
+	}
+	w.pass()
+	wantEqual(t, "emails after another pass", len(w.google.messages()), 5)
 
+	t.Run("an event of a whole day", func(t *testing.T) {
+		// Asked about by id, for it is free, its date is one of the owner's zone.
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.drain()
+		w.google.mu.Lock()
+		w.google.events[b.ID] = event{"id": b.ID, "status": "confirmed", "transparency": "transparent",
+			"start": map[string]any{"date": "2027-01-08"}, "end": map[string]any{"date": "2027-01-09"}}
+		w.google.mu.Unlock()
+		w.start()
+		wantEqual(t, "moved to", w.booking(b.ID).Moved, time.Date(2027, 1, 8, 6, 0, 0, 0, time.UTC))
+	})
+	t.Run("moved again and again", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.drain()
+		var want []string
+		// found has two passes find the event at one time, and checks that the
+		// owner is told of the time told, or of nothing when that is zero.
+		found := func(what string, at, told time.Time) {
+			t.Helper()
+			w.google.put(b.ID, at, at.Add(time.Hour))
+			w.pass()
+			w.pass()
+			if !told.IsZero() {
+				about := b
+				about.Moved = told
+				want = append(want, w.built(store.MailOwnerMoved, about))
+			}
+			wantEqual(t, what, w.google.messages(), want)
+			wantEqual(t, what+", the call", []any{w.booking(b.ID).State, w.booking(b.ID).Start}, []any{store.Scheduled, thursday})
+		}
+		w.start()
+		found("moved", hour(5), hour(5))
+		found("moved again", hour(6), hour(6))
+		found("moved back", hour(0), time.Time{})
+		found("moved once more", hour(6), hour(6))
+		w.google.fail(opSend, 500)
+		found("while Gmail does not answer", hour(7), time.Time{})
+		found("moved while an email waits", hour(8), time.Time{})
+		w.google.on(opSend, nil)
+		w.clock.advance(2 * time.Minute)
+		found("once it is sent", hour(8), hour(8))
+	})
 	t.Run("cancelled while the list is read", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.scheduled(thursday, "a@example.com")
@@ -537,8 +594,66 @@ func TestDeletedEvents(t *testing.T) {
 	})
 }
 
+func TestMovesAndMail(t *testing.T) {
+	// R-EDRR-YK48 R-ECJV-KSDJ
+	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
+	about := func(w *world, b store.Booking, moved time.Time) string {
+		w.t.Helper()
+		b.Moved = moved
+		return w.built(store.MailOwnerMoved, b)
+	}
+	t.Run("moved while Google takes the email", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		other := w.held(hour(1), "b@example.com")
+		w.drain()
+		w.google.put(b.ID, hour(5), hour(6))
+		w.google.fail(opSend, 500)
+		w.start()
+		w.clock.advance(2 * time.Minute)
+
+		// The errands of a cancellation try the email again.
+		gate := w.google.hold(t, opSend)
+		_, err := w.engine.CancelLink(t.Context(), other.Link)
+		w.must(err)
+		gate.wait(t)
+		w.google.put(b.ID, hour(7), hour(8))
+		w.begin()
+		// The pass has nothing to wait for but the errands.
+		awaitStack(t, []string{"sync.runtime_SemacquireMutex", "calls.(*Engine).pass"})
+		gate.release()
+		w.passed()
+		wantEqual(t, "emails", w.google.messages(), []string{about(w, b, hour(5)), about(w, b, hour(7))})
+	})
+	t.Run("moved while a sent email cannot be removed", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.drain()
+		w.google.put(b.ID, hour(5), hour(6))
+		w.must(w.db.Write(t.Context(), execAll("CREATE TRIGGER keep BEFORE DELETE ON mails BEGIN SELECT RAISE(ABORT, 'refused'); END")))
+		failure := telemetry.Attrs{"step": "mail"}
+		w.start()
+		w.wantRecorded("work.failed", failure)
+		first := about(w, b, hour(5))
+		w.google.put(b.ID, hour(7), hour(8))
+		w.pass()
+		// The pass meets the failure before it tells of the move, and its
+		// errands meet it again.
+		w.wantRecorded("work.failed", failure, failure, failure)
+		wantEqual(t, "emails while it stays", w.google.messages(), []string{first})
+		wantEqual(t, "moved to, as told", w.booking(b.ID).Moved, hour(5))
+		w.must(w.db.Write(t.Context(), execAll("DROP TRIGGER keep")))
+		w.pass()
+		w.pass()
+		wantEqual(t, "emails once it is gone", w.google.messages(), []string{first, about(w, b, hour(7))})
+		wantEqual(t, "emails finished", w.finished("sent"), []string{store.MailOwnerMoved, store.MailOwnerMoved})
+		w.wantRecorded("work.failed", failure, failure, failure)
+		wantEqual(t, "left", w.drain(), []string{})
+	})
+}
+
 func TestReminders(t *testing.T) {
-	// R-JCUA-QW11
+	// R-DAQZ-PWE0
 	reminders := func(w *world) int {
 		n := 0
 		for _, e := range w.recorded("mail.finished") {
@@ -587,6 +702,48 @@ func TestReminders(t *testing.T) {
 			wantEqual(t, "emails", w.drain(), c.want)
 		})
 	}
+	// late confirms a call of tomorrow 20 hours ahead and waits until its errands
+	// have tried both emails, which Gmail answers with status, or takes for 0.
+	late := func(t *testing.T, status int) (*world, store.Booking) {
+		w := newWorldWith(t, 0)
+		w.start()
+		w.clock.set(thursday.Add(-20 * time.Hour))
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		if status != 0 {
+			w.google.fail(opSend, status)
+		}
+		_, err := w.engine.Confirm(t.Context(), b.Link)
+		w.must(err)
+		w.google.await(t, opSend, 2) // the visitor's and the owner's
+		return w, b
+	}
+	t.Run("after the scheduled email", func(t *testing.T) {
+		w, b := late(t, 0)
+		wantEqual(t, "reminders by Confirm's errands", reminders(w), 0)
+		w.pass()
+		wantEqual(t, "emails", w.finished("sent"), []string{store.MailScheduled, store.MailOwnerScheduled, store.MailReminder})
+		wantEqual(t, "recipients", w.google.recipients(t), []string{b.Email, w.settings.OwnerEmail, b.Email})
+		w.pass()
+		wantEqual(t, "reminders after another pass", reminders(w), 1)
+	})
+	t.Run("never before a scheduled email that waits", func(t *testing.T) {
+		w, _ := late(t, 500)
+		w.pass()
+		wantEqual(t, "reminders while it waits", reminders(w), 0)
+		w.google.on(opSend, nil)
+		w.clock.advance(2 * time.Minute)
+		w.pass()
+		wantEqual(t, "reminders when it is sent", reminders(w), 0)
+		w.pass()
+		wantEqual(t, "emails", w.finished("sent"), []string{store.MailScheduled, store.MailOwnerScheduled, store.MailReminder})
+	})
+	t.Run("after a scheduled email refused for what it is", func(t *testing.T) {
+		w, _ := late(t, 400)
+		w.google.on(opSend, nil)
+		w.pass()
+		wantEqual(t, "emails", w.finished("sent"), []string{store.MailReminder})
+	})
 	t.Run("not a call cancelled", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.scheduled(thursday, "dana@example.com")
@@ -600,7 +757,7 @@ func TestReminders(t *testing.T) {
 }
 
 func TestMail(t *testing.T) {
-	// R-4L2B-N5IK
+	// R-DBYW-3O4P
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	t.Run("in turn", func(t *testing.T) {
 		w := newWorld(t)
@@ -608,7 +765,7 @@ func TestMail(t *testing.T) {
 		w.scheduled(hour(1), "b@example.com") // its confirmation is not wanted any more
 		w.held(hour(2), "c@example.com")
 		w.start()
-		wantEqual(t, "sent", w.google.recipients(t), []string{"a@example.com", w.settings.OwnerEmail, "c@example.com"})
+		wantEqual(t, "sent", w.google.recipients(t), []string{"a@example.com", "b@example.com", w.settings.OwnerEmail, "c@example.com"})
 		w.clock.advance(time.Hour)
 		wantEqual(t, "left", w.drain(), []string{})
 	})
@@ -634,15 +791,56 @@ func TestMail(t *testing.T) {
 	t.Run("one that cannot be built", func(t *testing.T) {
 		w := newWorld(t)
 		w.held(hour(0), "a@example.com")
-		w.scheduled(hour(1), "b@example.com")
+		call := w.scheduled(hour(1), "b@example.com")
 		w.address("")
 		w.start()
-		// A visitor's email needs the scheduler's address and an owner's not.
+		wantEqual(t, "refused", w.booking(call.ID).NotSent, false)
+		// A visitor's emails need the scheduler's address and an owner's not.
 		wantEqual(t, "sent", w.google.recipients(t), []string{w.settings.OwnerEmail})
 		w.address(ownBase)
 		w.clock.advance(2 * time.Minute)
 		w.pass()
-		wantEqual(t, "sent", w.google.recipients(t), []string{w.settings.OwnerEmail, "a@example.com"})
+		wantEqual(t, "sent", w.google.recipients(t), []string{w.settings.OwnerEmail, "a@example.com", "b@example.com"})
+	})
+	t.Run("which of them Gmail refused", func(t *testing.T) {
+		for status, refused := range map[int]bool{400: true, 503: false, 403: false} {
+			w := newWorld(t)
+			call := w.scheduled(hour(0), "a@example.com")
+			w.google.fail(opSend, status)
+			w.start()
+			wantEqual(t, "not sent", w.booking(call.ID).NotSent, refused)
+			w.google.on(opSend, nil)
+			w.clock.advance(2 * time.Minute)
+			w.pass()
+			wantEqual(t, "not sent once Gmail took it", w.booking(call.ID).NotSent, false)
+		}
+	})
+	t.Run("one dropped is none sent", func(t *testing.T) {
+		w := newWorld(t)
+		call := w.scheduled(hour(0), "a@example.com")
+		w.clock.set(hour(0).Add(-20 * time.Hour))
+		w.google.fail(opSend, 400)
+		w.start()
+		w.pass() // which tries the reminder
+		w.clock.set(hour(0).Add(-time.Hour))
+		// On the day of the call the reminder is not wanted any more.
+		w.pass()
+		wantEqual(t, "dropped", w.finished("dropped"), []string{store.MailConfirm, store.MailReminder})
+		wantEqual(t, "not sent", w.booking(call.ID).NotSent, true)
+	})
+	t.Run("a call cancelled before its email is sent", func(t *testing.T) {
+		w := newWorld(t)
+		call := w.scheduled(hour(0), "a@example.com")
+		w.google.fail(opSend, 503)
+		w.start()
+		_, err := w.store.Cancel(t.Context(), call.ID, false)
+		w.must(err)
+		w.google.on(opSend, nil)
+		w.clock.advance(2 * time.Minute)
+		w.pass()
+		sent := w.finished("sent")
+		slices.Sort(sent)
+		wantEqual(t, "sent", sent, []string{store.MailOwnerCancelled, store.MailOwnerScheduled})
 	})
 	t.Run("one at a time", func(t *testing.T) {
 		w := newWorld(t)
@@ -708,7 +906,7 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailWhileGmailRefuses(t *testing.T) {
-	// R-4L2B-N5IK R-4OQ0-SGQN
+	// R-DBYW-3O4P R-ECJV-KSDJ
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	// next is the email due now, none of the clock's doing.
 	next := func(w *world) store.Mail {
@@ -771,11 +969,11 @@ func TestMailWhileGmailRefuses(t *testing.T) {
 		w.google.fail(opSend, 403)
 		w.start()
 		w.scheduled(hour(1), "b@example.com")
-		// The first cannot be built, the second is not wanted, the third is
-		// the owner's, which needs no address.
+		// The first and the third cannot be built, the second is not wanted,
+		// the fourth is the owner's, which needs no address.
 		w.address("")
 		w.pass()
-		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "dropped", int64(0)})
+		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "dropped", int64(0), "failed", int64(1)})
 		w.wantDenied("with the owner's email waiting", opSend, 403, "")
 		wantEqual(t, "the email due", next(w).Kind, store.MailOwnerScheduled)
 	})
@@ -834,7 +1032,7 @@ func TestRefusalUndoesNothing(t *testing.T) {
 }
 
 func TestMailAddress(t *testing.T) {
-	// R-JIXS-NQQI: what the engine gives Build as Base.
+	// R-DLQ3-5U29: what the engine gives Build as Base.
 	w := newWorld(t)
 	built := func(base, kind string, b store.Booking) string {
 		t.Helper()
@@ -868,18 +1066,18 @@ func TestErrandsFollowACall(t *testing.T) {
 		w.google.awaitSent(t, 2) // that there is a hold already
 		_, err = w.engine.Confirm(t.Context(), b.Link)
 		w.must(err)
-		w.google.awaitSent(t, 3) // the owner's
+		w.google.awaitSent(t, 4) // the visitor's and the owner's
 		_, err = w.engine.CancelLink(t.Context(), b.Link)
 		w.must(err)
 		w.google.await(t, opDelete, 1)
-		w.google.awaitSent(t, 4) // the owner's again
+		w.google.awaitSent(t, 5) // the owner's again
 		call := w.scheduled(thursday.Add(2*time.Hour), "eve@example.com")
 		_, err = w.engine.CancelCall(t.Context(), call.ID)
 		w.must(err)
 		w.google.await(t, opDelete, 2)
-		w.google.awaitSent(t, 7)
-		wantEqual(t, "recipients", w.google.recipients(t)[:4],
-			[]string{"dana@example.com", "dana@example.com", w.settings.OwnerEmail, w.settings.OwnerEmail})
+		w.google.awaitSent(t, 8)
+		wantEqual(t, "recipients", w.google.recipients(t)[:5],
+			[]string{"dana@example.com", "dana@example.com", "dana@example.com", w.settings.OwnerEmail, w.settings.OwnerEmail})
 	})
 	t.Run("cancelled while an email is sent", func(t *testing.T) {
 		w := newWorld(t)
@@ -937,7 +1135,7 @@ func TestErrandsFollowACall(t *testing.T) {
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-4OQ0-SGQN
+	// R-ECJV-KSDJ
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -969,6 +1167,23 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		wantEqual(t, "user", e.User, "")
 	}
 
+	t.Run("a refused scheduled email the reminder replaces", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.clock.set(thursday.Add(-20 * time.Hour))
+		w.google.fail(opSend, 400)
+		w.start()
+		w.google.on(opSend, nil)
+		w.pass()
+		w.clock.advance(time.Hour) // what still waited would be due
+		w.pass()
+		of := func(kind, result string, attempts int64) telemetry.Attrs {
+			return telemetry.Attrs{"booking": b.ID, "kind": kind, "result": result, "attempts": attempts}
+		}
+		w.wantRecorded("mail.finished", of("confirm", "dropped", 0), of("scheduled", "failed", 1), of("owner-scheduled", "failed", 1),
+			of("reminder", "sent", 1), of("owner-scheduled", "sent", 2))
+	})
+
 	steps := func(w *world) []string {
 		steps := []string{}
 		for _, e := range w.recorded("work.failed") {
@@ -984,6 +1199,15 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w.start()
 		wantEqual(t, "steps", steps(w), []string{"counts", "calendar", "removal", "reminder", "mail"})
 		w.wantGoogle("after no contact", calls.GoogleUnknown)
+	})
+	t.Run("one write of a move", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.scheduled(thursday, "a@example.com")
+		w.drain()
+		w.google.put(b.ID, thursday.Add(time.Hour), thursday.Add(2*time.Hour))
+		w.must(w.db.Write(t.Context(), execAll("CREATE TRIGGER refuse BEFORE UPDATE OF moved ON bookings BEGIN SELECT RAISE(ABORT, 'refused'); END")))
+		w.start()
+		wantEqual(t, "steps", steps(w), []string{"calendar"})
 	})
 	for step, c := range map[string]struct {
 		prepare func(w *world)

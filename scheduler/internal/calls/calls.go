@@ -88,9 +88,11 @@ type Engine struct {
 	work    sync.WaitGroup
 
 	// errand is held by the one run of the errands there is at a time, and
-	// guards sent: the emails Gmail accepted whose rows could not be removed.
+	// while a pass tells the store where events start, so that no move comes in
+	// the middle of an email about one. It guards sent, the email Gmail
+	// accepted whose row could not be removed, 0 for none.
 	errand sync.Mutex
-	sent   map[int64]bool
+	sent   int64
 
 	// calendar is held over every change to the calendar: a whole Confirm, and
 	// the removal of one event.
@@ -122,7 +124,6 @@ func New(cfg Config) *Engine {
 		life:    life,
 		abandon: abandon,
 		halt:    make(chan struct{}),
-		sent:    make(map[int64]bool),
 	}
 }
 
@@ -225,7 +226,7 @@ func (e *Engine) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
 			h.State, h.Booking = Blocked, nil
 		case conflicts(s.Start, busy):
 			h.State = Blocked
-		case !bookable(s.Start, now):
+		case !e.bookable(s.Start, now):
 			h.State = Soon
 		default:
 			h.State = Open
@@ -268,8 +269,8 @@ func (e *Engine) Find(ctx context.Context, link string) (store.Booking, error) {
 }
 
 // bookable says whether an hour from start leaves the owner his notice.
-func bookable(start, now time.Time) bool {
-	return start.After(now.Add(store.Notice))
+func (e *Engine) bookable(start, now time.Time) bool {
+	return start.After(now.Add(e.cfg.Settings.Notice()))
 }
 
 // conflicts says whether one of busy takes away the hour from start.

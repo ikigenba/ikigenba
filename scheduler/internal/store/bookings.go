@@ -7,20 +7,34 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 )
 
-const selectBooking = "SELECT id, link, start, state, hold_ends, name, email, phone, note, zone, event FROM bookings "
+const selectBooking = "SELECT id, link, start, state, hold_ends, name, email, phone, note, zone, event, was_scheduled, not_sent, moved FROM bookings "
+
+// latestLast orders the bookings of one hour as they were made, as far as their
+// rows tell. Holds cut short by the start of their hour end together; the one
+// replaced is then the one cancelled without having been a call. When the later
+// one was given up as well, nothing tells them apart and the id decides, which
+// says nothing of their age.
+const latestLast = "hold_ends, state, was_scheduled, id"
 
 // scanBooking reads one row of selectBooking, its state judged at now.
 func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
 	var b Booking
 	var start, ends int64
-	if err := row.Scan(&b.ID, &b.Link, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event); err != nil {
+	var moved sql.NullInt64
+	if err := row.Scan(&b.ID, &b.Link, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.WasScheduled, &b.NotSent, &moved); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
 	if b.State == Held && ends <= now {
 		b.State = Expired
+	}
+	b.WasScheduled = b.State == Scheduled || b.State == Cancelled && b.WasScheduled
+	b.NotSent = b.State == Scheduled && b.NotSent
+	if moved.Valid {
+		b.Moved = instant(moved.Int64)
 	}
 	return b, nil
 }
@@ -127,7 +141,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		}
 		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone)
 			VALUES (?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
-			id, link, r.Start.UnixMilli(), Held, now+HoldFor.Milliseconds(), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone); err != nil {
+			id, link, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone); err != nil {
 			return err
 		}
 		if err := s.emailStranger(ctx, tx, now, MailConfirm, id); err != nil {
@@ -158,10 +172,10 @@ func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix
 	if err != nil {
 		return err
 	}
-	if opened == 0 || start <= now+Notice.Milliseconds() {
+	if opened == 0 || start <= now+s.cfg.Notice.Milliseconds() {
 		return ErrTaken
 	}
-	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY hold_ends, id", start)
+	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY "+latestLast, start)
 	if err != nil {
 		return err
 	}
@@ -183,8 +197,9 @@ func putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) error {
 	return cancel(ctx, tx, fix)
 }
 
+// cancel records with the cancellation whether it was a call that ended.
 func cancel(ctx context.Context, tx *sql.Tx, id string) error {
-	return exec(ctx, tx, "UPDATE bookings SET state = 'cancelled', live = 0 WHERE id = ?", id)
+	return exec(ctx, tx, "UPDATE bookings SET was_scheduled = (state = 'scheduled'), state = 'cancelled', live = 0 WHERE id = ?", id)
 }
 
 // ByLink returns the booking with that link.
@@ -242,14 +257,17 @@ func (s *Store) Unmark(ctx context.Context, id string) error {
 	})
 }
 
-// Schedule turns a booking still held into a call and tells the owner.
+// Schedule turns a booking still held into a call and tells both sides.
 func (s *Store) Schedule(ctx context.Context, id string) (Booking, error) {
 	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Held {
 			return nil
 		}
-		b.State = Scheduled
+		b.State, b.WasScheduled = Scheduled, true
 		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled' WHERE id = ?", id); err != nil {
+			return err
+		}
+		if err := queue(ctx, tx, now, MailScheduled, id); err != nil {
 			return err
 		}
 		return queue(ctx, tx, now, MailOwnerScheduled, id)
@@ -266,7 +284,7 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 			return nil
 		}
 		called := b.State == Scheduled
-		b.State = Cancelled
+		b.State, b.NotSent = Cancelled, false
 		if err := cancel(ctx, tx, id); err != nil {
 			return err
 		}
@@ -287,11 +305,12 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 	return b, err
 }
 
-// Marked returns the bookings to come that Google may hold an event for.
+// Marked returns the bookings to come, and the holds that ended, that Google may
+// hold an event for.
 func (s *Store) Marked(ctx context.Context) ([]Booking, error) {
 	var out []Booking
 	err := s.read(ctx, func(tx *sql.Tx, now int64) (err error) {
-		out, err = many(ctx, tx, now, "WHERE event = 1 AND start > ? ORDER BY start, hold_ends, id", now)
+		out, err = many(ctx, tx, now, "WHERE event = 1 AND (start > ? OR state = 'expired' OR state = 'held' AND hold_ends <= ?) ORDER BY start, "+latestLast, now, now)
 		return err
 	})
 	if err != nil {
@@ -300,11 +319,13 @@ func (s *Store) Marked(ctx context.Context) ([]Booking, error) {
 	return out, nil
 }
 
-// Remind queues the one reminder of a call to come, and says whether it did.
+// Remind queues the one reminder of a call to come, and says whether it did. It
+// waits for a scheduled email still to be sent, but not for one Gmail refused.
 func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 	var reminded bool
 	err := s.write(ctx, func(tx *sql.Tx, now int64) error {
-		res, err := tx.ExecContext(ctx, "UPDATE bookings SET reminded = 1 WHERE id = ? AND state = 'scheduled' AND start > ? AND reminded = 0", id, now)
+		res, err := tx.ExecContext(ctx, `UPDATE bookings SET reminded = 1 WHERE id = ? AND state = 'scheduled' AND start > ? AND reminded = 0
+			AND (not_sent = 1 OR NOT EXISTS (SELECT 1 FROM mails WHERE kind = ? AND booking = bookings.id))`, id, now, MailScheduled)
 		if err != nil {
 			return err
 		}
@@ -316,4 +337,36 @@ func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 		return queue(ctx, tx, now, MailReminder, id)
 	})
 	return reminded && err == nil, err
+}
+
+// Move records where the event of a call to come starts, and tells the owner
+// once of each start that is not the call's own.
+func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
+	return s.write(ctx, func(tx *sql.Tx, now int64) error {
+		b, err := one(ctx, tx, now, "WHERE id = ?", id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if b.State != Scheduled || !stands(b, now) {
+			return nil
+		}
+		moved := instant(start.UnixMilli())
+		if moved.Equal(b.Start) {
+			return exec(ctx, tx, "UPDATE bookings SET moved = NULL WHERE id = ?", id)
+		}
+		if moved.Equal(b.Moved) {
+			return nil
+		}
+		if err := exec(ctx, tx, "UPDATE bookings SET moved = ? WHERE id = ?", moved.UnixMilli(), id); err != nil {
+			return err
+		}
+		waiting, err := count(ctx, tx, "SELECT count(*) FROM mails WHERE kind = ? AND booking = ?", MailOwnerMoved, id)
+		if err != nil || waiting > 0 {
+			return err
+		}
+		return queue(ctx, tx, now, MailOwnerMoved, id)
+	})
 }

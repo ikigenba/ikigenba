@@ -102,7 +102,7 @@ func TestConflicts(t *testing.T) {
 }
 
 func TestRequest(t *testing.T) {
-	// R-5SJP-TECO
+	// R-D4NH-T1OJ
 	t.Run("held", func(t *testing.T) {
 		w := newWorld(t)
 		w.open(thursday)
@@ -137,7 +137,7 @@ func TestRequest(t *testing.T) {
 	})
 	t.Run("not offered", func(t *testing.T) {
 		w := newWorld(t)
-		near := monday.Add(store.Notice)
+		near := monday.Add(notice)
 		w.open(near, thursday.Add(time.Hour))
 		for _, start := range []time.Time{near, thursday, thursday.Add(30 * time.Minute)} {
 			_, err := w.engine.Request(t.Context(), client, ask(start, "dana@example.com"))
@@ -445,15 +445,16 @@ func TestCancelledContexts(t *testing.T) {
 }
 
 func TestConfirmTwice(t *testing.T) {
-	// R-J6QS-U1BK
+	// R-D5VE-6TF8
 	settled := func(w *world, b store.Booking) {
 		t := w.t
 		t.Helper()
 		w.start()
 		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
 		wantEqual(t, "state", w.booking(b.ID).State, store.Scheduled)
-		// The hold's own email is no longer wanted; the owner's is sent once.
-		wantEqual(t, "emails", w.google.recipients(t), []string{w.settings.OwnerEmail})
+		// The hold's own email is no longer wanted.
+		wantEqual(t, "emails", w.finished("sent"), []string{store.MailScheduled, store.MailOwnerScheduled})
+		wantEqual(t, "recipients", w.google.recipients(t), []string{b.Email, w.settings.OwnerEmail})
 	}
 	t.Run("at once", func(t *testing.T) {
 		w := newWorld(t)
@@ -516,34 +517,21 @@ func TestConfirmTwice(t *testing.T) {
 }
 
 func TestEvent(t *testing.T) {
-	// R-774N-VXNA
+	// R-D73A-KL5X
 	w := newWorld(t)
 	b := w.held(thursday, "dana@example.com")
-	w.address("")
-	got, err := w.engine.Confirm(t.Context(), b.Link)
-	wantErr(t, err, calls.ErrUnavailable)
-	wantEqual(t, "booking", got, b)
-	wantEqual(t, "kept, not marked", w.booking(b.ID), b)
-	wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
-
-	w.address(ownBase)
-	_, err = w.engine.Confirm(t.Context(), b.Link)
+	_, err := w.engine.Confirm(t.Context(), b.Link)
 	w.must(err)
-	title, description, err := mails.Event(mails.Config{Settings: w.settings, Base: ownBase}, b)
-	w.must(err)
+	title, description := mails.Event(w.settings, b)
 	var inserted struct {
 		ID, Summary, Description, Location string
 		Start, End                         struct{ DateTime time.Time }
-		Attendees                          []struct{ Email, DisplayName string }
 	}
 	w.must(json.Unmarshal(w.google.log(opInsert)[0].body, &inserted))
 	wantEqual(t, "words", []string{inserted.ID, inserted.Summary, inserted.Description, inserted.Location},
 		[]string{b.ID, title, description, w.settings.MeetURL})
 	if !inserted.Start.DateTime.Equal(thursday) || !inserted.End.DateTime.Equal(thursday.Add(time.Hour)) {
 		t.Errorf("event from %v to %v", inserted.Start.DateTime, inserted.End.DateTime)
-	}
-	if len(inserted.Attendees) != 1 || inserted.Attendees[0].Email != b.Email || inserted.Attendees[0].DisplayName != b.Name {
-		t.Errorf("guests %v", inserted.Attendees)
 	}
 }
 
@@ -608,7 +596,7 @@ func TestCancel(t *testing.T) {
 }
 
 func TestBookingEvents(t *testing.T) {
-	// R-MLK3-7XE0
+	// R-EBBZ-70MU
 	w := newWorld(t)
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	for n := range 8 {
@@ -794,4 +782,57 @@ func TestBookingEvents(t *testing.T) {
 		w.must(err)
 		w.wantRecorded("booking.cancelled")
 	})
+	t.Run("a correction of a hold that ends just before it, for a near hour", func(t *testing.T) {
+		w := newWorldWith(t, 0)
+		b := w.held(thursday, "dana@example.com")
+		near := monday.Add(store.HoldFor + time.Hour)
+		w.open(near)
+		w.clock.advance(store.HoldFor - time.Second)
+		list := w.google.hold(t, opList)
+		corrected := make(chan error, 1)
+		go func() {
+			r := ask(near, "dana@example.com")
+			r.Fix = b.Link
+			_, err := w.engine.Request(t.Context(), client, r)
+			corrected <- err
+		}()
+		list.wait(t)
+		// The hold still stands when the engine looks, and has ended when the
+		// store takes the new one.
+		writer := w.holdWriter()
+		list.release()
+		awaitStack(t, []string{"store.(*Store).Hold"})
+		w.clock.advance(time.Second)
+		writer.release()
+		w.must(receive(t, corrected, "the correction"))
+		wantEqual(t, "holds", len(w.recorded("booking.held")), 1)
+		w.wantRecorded("booking.cancelled")
+	})
+	// The new hour starts before a whole hold would end, so the hold that
+	// takes it is shorter.
+	for name, c := range map[string]struct {
+		after time.Duration
+		want  []telemetry.Attrs // of booking.cancelled, but for the booking
+	}{
+		"a correction of an ended hold for a near hour":    {store.HoldFor, nil},
+		"a correction of a standing hold for a near hour":  {store.HoldFor - time.Second, []telemetry.Attrs{{"start": at0, "by": "correction"}}},
+		"a correction of a fresh hold for the nearest one": {0, []telemetry.Attrs{{"start": at0, "by": "correction"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorldWith(t, 0)
+			b := w.held(thursday, "dana@example.com")
+			w.clock.advance(c.after)
+			near := w.clock.Now().Truncate(time.Hour).Add(time.Hour)
+			w.open(near)
+			r := ask(near, "dana@example.com")
+			r.Fix = b.Link
+			held, err := w.engine.Request(t.Context(), client, r)
+			w.must(err)
+			w.wantRecorded("booking.held", attrs(held, near.Format(time.RFC3339)))
+			for _, a := range c.want {
+				a["booking"] = b.ID
+			}
+			w.wantRecorded("booking.cancelled", c.want...)
+		})
+	}
 }

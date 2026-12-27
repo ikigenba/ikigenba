@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +27,10 @@ const (
 	WantPhone   = "a phone number of 10 to 15 digits"
 	WantURL     = "an absolute https URL with a host, in printable ASCII without spaces"
 	WantHours   = "two whole hours from 0 to 24, the earlier first, such as 9-17"
+	WantDays    = "two days from monday to sunday, the second not before the first, such as monday-friday"
 	WantZone    = "a time zone such as America/Chicago"
 	WantKey     = "the JSON key of a Google service account"
+	WantNotice  = "a whole number of hours from 0 to 1000000"
 	WantCount   = "a whole number from 1 to 1000000"
 )
 
@@ -37,14 +40,18 @@ const (
 	maxEmail     = 254
 )
 
+// week holds the days of the week as SCHEDULER_DAYS names them, in its order.
+var week = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
 // Settings holds everything the owner might change, read once at start.
 type Settings struct {
-	DrainSeconds                               int64
-	OwnerName, OwnerEmail, OwnerPhone, MeetURL string
-	OpenHour, CloseHour                        int
-	TimeZone, GoogleAccount                    string
-	GoogleKey                                  google.Key
-	RequestsPerHour, MaxHolds, EmailsPerDay    int
+	DrainSeconds                                         int64
+	OwnerName, OwnerEmail, OwnerPhone, MeetURL           string
+	OpenHour, CloseHour                                  int
+	FirstDay, LastDay                                    time.Weekday
+	TimeZone, GoogleAccount                              string
+	GoogleKey                                            google.Key
+	NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
 }
 
 // Owner is the owner as visitors see him.
@@ -76,12 +83,14 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"SCHEDULER_OWNER_PHONE", WantPhone, text(&s.OwnerPhone, validPhone)},
 		{"SCHEDULER_MEET_URL", WantURL, text(&s.MeetURL, validURL)},
 		{"SCHEDULER_HOURS", WantHours, s.setHours},
+		{"SCHEDULER_DAYS", WantDays, s.setDays},
 		{"SCHEDULER_TIME_ZONE", WantZone, text(&s.TimeZone, validZone)},
 		{"SCHEDULER_GOOGLE_ACCOUNT", WantEmail, text(&s.GoogleAccount, ValidEmail)},
 		{"SCHEDULER_GOOGLE_KEY", WantKey, s.setKey},
-		{"SCHEDULER_REQUESTS_PER_HOUR", WantCount, count(&s.RequestsPerHour)},
-		{"SCHEDULER_MAX_HOLDS", WantCount, count(&s.MaxHolds)},
-		{"SCHEDULER_EMAILS_PER_DAY", WantCount, count(&s.EmailsPerDay)},
+		{"SCHEDULER_NOTICE_HOURS", WantNotice, count(&s.NoticeHours, 0)},
+		{"SCHEDULER_REQUESTS_PER_HOUR", WantCount, count(&s.RequestsPerHour, 1)},
+		{"SCHEDULER_MAX_HOLDS", WantCount, count(&s.MaxHolds, 1)},
+		{"SCHEDULER_EMAILS_PER_DAY", WantCount, count(&s.EmailsPerDay, 1)},
 	} {
 		v, ok := lookup(item.name)
 		if !ok || v == "" {
@@ -104,11 +113,11 @@ func text(field *string, valid func(string) bool) func(string) bool {
 	}
 }
 
-func count(field *int) func(string) bool {
+func count(field *int, least int) func(string) bool {
 	return func(v string) bool {
 		n, ok := whole(v, maxCount)
 		*field = n
-		return ok && n >= 1
+		return ok && n >= least
 	}
 }
 
@@ -141,6 +150,16 @@ func (s *Settings) setHours(v string) bool {
 	s.OpenHour, s.CloseHour = a, b
 	return found && okA && okB && a < b
 }
+
+func (s *Settings) setDays(v string) bool {
+	from, to, _ := strings.Cut(v, "-")
+	a, b := slices.Index(week, from), slices.Index(week, to)
+	s.FirstDay, s.LastDay = weekday(a), weekday(b)
+	return a >= 0 && a <= b
+}
+
+// weekday is the day i days after a Monday.
+func weekday(i int) time.Weekday { return time.Weekday((i + 1) % 7) }
 
 func (s *Settings) setKey(v string) bool {
 	key, err := google.ParseKey(v)
@@ -208,6 +227,9 @@ func (s Settings) Drain() time.Duration {
 	}
 	return time.Duration(s.DrainSeconds) * time.Second
 }
+
+// Notice is how far ahead an hour must be for a visitor to book it.
+func (s Settings) Notice() time.Duration { return time.Duration(s.NoticeHours) * time.Hour }
 
 // Location returns the owner's zone, or UTC for settings Read did not accept.
 func (s Settings) Location() *time.Location {

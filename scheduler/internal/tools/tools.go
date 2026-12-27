@@ -71,7 +71,7 @@ func (h handlers) list(ctx context.Context, _ NoArgs) (TimesResult, error) {
 		at := when.At(hour.Start, zone)
 		t := Time{Time: when.ID(hour.Start), Date: at.Date, Hours: at.Time, State: hour.State, Opened: hour.Opened}
 		if b := hour.Booking; b != nil && (hour.State == calls.Held || hour.State == calls.Scheduled) {
-			t.Call = &Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone}
+			t.Call = &Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone, LinkNotSent: b.NotSent}
 			if hour.State == calls.Held {
 				ends := b.HoldEnds.UTC().Format(time.RFC3339)
 				t.Call.HoldEnds = &ends
@@ -145,7 +145,7 @@ func (h handlers) starts(a TimesArgs) ([]time.Time, error) {
 	for _, d := range a.Days {
 		chosen[string(d)] = true
 	}
-	grid := when.Grid{Open: s.OpenHour, Close: s.CloseHour, Zone: s.Location()}
+	grid := when.Grid{Open: s.OpenHour, Close: s.CloseHour, First: s.FirstDay, Last: s.LastDay, Zone: s.Location()}
 	var starts []time.Time
 	for _, d := range grid.Days(now) {
 		// Dates of one form compare as text.

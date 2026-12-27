@@ -1,0 +1,3 @@
+ALTER TABLE bookings ADD COLUMN was_scheduled INTEGER NOT NULL DEFAULT 0 CHECK (was_scheduled IN (0, 1));
+ALTER TABLE bookings ADD COLUMN not_sent INTEGER NOT NULL DEFAULT 0 CHECK (not_sent IN (0, 1));
+ALTER TABLE bookings ADD COLUMN moved INTEGER;

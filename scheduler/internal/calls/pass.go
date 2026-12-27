@@ -7,6 +7,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
@@ -57,8 +58,14 @@ func (e *Engine) failed(ctx context.Context, step string, err error) bool {
 	return true
 }
 
-// readCalendar keeps the busy times and cancels the calls whose events the
-// owner deleted.
+// moved is where the event of a booking starts, on the calendar's word.
+type moved struct {
+	id    string
+	start time.Time
+}
+
+// readCalendar keeps the busy times, cancels the calls whose events the owner
+// deleted and tells the store where the events of the others start.
 func (e *Engine) readCalendar(ctx context.Context) {
 	now := e.cfg.Now()
 	l, err := e.list(ctx, now, lastDay(now, e.zone), true)
@@ -66,38 +73,72 @@ func (e *Engine) readCalendar(ctx context.Context) {
 		e.failed(ctx, stepCalendar, err)
 		return
 	}
+	var found []moved
 	for _, m := range l.marked {
-		if l.events[m.ID] {
+		if over(m) {
 			continue
 		}
-		if e.halted() {
-			return
+		start, stands := l.events[m.ID]
+		if !stands && !e.halted() {
+			start, stands = e.askAfter(ctx, m.ID)
 		}
-		e.askAfter(ctx, m.ID)
+		if stands {
+			found = append(found, moved{id: m.ID, start: start})
+		}
 	}
+	e.follow(ctx, found)
 }
 
-// askAfter asks about the event of one booking that was not listed, and
-// cancels the call as the owner's when it is gone.
-func (e *Engine) askAfter(ctx context.Context, id string) {
+// over says whether a booking has ended, which it stays for good.
+func over(b store.Booking) bool {
+	return b.State == store.Cancelled || b.State == store.Expired
+}
+
+// askAfter asks about the event of one booking that was not listed. It returns
+// where the event starts, or cancels the call as the owner's when it is gone.
+func (e *Engine) askAfter(ctx context.Context, id string) (start time.Time, stands bool) {
 	b, err := e.cfg.Store.ByID(ctx, id)
 	if err != nil {
 		e.failed(ctx, stepCalendar, err)
-		return
+		return time.Time{}, false
 	}
 	if b.State != store.Scheduled {
-		return
+		return time.Time{}, false
 	}
-	stands, err := e.cfg.Google.Stands(ctx, id)
-	if e.reached(ctx, err) != nil || stands {
-		return
+	start, stands, err = e.cfg.Google.Stands(ctx, id, e.zone)
+	if e.reached(ctx, err) != nil {
+		return time.Time{}, false
+	}
+	if stands {
+		return start, true
 	}
 	// One the visitor cancelled meanwhile is cancelled already, and its event
 	// is gone all the same.
 	if _, err := e.cancel(ctx, id, byCalendar); e.failed(ctx, stepCalendar, err) {
-		return
+		return time.Time{}, false
 	}
 	e.failed(ctx, stepCalendar, e.cfg.Store.Unmark(ctx, id))
+	return time.Time{}, false
+}
+
+// follow tells the store where events start, which tells the owner of those he
+// moved. The store queues no email about a move while one is queued, so this
+// waits for the errands: an email Gmail is taking or has taken is about the
+// move before, and must be gone first. Until it is, the moves wait for the next
+// pass, which finds them again.
+func (e *Engine) follow(ctx context.Context, found []moved) {
+	if len(found) == 0 {
+		return
+	}
+	e.errand.Lock()
+	defer e.errand.Unlock()
+	if err := e.removeSent(ctx); err != nil {
+		e.failed(ctx, stepMail, err)
+		return
+	}
+	for _, m := range found {
+		e.failed(ctx, stepCalendar, e.cfg.Store.Move(ctx, m.id, m.start))
+	}
 }
 
 // prompt has the errands run once more, in the background.
@@ -154,9 +195,8 @@ func (e *Engine) removeEvents(ctx context.Context) {
 		return
 	}
 	for _, b := range marked {
-		// Neither state ever changes again, so what was read still holds
-		// once the calendar is ours.
-		if b.State == store.Cancelled || b.State == store.Expired {
+		// What was read still holds once the calendar is ours.
+		if over(b) {
 			e.removeEvent(ctx, b.ID)
 		}
 	}
@@ -205,6 +245,10 @@ func (e *Engine) queueReminders(ctx context.Context) {
 
 func (e *Engine) sendMail(ctx context.Context) {
 	for !e.halted() {
+		if err := e.removeSent(ctx); err != nil {
+			e.failed(ctx, stepMail, err)
+			return
+		}
 		m, due, err := e.cfg.Store.NextMail(ctx)
 		if err != nil {
 			e.failed(ctx, stepMail, err)
@@ -230,16 +274,13 @@ func (e *Engine) sendMail(ctx context.Context) {
 // refuses the scheduler, which stops every email alike. Its error is the
 // store's.
 func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err error) {
-	if e.sent[m.ID] {
-		return false, e.mailDone(ctx, m.ID)
-	}
 	b, err := e.cfg.Store.ByID(ctx, m.Booking)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return false, err
 	}
 	now := e.cfg.Now()
 	if err != nil || !mails.Wanted(m.Kind, b, now) {
-		if err := e.mailDone(ctx, m.ID); err != nil {
+		if err := e.cfg.Store.MailDone(ctx, m.ID, false); err != nil {
 			return false, err
 		}
 		e.recordMail(ctx, m, mailDropped, m.Attempts)
@@ -254,19 +295,22 @@ func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err e
 	}
 	if err != nil {
 		e.recordMail(ctx, m, mailFailed, m.Attempts+1)
-		return false, e.cfg.Store.MailFailed(ctx, m.ID)
+		return false, e.cfg.Store.MailFailed(ctx, m.ID, errors.Is(err, google.ErrRefused))
 	}
 	e.recordMail(ctx, m, mailSent, m.Attempts+1)
-	// Until its row is gone it must not be sent again.
-	e.sent[m.ID] = true
-	return false, e.mailDone(ctx, m.ID)
+	e.sent = m.ID
+	return false, e.removeSent(ctx)
 }
 
-// mailDone removes an email for good. Its id may then name another.
-func (e *Engine) mailDone(ctx context.Context, id int64) error {
-	err := e.cfg.Store.MailDone(ctx, id)
+// removeSent removes the email Gmail accepted last, if it is still there. Until
+// it is gone it must not be sent again, so no other is taken up before.
+func (e *Engine) removeSent(ctx context.Context) error {
+	if e.sent == 0 {
+		return nil
+	}
+	err := e.cfg.Store.MailDone(ctx, e.sent, true)
 	if err == nil {
-		delete(e.sent, id)
+		e.sent = 0 // the id may name another from now on
 	}
 	return err
 }

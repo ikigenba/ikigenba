@@ -1,4 +1,5 @@
-// Package mails writes the emails and the words of the calendar event.
+// Package mails writes the emails and the words of both calendars, the owner's
+// and the visitor's own.
 package mails
 
 import (
@@ -20,13 +21,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/scheduler"
+	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-// ErrNoAddress is returned for words that need scheduler's own address when it is not known.
+// ErrNoAddress is returned for an email that needs scheduler's own address when it is not known.
 var ErrNoAddress = errors.New("scheduler's own address is not known")
 
 // boundary parts a message's two bodies. A quoted-printable body never holds
@@ -36,7 +38,7 @@ const boundary = "=_ikigenba_scheduler"
 const missing = "missingkey=error"
 
 var (
-	texts = template.Must(template.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.txt", "event.txt"))
+	texts = template.Must(template.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.txt", "event.txt", "entry.txt"))
 	pages = htmltemplate.Must(htmltemplate.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.html"))
 )
 
@@ -66,37 +68,58 @@ func Wanted(kind string, b store.Booking, now time.Time) bool {
 		return b.State == store.Held
 	case store.MailAlready:
 		return b.State == store.Held || b.State == store.Scheduled
+	case store.MailScheduled:
+		return b.State == store.Scheduled
 	case store.MailReminder:
 		return b.State == store.Scheduled && when.Tomorrow(b.Start, now, zone(b))
 	case store.MailOwnerScheduled:
 		return b.State == store.Scheduled || b.State == store.Cancelled
+	case store.MailOwnerMoved:
+		return b.State == store.Scheduled && !b.Moved.IsZero()
 	case store.MailCancelled, store.MailOwnerCancelled:
 		return b.State == store.Cancelled
 	}
 	return false
 }
 
-// Event returns the title and the description of a booking's calendar event.
-func Event(cfg Config, b store.Booking) (title, description string, err error) {
-	if cfg.Base == "" {
-		return "", "", ErrNoAddress
-	}
+// Event returns the title and the description of a booking's event on the
+// owner's calendar.
+func Event(s settings.Settings, b store.Booking) (title, description string) {
 	data := map[string]any{
-		"Owner":     cfg.Settings.Owner(),
-		"Name":      b.Name,
-		"Phone":     b.Phone,
-		"When":      when.At(b.Start, zone(b)),
-		"MeetURL":   cfg.Settings.MeetURL,
-		"ManageURL": urls.Cancel(cfg.Base, b.Link),
+		"Name":    b.Name,
+		"Email":   b.Email,
+		"Phone":   b.Phone,
+		"Note":    b.Note,
+		"MeetURL": s.MeetURL,
 	}
-	var t, d strings.Builder
-	if err := texts.ExecuteTemplate(&t, "event-title", data); err != nil {
-		return "", "", err
+	return words("event-title", data), words("event", data)
+}
+
+// Entry returns a booking as an entry for the visitor's own calendar.
+func Entry(s settings.Settings, b store.Booking) entry.Entry {
+	data := map[string]any{
+		"Owner":   s.Owner(),
+		"When":    when.At(b.Start, zone(b)),
+		"MeetURL": s.MeetURL,
 	}
-	if err := texts.ExecuteTemplate(&d, "event", data); err != nil {
-		return "", "", err
+	return entry.Entry{
+		UID:         b.ID,
+		Title:       words("entry-title", data),
+		Location:    words("entry-location", data),
+		Description: words("entry", data),
+		Start:       b.Start,
+		End:         b.Start.Add(time.Hour),
 	}
-	return t.String(), d.String(), nil
+}
+
+// words gives what a calendar's template says of data. The templates are built
+// in, so one that does not fit its data is a fault in the program.
+func words(name string, data map[string]any) string {
+	var b strings.Builder
+	if err := texts.ExecuteTemplate(&b, name, data); err != nil {
+		panic(err)
+	}
+	return b.String()
 }
 
 // Build writes one email as the message to send.
@@ -104,13 +127,13 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 	var toName, to string
 	var data map[string]any
 	switch kind {
-	case store.MailConfirm, store.MailAlready, store.MailReminder, store.MailCancelled:
+	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled:
 		if cfg.Base == "" {
 			return nil, ErrNoAddress
 		}
 		toName, to, data = b.Name, b.Email, visitorData(cfg, kind, b, now)
-	case store.MailOwnerScheduled, store.MailOwnerCancelled:
-		to, data = cfg.Settings.OwnerEmail, ownerData(cfg, b)
+	case store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled:
+		to, data = cfg.Settings.OwnerEmail, ownerData(cfg, kind, b)
 	default:
 		return nil, fmt.Errorf("no email is called %q", kind)
 	}
@@ -175,25 +198,36 @@ func visitorData(cfg Config, kind string, b store.Booking, now time.Time) map[st
 		data["ConfirmURL"] = urls.Confirm(cfg.Base, b.Link)
 	case store.MailAlready:
 		data["ManageURL"] = urls.Cancel(cfg.Base, b.Link)
-	case store.MailReminder:
+	case store.MailScheduled, store.MailReminder:
 		data["ManageURL"] = urls.Cancel(cfg.Base, b.Link)
 		data["MeetURL"] = cfg.Settings.MeetURL
 		data["MeetText"] = strings.TrimPrefix(cfg.Settings.MeetURL, "https://")
 	case store.MailCancelled:
 		data["CalendarURL"] = urls.Calendar(cfg.Base, b.Zone)
 	}
+	if kind == store.MailScheduled {
+		e := Entry(cfg.Settings, b)
+		data["GoogleURL"] = entry.Google(e)
+		data["OutlookURL"] = entry.Outlook(e)
+		data["AppleURL"] = urls.Entry(cfg.Base, b.Link)
+	}
 	return data
 }
 
-func ownerData(cfg Config, b store.Booking) map[string]any {
-	return map[string]any{
-		"When":      when.At(b.Start, cfg.Settings.Location()),
+func ownerData(cfg Config, kind string, b store.Booking) map[string]any {
+	l := cfg.Settings.Location()
+	data := map[string]any{
+		"When":      when.At(b.Start, l),
 		"Name":      b.Name,
 		"Email":     b.Email,
 		"Phone":     b.Phone,
 		"PhoneDial": settings.Dial(b.Phone),
 		"Note":      b.Note,
 	}
+	if kind == store.MailOwnerMoved {
+		data["Moved"] = when.At(b.Moved, l)
+	}
+	return data
 }
 
 func addPart(parts *multipart.Writer, contentType string, body []byte) error {

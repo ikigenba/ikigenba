@@ -33,9 +33,8 @@ const (
 var (
 	call = google.Event{
 		ID: eventID, Summary: "made-up summary", Description: "made-up description " + meetURL, Location: meetURL,
-		Start:     time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC),
-		End:       time.Date(2027, 1, 5, 16, 0, 0, 0, time.UTC),
-		GuestName: "Made Up Visitor", GuestEmail: "visitor@example.com",
+		Start: time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC),
+		End:   time.Date(2027, 1, 5, 16, 0, 0, 0, time.UTC),
 	}
 	// rawMail's length and bytes tell base64's encodings apart: TestSend checks.
 	rawMail = []byte("Subject: made-up message\r\n\r\n>>>???\xfb\xff made-up body.\r\n")
@@ -264,8 +263,8 @@ func methods() []method {
 			_, err := c.Busy(ctx, call.Start, call.End, time.UTC)
 			return err
 		}},
-		{"events.get", 200, `{"status":"confirmed"}`, func(c *google.Client) error {
-			_, err := c.Stands(ctx, eventID)
+		{"events.get", 200, `{"status":"confirmed","start":{"dateTime":"2027-01-05T15:00:00Z"}}`, func(c *google.Client) error {
+			_, _, err := c.Stands(ctx, eventID, time.UTC)
 			return err
 		}},
 		{"events.insert", 200, `{}`, func(c *google.Client) error { return c.Insert(ctx, call) }},
@@ -294,8 +293,8 @@ func requireKind(t *testing.T, err, want error) {
 func requireSilent(t *testing.T, err error, more ...string) {
 	t.Helper()
 	for _, secret := range append([]string{
-		accessToken, quoted, meetURL, call.ID, call.Summary, call.Description, call.GuestName, call.GuestEmail,
-		url.QueryEscape(call.GuestEmail), "2027-01-05", "made-up message", "made-up body",
+		accessToken, quoted, meetURL, call.ID, call.Summary, call.Description,
+		url.QueryEscape(meetURL), "2027-01-05", "made-up message", "made-up body",
 	}, more...) {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error %q holds %q", err, secret)

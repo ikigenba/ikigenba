@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed assets etc/manifest.toml etc/nginx.conf migrations/0001_scheduler.sql migrations/0002_drop_accounts.sql
+//go:embed assets etc/manifest.toml etc/nginx.conf migrations/0001_scheduler.sql migrations/0002_drop_accounts.sql migrations/0003_own_email.sql
 var resources embed.FS
 
 // Assets returns the page and email templates and the files the pages load.
