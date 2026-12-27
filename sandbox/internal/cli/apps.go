@@ -489,6 +489,8 @@ func secretSource(secret string) string {
 		return "GOOGLE_LOCALHOST_CLIENT_ID"
 	case "GOOGLE_CLIENT_SECRET":
 		return "GOOGLE_LOCALHOST_CLIENT_SECRET"
+	case "SCHEDULER_GOOGLE_KEY":
+		return "SCHEDULER_LOCALHOST_GOOGLE_KEY"
 	default:
 		return secret
 	}

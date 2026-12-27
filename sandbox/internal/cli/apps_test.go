@@ -831,7 +831,7 @@ func shellGoogleSecrets() map[string]string {
 	}
 }
 
-// R-RV7C-47QX R-Z5WA-2RLA
+// R-RV7C-47QX R-BUVT-RC0N
 func TestAppGetenvDoesNotConsultSecrets(t *testing.T) {
 	for _, withSecrets := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withSecrets), func(t *testing.T) {
@@ -857,7 +857,7 @@ func TestAppGetenvDoesNotConsultSecrets(t *testing.T) {
 	}
 }
 
-// R-Z28K-XGD7 R-Z5WA-2RLA R-ZBZR-ZMAR R-RYV1-9IZ0
+// R-Z28K-XGD7 R-BUVT-RC0N R-BYJI-WN8Q R-RYV1-9IZ0
 func TestAppSecretLookupOrderAndPrecedence(t *testing.T) {
 	longID := "sandbox: secret GOOGLE_LOCALHOST_CLIENT_ID, read for auth's GOOGLE_CLIENT_ID, is longer than 65536 bytes\n"
 	badID := "sandbox: secret GOOGLE_LOCALHOST_CLIENT_ID, read for auth's GOOGLE_CLIENT_ID, holds a character an env file cannot hold\n"
@@ -1100,7 +1100,7 @@ func TestAppMissingSecrets(t *testing.T) {
 	}
 }
 
-// R-9X3W-DM0Q R-S9U4-PGN9
+// R-BQ08-891V R-S9U4-PGN9
 func TestAppSecretEnvironment(t *testing.T) {
 	f := newAppFixture(t)
 	f.googleSecrets()
@@ -1128,6 +1128,32 @@ func TestAppSecretEnvironment(t *testing.T) {
 	f.requireLookups("FOO", lookupID, lookupSecret)
 	if !strings.Contains(f.read("env/auth.env"), "GOOGLE_CLIENT_SECRET=\"rotated-secret\"\n") {
 		t.Fatal("secret not refreshed")
+	}
+}
+
+// R-BQ08-891V
+func TestAppSchedulerKeySource(t *testing.T) {
+	const listed = "SCHEDULER_GOOGLE_KEY"
+	const source = "SCHEDULER_LOCALHOST_GOOGLE_KEY"
+	for _, found := range []bool{true, false} {
+		t.Run(strconv.FormatBool(found), func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("dummy", appManifest("dummy")+"secrets=["+strconv.Quote(listed)+"]\n")
+			f.secrets = map[string]lookupAnswer{
+				listed: storedValue("real\n"),
+				source: {result: seam.Result{ExitCode: 1}},
+			}
+			if found {
+				f.secrets[source] = storedValue("stand-in\n")
+				f.success()
+				if !strings.Contains(f.read("env/dummy.env"), "\n"+listed+"=\"stand-in\"\n") {
+					t.Fatal("the env file did not receive the stand-in key")
+				}
+			} else {
+				f.expectLookupRefusal(2, missingSecrets+"dummy "+listed+" from secret "+source+"\n")
+			}
+			f.requireLookups(source)
+		})
 	}
 }
 
