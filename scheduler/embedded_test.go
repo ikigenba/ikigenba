@@ -9,7 +9,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 )
 
-// R-6XDG-TRPQ R-F0R5-S945 R-F1Z2-60UU
+// R-6XDG-TRPQ R-F0R5-S945 R-NK73-EMMC
 func TestEmbeddedFilesIndependentOfWorkingDirectory(t *testing.T) {
 	assets := []string{
 		"InterVariable.woff2", "OFL.txt", "scheduler.css", "scheduler.js",
@@ -28,7 +28,7 @@ func TestEmbeddedFilesIndependentOfWorkingDirectory(t *testing.T) {
 	}{
 		{"assets", scheduler.Assets, assets},
 		{"etc", scheduler.Etc, []string{"manifest.toml", "nginx.conf"}},
-		{"migrations", scheduler.Migrations, []string{"0001_scheduler.sql"}},
+		{"migrations", scheduler.Migrations, []string{"0001_scheduler.sql", "0002_drop_accounts.sql"}},
 	}
 	initial := make(map[string]string)
 	for range 3 {

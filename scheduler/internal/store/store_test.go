@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
@@ -60,6 +61,9 @@ func (r *sequence) Read(p []byte) (int, error) {
 type fixture struct {
 	t    *testing.T
 	path string
+	// migrations are those the next opening applies.
+	migrations fs.FS
+
 	d    *db.DB
 	s    *store.Store
 	rand *sequence
@@ -72,7 +76,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, limits ...int) *fixture {
 	t.Helper()
-	f := &fixture{t: t, path: filepath.Join(t.TempDir(), "scheduler.db"), rand: &sequence{}, now: time.Date(2030, 3, 4, 13, 0, 0, 0, time.UTC)}
+	return newFixtureOver(t, scheduler.Migrations(), limits...)
+}
+
+// newFixtureOver opens its database with migrations.
+func newFixtureOver(t *testing.T, migrations fs.FS, limits ...int) *fixture {
+	t.Helper()
+	f := &fixture{t: t, path: filepath.Join(t.TempDir(), "scheduler.db"), migrations: migrations, rand: &sequence{}, now: time.Date(2030, 3, 4, 13, 0, 0, 0, time.UTC)}
 	f.cfg = store.Config{Now: f.clock, Rand: f.rand, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100}
 	if len(limits) == 3 {
 		f.cfg.RequestsPerHour, f.cfg.MaxHolds, f.cfg.EmailsPerDay = limits[0], limits[1], limits[2]
@@ -112,7 +122,7 @@ func (f *fixture) advance(d time.Duration) { f.set(f.clock().Add(d)) }
 
 func (f *fixture) open() {
 	f.t.Helper()
-	d, err := db.Open(ctx, db.Config{Path: f.path, Migrations: scheduler.Migrations(), Now: f.clock, Service: "scheduler", Stderr: io.Discard})
+	d, err := db.Open(ctx, db.Config{Path: f.path, Migrations: f.migrations, Now: f.clock, Service: "scheduler", Stderr: io.Discard})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -419,8 +429,8 @@ func TestHoldFailingHalfWay(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-H4CX-I137
-func TestMigration(t *testing.T) {
+// R-H4CX-I137 R-NLEZ-SED1
+func TestMigrations(t *testing.T) {
 	want := strings.Join([]string{
 		`CREATE TABLE times (start INTEGER PRIMARY KEY);`,
 		`CREATE TABLE bookings (id TEXT PRIMARY KEY, link TEXT NOT NULL UNIQUE, start INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('held', 'scheduled', 'cancelled', 'expired')), live INTEGER NOT NULL CHECK (live = 0 AND state <> 'held' OR live = 1 AND state IN ('held', 'scheduled')), hold_ends INTEGER NOT NULL, event INTEGER NOT NULL CHECK (event IN (0, 1)), reminded INTEGER NOT NULL CHECK (reminded IN (0, 1)), name TEXT NOT NULL, email TEXT NOT NULL, email_key TEXT NOT NULL, phone TEXT NOT NULL, note TEXT NOT NULL, zone TEXT NOT NULL) WITHOUT ROWID;`,
@@ -434,6 +444,7 @@ func TestMigration(t *testing.T) {
 		`CREATE TABLE accounts (email TEXT PRIMARY KEY, user_id TEXT NOT NULL) WITHOUT ROWID;`,
 	}, "\n") + "\n"
 	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0001_scheduler.sql"))(t)), want)
+	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0002_drop_accounts.sql"))(t)), "DROP TABLE accounts;\n")
 }
 
 // R-H5KT-VSTW
@@ -1284,27 +1295,31 @@ func TestLimitsStopNothingElse(t *testing.T) {
 	errIs(t, f.s.Admit(ctx, "192.0.2.2"), store.ErrLimit)
 }
 
-// R-55DM-JR9H: one course through every method, its every answer the same
-// whatever became of the table; the other tests prove those answers over a
-// table that holds nothing.
-func TestAccountsTableIsNotUsed(t *testing.T) {
-	course := func(t *testing.T, statements ...string) []any {
-		f := newFixture(t, 2, 3, 100)
-		ok(t, f.d.Write(ctx, func(tx *sql.Tx) error {
-			for _, q := range statements {
-				if _, err := tx.Exec(q); err != nil {
-					return err
-				}
+// R-NNUS-JXUF: one course through every method. Its every answer is the same
+// whatever step the schema changes after, as when a release takes over the
+// database of the one before.
+func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
+	first := fstest.MapFS{"0001_scheduler.sql": {Data: must(fs.ReadFile(scheduler.Migrations(), "0001_scheduler.sql"))(t)}}
+	// course returns every step's answers. The schema changes after the step
+	// numbered change, and never when it is 0.
+	course := func(t *testing.T, change int, statements ...string) [][]any {
+		f := newFixtureOver(t, first, 2, 3, 100)
+		for _, q := range statements {
+			ok(t, f.write(q))
+		}
+		var said [][]any
+		say := func(v ...any) {
+			if said = append(said, v); len(said) == change {
+				f.migrations = scheduler.Migrations()
+				f.reopen()
 			}
-			return nil
-		}))
-		var said []any
-		say := func(v ...any) { said = append(said, v...) }
+		}
 		for range 3 {
 			say(f.s.Admit(ctx, "192.0.2.1"))
 		}
 		f.advance(store.RequestWindow)
-		say(f.s.Forget(ctx), f.s.Admit(ctx, "192.0.2.1"))
+		say(f.s.Forget(ctx))
+		say(f.s.Admit(ctx, "192.0.2.1"))
 		say(f.s.Open(ctx, []time.Time{noon, noon.Add(time.Hour), noon.Add(2 * time.Hour), noon.Add(3 * time.Hour)}))
 		say(f.s.Close(ctx, []time.Time{noon.Add(3 * time.Hour)}))
 		a, err := f.s.Hold(ctx, request("owner@example.com", noon))
@@ -1319,7 +1334,6 @@ func TestAccountsTableIsNotUsed(t *testing.T) {
 		say(f.s.Mark(ctx, a.ID))
 		say(f.s.Schedule(ctx, a.ID))
 		say(f.s.Mark(ctx, b.ID))
-		f.reopen()
 		say(f.s.Remind(ctx, a.ID))
 		say(f.s.Remind(ctx, a.ID))
 		say(f.s.Cancel(ctx, b.ID, true))
@@ -1328,30 +1342,31 @@ func TestAccountsTableIsNotUsed(t *testing.T) {
 		say(f.s.Unmark(ctx, b.ID))
 		say(f.s.Marked(ctx))
 		say(f.s.Cancel(ctx, a.ID, true))
-		hours, err := f.s.Hours(ctx, noon)
-		say(len(hours), err)
-		for _, h := range hours {
-			say(h.Start, h.Opened)
-			if h.Booking != nil {
-				say(*h.Booking)
-			}
-		}
+		say(f.s.Hours(ctx, noon))
 		m, found, err := f.s.NextMail(ctx)
-		say(m, found, err, f.s.MailFailed(ctx, m.ID))
+		say(m, found, err)
+		say(f.s.MailFailed(ctx, m.ID))
 		for found {
 			m, found, err = f.s.NextMail(ctx)
-			say(m, found, err, f.s.MailDone(ctx, m.ID))
+			say(m, found, err)
+			say(f.s.MailDone(ctx, m.ID))
 		}
-		f.advance(2 * time.Minute)
+		f.advance(2*time.Minute - time.Millisecond)
+		say(f.s.NextMail(ctx))
+		f.advance(time.Millisecond)
 		say(f.s.NextMail(ctx))
 		return said
 	}
-	want := course(t)
-	for name, statement := range map[string]string{
-		"with rows": "INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')",
-		"dropped":   "DROP TABLE accounts",
+	want := course(t, 0)
+	for name, statements := range map[string][]string{
+		"no rows":   nil,
+		"with rows": {"INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')"},
 	} {
-		t.Run(name, func(t *testing.T) { eq(t, course(t, statement), want) })
+		t.Run(name, func(t *testing.T) {
+			for change := range len(want) {
+				eq(t, course(t, change+1, statements...), want)
+			}
+		})
 	}
 }
 

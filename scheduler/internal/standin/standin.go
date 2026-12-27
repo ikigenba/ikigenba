@@ -36,8 +36,10 @@ const (
 	maxBody    = 2 * MaxFile
 	eventsURL  = google.CalendarURL + "/calendars/primary/events"
 	sendURL    = google.GmailURL + "/users/me/messages/send"
-	bearer     = "stand-in"
 	refuseFile = "refuse"
+	// bearer is in none of the refusals below: the Google client hides the
+	// token wherever a refusal repeats it.
+	bearer = "standin_bearer_0001"
 )
 
 // Client returns a client whose every request is answered from the folder dir.

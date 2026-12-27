@@ -2,6 +2,8 @@ package standin_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,6 +24,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/standin"
 )
@@ -99,7 +102,23 @@ func (r *rig) do(request *http.Request) (int, map[string]any) {
 			r.t.Errorf("answered %q", data)
 		}
 	}
+	// R-NP2O-XPL4: no refusal, of any test here, holds the token.
+	if response.StatusCode >= 400 && r.token != "" {
+		if said := fmt.Sprint(object); tells(said, r.token) {
+			r.t.Errorf("the refusal %q tells the token", said)
+		}
+	}
 	return response.StatusCode, object
+}
+
+// tells reports whether said holds token, or 20 bytes of it in a row.
+func tells(said, token string) bool {
+	for i := 0; i+20 <= len(token); i++ {
+		if strings.Contains(said, token[i:i+20]) {
+			return true
+		}
+	}
+	return strings.Contains(said, token)
 }
 
 func (r *rig) want(status int, method, target, body string) map[string]any {
@@ -281,8 +300,63 @@ func TestFolderIsReadEachTime(t *testing.T) {
 	r.want(200, http.MethodGet, list(), "")
 }
 
+// R-NP2O-XPL4: what the scheduler's own client makes of a refusal is what the
+// stand-in said, with nothing hidden.
+func TestRefusalsReadWhole(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t)
+	now := func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
+	client := google.New(google.Config{
+		HTTP: r.client, Key: google.Key{Email: "scheduler@example.com", ID: "made-up", Private: private}, Account: "owner@example.com",
+		Telemetry: telemetry.New(telemetry.Config{Service: "scheduler", Sink: new(telemetry.Capture), Now: now}), Now: now,
+	})
+	busy := func() error {
+		_, err := client.Busy(context.Background(), now(), now().Add(time.Hour), time.UTC)
+		return err
+	}
+	send := func() error { return client.Send(context.Background(), []byte("made up")) }
+	for _, x := range []struct {
+		word           string
+		call           func() error
+		method, target string
+		body           string
+	}{
+		{"calendar", busy, http.MethodGet, list(), ""},
+		{"gmail", send, http.MethodPost, messages, message([]byte("made up"))},
+		// The client has a token by now, so that its request is refused first.
+		{"token", busy, http.MethodGet, list(), ""},
+		// It threw that token away, so that asking for another is refused.
+		{"token", busy, http.MethodPost, google.AccessURL, grantType},
+	} {
+		if err := busy(); x.word != "token" && err != nil {
+			t.Fatal(err)
+		}
+		r.write("refuse", x.word)
+		_, answer := r.ask(x.method, x.target, x.body)
+		code, _ := answer["error"].(string)
+		description, _ := answer["error_description"].(string)
+		if fault, ok := answer["error"].(map[string]any); ok {
+			code, _ = reason(answer).(string)
+			description, _ = fault["message"].(string)
+		}
+		var denied *google.DeniedError
+		if err := x.call(); !errors.As(err, &denied) {
+			t.Fatalf("%s: %v", x.word, err)
+		}
+		if code == "" || description == "" || denied.Code != code || denied.Description != description {
+			t.Errorf("%s: %q %q, want %q %q", x.word, denied.Code, denied.Description, code, description)
+		}
+		if x.word != "token" {
+			r.remove("refuse")
+		}
+	}
+}
+
 func TestTokensAndStrangers(t *testing.T) {
-	// R-BBDF-N05J
+	// R-NP2O-XPL4
 	r := newRig(t)
 	for _, body := range []string{grantType, "assertion=other", ""} {
 		got := r.want(200, http.MethodPost, google.AccessURL, body)

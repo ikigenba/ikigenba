@@ -219,7 +219,7 @@ func TestMCP(t *testing.T) {
 		refused bool
 		hours   int
 	}{
-		{identity.Caller{UserID: "user-bot", Email: "bot@example.com"}, true, 0},
+		{identity.Caller{UserID: "user-other", Email: "other@example.com"}, true, 0},
 		{identity.Caller{UserID: "user-owner", Email: "owner@example.com"}, false, 8},
 	} {
 		result, err := client.CallTool(context.Background(), x.caller, "open_times", args)
@@ -240,7 +240,7 @@ func TestMCP(t *testing.T) {
 func TestNoCookies(t *testing.T) {
 	f := newFixture(t)
 	h := web.Handler(f.cfg)
-	for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-bot", "bot@example.com")} {
+	for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-other", "other@example.com")} {
 		header.Set("Cookie", "made-up=value")
 		for _, method := range []string{"GET", "HEAD", "POST"} {
 			for _, path := range []string{"/", "/?zone=Asia/Tokyo", "/details?time=2027-01-11T15:00:00Z", "/confirm?k=x", "/cancel?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"} {
