@@ -1,6 +1,8 @@
 {{/* The email a visitor gets when the owner cancels their scheduled call,
      from his screen, through an agent or in Google Calendar. It gives no
-     reason. A visitor who cancels their own call gets no email.
+     reason. Nothing else can take the call off the visitor's own calendar, so
+     it asks them to. A visitor who cancels their own call gets no email; the
+     page (cancelled.html) asks them the same.
      Data: .Owner (layout.html); .FirstName and .When (email-layout.html);
      and .CalendarURL (string, the calendar in full, in the zone they booked
      in). */}}
@@ -15,6 +17,7 @@
 <tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
 <tr><td style="{{template "email-row"}}">I'm sorry, but I've had to cancel our video call:</td></tr>
 {{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">If you added it to your calendar, please remove it there.</td></tr>
 <tr><td style="{{template "email-row"}}">I'd still like to talk with you, so please pick another time that works for you.</td></tr>
 <tr><td style="padding:0 0 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#2563EB" style="border-radius:4px;"><a href="{{.CalendarURL}}" style="{{template "email-button-link"}}">Pick another time</a></td></tr></table></td></tr>
 <tr><td style="{{template "email-row"}}">If you'd rather work out a time with me directly, reply to this email or call {{template "email-phone" .Owner}}.</td></tr>

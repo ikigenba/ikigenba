@@ -1,0 +1,11 @@
+{{/* The plain text and the subject of email-owner-moved. Data:
+     email-owner-moved.html. */}}
+{{define "email-owner-moved-subject"}}{{.Name}} doesn't know you moved your video call{{end}}
+{{define "email-owner-moved"}}You moved your video call with {{.Name}} in Google Calendar to {{.Moved.Date}} at {{.Moved.Start}} {{.Moved.Zone}}. They haven't been told, and they still have the first time:
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+Please move it back in Google Calendar, or delete it there to cancel the call. If you cancel it, they'll get an email with a link to pick another time.
+
+{{template "email-owner-person" .}}{{end}}

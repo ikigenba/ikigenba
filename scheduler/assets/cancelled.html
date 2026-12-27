@@ -1,8 +1,10 @@
 {{/* What the visitor sees once their time is given up or their call is
      cancelled, by them or by the owner, and whenever they open one of its
      links after that.
-     Data: .Owner and .Year (layout.html); and .CalendarURL (string, the
-     calendar in the visitor's zone). */}}
+     Data: .Owner and .Year (layout.html); .WasScheduled (bool, true when the
+     call had been scheduled, which is when they may have added it to their
+     own calendar; false when the time was only held); and .CalendarURL
+     (string, the calendar in the visitor's zone). */}}
 {{define "cancelled"}}<!doctype html>
 <html lang="en">
 <head>
@@ -15,7 +17,7 @@
 <div class="wrap">
 <h1>Your video call is cancelled</h1>
 <div class="intro">
-<p>If you'd still like to talk, you can <a href="{{.CalendarURL}}">pick another time</a>.</p>
+<p>{{if .WasScheduled}}If you added it to your calendar, please remove it there. {{end}}If you'd still like to talk, you can <a href="{{.CalendarURL}}">pick another time</a>.</p>
 </div>
 </div>
 </main>

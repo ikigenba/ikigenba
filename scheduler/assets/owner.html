@@ -31,7 +31,9 @@
      A cell has .State (string, one of the words below), .ID (string, the
      hour as the forms send it), .When (a When, layout.html), and for held
      and scheduled .Name (string, the person's), .URL (string, this screen
-     with their details showing) and .Selected (bool, true when they are).
+     with their details showing) and .Selected (bool, true when they are), and
+     for scheduled .NotSent (bool, true when the email with the link,
+     email-scheduled, could not be sent to the person).
      .State is:
        "none"       nothing opened, and it cannot be: the hour has passed or
                     is further ahead than times can be opened;
@@ -46,9 +48,10 @@
      typed it; empty when they gave none), .PhoneDial (string, the same as it
      is dialled, digits and at most a leading "+"), .Note (string, empty when
      they gave none), .Until (optional: an Until, layout.html, when the time
-     is only held; nil when the call is scheduled) and .CancelURL (string,
-     where cancelling posts; empty when it cannot be cancelled here, which is
-     while it is only held and once it has started). */}}
+     is only held; nil when the call is scheduled), .NotSent (bool, as the
+     cell's; false while the time is only held) and .CancelURL (string, where
+     cancelling posts; empty when it cannot be cancelled here, which is while
+     it is only held and once it has started). */}}
 {{define "owner"}}<!doctype html>
 <html lang="en">
 <head>
@@ -91,13 +94,14 @@
 {{- else if eq .State "soon"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open, but too soon to book. Close it."><b>Open</b><span>Too soon<i> to book</i></span></button>
 {{- else if eq .State "blocked"}}<button class="hour-cell blocked" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, blocked by Google Calendar. Close it."><b>Blocked</b><span class="why">Google Calendar</span></button>
 {{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, held"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held</span></a>
-{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Scheduled</span></a>
+{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled{{if .NotSent}}, no link sent{{end}}"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>{{if .NotSent}}No link<i> sent</i>{{else}}Scheduled{{end}}</span></a>
 {{- end}}{{end}}
 {{define "owner-hour"}}{{.When.Date}}, {{.When.Time}}{{end}}
 {{define "owner-details"}}<section class="details" id="details" tabindex="-1" aria-labelledby="details-name">
 <h2 id="details-name">{{.Name}}</h2>
 <p>{{.When.Date}}<br>{{.When.Time}}</p>
 {{with .Until}}<p><strong>This video call isn't confirmed yet.</strong> The time is held for {{$.FirstName}} until {{.Time}} {{template "today" .}}.</p>
+{{end}}{{if .NotSent}}<p><strong>{{.FirstName}} wasn't sent the link to this video call.</strong> The email with it couldn't be sent, so please {{if .Phone}}call or {{end}}write to {{.FirstName}}.</p>
 {{end}}<p><a href="mailto:{{.Email}}">{{.Email}}</a>{{if .Phone}}<br><a href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}</p>
 {{if .Note}}<p class="note">“{{.Note}}”</p>
 {{end}}{{if .CancelURL}}<form method="post" action="{{.CancelURL}}"><button class="btn btn-secondary" type="submit">Cancel this video call</button></form>

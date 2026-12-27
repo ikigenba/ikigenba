@@ -1,0 +1,16 @@
+{{/* The title, the place and the description of the entry a visitor adds to
+     their own calendar with a link in email-scheduled. All three links, for
+     Google, Outlook and Apple, carry these same words. The owner's own event
+     is event.txt.
+     Data: .Owner (layout.html); .When (a When, layout.html, in the zone they
+     booked in); and .MeetURL (string, as scheduled.html's).
+     All three are plain text, and the code escapes them for the link or the
+     file they go in. A calendar may run the lines of the description
+     together, so each line reads as a sentence of its own. */}}
+{{define "entry-title"}}Video call with {{.Owner.Name}}{{end}}
+{{define "entry-location"}}{{.MeetURL}}{{end}}
+{{define "entry"}}Your video call is on {{.When.Date}}, {{.When.Time}} {{.When.Zone}}.
+
+When it's time, open this link to join me on Google Meet: {{.MeetURL}}
+
+If you have trouble getting in, call {{.Owner.Phone}} and I'll help you.{{end}}

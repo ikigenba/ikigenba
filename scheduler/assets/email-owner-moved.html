@@ -1,0 +1,23 @@
+{{/* The email the owner gets when he has moved a scheduled call's event in
+     Google Calendar, once for each move. The call keeps its first time and
+     the visitor is told nothing.
+     Data: the same as email-owner-scheduled's, .When being the call's first
+     time, the one the visitor has; and .Moved (a When, layout.html, in the
+     owner's zone, where the event starts now; its .Time is not used, since the
+     event may no longer last an hour). */}}
+{{define "email-owner-moved"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>{{.Name}} doesn't know you moved your video call</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-row"}}">You moved your video call with {{.Name}} in Google Calendar to {{.Moved.Date}} at {{.Moved.Start}} {{.Moved.Zone}}. They haven't been told, and they still have the first time:</td></tr>
+{{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">Please move it back in Google Calendar, or delete it there to cancel the call. If you cancel it, they'll get an email with a link to pick another time.</td></tr>
+{{template "email-owner-person" .}}
+</table>
+</body>
+</html>
+{{end}}

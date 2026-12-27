@@ -1,0 +1,31 @@
+{{/* The plain text and the subject of email-scheduled. Data:
+     email-scheduled.html. */}}
+{{define "email-scheduled-subject"}}Your video call is scheduled for {{.When.Date}}{{end}}
+{{define "email-scheduled"}}Hello {{.FirstName}},
+
+Your video call with me is scheduled:
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+Add it to your Google calendar:
+{{.GoogleURL}}
+
+Add it to your Outlook calendar:
+{{.OutlookURL}}
+
+Add it to your Apple calendar:
+{{.AppleURL}}
+
+When it's time, open this link to join me on Google Meet:
+{{.MeetURL}}
+
+You don't need a Google account. If it asks for your name, type it in and choose "Ask to join," and I'll let you in. On a phone, you may need to install the Google Meet app, so open the link a few minutes early.
+
+If you have trouble getting in, call {{.Owner.Phone}} and I'll help you.
+
+I'll send you this link again the day before.
+
+If something comes up, you can cancel the video call:
+{{.ManageURL}}
+{{end}}

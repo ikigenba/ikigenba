@@ -1,5 +1,6 @@
 {{/* What the visitor sees once they have confirmed, and whenever they open
-     the confirmation link again while the call is still to come.
+     the confirmation link again while the call is still to come. An email
+     with the same link (email-scheduled) goes out when they confirm.
      Data: .Owner and .Year (layout.html); .When (a When, layout.html);
      .MeetURL (string, the Google Meet link in full,
      "https://meet.google.com/abc-defg-hij"); .MeetText (string, the same as
@@ -21,9 +22,9 @@
 {{template "when" .When}}
 </div>
 <div class="card-body">
-<p>You'll be talking with me, {{.Owner.Name}}. When it's time, open this link to join me on Google Meet: <a href="{{.MeetURL}}">{{.MeetText}}</a></p>
-<p>You don't need a Google account. If it asks for your name, type it in and choose "Ask to join," and I'll let you in. On a phone, you may need to install the Google Meet app, so open the link a few minutes early.</p>
-<p>I'm also sending you a Google Calendar invitation, and I'll email you a reminder the day before.</p>
+<p>You'll get an email with the link to join the video call, so you don't need to save anything from this page. If you don't see it in a few minutes, look in your spam folder, or call me at {{template "phone" .Owner}}.</p>
+<p>When it's time, open the link to join me on Google Meet: <a href="{{.MeetURL}}">{{.MeetText}}</a></p>
+<p>You'll also get a reminder with the link the day before.</p>
 </div>
 </div>
 <p class="after">If something comes up, you can <a href="{{.ManageURL}}">cancel the video call</a>.</p>
