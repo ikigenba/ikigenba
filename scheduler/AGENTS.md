@@ -4,7 +4,7 @@ An app of the Ikigenba platform: someone who visits the owner's site schedules a
 
 It is unlike the other apps in three ways. Its visitors are strangers with no credential: the manifest sets `guests = true`, and every page but the owner's is theirs. Its owner's screen and tools are for one person, named by a setting, not for every signed-in user. And its pages wear the owner's own site's look, not the suite's style or chrome, so it has no banner, tools page or about screen.
 
-It calls one sibling, connections, for Google access tokens, and outside the suite only Google: the Calendar API as the calendar account and Gmail's send as the sending account. It keeps its records in its own SQLite database, `state/scheduler.db` resolved against the working directory and opened through appkit's `db` package; it is the only writer of it. It emits nothing on the bus and accepts nothing from it.
+It calls no sibling but telemetry, and outside the suite only Google: the owner's Calendar and Gmail's send, both as his account, through a service account that acts for him (see Google access). It keeps its records in its own SQLite database, `state/scheduler.db` resolved against the working directory and opened through appkit's `db` package; it is the only writer of it. It emits nothing on the bus and accepts nothing from it.
 
 **The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the six emails design names and no other. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with a real connection uses only addresses the owner controls.
 
@@ -44,7 +44,7 @@ grep -rhoE 'R-[A-Z0-9]{4}-[A-Z0-9]{4}' --include='*_test.go' . | sort -u
 
 `specs/`, `assets/` and `share/` hold no `*_test.go`, so the design documents never enter the test side of the grep.
 
-**No id-shaped literal in a fixture.** The grep cannot tell a requirement tag from any other string of that shape: such a literal anywhere in a `*_test.go` file counts as a covered id. No fixture carries one: not a header value, a query parameter, a form field, a tool argument, a name, a note, a URL, a fake Google's or a fake connections' answer, or an expected body.
+**No id-shaped literal in a fixture.** The grep cannot tell a requirement tag from any other string of that shape: such a literal anywhere in a `*_test.go` file counts as a covered id. No fixture carries one: not a header value, a query parameter, a form field, a tool argument, a name, a note, a URL, a fake Google's answer, or an expected body.
 
 ## Test discipline
 
@@ -55,13 +55,17 @@ These rules govern the unit tests: everything `go test ./...` runs.
 - No fixed ports: a test binds `127.0.0.1:0` or a Unix socket in a temporary directory.
 - Isolated: a test touches only its own temporary directory, never the developer's home, config, or real state.
 
-**Google is faked, never called.** No test reaches Google. A test hands `cli.Process.HTTP`, or `google.Config.HTTP`, a client whose transport answers every request as a fake Google does: a calendar that keeps the events inserted, answers 409 to an id it has and 404 to one it has not, and a Gmail that keeps each message sent. The fake records every request it receives, so a test proves a call, or its absence, by them, and a sent email by reading the message. It can be told to fail, to lose an answer after acting, or to hold one until the test lets it go.
+**Google is faked, never called.** No test reaches Google. A test hands `cli.Process.HTTP`, or `google.Config.HTTP`, a client whose transport answers every request as a fake Google does: a calendar that keeps the events inserted, answers 409 to an id it has and 404 to one it has not, a Gmail that keeps each message sent, and a token endpoint that checks the signed statement and gives a token, or refuses. The fake records every request it receives, so a test proves a call, or its absence, by them, and a sent email by reading the message. It can be told to fail, to lose an answer after acting, or to hold one until the test lets it go.
 
-**connections is faked on a socket.** It is never started by a test: a test writes a services file whose `connections` entry names a Unix socket on which a fake answers `GET /token/google` with the token, refusal or failure the test chooses, and records the identity headers it received.
+**The real transport is replaced, never used.** The test that proves which Google a run without `HTTP` reaches puts its own transport in place of `http.DefaultTransport` and restores it when it ends. No other test leaves `cli.Process.HTTP` nil in a run that serves without `IKIGENBA_SANDBOX`.
+
+**The key is made by the test.** A test that needs a service account's key makes an RSA key when it runs, from the real random source, which is the one use of it: nothing a test asserts depends on its value. No key is written in this repository, a made-up one no more than a real one. Its account and addresses are made up.
+
+**connections is only watched.** Where a test proves that scheduler asks connections for nothing, its services file has a `connections` entry whose socket records what reaches it.
 
 **Two at once is proved with two at once.** A test of two people wanting one hour, or two presses of Confirm, runs the calls in goroutines it starts together and asserts what is left, with `-race`; it also proves the schema refuses the double booking by writing it through `DB.Write`, as design says.
 
-**The run seam carries the process.** scheduler binds nothing itself; it serves on the listener it is passed. Arguments, environment lookup and removal, the pid, the inherited listener, the output streams, the clock, the pause between delivery attempts, the timer of the background pass, the HTTP client for Google, the random source and the working directory come in through the run seam design declares (`cli.Run` with `cli.Process`), and tests inject them. A `Run`-level test sets the version string to one of its own and `Dir` to a temporary directory of its own, so the database lands there and never in the checkout. A test never reads or changes the real environment, clock, or randomness, and never leaves the inherited-listener step unset, since that would take the test process's real descriptor 3. The one exception is the working directory: a test that proves what an empty `Dir`, or the root package's `Assets`, `Etc` or `Migrations` does whatever the working directory is may `t.Chdir` into a temporary directory of its own, and such a test does not call `t.Parallel`. A test learns that the server is ready the way systemd does: it binds a Unix datagram socket in a short temporary directory (`os.MkdirTemp("", ...)`, since a Unix socket path is limited to 108 bytes and `t.TempDir()` can exceed it), names it in `NOTIFY_SOCKET`, and waits for `READY=1` with a deadline that fails the test. A test waits on the clock in two places only, because there the deadline is the behavior: a drain test, which keeps that wait to a few seconds, and the test of a connections that never answers, which sets `google.Config.TokenWait` to milliseconds. The gates run offline as an ordinary user, with no systemd.
+**The run seam carries the process.** scheduler binds nothing itself; it serves on the listener it is passed. Arguments, environment lookup and removal, the pid, the inherited listener, the output streams, the clock, the pause between delivery attempts, the timer of the background pass, the HTTP client for Google, the random source and the working directory come in through the run seam design declares (`cli.Run` with `cli.Process`), and tests inject them. A `Run`-level test sets the version string to one of its own and `Dir` to a temporary directory of its own, so the database lands there and never in the checkout. A test never reads or changes the real environment, clock, or randomness, and never leaves the inherited-listener step unset, since that would take the test process's real descriptor 3. The one exception is the working directory: a test that proves what an empty `Dir`, or the root package's `Assets`, `Etc` or `Migrations` does whatever the working directory is may `t.Chdir` into a temporary directory of its own, and such a test does not call `t.Parallel`. A test learns that the server is ready the way systemd does: it binds a Unix datagram socket in a short temporary directory (`os.MkdirTemp("", ...)`, since a Unix socket path is limited to 108 bytes and `t.TempDir()` can exceed it), names it in `NOTIFY_SOCKET`, and waits for `READY=1` with a deadline that fails the test. A test waits on the clock in one place only, because there the deadline is the behavior: a drain test, which keeps that wait to a few seconds. The gates run offline as an ordinary user, with no systemd.
 
 **The state is an isolated directory.** Each test gives scheduler a working directory inside a test-owned temporary directory, so the database is the test's own. A test that needs a store opens its own database with appkit's `db.Open` at a path in its own temporary directory, with the root package's `Migrations()` and a clock it controls, closes the handle when it ends, and builds the store over that handle with `store.New`. Tests may create filesystem fixtures inside that temporary tree (a regular file named `state`, a file at `state/scheduler.db` that is not a database, a database a test's own `db.Open` made and then changed through `DB.Write`, hours and bookings a test's own store recorded); nothing touches `/var/opt/ikigenba/scheduler`, the checkout's `state/` or a shared file. A database failure is provoked with `SetFailing(true)` on the handle the store the test handed the server or handler was built over, or by closing that handle, as design names, never by corrupting the file or removing permissions. Tests prove scheduler's use of the database, its schema, its store and its wiring, never SQLite's own guarantees (atomicity, durability, locking) and never appkit's `db` contract (opening, migrations, transactions, `db status`), which appkit's own tests prove; they prove what a store holds by reopening its path, never by reading tables. The one exception is the write design names to prove the unique indexes.
 
@@ -73,7 +77,7 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 **Process-wide state is not shared.** A test that changes process-wide state, such as the standard `log` package's output, restores it when it ends and does not call `t.Parallel`, so no other test's line lands in its buffer.
 
-**Identity comes from headers the test sets.** appkit's `identity.Require` wraps `/mcp`, and `identity.Optional` everything else. A test sets the identity headers to be the owner, the sending account or another signed-in user, or omits `X-User-Id` to be a guest. It sets `Host`, `X-Forwarded-Proto` and `X-Real-IP` the way nginx does, and `Origin` the way a browser does on the owner's forms. What appkit's middleware and writer do is appkit's contract; scheduler's tests prove only that its handlers are wired to them, by use.
+**Identity comes from headers the test sets.** appkit's `identity.Require` wraps `/mcp`, and `identity.Optional` everything else. A test sets the identity headers to be the owner or another signed-in user, or omits `X-User-Id` to be a guest. It sets `Host`, `X-Forwarded-Proto` and `X-Real-IP` the way nginx does, and `Origin` the way a browser does on the owner's forms. What appkit's middleware and writer do is appkit's contract; scheduler's tests prove only that its handlers are wired to them, by use.
 
 **MCP through appkit's client.** A test drives `/mcp` the way a client would: it serves the handler it built on loopback or a Unix socket and calls it with appkit's `mcp.Client`, passing the caller whose identity headers the client forwards. Raw HTTP to `/mcp` is for what the client cannot send (a missing identity header, `server/discover`), never a substitute for the client. Assertions are on the `mcp.Result` and `mcp.ToolInfo` the client returns. scheduler's tests never re-prove appkit's transport.
 
@@ -81,20 +85,21 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 **No test reads the checkout.** A test opens no file of this directory — no `.go` file, not `go.mod` or `go.sum`, nothing under `etc/`, `share/` or `assets/` — and never parses or inspects source. It proves what the design declares by using it. Handing `cmd/scheduler` to `go build` is not the test reading it.
 
-**One exec'ing test of the binary, and only one.** No test starts a process: tests under `internal/` never start scheduler. The wiring in `cmd/scheduler` can be proved no other way, so exactly one test that execs the binary is admissible, and it lives in `cmd/scheduler`. It builds the binary into a temporary directory and runs it with `--version`, with `manifest`, with `bogus`, and bare with no socket passed in. For the serve case it stands in for systemd: it makes a Unix socket in a short temporary directory, passes it as `exec.Cmd.ExtraFiles[0]` (descriptor 3 in the child), and starts the child through `/bin/sh -c 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0"' <binary>`, because `LISTEN_PID` must be the child's own pid and `exec` keeps the shell's. The child runs in a test-owned temporary working directory, where it creates `state/scheduler.db`. Its environment is one the test composes, never the developer's, with non-empty `IKIGENBA_COMMIT` and `IKIGENBA_RELEASE`; the test computes the release and commit it expects with `version.Read()` and the display string with its `String()` after setting the same two values with `t.Setenv`, so no test spells a version. Separately it runs `--version` with neither variable in the child's environment and expects exactly one empty line. The test waits for `READY=1`, makes the requests design names for the binary, over the socket, then stops the child with `SIGTERM`, and in a second run with `SIGINT`, asserting what design states. It calls the tools design names. The binary's `--version` output, the MCP `serverInfo` and `service.started` all carry that display string. Any other test that builds, execs, waits on, or signals a process is a bug.
+**One exec'ing test of the binary, and only one.** No test starts a process: tests under `internal/` never start scheduler. The wiring in `cmd/scheduler` can be proved no other way, so exactly one test that execs the binary is admissible, and it lives in `cmd/scheduler`. It builds the binary into a temporary directory and runs it with `--version`, with `manifest`, with `bogus`, and bare with no socket passed in. For the serve case it stands in for systemd: it makes a Unix socket in a short temporary directory, passes it as `exec.Cmd.ExtraFiles[0]` (descriptor 3 in the child), and starts the child through `/bin/sh -c 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0"' <binary>`, because `LISTEN_PID` must be the child's own pid and `exec` keeps the shell's. The child runs in a test-owned temporary working directory, where it creates `state/scheduler.db`. A child that serves always has `IKIGENBA_SANDBOX` in its environment, so its Google is the stand-in (`D13-sandbox`) and it reaches none. Its environment is one the test composes, never the developer's, with non-empty `IKIGENBA_COMMIT` and `IKIGENBA_RELEASE`; the test computes the release and commit it expects with `version.Read()` and the display string with its `String()` after setting the same two values with `t.Setenv`, so no test spells a version. Separately it runs `--version` with neither variable in the child's environment and expects exactly one empty line. The test waits for `READY=1`, makes the requests design names for the binary, over the socket, then stops the child with `SIGTERM`, and in a second run with `SIGINT`, asserting what design states. It calls the tools design names. The binary's `--version` output, the MCP `serverInfo` and `service.started` all carry that display string. Any other test that builds, execs, waits on, or signals a process is a bug.
 
 ## Live tests
 
-There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns:
+There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns. The scheduler's access to Google changed after 2026-12-26, from two accounts' own connections to the service account, and mail now comes from the owner's account; a result that this puts in doubt is marked to be repeated.
 
 - Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
-- The invitation arrives and is usable at an address that is not Google's. Not tested: the owner has no such address and chose on 2026-12-26 not to wait for one.
-- A reply to an email goes to both reply addresses. If Gmail keeps only one, the design changes to the owner's alone. On 2026-12-26 a received email's headers named both, the owner's first.
-- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the sending account's domain. On 2026-12-26 it passed and the emails reached the inbox, but only at an address of the same domain; one outside it is not tested.
-- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. All seen on 2026-12-26.
+- The invitation arrives and is usable at an address that is not Google's. Not tested.
+- Every email comes from the owner's account, and a reply to it goes to the owner alone. To be tested.
+- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the domain they come from. The owner's notices, which he now sends to himself, show up in his inbox. To be repeated: on 2026-12-26 it passed, but from another account and only to an address of the same domain.
+- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. To be repeated: all seen on 2026-12-26, through the owner's own connection.
 - `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser. Checked on 2026-12-26 in headless Chrome and Firefox; Safari and touch are not tested.
 - The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. Not tested live, by the owner's choice on 2026-12-26 not to wait for either; the unit tests cover both.
-- The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event were, on 2026-12-26.
+- A call is requested, confirmed and put on the calendar with the invitation sent, while nobody has a Google connection in connections. To be tested.
+- The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event were, on 2026-12-26, and are to be repeated.
 
 An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work; only its wording differs, such as "press the button" where there is a link.
 
@@ -131,25 +136,94 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 ## Deploy
 
-scheduler ships in the suite release: `devctl build <sha|tag>` builds it with every other app, its part of the release holding `bin/scheduler`, `etc/` and `share/icon.svg`, and `devctl deploy <space> <sha|tag>` deploys that release. Its one secret, `SCHEDULER_MEET_URL`, is put in the developer's secret store, where the sandbox reads it, and pushed with `devctl secrets push <space> scheduler` before the first deploy, which is otherwise refused. Its services file names auth, telemetry, connections and scheduler itself, whose URL the emails' links are built on. It reaches Google outbound. The host's backup archives `state/` whole, so `scheduler.db` is taken with it; it holds the visitors' names, addresses, phone numbers, notes and links.
+scheduler ships in the suite release: `devctl build <sha|tag>` builds it with every other app, its part of the release holding `bin/scheduler`, `etc/` and `share/icon.svg`, and `devctl deploy <space> <sha|tag>` deploys that release. Its two secrets, `SCHEDULER_MEET_URL` and `SCHEDULER_GOOGLE_KEY`, are put in the developer's secret store and pushed with `devctl secrets push <space> scheduler` before the first deploy that needs them, which is otherwise refused. Of its services file it uses auth, telemetry and scheduler itself, whose URL the emails' links are built on. It reaches Google outbound. The host's backup archives `state/` whole, so `scheduler.db` is taken with it; it holds the visitors' names, addresses, phone numbers, notes and links.
 
-What Google and the two accounts need, once for a space:
-
-1. The Google Cloud project of the suite's OAuth client, the one connections uses, has the Calendar API enabled, besides the Gmail API; without it every calendar call is refused and the calendar account reads as broken. Its Google app is marked Internal, so both accounts belong to its Workspace organisation, and Google neither asks for the app's verification nor ends their grants after a week, as it does for an external app in testing.
-2. DKIM signing is on for the sending account's domain, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam.
-3. Each account signs in to the suite and connects Google in connections. A connection made before connections asked for the Calendar permission has to be made again.
-4. Each account opens scheduler once, signed in, after the first start, so that it learns the account's user id (`D03-serve`). The sending account sees only that the page is not its own.
-
-Until all but DKIM is done visitors see every time taken, and the owner's screen names the account that is missing. The same happens when a connection breaks later: reconnecting it in connections is the whole repair, and the next pass, within minutes, notices. Then the owner opens his first hours; nothing is open until he does.
+Before the first deploy the Google side is set up (see Google access). DKIM signing is on for the domain of the owner's account, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam. Then the owner opens his first hours; nothing is open until he does.
 
 Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`, those marked not tested aside.
 
+## In a sandbox
+
+A sandbox's scheduler has a stand-in Google (`D13-sandbox`) and never the real key. `sandbox up` reads its key from the entry `SCHEDULER_LOCALHOST_GOOGLE_KEY`, not `SCHEDULER_GOOGLE_KEY`. When `up` says that entry is missing, make a throwaway key; the real one never goes there:
+
+```
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | jq -Rsc '{client_email: "scheduler@stand-in.example.com", private_key_id: "stand-in", private_key: .}' | secret set SCHEDULER_LOCALHOST_GOOGLE_KEY
+```
+
+The stand-in is the folder `~/.local/state/ikigenba/sandbox/<name>/apps/scheduler/state/sandbox-google`, `<name>` from `sandbox ls`. The scheduler makes it at its first pass, just after its start. In that folder:
+
+- **Read an email**, for the links in it; the highest number is the newest:
+
+  ```
+  python3 -c 'import email, email.policy, sys; print(email.message_from_binary_file(sys.stdin.buffer, policy=email.policy.default).get_body(("plain",)).get_content())' < mails/000001.eml
+  ```
+
+- **Make a conflict**: write a file into `events/`, its name any id and `.json`:
+
+  ```
+  echo '{"start": {"dateTime": "2027-01-07T16:00:00Z"}, "end": {"dateTime": "2027-01-07T17:00:00Z"}}' > events/conflict1.json
+  ```
+
+- **Delete a call's event as the owner would**: remove its file from `events/`. The file's name is the booking's id, which `list_times` gives.
+- **Have Google refuse**: `echo token > refuse`, or `calendar`, `gmail` or `outage`, or several words. `rm refuse` ends it.
+
+A change to the calendar or to `refuse` shows after the next pass, within two minutes, or at once in what asks Google itself, such as a request for a time or Confirm. `gmail` alone shows only once an email is due, so ask for a time after writing it. The newest 50 emails are kept, and at most 50 events. `sandbox wipe` removes it all.
+
+The owner's screen and tools need a caller with the owner's email address, which the sandbox's own token does not have. The app's socket takes the caller from the headers nginx would set, so ask there, `<port>` from `sandbox ls`:
+
+```
+curl -s --unix-socket /run/user/$(id -u)/sandbox/<port>/scheduler.sock -H 'X-User-Id: tester' -H 'X-User-Email: mike@michaelgreenly.dev' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: list_times' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_times","arguments":{}}}' http://scheduler/mcp
+```
+
+`GET http://scheduler/owner` with the first two headers is his screen.
+
+## Google access
+
+The scheduler acts in Google as `mike@michaelgreenly.dev`, the account `SCHEDULER_GOOGLE_ACCOUNT` names, for his calendar and for every email. Nobody signs in for it. It holds the key of a service account, signs a short statement with it saying whom it acts for, and Google gives it a token for an hour (`D06-google`). A password change or an ended sign-in does not touch this.
+
+What makes it work, all outside this repository:
+
+- The Google Cloud project `ikigenba-505917`, with the Calendar API and the Gmail API turned on.
+- The service account `scheduler@ikigenba-505917.iam.gserviceaccount.com`, client id `112415778094995617339`. It has no role in the project, and one key.
+- Domain-wide delegation: in the Workspace admin console, under Security, Access and data control, API controls, Manage Domain Wide Delegation, that client id is allowed exactly `https://www.googleapis.com/auth/calendar.events.owned` and `https://www.googleapis.com/auth/gmail.send`. A change there usually works within minutes and can take 24 hours.
+- The key, the secret `SCHEDULER_GOOGLE_KEY`, in three places and no others: the owner's secret store on his computer, the scheduler's entry in Parameter Store, and its env file on the host. It has no end date.
+
+**The key is the strongest secret here.** Google lets whoever holds it act as anyone in the domain, within the two permissions. It is never printed, logged, committed or put in a report, and a sandbox never gets it.
+
+### When Google refuses
+
+Visitors see every time taken, the owner's screen says Google is refusing the scheduler, and `list_times` gives the state and Google's reason in `google`. No call is cancelled, and emails wait. Once the cause is gone, the next pass, within two minutes, carries on by itself; nothing is restarted. What can stop it, none of which comes with time alone:
+
+- The key, the service account or the project was deleted or disabled, or Google disabled the key because it found it published. Usually `invalid_grant` or `disabled_client`.
+- The delegation was removed, or lacks one of the two permissions. Usually `unauthorized_client` or `access_denied`.
+- The Calendar API or the Gmail API was turned off in the project: 403 on a calendar call or on `messages.send`, while the token is still given.
+- `mike@` was suspended, or lost Calendar or Gmail.
+- The host's clock is wrong by more than a few minutes: `invalid_grant`, with a description that speaks of the token's times.
+
+The state `working` does not prove that Gmail works. Only sending an email shows that Gmail refuses, so when the refused email is no longer wanted, as when its hold ends, the state goes back to `working` until the next email is refused. The trail keeps each refusal as a `google.called` with the operation `messages.send` and the status.
+
+The state `unavailable` is different: Google did not answer, or answered that it was asked too much. It usually passes by itself.
+
+### Replacing the key
+
+The new key works before the old one goes, so nothing stops meanwhile.
+
+1. Google's organization policy `iam.managed.disableServiceAccountKeyCreation` blocks making keys. Lift it for the project `ikigenba-505917` alone. That takes the Organization Policy Administrator role.
+2. Make a new key for the service account, as JSON, and put the policy back at once.
+3. Store it on one line: `jq -c '{client_email, private_key_id, private_key}' <file> | secret set SCHEDULER_GOOGLE_KEY`. Then delete the file.
+4. `devctl secrets push <space> scheduler`, then `devctl deploy <space> <the release it runs>`: only a deploy gives the app its new secrets. A key that is not whole makes the scheduler refuse to start, saying that `SCHEDULER_GOOGLE_KEY` is wrong and never what it holds.
+5. Check that `list_times` answers `google` with the state `working`.
+6. Delete the old key from the service account. The ids tell them apart: `private_key_id` is the one in use.
+
+### Shutting it off
+
+If the key leaks, delete it from the service account first and replace it after. No new token can then be had with it, but one already given may last up to an hour. To shut off all of the scheduler's access, delete its line under Manage Domain Wide Delegation, or disable the service account; Google does not say whether either ends a token already given. The scheduler keeps running and shows every time taken.
+
 ## Changing a setting
 
-`D01-layout-and-run-seam` lists the settings. All but the Meet link are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy. What a change leaves behind:
+`D01-layout-and-run-seam` lists the settings. All but the Meet link and the Google key are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy; the key's steps are under Google access. What a change leaves behind:
 
-- **The calendar account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar.
-- **Either account**: the new one needs steps 3 and 4 above, and a new sending domain step 2.
+- **The Google account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar. The new account must belong to the same Workspace domain, or the delegation has to be made in its own, and a new domain needs DKIM.
 - **The Meet link**: invitations already sent keep the old link; the pages and reminders show the new one.
 - **The hours or the zone**: hours already open stay open to visitors, but one outside the new hours is neither on the owner's screen nor in reach of `close_times`, so close those first.
 
