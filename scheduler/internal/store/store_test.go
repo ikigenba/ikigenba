@@ -1303,7 +1303,7 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 	// course returns every step's answers. The schema changes after the step
 	// numbered change, and never when it is 0.
 	course := func(t *testing.T, change int, statements ...string) [][]any {
-		f := newFixtureOver(t, first, 2, 3, 100)
+		f := newFixtureOver(t, first, 2, 3, 4)
 		for _, q := range statements {
 			ok(t, f.write(q))
 		}
@@ -1333,6 +1333,10 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 		say(f.s.ByID(ctx, "unknown"))
 		say(f.s.Mark(ctx, a.ID))
 		say(f.s.Schedule(ctx, a.ID))
+		// Someone with a call gets no other, and this is the last email of the
+		// day that a visitor can cause, so the next one is refused for that.
+		say(f.s.Hold(ctx, request("owner@example.com", noon.Add(2*time.Hour))))
+		say(f.s.Hold(ctx, request("c@example.com", noon.Add(2*time.Hour))))
 		say(f.s.Mark(ctx, b.ID))
 		say(f.s.Remind(ctx, a.ID))
 		say(f.s.Remind(ctx, a.ID))
