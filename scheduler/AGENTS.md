@@ -87,8 +87,8 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns:
 
-- Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails.
-- The invitation arrives and is usable at an address that is not Google's.
+- Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
+- The invitation arrives and is usable at an address that is not Google's. Not tested: the owner has no such address and chose on 2026-12-26 not to wait for one.
 - A reply to an email goes to both reply addresses. If Gmail keeps only one, the design changes to the owner's alone.
 - The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the sending account's domain.
 - An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told.
@@ -138,7 +138,7 @@ What Google and the two accounts need, once for a space:
 
 Until all but DKIM is done visitors see every time taken, and the owner's screen names the account that is missing. The same happens when a connection breaks later: reconnecting it in connections is the whole repair, and the next pass, within minutes, notices. Then the owner opens his first hours; nothing is open until he does.
 
-Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`.
+Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`, those marked not tested aside.
 
 ## Changing a setting
 
