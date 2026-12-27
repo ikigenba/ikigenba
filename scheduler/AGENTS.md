@@ -171,6 +171,8 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 scheduler ships in the suite release: `devctl build <sha|tag>` builds it with every other app, its part of the release holding `bin/scheduler`, `etc/` and `share/icon.svg`, and `devctl deploy <space> <sha|tag>` deploys that release. Its two secrets, `SCHEDULER_MEET_URL` and `SCHEDULER_GOOGLE_KEY`, are put in the developer's secret store and pushed with `devctl secrets push <space> scheduler` before the first deploy that needs them, which is otherwise refused. Of its services file it uses auth, telemetry and scheduler itself, whose URL the emails' links are built on. It reaches Google outbound. The host's backup archives `state/` whole, so `scheduler.db` is taken with it; it holds the visitors' names, addresses, phone numbers, notes and links.
 
+**Before going back to release-123 or earlier**, let the waiting emails go out. Those releases do not know the visitor's "scheduled" email or the owner's moved one and drop any still waiting, so a visitor whose call was confirmed while Gmail refused would get no link, and nothing would show it.
+
 Before the first deploy the Google side is set up (see Google access). DKIM signing is on for the domain of the owner's account, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam. Then the owner opens his first hours; nothing is open until he does.
 
 Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`, those marked not tested aside.
