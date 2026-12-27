@@ -109,26 +109,3 @@ func (s *Store) MailFailed(ctx context.Context, id int64) error {
 		return exec(ctx, tx, "UPDATE mails SET attempts = attempts + 1, due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END WHERE id = ?", now, id)
 	})
 }
-
-// Learn records the user id of an account's address.
-func (s *Store) Learn(ctx context.Context, email, userID string) error {
-	return s.write(ctx, func(tx *sql.Tx, _ int64) error {
-		return exec(ctx, tx, "INSERT INTO accounts (email, user_id) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET user_id = excluded.user_id", key(email), userID)
-	})
-}
-
-// UserID returns the user id recorded for an address, empty when none is.
-func (s *Store) UserID(ctx context.Context, email string) (string, error) {
-	var id string
-	err := s.read(ctx, func(tx *sql.Tx, _ int64) error {
-		err := tx.QueryRowContext(ctx, "SELECT user_id FROM accounts WHERE email = ?", key(email)).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		return "", err
-	}
-	return id, nil
-}

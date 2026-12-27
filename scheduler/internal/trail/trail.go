@@ -12,7 +12,7 @@ const (
 	TimesChanged = "times.changed"
 	// MailFinished names an attempt at an email, or one dropped.
 	MailFinished = "mail.finished"
-	// AccountChanged names a Google account that started or stopped working.
+	// AccountChanged names a change in whether Google works for the scheduler.
 	AccountChanged = "account.changed"
 	// WorkFailed names a step of the background work the store failed.
 	WorkFailed = "work.failed"

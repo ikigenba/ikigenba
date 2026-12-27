@@ -110,7 +110,7 @@ func TestArguments(t *testing.T) {
 	same(t, got, want)
 }
 
-// R-KUHV-KSNL
+// R-5ZV4-40SU
 func TestAnswerShapes(t *testing.T) {
 	_ = tools.Person(struct {
 		ID, Name, Email, Phone, Note, Zone string
@@ -121,10 +121,19 @@ func TestAnswerShapes(t *testing.T) {
 		Opened                   bool
 		Call                     *tools.Person
 	}{})
+	_ = tools.Refusal(struct {
+		Operation          string
+		Status             int
+		Error, Description string
+	}{})
+	_ = tools.Google(struct {
+		State   string
+		Refusal *tools.Refusal
+	}{})
 	_ = tools.TimesResult(struct {
-		Zone           string
-		Times          []tools.Time
-		BrokenAccounts []string
+		Zone   string
+		Times  []tools.Time
+		Google tools.Google
 	}{})
 	_ = tools.ChangeResult(struct {
 		Zone    string
@@ -145,7 +154,7 @@ func TestAnswerShapes(t *testing.T) {
 		`{"time":"2027-01-07T16:00:00Z","date":"Thursday, January 7","hours":"10:00–11:00 AM","state":"open","opened":true},`+
 		`{"time":"2027-01-08T17:00:00Z","date":"Friday, January 8","hours":"11:00 AM–12:00 PM","state":"held","opened":true,"call":`+person(held, "hana")+`,"hold_ends":"2027-01-04T16:00:00Z"}},`+
 		`{"time":"2027-01-11T15:00:00Z","date":"Monday, January 11","hours":"9:00–10:00 AM","state":"scheduled","opened":true,"call":`+person(scheduled, "sven")+`}}`+
-		`],"broken_accounts":[]}`)
+		`],"google":{"state":"unknown"}}`)
 	same(t, r.answered(t, "cancel_call", tools.CallArgs{Call: scheduled.ID}),
 		`{"call":"`+scheduled.ID+`","time":"2027-01-11T15:00:00Z","date":"Monday, January 11","hours":"9:00–10:00 AM"}`)
 }
@@ -168,7 +177,7 @@ func TestOnlyTheOwner(t *testing.T) {
 		{"cancel_call", tools.CallArgs{Call: "unknown"}},
 	}
 	before := r.answered(t, "list_times", tools.NoArgs{})
-	strangers := []identity.Caller{sending, {UserID: "user-other", Email: "other@example.com"}, {UserID: "user-nobody"}}
+	strangers := []identity.Caller{acted, {UserID: "user-other", Email: "other@example.com"}, {UserID: "user-nobody"}}
 	for _, failing := range []bool{false, true} {
 		r.db.SetFailing(failing)
 		for _, c := range strangers {
@@ -190,7 +199,7 @@ func TestOnlyTheOwner(t *testing.T) {
 		{"close_times", map[string]any{"from": "2027-01-07", "to": "2027-01-07", "days": []string{"sunday"}, "start_hour": 9, "end_hour": 10}},
 		{"cancel_call", map[string]any{"call": 7}},
 	} {
-		mine, theirs := r.call(t, owner, x.name, x.args), r.call(t, sending, x.name, x.args)
+		mine, theirs := r.call(t, owner, x.name, x.args), r.call(t, acted, x.name, x.args)
 		if !mine.IsError() || strings.Contains(encode(t, theirs), tools.RefuseNotOwner) {
 			t.Fatalf("%s: %s", x.name, encode(t, theirs))
 		}
@@ -219,7 +228,7 @@ func TestStoreFailure(t *testing.T) {
 	same(t, r.answered(t, "list_times", tools.NoArgs{}), before)
 }
 
-// R-KWXO-CC4Z
+// R-6130-HSJJ
 func TestListTimes(t *testing.T) {
 	r := newRig(t, at(4, 9).Add(30*time.Minute))
 	r.schedule(t, at(7, 9), "past")
@@ -248,7 +257,7 @@ func TestListTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	zone := r.settings.Location()
-	want := tools.TimesResult{Zone: "America/Chicago", BrokenAccounts: []string{}}
+	want := tools.TimesResult{Zone: "America/Chicago", Google: tools.Google{State: calls.GoogleUnknown}}
 	for _, h := range hours {
 		moment := when.At(h.Start, zone)
 		x := tools.Time{Time: when.ID(h.Start), Date: moment.Date, Hours: moment.Time, State: h.State, Opened: h.Opened}
@@ -289,18 +298,34 @@ func TestListTimes(t *testing.T) {
 	}
 }
 
-// R-KWXO-CC4Z
-func TestListTimesNamesBrokenAccounts(t *testing.T) {
-	r := newRig(t, morning)
-	same(t, r.answered(t, "list_times", tools.NoArgs{}), `{"zone":"America/Chicago","times":[],"broken_accounts":[]}`)
-	// Nobody's user id is known, so a pass finds both accounts broken.
-	r.engine.Start(context.Background())
-	select {
-	case <-r.passed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no pass ended")
+// R-6130-HSJJ R-5ZV4-40SU
+func TestListTimesTellsHowGoogleAnswers(t *testing.T) {
+	for _, x := range []struct {
+		name, want string
+		told       map[string]reply
+	}{
+		{"working", `{"state":"working"}`, nil},
+		{"token refused", `{"state":"refusing","refusal":{"operation":"token","status":400,"error":"made_up_code","description":"made-up words"}}`,
+			map[string]reply{"token": {400, `{"error":"made_up_code","error_description":"made-up words"}`}}},
+		{"calendar refused", `{"state":"refusing","refusal":{"operation":"events.list","status":403,"error":"madeUpReason","description":"other words"}}`,
+			map[string]reply{"events.list": {403, `{"error":{"errors":[{"reason":"madeUpReason"}],"message":"other words"}}`}}},
+		{"refused without a word", `{"state":"refusing","refusal":{"operation":"token","status":401,"error":"","description":""}}`,
+			map[string]reply{"token": {401, ``}}},
+		{"unavailable", `{"state":"unavailable"}`, map[string]reply{"events.list": {503, `{"error":{"message":"made-up words"}}`}}},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			r := newRig(t, morning)
+			same(t, r.answered(t, "list_times", tools.NoArgs{}), `{"zone":"America/Chicago","times":[],"google":{"state":"unknown"}}`)
+			r.google.connect(x.told)
+			r.engine.Start(context.Background())
+			select {
+			case <-r.passed:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no pass ended")
+			}
+			same(t, r.answered(t, "list_times", tools.NoArgs{}), `{"zone":"America/Chicago","times":[],"google":`+x.want+`}`)
+		})
 	}
-	same(t, r.list(t).BrokenAccounts, []string{"calendar@example.com", "bot@example.com"})
 }
 
 // R-KY5K-Q3VO

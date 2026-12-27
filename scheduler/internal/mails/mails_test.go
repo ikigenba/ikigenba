@@ -37,7 +37,7 @@ func config() mails.Config {
 	return mails.Config{Base: base, Settings: settings.Settings{
 		OwnerName: "Sam Öwner", OwnerEmail: "sam@example.com", OwnerPhone: "(218) 555-0100",
 		MeetURL: "https://meet.example.com/abc-defg-hij", TimeZone: "America/Chicago",
-		CalendarAccount: "calendar@example.com", SendingAccount: "sending@example.com",
+		GoogleAccount: "account@example.com",
 	}}
 }
 
@@ -285,13 +285,13 @@ func TestVisitorEmailsNeedAnAddress(t *testing.T) {
 	}
 }
 
-// R-QD2B-2HL8
+// R-5XFB-CHBG
 func TestHeaders(t *testing.T) {
 	b := booking()
 	for _, kind := range allMails {
-		for _, sending := range []string{"sending@example.com", "sam@example.com"} {
+		for _, account := range []string{"account@example.com", "sam@example.com"} {
 			cfg := config()
-			cfg.Settings.SendingAccount = sending
+			cfg.Settings.GoogleAccount = account
 			raw := build(t, cfg, kind, b)
 			if rest := strings.ReplaceAll(string(raw), "\r\n", ""); strings.ContainsAny(rest, "\r\n") {
 				t.Errorf("%s: a line does not end in CRLF", kind)
@@ -313,11 +313,7 @@ func TestHeaders(t *testing.T) {
 			if slices.Contains(owner, kind) {
 				to, toName = "sam@example.com", ""
 			}
-			reply := []string{"sam@example.com"}
-			if sending != "sam@example.com" {
-				reply = append(reply, sending)
-			}
-			for name, want := range map[string][]string{"From": {sending}, "To": {to}, "Reply-To": reply} {
+			for name, want := range map[string][]string{"From": {account}, "To": {to}, "Reply-To": {"sam@example.com"}} {
 				list, err := h.AddressList(name)
 				if err != nil {
 					t.Fatal(err)

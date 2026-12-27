@@ -55,11 +55,10 @@ func (h *handler) admitOwner(w http.ResponseWriter, r *http.Request) bool {
 func (h *handler) getOwner(w http.ResponseWriter, r *http.Request) {
 	now := h.cfg.Now()
 	data := ownerPage{
-		site:           h.site(now),
-		Zone:           when.Name(h.owner),
-		TimesURL:       timesPath,
-		Broken:         h.cfg.Calls.Broken(),
-		ConnectionsURL: urls.Connections(h.cfg.ServicesPath),
+		site:     h.site(now),
+		Zone:     when.Name(h.owner),
+		TimesURL: timesPath,
+		Google:   h.cfg.Calls.Google().State,
 	}
 	var mondays []time.Time
 	for _, day := range h.grid.Days(now) {

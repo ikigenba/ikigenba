@@ -3,9 +3,15 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -43,8 +49,11 @@ import (
 const (
 	meetURL       = "https://meet.example.com/abc-defg-hij"
 	ownerEmail    = "owner@example.test"
-	calendarEmail = "calendar@example.test"
-	sendingEmail  = "sending@example.test"
+	account       = "account@example.test"
+	signer        = "signer@example.test"
+	keyID         = "made-up-key-id"
+	accessToken   = "made-up-access-token-of-some-length"
+	sandboxGoogle = "sandbox-google"
 	ownBase       = "https://scheduler.example.test"
 	stopReason    = "test stop"
 	patience      = 10 * time.Second
@@ -59,11 +68,38 @@ var (
 	owner = identity.Caller{UserID: "user-owner", Email: ownerEmail}
 )
 
+// private is the key every run signs with, made by the test process.
+var private = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
+// pemText is that key as Google writes one.
+var pemText = sync.OnceValue(func() string {
+	der, err := x509.MarshalPKCS8PrivateKey(private())
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+})
+
+// keyText is it as the setting carries it.
+var keyText = sync.OnceValue(func() string {
+	text, err := json.Marshal(map[string]string{"client_email": signer, "private_key_id": keyID, "private_key": pemText()})
+	if err != nil {
+		panic(err)
+	}
+	return string(text)
+})
+
 func settingsEnv() map[string]string {
 	return map[string]string{
 		"SCHEDULER_OWNER_NAME": "Robin Fields", "SCHEDULER_OWNER_EMAIL": ownerEmail, "SCHEDULER_OWNER_PHONE": "(218) 555-0100",
 		"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_HOURS": "9-17", "SCHEDULER_TIME_ZONE": "America/Chicago",
-		"SCHEDULER_CALENDAR_ACCOUNT": calendarEmail, "SCHEDULER_SENDING_ACCOUNT": sendingEmail,
+		"SCHEDULER_GOOGLE_ACCOUNT": account, "SCHEDULER_GOOGLE_KEY": keyText(),
 		"SCHEDULER_REQUESTS_PER_HOUR": "1000", "SCHEDULER_MAX_HOLDS": "1000", "SCHEDULER_EMAILS_PER_DAY": "1000",
 	}
 }
@@ -163,13 +199,40 @@ func (r *countingReader) Read(p []byte) (int, error) {
 }
 
 type seenRequest struct {
-	Method, Path string
-	Query        url.Values
-	Header       http.Header
-	Body         []byte
+	Method, URL string
+	Header      http.Header
+	Body        []byte
 }
 
-// fakeGoogle is the transport of the client a run is handed: a calendar that
+// assertion returns the statement a token request carries.
+func (r seenRequest) assertion() string {
+	form, err := url.ParseQuery(string(r.Body))
+	if err != nil {
+		return ""
+	}
+	return form.Get("assertion")
+}
+
+// signed says whether a statement was signed with the test's key and returns
+// its first two parts, decoded.
+func signed(assertion string) (header, claims []byte, ok bool) {
+	parts := strings.Split(assertion, ".")
+	if len(parts) != 3 {
+		return nil, nil, false
+	}
+	var decoded [3][]byte
+	for i, part := range parts {
+		var err error
+		if decoded[i], err = base64.RawURLEncoding.DecodeString(part); err != nil {
+			return nil, nil, false
+		}
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	return decoded[0], decoded[1], rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], decoded[2]) == nil
+}
+
+// fakeGoogle is the transport of the client a run is handed: a token endpoint
+// that gives a token for a statement signed with the test's key, a calendar that
 // keeps the events inserted and a mailbox that keeps the messages sent.
 type fakeGoogle struct {
 	bell     *bell
@@ -197,7 +260,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	g.mu.Lock()
-	g.requests = append(g.requests, seenRequest{r.Method, r.URL.Path, r.URL.Query(), r.Header.Clone(), body})
+	g.requests = append(g.requests, seenRequest{r.Method, r.URL.String(), r.Header.Clone(), body})
 	before := g.before
 	g.mu.Unlock()
 	g.bell.ring()
@@ -213,6 +276,15 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	const calendar = google.CalendarURL + "/calendars/primary/events"
 	id, byID := strings.CutPrefix(at, calendar+"/")
 	_, known := g.events[id]
+	if r.URL.String() == google.AccessURL && r.Method == http.MethodPost {
+		if _, _, ok := signed((seenRequest{Body: body}).assertion()); !ok {
+			return answer(r, 400, []byte(`{}`)), nil
+		}
+		return answer(r, 200, []byte(`{"access_token":"`+accessToken+`","expires_in":3600}`)), nil
+	}
+	if r.Header.Get("Authorization") != "Bearer "+accessToken {
+		return answer(r, 401, []byte(`{}`)), nil
+	}
 	switch {
 	case at == google.GmailURL+"/users/me/messages/send" && r.Method == http.MethodPost:
 		var sent struct{ Raw string }
@@ -259,17 +331,20 @@ func (g *fakeGoogle) set(before func(*http.Request, []byte) (*http.Response, err
 	g.before = before
 }
 
-func (g *fakeGoogle) count(match func(seenRequest) bool) int {
+// seen returns the requests that match, in order.
+func (g *fakeGoogle) seen(match func(seenRequest) bool) []seenRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	n := 0
+	var found []seenRequest
 	for _, r := range g.requests {
 		if match(r) {
-			n++
+			found = append(found, r)
 		}
 	}
-	return n
+	return found
 }
+
+func (g *fakeGoogle) count(match func(seenRequest) bool) int { return len(g.seen(match)) }
 
 func (g *fakeGoogle) sent() [][]byte {
 	g.mu.Lock()
@@ -280,24 +355,54 @@ func (g *fakeGoogle) sent() [][]byte {
 func (g *fakeGoogle) held() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.events) }
 
 func isList(r seenRequest) bool {
-	return r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/events")
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL, google.CalendarURL+"/calendars/primary/events?")
 }
 
-func tokenFor(userID string) string { return "token-of-" + userID }
+func isToken(r seenRequest) bool { return r.URL == google.AccessURL }
 
-// fakeBroker answers as connections does, unless answer is set.
-func fakeBroker(t *testing.T, answer http.HandlerFunc) string {
+func anyRequest(seenRequest) bool { return true }
+
+// watched is a socket of the connections service that nothing is to reach.
+type watched struct {
+	name string
+	ln   net.Listener
+}
+
+func watch(t *testing.T) *watched {
 	t.Helper()
-	if answer == nil {
-		answer = func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token": tokenFor(r.Header.Get("X-User-Id")), "expires": "2099-01-01T00:00:00Z",
-				"account": r.Header.Get("X-User-Email"), "scopes": []string{google.CalendarScope, google.MailScope},
-			})
-		}
+	w := &watched{name: filepath.Join(shortDir(t), "connections")}
+	var err error
+	if w.ln, err = net.Listen("unix", w.name); err != nil {
+		t.Fatal(err)
 	}
-	return serveSocket(t, "connections", answer)
+	t.Cleanup(func() { _ = w.ln.Close() })
+	return w
+}
+
+// untouched connects itself and proves that this is the first connection:
+// they are accepted in the order they were made.
+func (w *watched) untouched(t *testing.T) {
+	t.Helper()
+	const mark = "the test itself"
+	own, err := net.Dial("unix", w.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, written := io.WriteString(own, mark)
+	if err := errors.Join(written, own.Close()); err != nil {
+		t.Fatal(err)
+	}
+	first, err := w.ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if err := first.SetReadDeadline(time.Now().Add(patience)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(first); err != nil || string(got) != mark {
+		t.Errorf("connections was asked %q, %v", got, err)
+	}
 }
 
 func serveSocket(t *testing.T, name string, h http.Handler) string {
@@ -356,6 +461,7 @@ type rig struct {
 	env         map[string]string
 	bell        *bell
 	google      *fakeGoogle
+	connections *watched
 	sink        *ringingSink
 	out, errout *safeOutput
 	ln          net.Listener
@@ -386,11 +492,12 @@ func newRig(t *testing.T) *rig {
 	}
 	b := new(bell)
 	r := &rig{
-		env: settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]json.RawMessage{}}, sink: &ringingSink{bell: b},
+		connections: watch(t),
+		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]json.RawMessage{}}, sink: &ringingSink{bell: b},
 		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant, address: "192.0.2.7",
 	}
 	r.env["LISTEN_PID"], r.env["LISTEN_FDS"], r.env["NOTIFY_SOCKET"] = "241", "1", notify.LocalAddr().String()
-	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", fakeBroker(t, nil)), entry("scheduler", ownBase, ""))
+	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", r.connections.name), entry("scheduler", ownBase, ""))
 	r.p = cli.Process{
 		LookupEnv: func(key string) (string, bool) {
 			r.mu.Lock()
@@ -427,15 +534,6 @@ func newRig(t *testing.T) *rig {
 		_ = ln.Close()
 	})
 	return r
-}
-
-// connected records both accounts' user ids in the database the run will open,
-// as requests from their owners do.
-func (r *rig) connected(t *testing.T) {
-	t.Helper()
-	r.records(t, func(ctx context.Context, s *store.Store) error {
-		return errors.Join(s.Learn(ctx, calendarEmail, "user-calendar"), s.Learn(ctx, sendingEmail, "user-sending"))
-	})
 }
 
 // records runs f over the store of the rig's directory while no run has it.
@@ -489,6 +587,7 @@ func (r *rig) wait(t *testing.T) int {
 		assertCode(t, code)
 		r.checkNames(t)
 		r.checkKeys(t)
+		r.connections.untouched(t) // R-52XT-S7S3
 		return code
 	case <-time.After(2 * patience):
 		t.Fatal("Run did not return")
@@ -496,12 +595,12 @@ func (r *rig) wait(t *testing.T) int {
 	}
 }
 
-// checkNames holds every run of this package to R-L316-96UG.
+// checkNames holds every run of this package to R-62AW-VKA8.
 func (r *rig) checkNames(t *testing.T) {
 	t.Helper()
 	allowed := []string{
 		trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled, trail.TimesChanged, trail.MailFinished, trail.AccountChanged, trail.WorkFailed,
-		"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "sibling.called", "google.called",
+		"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "google.called",
 	}
 	for _, e := range r.sink.Events() {
 		if !slices.Contains(allowed, e.Name) {
@@ -510,10 +609,10 @@ func (r *rig) checkNames(t *testing.T) {
 	}
 }
 
-// checkKeys holds every run of this package to R-F9AG-GNB0.
+// checkKeys holds every run of this package to R-ARV1-IOAF.
 func (r *rig) checkKeys(t *testing.T) {
 	t.Helper()
-	allowed := []string{"DRAIN_SECONDS", "IKIGENBA_SERVICES", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET"}
+	allowed := []string{"DRAIN_SECONDS", "IKIGENBA_SANDBOX", "IKIGENBA_SERVICES", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET"}
 	for key := range settingsEnv() {
 		allowed = append(allowed, key)
 	}
@@ -617,11 +716,16 @@ func decode[T any](t *testing.T, result mcp.Result) T {
 	return envelope.Structured
 }
 
+func (r *rig) list(t *testing.T) tools.TimesResult {
+	t.Helper()
+	return decode[tools.TimesResult](t, r.call(t, "list_times", struct{}{}))
+}
+
 // times returns what list_times answers, by hour.
 func (r *rig) times(t *testing.T) map[string]tools.Time {
 	t.Helper()
 	found := map[string]tools.Time{}
-	for _, hour := range decode[tools.TimesResult](t, r.call(t, "list_times", struct{}{})).Times {
+	for _, hour := range r.list(t).Times {
 		found[hour.Time] = hour
 	}
 	return found
@@ -711,7 +815,9 @@ func (r *rig) sentTo(t *testing.T, n int) [][]byte {
 	return r.google.sent()
 }
 
-func assertTree(t *testing.T, dir string) {
+// assertTree holds what a run may leave in its directory; besides names what
+// may be in state beside the database.
+func assertTree(t *testing.T, dir string, besides ...string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -726,7 +832,7 @@ func assertTree(t *testing.T, dir string) {
 	}
 	found := false
 	for _, file := range entries {
-		if !strings.HasPrefix(file.Name(), "scheduler.db") {
+		if !strings.HasPrefix(file.Name(), "scheduler.db") && !slices.Contains(besides, file.Name()) {
 			t.Fatalf("unexpected state entry %s", file.Name())
 		}
 		found = found || file.Name() == "scheduler.db" && file.Type().IsRegular()

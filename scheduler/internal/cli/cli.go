@@ -51,7 +51,7 @@ description = "Lets visitors schedule a video call with the owner."
 default = false
 mcp = true
 guests = true
-secrets = ["SCHEDULER_MEET_URL"]
+secrets = ["SCHEDULER_GOOGLE_KEY", "SCHEDULER_MEET_URL"]
 
 [env]
 SCHEDULER_OWNER_NAME = "Michael Greenly"
@@ -59,8 +59,7 @@ SCHEDULER_OWNER_EMAIL = "mike@michaelgreenly.dev"
 SCHEDULER_OWNER_PHONE = "(218) 380-7803"
 SCHEDULER_HOURS = "9-17"
 SCHEDULER_TIME_ZONE = "America/Chicago"
-SCHEDULER_CALENDAR_ACCOUNT = "mike@michaelgreenly.dev"
-SCHEDULER_SENDING_ACCOUNT = "bot@michaelgreenly.dev"
+SCHEDULER_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"
 SCHEDULER_REQUESTS_PER_HOUR = "5"
 SCHEDULER_MAX_HOLDS = "5"
 SCHEDULER_EMAILS_PER_DAY = "30"
@@ -79,7 +78,8 @@ group = "application"
 // NginxConf hides the suite's internal bus paths at the public host.
 const NginxConf = "location = /events { return 404; }\nlocation = /declarations { return 404; }\n"
 
-// Process carries the process boundary and runtime dependencies.
+// Process carries the process boundary and runtime dependencies. A nil HTTP is
+// the stand-in Google in a sandbox and the client of DefaultHTTP elsewhere.
 type Process struct {
 	Args      []string
 	LookupEnv func(key string) (string, bool)

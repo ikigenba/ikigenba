@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
@@ -129,7 +132,7 @@ func assertTrailEnds(t *testing.T, r *rig) {
 	}
 }
 
-// R-FAIC-UF1P
+// R-AWQN-1R97
 func TestRunKeepsItsRecordsUnderDir(t *testing.T) {
 	first := newRig(t)
 	first.start(t)
@@ -167,10 +170,6 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	r.clock(early)
 	r.start(t)
 	r.passed(t, 1)
-	for id, email := range map[string]string{"user-calendar": calendarEmail, "user-sending": sendingEmail} {
-		r.do(t, http.MethodGet, "/", nil, identity.Caller{UserID: id, Email: email})
-	}
-	r.pass(t)
 	r.open(t, "1999-01-07", "1999-01-07", 10, 11)
 	r.open(t, "1999-01-14", "1999-01-14", 10, 11)
 	later := start.AddDate(0, 0, 7)
@@ -211,10 +210,9 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	}
 }
 
-// R-F9AG-GNB0
+// R-ARV1-IOAF
 func TestRunReadsOnlyItsOwnEnvironment(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	r.start(t)
 	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
@@ -253,7 +251,6 @@ func TestRunReadsRandomnessOneAtATime(t *testing.T) {
 	r := newRig(t)
 	random := new(loneReader)
 	r.p.Rand = random
-	r.connected(t)
 	r.start(t)
 	r.open(t, "2027-01-07", "2027-01-15", 9, 17)
 	var holds, visits sync.WaitGroup
@@ -308,30 +305,88 @@ type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// R-F5MR-BC2X
+// replaceTransport puts f in place of the process's default transport.
+func replaceTransport(t *testing.T, f transportFunc) {
+	t.Helper()
+	previous := http.DefaultTransport
+	http.DefaultTransport = f
+	t.Cleanup(func() { http.DefaultTransport = previous })
+}
+
+// contents returns what a folder holds, by path, and when it was changed.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	files := os.DirFS(dir)
+	err := fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		var body []byte
+		if !entry.IsDir() {
+			if body, err = fs.ReadFile(files, path); err != nil {
+				return err
+			}
+		}
+		found[path] = fmt.Sprintf("%s %s %q", info.Mode(), info.ModTime(), body)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// R-APF8-R4T1 R-B6HU-3X6R
 func TestRunNilDefaults(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	t.Chdir(r.p.Dir)
 	socket := serveSocket(t, "telemetry", telemetry.IngestHandler(r.sink))
-	path := servicesFile(t, entry("connections", "", fakeBroker(t, nil)), entry("scheduler", ownBase, ""), entry(telemetry.ServiceName, "", socket))
+	path := servicesFile(t, entry("connections", "", r.connections.name), entry("scheduler", ownBase, ""), entry(telemetry.ServiceName, "", socket))
 	r.env[services.Variable] = path
 	t.Setenv(services.Variable, path)
+
+	// A stand-in's folder that would refuse everything and block the hour.
+	folder := filepath.Join("state", sandboxGoogle)
+	conflict := fmt.Sprintf(`{"start":{"dateTime":%q},"end":{"dateTime":%q}}`, callStart.Format(time.RFC3339), callStart.Add(time.Hour).Format(time.RFC3339))
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(folder, "events"), 0o700),
+		os.WriteFile(filepath.Join(folder, "events", "conflict1.json"), []byte(conflict), 0o600),
+		os.WriteFile(filepath.Join(folder, "refuse"), []byte("outage token calendar gmail"), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	before := contents(t, folder)
+	lookup := r.p.LookupEnv
+	r.p.LookupEnv = func(key string) (string, bool) {
+		value, ok := lookup(key)
+		if key == "IKIGENBA_SANDBOX" {
+			value = "a value of a variable that is not there"
+		}
+		return value, ok
+	}
 
 	// The client DefaultHTTP returns goes through the process's default
 	// transport, which this test stands a fake Google in for.
 	unbounded := atomic.Bool{}
-	previous := http.DefaultTransport
-	http.DefaultTransport = transportFunc(func(req *http.Request) (*http.Response, error) {
+	replaceTransport(t, func(req *http.Request) (*http.Response, error) {
 		if _, ok := req.Context().Deadline(); !ok {
 			unbounded.Store(true)
 		}
 		return r.google.RoundTrip(req)
 	})
-	t.Cleanup(func() { http.DefaultTransport = previous })
 
 	r.p.Dir, r.p.Unsetenv, r.p.Sink, r.p.After, r.p.HTTP = "", nil, nil, nil, nil
 	r.start(t)
+	// Every answer to list_times rings for the next look.
+	r.bell.wait(t, "Google working", func() bool { return r.list(t).Google.State == calls.GoogleWorking })
+	if r.google.count(isToken) == 0 || r.google.count(isList) == 0 {
+		t.Fatal("Google was not asked for a token and the list")
+	}
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
 	r.hold(t, callStart, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
 	link := linkIn(t, r.sentTo(t, 1)[0])
@@ -344,18 +399,146 @@ func TestRunNilDefaults(t *testing.T) {
 	if unbounded.Load() {
 		t.Fatal("a request to Google had no time limit")
 	}
-	assertTree(t, ".")
+	if after := contents(t, folder); !maps.Equal(before, after) {
+		t.Fatalf("the stand-in's folder went from %v to %v", before, after)
+	}
+	assertTree(t, ".", sandboxGoogle)
 	assertTrailEnds(t, r)
 }
 
-// R-F5MR-BC2X
+// R-APF8-R4T1 R-AWQN-1R97 R-B6HU-3X6R
+func TestRunInASandboxUsesTheStandIn(t *testing.T) {
+	for _, value := range []string{"1", "", "false"} {
+		t.Run("set to "+strconv.Quote(value), func(t *testing.T) {
+			r := newRig(t)
+			r.env["IKIGENBA_SANDBOX"] = value
+			r.p.HTTP = nil
+			dir := r.p.Dir
+			if value == "" {
+				t.Chdir(dir)
+				r.p.Dir = ""
+			}
+			var outside atomic.Int32
+			replaceTransport(t, func(*http.Request) (*http.Response, error) {
+				outside.Add(1)
+				return nil, errors.New("a request left the sandbox")
+			})
+			files := os.DirFS(filepath.Join(dir, "state", sandboxGoogle))
+			// The trail rings after each answer of Google's, whose file is then there.
+			file := func(path string) (body []byte) {
+				t.Helper()
+				r.bell.wait(t, path, func() bool {
+					var err error
+					body, err = fs.ReadFile(files, path)
+					return err == nil
+				})
+				return body
+			}
+
+			r.start(t)
+			r.passed(t, 1)
+			if state := r.list(t).Google.State; state != calls.GoogleWorking {
+				t.Fatalf("Google is %q", state)
+			}
+			r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+			r.hold(t, callStart, visitorForm())
+			link := linkIn(t, file("mails/000001.eml"))
+			r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
+			r.holds(t, callStart, store.Scheduled)
+			event := "events/" + r.times(t)[when.ID(callStart)].Call.ID + ".json"
+			file(event)
+			r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
+			r.holds(t, callStart, "")
+			r.bell.wait(t, "the event's removal", func() bool {
+				_, err := fs.Stat(files, event)
+				return errors.Is(err, fs.ErrNotExist)
+			})
+			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
+				t.Fatalf("Run = %d, %q", code, r.errout.String())
+			}
+			if n := outside.Load(); n != 0 {
+				t.Fatalf("%d requests left the sandbox", n)
+			}
+			assertTree(t, dir, sandboxGoogle)
+		})
+	}
+}
+
+// assertTokenRequest proves that a request is the token request for the run's
+// key and account at a time.
+func assertTokenRequest(t *testing.T, r seenRequest, at time.Time) {
+	t.Helper()
+	form, err := url.ParseQuery(string(r.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Method != http.MethodPost || r.URL != google.AccessURL || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" ||
+		len(form) != 2 || !slices.Equal(form["grant_type"], []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}) || len(form["assertion"]) != 1 {
+		t.Fatalf("%s %s of %d fields", r.Method, r.URL, len(form))
+	}
+	header, claims, ok := signed(r.assertion())
+	if !ok {
+		t.Fatal("the statement is not signed with the key")
+	}
+	issued := at.Add(-google.Skew).Unix()
+	for _, part := range []struct {
+		got  []byte
+		want map[string]any
+	}{
+		{header, map[string]any{"alg": "RS256", "typ": "JWT", "kid": keyID}},
+		{claims, map[string]any{
+			"iss": signer, "sub": account, "scope": google.CalendarScope + " " + google.MailScope, "aud": google.AccessURL,
+			"iat": float64(issued), "exp": float64(issued + 3600),
+		}},
+	} {
+		var got map[string]any
+		if err := json.Unmarshal(part.got, &got); err != nil || !maps.Equal(got, part.want) {
+			t.Fatalf("the statement says %s, %v; want %v", part.got, err, part.want)
+		}
+	}
+}
+
+// R-51PX-EG1E
+func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
+	r := newRig(t)
+	r.start(t)
+	r.passed(t, 1)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+	// Each hour the token is spent, and another's request leads to the next.
+	at := []time.Time{runInstant, runInstant.Add(time.Hour), runInstant.Add(2 * time.Hour), runInstant.Add(3 * time.Hour)}
+
+	r.clock(at[1])
+	stranger := identity.Caller{UserID: "user-stranger", Email: "stranger@visitor.example"}
+	if status, _, _ := r.do(t, http.MethodPost, details(callStart), visitorForm(), stranger); status != http.StatusOK {
+		t.Fatalf("the request answers %d", status)
+	}
+	r.holds(t, callStart, store.Held)
+	link := linkIn(t, r.sentTo(t, 1)[0])
+
+	r.clock(at[2])
+	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, owner)
+	r.holds(t, callStart, store.Scheduled)
+	r.sentTo(t, 2)
+
+	r.clock(at[3])
+	r.call(t, "cancel_call", map[string]string{"call": r.times(t)[when.ID(callStart)].Call.ID})
+	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
+	r.sentTo(t, 3)
+	r.stop(t)
+
+	asked := r.google.seen(isToken)
+	if len(asked) != len(at) {
+		t.Fatalf("%d token requests; want %d", len(asked), len(at))
+	}
+	for i, request := range asked {
+		assertTokenRequest(t, request, at[i])
+	}
+}
+
+// R-APF8-R4T1
 func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	delete(r.env, "NOTIFY_SOCKET")
-	// No service has a socket, so nothing in the bubble waits on one, and each
-	// pass is told by the two tokens it fails to get.
-	r.env[services.Variable] = servicesFile(t)
 	r.p.After = nil
 	synctest.Test(t, func(t *testing.T) {
 		ln := &idleListener{closed: make(chan struct{})}
@@ -365,8 +548,8 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		defer cancel()
 		code := cli.Run(ctx, r.p)
 		assertCode(t, code)
-		if asked := len(r.sink.named("sibling.called")); code != cli.ExitSuccess || asked != 3*2 {
-			t.Fatalf("Run = %d; connections was asked %d times", code, asked)
+		if lists := r.google.count(isList); code != cli.ExitSuccess || lists != 3 {
+			t.Fatalf("Run = %d; %d passes read the calendar", code, lists)
 		}
 	})
 }
@@ -422,7 +605,7 @@ func TestRunDatabaseOpenFailure(t *testing.T) {
 	}
 }
 
-// R-GQY1-AJXK
+// R-4ZA4-MWK0
 func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	r := newRig(t)
 	queued := make(chan string, 1)
@@ -452,7 +635,7 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	assertNoNotification(t, r.notify)
 }
 
-// R-GQY1-AJXK
+// R-4ZA4-MWK0
 func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 	silent := func(req *http.Request, _ []byte) (*http.Response, error) {
 		<-req.Context().Done()
@@ -466,15 +649,10 @@ func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 		{"no services variable", func(_ *testing.T, r *rig) { delete(r.env, services.Variable) }},
 		{"no services file", func(t *testing.T, r *rig) { r.env[services.Variable] = filepath.Join(t.TempDir(), "absent") }},
 		{"no entry", func(t *testing.T, r *rig) { r.env[services.Variable] = servicesFile(t) }},
-		{"a silent connections", func(t *testing.T, r *rig) {
-			socket := fakeBroker(t, func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() })
-			r.env[services.Variable] = servicesFile(t, entry("connections", "", socket))
-		}},
 		{"a silent Google", func(_ *testing.T, r *rig) { r.google.set(silent) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			r.connected(t)
 			r.env["DRAIN_SECONDS"] = "1"
 			tc.change(t, r)
 			if _, notifies := r.env["NOTIFY_SOCKET"]; notifies {
@@ -551,7 +729,6 @@ func TestRunCutsOffUnfinishedRequests(t *testing.T) {
 // R-GVTM-TMWC
 func TestRunLetsWorkInProgressFinish(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	let := make(chan struct{})
 	entered, abandoned := waitTool(r, let)
 	sending := make(chan struct{}, 1)
@@ -610,7 +787,6 @@ func TestRunLetsWorkInProgressFinish(t *testing.T) {
 // R-GX1J-7EN1 R-GTDU-23EY
 func TestRunStopsItsEngineBeforeItsTrail(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	r.env["DRAIN_SECONDS"] = "1"
 	sending := make(chan struct{}, 1)
 	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
@@ -684,7 +860,6 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 // R-F36Y-JSLJ
 func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	after := r.p.After
 	asked := make(chan time.Duration, 8)
 	r.p.After = func(d time.Duration) <-chan time.Time { asked <- d; return after(d) }
@@ -704,7 +879,7 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 			t.Errorf("a timer of %s", d)
 		}
 	}
-	sent := r.google.count(func(seenRequest) bool { return true })
+	sent := r.google.count(anyRequest)
 	if told := len(r.sink.named("google.called")); r.passes() != 2 || r.google.held() != 1 || sent == 0 || told != sent {
 		t.Fatalf("%d passes; %d requests to Google, %d through HTTP", r.passes(), told, sent)
 	}
@@ -713,8 +888,6 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 // R-GX1J-7EN1
 func TestRunStartsNoPassBeforeItIsReady(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
-	r.env[services.Variable] = servicesFile(t)
 	lookup := r.p.LookupEnv
 	synctest.Test(t, func(t *testing.T) {
 		ln := &idleListener{closed: make(chan struct{})}
@@ -733,7 +906,7 @@ func TestRunStartsNoPassBeforeItIsReady(t *testing.T) {
 		go func() { done <- cli.Run(ctx, r.p) }()
 		// All that can happen before READY=1 has happened once Wait returns.
 		synctest.Wait()
-		early := r.passes() + len(r.sink.named("sibling.called"))
+		early := r.passes() + r.google.count(anyRequest)
 		close(tell)
 		synctest.Wait()
 		if early != 0 || r.passes() != 1 {
@@ -778,7 +951,6 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 	} {
 		t.Run(tc.setting, func(t *testing.T) {
 			r := newRig(t)
-			r.connected(t)
 			r.env[tc.setting] = "1"
 			r.start(t)
 			r.open(t, "2027-01-07", "2027-01-07", 10, 13)
@@ -805,15 +977,13 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 	}
 }
 
-// R-6BT0-MV7Q
+// R-50I1-0OAP
 func TestRunServesItsPagesWithItsServicesFile(t *testing.T) {
-	const auth, broker = "https://sign-in.example.org", "https://accounts.example.org"
+	const auth = "https://sign-in.example.org"
 	r := newRig(t)
-	path := servicesFile(t, entry("auth", auth, ""), entry("connections", broker, ""))
+	path := servicesFile(t, entry("auth", auth, ""))
 	r.env[services.Variable] = path
 	r.start(t)
-	r.passed(t, 1) // which finds both accounts broken, so the screen links to where they are mended
-
 	status, _, header := r.do(t, http.MethodGet, "/owner", nil, identity.Caller{})
 	req := httptest.NewRequest(http.MethodGet, "/owner", nil)
 	req.Host = "scheduler.example.test"
@@ -821,9 +991,6 @@ func TestRunServesItsPagesWithItsServicesFile(t *testing.T) {
 	want := urls.SignIn(req, path)
 	if got := header.Get("Location"); status != http.StatusFound || got != want || !strings.HasPrefix(want, auth+"/") {
 		t.Fatalf("a guest is answered %d to %q; want %q", status, got, want)
-	}
-	if status, body, _ := r.do(t, http.MethodGet, "/owner", nil, owner); status != http.StatusOK || !strings.Contains(body, broker) {
-		t.Fatalf("the owner's screen, %d, does not lead to %s", status, broker)
 	}
 }
 
@@ -842,10 +1009,9 @@ func TestRunListenerFailure(t *testing.T) {
 // R-GX1J-7EN1
 func TestRunMakesOnePassUntilItsTimer(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	early := make(chan string, 1)
 	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
-		if isList(seenRequest{Method: req.Method, Path: req.URL.Path}) {
+		if isList(seenRequest{Method: req.Method, URL: req.URL.String()}) {
 			select {
 			case early <- func() string { text, err := notification(r.notify, true); return fmt.Sprint(text, err) }():
 			default:
@@ -881,6 +1047,37 @@ func visitorForm() url.Values {
 	return url.Values{"name": {visitor.name}, "email": {visitor.email}, "phone": {visitor.phone}, "note": {visitor.note}}
 }
 
+// pieces cuts a secret so that no long part of it could be shown whole
+// without showing one of them.
+func pieces(secret string) []string {
+	const size = 20
+	var all []string
+	for start := 0; start+size <= len(secret); start += size {
+		all = append(all, secret[start:start+size])
+	}
+	return all
+}
+
+// secrets are the run's key, in every form it could be printed in, its token
+// and each statement it signed.
+func secrets(r *rig) []string {
+	all := []string{keyText(), private().D.String(), accessToken}
+	for _, prime := range private().Primes {
+		all = append(all, prime.String())
+	}
+	for line := range strings.Lines(pemText()) {
+		if !strings.HasPrefix(line, "-----") {
+			all = append(all, pieces(line)...)
+		}
+	}
+	for _, request := range r.google.seen(isToken) {
+		for part := range strings.SplitSeq(request.assertion(), ".") {
+			all = append(all, pieces(part)...)
+		}
+	}
+	return all
+}
+
 // assertNothingShown looks for everything private in the events and on Stderr.
 func assertNothingShown(t *testing.T, r *rig, links ...string) {
 	t.Helper()
@@ -888,8 +1085,12 @@ func assertNothingShown(t *testing.T, r *rig, links ...string) {
 	for _, e := range r.sink.Events() {
 		shown += fmt.Sprintf("\n%s %s %s %v", e.Name, e.RequestID, e.User, e.Attrs)
 	}
+	if r.google.count(isToken) == 0 {
+		t.Fatal("no statement was signed")
+	}
 	shown = strings.ToLower(shown)
-	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij", "token-of-"}, links...)
+	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij"}, links...)
+	private = append(private, secrets(r)...)
 	for _, text := range private {
 		for _, spelled := range []string{text, url.QueryEscape(text)} {
 			if strings.Contains(shown, strings.ToLower(spelled)) {
@@ -899,10 +1100,9 @@ func assertNothingShown(t *testing.T, r *rig, links ...string) {
 	}
 }
 
-// R-L7WR-S9T8 R-L316-96UG
+// R-64QP-N3RM R-62AW-VKA8 R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
-	r.connected(t)
 	r.start(t)
 	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
@@ -931,7 +1131,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}
 	}
-	for _, name := range []string{"request.started", "request.finished", "tool.called", "sibling.called", "google.called", "times.changed"} {
+	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
 		if len(r.sink.named(name)) == 0 {
 			t.Fatalf("no %s event", name)
 		}
@@ -939,7 +1139,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	assertNothingShown(t, r, link)
 }
 
-// R-L7WR-S9T8
+// R-64QP-N3RM R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -949,30 +1149,53 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 		}
 		return text + visitor.name + meetURL
 	}
-	status := func(code int) func(*http.Request, []byte) (*http.Response, error) {
+	type answering func(*http.Request, []byte) (*http.Response, error)
+	// status quotes the request wherever Google says something.
+	status := func(code int) answering {
 		return func(req *http.Request, body []byte) (*http.Response, error) {
-			return answer(req, code, []byte(quote(req, body))), nil
+			text := quote(req, body)
+			said := map[string]any{"error": map[string]any{"message": text, "status": text, "errors": []map[string]string{{"reason": text}}}}
+			if isToken(seenRequest{URL: req.URL.String()}) {
+				said = map[string]any{"error": text, "error_description": text}
+			}
+			b, err := json.Marshal(said)
+			return answer(req, code, b), err
 		}
 	}
-	for _, tc := range []struct {
-		name   string
-		answer func(*http.Request, []byte) (*http.Response, error)
-	}{
-		{"refused", status(http.StatusBadRequest)},
-		{"forbidden", status(http.StatusForbidden)},
-		{"failed", status(http.StatusInternalServerError)},
-		{"unreadable", status(http.StatusOK)},
-		{"refused after the list", func(req *http.Request, body []byte) (*http.Response, error) {
-			if isList(seenRequest{Method: req.Method, Path: req.URL.Path}) {
-				return nil, nil
+	// spare has the fake answer the requests that match as Google does.
+	spare := func(answer answering, matches ...func(seenRequest) bool) answering {
+		return func(req *http.Request, body []byte) (*http.Response, error) {
+			for _, match := range matches {
+				if match(seenRequest{Method: req.Method, URL: req.URL.String()}) {
+					return nil, nil
+				}
 			}
-			return answer(req, http.StatusBadRequest, []byte(quote(req, body))), nil
-		}},
-		{"no answer", func(req *http.Request, body []byte) (*http.Response, error) { return nil, errors.New(quote(req, body)) }},
-	} {
+			return answer(req, body)
+		}
+	}
+	type quoting struct {
+		name   string
+		answer answering
+		asked  []string
+	}
+	onlyToken, all := []string{"token"}, []string{"events.delete", "events.list", "messages.send", "token"}
+	cases := []quoting{
+		{"refused", status(http.StatusBadRequest), onlyToken},
+		{"unauthorized", status(http.StatusUnauthorized), onlyToken},
+		{"forbidden", status(http.StatusForbidden), onlyToken},
+		{"failed", status(http.StatusInternalServerError), onlyToken},
+		{"unreadable", func(req *http.Request, body []byte) (*http.Response, error) {
+			return answer(req, http.StatusOK, []byte(quote(req, body))), nil
+		}, onlyToken},
+		{"no answer", func(req *http.Request, body []byte) (*http.Response, error) { return nil, errors.New(quote(req, body)) }, onlyToken},
+	}
+	for _, tc := range slices.Clone(cases) {
+		cases = append(cases, quoting{tc.name + " after the token", spare(tc.answer, isToken), all})
+	}
+	cases = append(cases, quoting{"refused after the list", spare(status(http.StatusBadRequest), isToken, isList), []string{"events.delete", "events.insert", "events.list", "messages.send", "token"}})
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			r.connected(t)
 			var held, gone store.Booking
 			r.records(t, func(ctx context.Context, s *store.Store) error {
 				_, err := s.Open(ctx, []time.Time{callStart, callStart.Add(time.Hour), callStart.Add(2 * time.Hour)})
@@ -1007,31 +1230,14 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
 			}
-			operations := map[any]bool{}
+			operations := map[string]bool{}
 			for _, e := range r.sink.named("google.called") {
-				operations[e.Attrs["operation"]] = true
+				operations[fmt.Sprint(e.Attrs["operation"])] = true
 			}
-			if !operations["events.list"] || !operations["events.delete"] || !operations["messages.send"] || tc.name == "refused after the list" && !operations["events.insert"] {
-				t.Fatalf("Google was asked only for %v", operations)
+			if asked := slices.Sorted(maps.Keys(operations)); !slices.Equal(asked, tc.asked) {
+				t.Fatalf("Google was asked for %v; want %v", asked, tc.asked)
 			}
 			assertNothingShown(t, r, held.Link, gone.Link)
 		})
 	}
-}
-
-// R-L7WR-S9T8
-func TestRunShowsNoTokenConnectionsQuotes(t *testing.T) {
-	r := newRig(t)
-	r.connected(t)
-	r.env[services.Variable] = servicesFile(t, entry("scheduler", ownBase, ""), entry("connections", "", fakeBroker(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusTeapot)
-		_, _ = io.WriteString(w, tokenFor("user-calendar")+tokenFor("user-sending")+visitor.name)
-	})))
-	r.start(t)
-	r.passed(t, 1)
-	r.stop(t)
-	if len(r.sink.named("sibling.called")) == 0 || len(r.sink.named("account.changed")) != 2 {
-		t.Fatal("connections was not asked for both accounts")
-	}
-	assertNothingShown(t, r)
 }

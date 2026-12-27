@@ -41,17 +41,17 @@ func request(host string, proto ...string) *http.Request {
 	return r
 }
 
-// R-FV8N-CINI
+// R-4WUB-VD2M
 func TestDeclarations(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
 		t.Fatalf("%q", line)
 	}
 	onRequest := []func(*http.Request, string) string{urls.Auth, urls.SignIn}
-	onServices := []func(string) string{urls.Own, urls.Connections}
+	onServices := []func(string) string{urls.Own}
 	onTwo := []func(string, string) string{urls.Calendar, urls.Confirm, urls.Cancel}
 
-	path := servicesFile(t, "auth https://auth.example.test", "scheduler https://scheduler.example.test", "connections https://connections.example.test")
+	path := servicesFile(t, "auth https://auth.example.test", "scheduler https://scheduler.example.test")
 	r := request("scheduler.example.test")
 	for _, f := range onRequest {
 		if !strings.HasPrefix(f(r, path), "https://auth.example.test") {
@@ -148,13 +148,10 @@ func TestSameOrigin(t *testing.T) {
 	}
 }
 
-// R-FYWC-HTVL
-func TestOwnAndConnections(t *testing.T) {
-	path := servicesFile(t, "scheduler https://scheduler.example.test/", "connections https://connections.example.test/")
+// R-4Y28-94TB
+func TestOwn(t *testing.T) {
+	path := servicesFile(t, "scheduler https://scheduler.example.test/")
 	if got := urls.Own(path); got != "https://scheduler.example.test" {
-		t.Fatal(got)
-	}
-	if got := urls.Connections(path); got != "https://connections.example.test" {
 		t.Fatal(got)
 	}
 	// The same path is read again at each call.
@@ -162,12 +159,9 @@ func TestOwnAndConnections(t *testing.T) {
 	if got := urls.Own(path); got != "https://moved.example.test" {
 		t.Fatal(got)
 	}
-	if got := urls.Connections(path); got != "" {
-		t.Fatal(got)
-	}
 	write(t, path, `{bad`)
 	for _, p := range []string{path, "", filepath.Join(t.TempDir(), "missing"), servicesFile(t, "auth https://auth.example.test")} {
-		if urls.Own(p) != "" || urls.Connections(p) != "" {
+		if urls.Own(p) != "" {
 			t.Fatalf("%q answers", p)
 		}
 	}

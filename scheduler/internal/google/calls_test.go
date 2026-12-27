@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -48,7 +47,7 @@ func TestBusyRequests(t *testing.T) {
 	)
 	from := time.Date(2027, 1, 5, 9, 0, 0, 0, chicago(t))
 	to := from.Add(21 * 24 * time.Hour)
-	busy, err := r.client.Busy(context.Background(), account, from, to, chicago(t))
+	busy, err := r.client.Busy(context.Background(), from, to, chicago(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +104,7 @@ func requireFields(t *testing.T, fields string) {
 func TestBusyLimits(t *testing.T) {
 	// R-IFX0-F30A
 	ask := func(r *rig) error {
-		busy, err := r.client.Busy(context.Background(), account, call.Start, call.End, time.UTC)
+		busy, err := r.client.Busy(context.Background(), call.Start, call.End, time.UTC)
 		if err != nil && busy != nil {
 			t.Errorf("an error came with %v", busy)
 		}
@@ -160,7 +159,7 @@ func TestBusyEvents(t *testing.T) {
 		`{"id":"short-day","status":"confirmed","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}}`,
 	}
 	r := newRig(t, answer(200, `{"items":[`+strings.Join(items, ",")+`]}`))
-	got, err := r.client.Busy(context.Background(), account, start, end, chicago(t))
+	got, err := r.client.Busy(context.Background(), start, end, chicago(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +197,7 @@ func TestStands(t *testing.T) {
 		{answer(200, `{}`), true},
 	} {
 		r := newRig(t, c.reply)
-		got, err := r.client.Stands(context.Background(), account, eventID)
+		got, err := r.client.Stands(context.Background(), eventID)
 		if err != nil || got != c.want {
 			t.Errorf("status %d: %t, %v, want %t", c.reply.status, got, err, c.want)
 		}
@@ -216,7 +215,7 @@ func TestInsert(t *testing.T) {
 	event.Start, event.End = call.Start.In(chicago(t)), call.End.In(chicago(t))
 	event.Description += " <a> & \"b\"\nsecond line"
 	for range 2 {
-		if err := r.client.Insert(context.Background(), account, event); err != nil {
+		if err := r.client.Insert(context.Background(), event); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +252,7 @@ func TestDelete(t *testing.T) {
 	// R-IM0I-BXPR
 	for _, status := range []int{200, 202, 204, 299, 404, 410} {
 		r := newRig(t, answer(status, quoted))
-		if err := r.client.Delete(context.Background(), account, eventID); err != nil {
+		if err := r.client.Delete(context.Background(), eventID); err != nil {
 			t.Errorf("status %d: %v", status, err)
 		}
 		request := onlyRequest(t, r.google)
@@ -270,7 +269,7 @@ func TestSend(t *testing.T) {
 		t.Fatal("the message does not tell the encodings apart")
 	}
 	r := newRig(t, answer(200, `{}`))
-	if err := r.client.Send(context.Background(), account, rawMail); err != nil {
+	if err := r.client.Send(context.Background(), rawMail); err != nil {
 		t.Fatal(err)
 	}
 	request := onlyRequest(t, r.google)
@@ -278,16 +277,4 @@ func TestSend(t *testing.T) {
 		t.Errorf("asked %s %s", request.method, request.url)
 	}
 	requireObject(t, request.body, map[string]any{"raw": encoded})
-}
-
-func TestStandsReadsAtMostTheLimit(t *testing.T) {
-	// R-MHWE-2M5X
-	const body = `{"status":"confirmed"}`
-	padding := func(n int) io.Reader { return strings.NewReader(body + strings.Repeat(" ", n-len(body))) }
-	r := newRig(t, reply{status: 200, body: padding(google.MaxAnswer)}, reply{status: 200, body: padding(google.MaxAnswer + 1)})
-	if stands, err := r.client.Stands(context.Background(), account, eventID); err != nil || !stands {
-		t.Errorf("an answer of the most bytes: %t, %v", stands, err)
-	}
-	_, err := r.client.Stands(context.Background(), account, eventID)
-	requireKind(t, err, google.ErrUnavailable)
 }

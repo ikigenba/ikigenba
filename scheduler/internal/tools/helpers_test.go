@@ -2,18 +2,24 @@ package tools_test
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
@@ -27,12 +33,18 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 )
 
+const (
+	account = "account@example.com"
+	token   = "made-up-access-token"
+)
+
 // morning is Monday 2027-01-04, 8 AM in the owner's zone.
 var morning = time.Date(2027, 1, 4, 14, 0, 0, 0, time.UTC)
 
 var (
-	owner   = identity.Caller{UserID: "user-owner", Email: "owner@example.com", RequestID: "request-owner"}
-	sending = identity.Caller{UserID: "user-bot", Email: "bot@example.com", RequestID: "request-bot"}
+	owner = identity.Caller{UserID: "user-owner", Email: "owner@example.com", RequestID: "request-owner"}
+	// acted is the account the scheduler acts as in Google, no owner here.
+	acted = identity.Caller{UserID: "user-account", Email: account, RequestID: "request-account"}
 )
 
 type clock struct {
@@ -68,16 +80,92 @@ func (c *counting) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type noGoogle struct{}
+// private is the key every test signs with, made by the run.
+var private = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
 
-func (noGoogle) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("no answer from the fake")
+// signed says whether a token request carries a statement made with the test's
+// key for the account.
+func signed(body []byte) bool {
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(form.Get("assertion"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var who struct{ Sub string }
+	return rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) == nil &&
+		json.Unmarshal(claims, &who) == nil && who.Sub == account
+}
+
+// reply is an answer of the fake Google's.
+type reply struct {
+	status int
+	body   string
+}
+
+// fakeGoogle answers nothing until it is connected. Then it gives a token and
+// lists an empty calendar, but for the operations it is told to answer
+// otherwise.
+type fakeGoogle struct {
+	mu        sync.Mutex
+	connected bool
+	told      map[string]reply
+}
+
+func (g *fakeGoogle) connect(told map[string]reply) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.connected, g.told = true, told
+}
+
+func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		var err error
+		body, err = io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.connected {
+		return nil, errors.New("no answer from the fake")
+	}
+	operation := "events.list"
+	if r.URL.String() == google.AccessURL {
+		operation = "token"
+	}
+	out, told := g.told[operation]
+	switch {
+	case told:
+	case operation == "token" && signed(body):
+		out = reply{http.StatusOK, `{"access_token":"` + token + `","expires_in":3600}`}
+	case operation == "events.list" && r.Header.Get("Authorization") == "Bearer "+token && strings.HasPrefix(r.URL.String(), google.CalendarURL+"/calendars/primary/events?"):
+		out = reply{http.StatusOK, `{"items":[]}`}
+	default:
+		out = reply{http.StatusBadRequest, `{}`}
+	}
+	return &http.Response{StatusCode: out.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(out.body)), Request: r}, nil
 }
 
 type rig struct {
 	clock    *clock
 	db       *db.DB
 	store    *store.Store
+	google   *fakeGoogle
 	engine   *calls.Engine
 	writer   *telemetry.Writer
 	capture  *telemetry.Capture
@@ -91,11 +179,11 @@ func newRig(t *testing.T, at time.Time) *rig {
 	t.Helper()
 	t.Setenv(services.Variable, "")
 	r := &rig{
-		clock: &clock{at: at}, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8),
+		clock: &clock{at: at}, google: &fakeGoogle{}, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			CalendarAccount: "calendar@example.com", SendingAccount: "bot@example.com",
+			GoogleAccount:   account,
 			RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
 		},
 	}
@@ -110,9 +198,8 @@ func newRig(t *testing.T, at time.Time) *rig {
 	r.engine = calls.New(calls.Config{
 		Store: r.store,
 		Google: google.New(google.Config{
-			HTTP:        &http.Client{Transport: noGoogle{}},
-			Connections: connections.NewClient(connections.ClientConfig{Telemetry: r.writer}),
-			Telemetry:   r.writer,
+			HTTP: &http.Client{Transport: r.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
+			Account: account, Telemetry: r.writer, Now: r.clock.now,
 		}),
 		Settings: r.settings, Telemetry: r.writer, Now: r.clock.now,
 		After: func(time.Duration) <-chan time.Time {

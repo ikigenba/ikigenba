@@ -3,13 +3,16 @@ package pages_test
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"html/template"
 	"io"
 	"maps"
-	"math/rand/v2"
-	"net"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -23,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/services"
@@ -42,6 +44,8 @@ const (
 	origin   = "https://" + host
 	meetURL  = "https://meet.example.com/abc-defg-hij"
 	ownerZ   = "America/Chicago"
+	account  = "account@example.com"
+	token    = "made-up-access-token"
 	wait     = 20 * time.Second
 	formType = "application/x-www-form-urlencoded"
 )
@@ -87,8 +91,8 @@ func limits(requests, holds, emails int) option {
 	return func(s *settings.Settings) { s.RequestsPerHour, s.MaxHolds, s.EmailsPerDay = requests, holds, emails }
 }
 
-// newFixture builds the pages over a real engine and store, a fake Google and
-// a fake connections. The engine makes no pass until start is called.
+// newFixture builds the pages over a real engine and store and a fake Google.
+// The engine makes no pass until start is called.
 func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	t.Helper()
 	t.Setenv(services.Variable, "")
@@ -98,7 +102,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen <Owner>", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: meetURL, OpenHour: 9, CloseHour: 17, TimeZone: ownerZ,
-			CalendarAccount: "calendar@example.com", SendingAccount: "bot@example.com",
+			GoogleAccount:   account,
 			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
 		},
 	}
@@ -111,17 +115,9 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	}
 	f.set = set
 
-	dir, err := os.MkdirTemp("", "pages") // a socket's path must be short
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "s")
-	f.serveConnections(socket)
-	f.services = filepath.Join(dir, "services.json")
+	f.services = filepath.Join(t.TempDir(), "services.json")
 	list, err := json.Marshal(map[string]any{"services": []map[string]any{
 		{"name": "auth", "url": "https://auth.example.test/", "description": "", "socket": "", "enabled": true, "mcp": false},
-		{"name": "connections", "url": "https://connections.example.test/", "description": "", "socket": socket, "enabled": true, "mcp": false},
 		{"name": "scheduler", "url": origin, "description": "", "socket": "", "enabled": true, "mcp": true},
 	}})
 	if err != nil {
@@ -136,20 +132,14 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Close() })
-	f.store = store.New(f.db, store.Config{Now: f.now, Rand: rand.NewChaCha8([32]byte{1}), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
-	for _, email := range []string{f.settings.CalendarAccount, f.settings.SendingAccount} {
-		if err := f.store.Learn(context.Background(), email, "user of "+email); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writer := telemetry.New(telemetry.Config{Service: pages.ServiceName, Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: rand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
+	f.store = store.New(f.db, store.Config{Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
+	writer := telemetry.New(telemetry.Config{Service: pages.ServiceName, Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
 	t.Cleanup(func() { writer.Shutdown(context.Background(), "test") })
 	f.engine = calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
-			HTTP:        &http.Client{Transport: f.google},
-			Connections: connections.NewClient(connections.ClientConfig{Service: services.Entry{Name: "connections", Socket: socket}, Telemetry: writer}),
-			Telemetry:   writer,
+			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
+			Account: account, Telemetry: writer, Now: f.now,
 		}),
 		Settings: f.settings, ServicesPath: f.services, Telemetry: writer, Now: f.now,
 		After: func(time.Duration) <-chan time.Time {
@@ -157,26 +147,8 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 			return f.tick
 		},
 	})
-	f.handler = newHandler(f)
+	f.handler = identity.Optional(pages.New(pages.Config{Calls: f.engine, Settings: f.settings, ServicesPath: f.services, Now: f.now}))
 	return f
-}
-
-func newHandler(f *fixture) http.Handler {
-	return identity.Optional(pages.New(pages.Config{Calls: f.engine, Settings: f.settings, ServicesPath: f.services, Now: f.now}))
-}
-
-func (f *fixture) serveConnections(socket string) {
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	srv := &http.Server{ReadHeaderTimeout: wait, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		f.google.contacted()
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "made-up", "expires": "2030-01-01T00:00:00Z", "account": "someone", "scopes": []string{google.CalendarScope, google.MailScope}})
-	})}
-	done := make(chan struct{})
-	go func() { defer close(done); _ = srv.Serve(listener) }()
-	f.t.Cleanup(func() { _ = srv.Close(); <-done })
 }
 
 func (f *fixture) now() time.Time {
@@ -417,21 +389,43 @@ func taken(start time.Time, zone string) data {
 
 type event struct{ start, end time.Time }
 
-// fakeGoogle answers as the calendar and the mailbox do, and counts every
-// contact, connections' part of one included.
+// private is the key every test signs with, made by the run.
+var private = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
+// signed says whether a token request carries a statement made with the test's
+// key for the account.
+func signed(body []byte) bool {
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(form.Get("assertion"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var who struct{ Sub string }
+	return rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) == nil &&
+		json.Unmarshal(claims, &who) == nil && who.Sub == account
+}
+
+// fakeGoogle answers as the token endpoint, the calendar and the mailbox do,
+// and counts every request.
 type fakeGoogle struct {
 	mu       sync.Mutex
 	events   map[string]event
 	contacts int
 	sentTo   []string // the recipient of each email
-	failing  bool
-	during   func() // run once, inside the next request
-}
-
-func (g *fakeGoogle) contacted() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.contacts++
+	failing  int      // the status every request is answered with, unless 0
+	during   func()   // run once, inside the next request
 }
 
 func (g *fakeGoogle) count() int {
@@ -459,10 +453,11 @@ func (g *fakeGoogle) has(id string) bool {
 	return ok
 }
 
-func (g *fakeGoogle) fail(failing bool) {
+// fail has every request answered with status, until it is told 0.
+func (g *fakeGoogle) fail(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.failing = failing
+	g.failing = status
 }
 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -473,13 +468,16 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 			DateTime time.Time `json:"dateTime"`
 		}
 	}
+	forToken := r.URL.String() == google.AccessURL
+	var body []byte
 	if r.Body != nil {
-		body, err := io.ReadAll(r.Body)
+		var err error
+		body, err = io.ReadAll(r.Body)
 		_ = r.Body.Close()
 		if err != nil {
 			return nil, err
 		}
-		if len(body) > 0 {
+		if len(body) > 0 && !forToken {
 			if err := json.Unmarshal(body, &sent); err != nil {
 				return nil, err
 			}
@@ -500,8 +498,14 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
 	_, exists := g.events[id]
 	switch {
-	case g.failing:
-		status = http.StatusInternalServerError
+	case g.failing != 0:
+		status = g.failing
+	case forToken && signed(body):
+		answer = map[string]any{"access_token": token, "expires_in": 3600}
+	case forToken:
+		status = http.StatusBadRequest
+	case r.Header.Get("Authorization") != "Bearer "+token:
+		status = http.StatusUnauthorized
 	case r.URL.Path == "/gmail/v1/users/me/messages/send":
 		raw, err := base64.URLEncoding.DecodeString(sent.Raw)
 		if err != nil {
@@ -542,9 +546,9 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	default:
 		answer = map[string]any{"id": id, "status": "confirmed"}
 	}
-	body, err := json.Marshal(answer)
+	content, err := json.Marshal(answer)
 	if err != nil {
 		return nil, err
 	}
-	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(content)), Request: r}, nil
 }

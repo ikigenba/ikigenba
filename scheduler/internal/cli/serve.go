@@ -4,12 +4,13 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -19,6 +20,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
+	"github.com/ikigenba/ikigenba/scheduler/internal/standin"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 )
@@ -26,6 +28,13 @@ import (
 // lastWord is the least time the trail has to deliver its last events, so that
 // a drain used up by unfinished requests still leaves a service.stopping.
 const lastWord = time.Second
+
+const (
+	// sandboxVariable is set, to anything, in a sandbox and nowhere else.
+	sandboxVariable = "IKIGENBA_SANDBOX"
+	// standinName is the folder of the stand-in Google below the working directory.
+	standinName = "state/sandbox-google"
+)
 
 // lockedReader lets the packages that draw from one source draw one at a time.
 type lockedReader struct {
@@ -71,20 +80,14 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	if after == nil {
 		after = time.After
 	}
-	client := p.HTTP
-	if client == nil {
-		client = DefaultHTTP()
-	}
 	// The writer has no Stderr: a serving scheduler writes nothing there but
 	// what ends it.
 	w := telemetry.New(telemetry.Config{Service: pages.ServiceName, Version: p.Version, Sink: sink, Now: p.Now, Sleep: p.Sleep, Rand: random})
 	w.Ready()
 
 	path, _ := p.LookupEnv(services.Variable)
-	list, _ := services.Read(path)
-	broker, _ := list.Find("connections")
 	st := store.New(d, store.Config{Now: p.Now, Rand: random, RequestsPerHour: s.RequestsPerHour, MaxHolds: s.MaxHolds, EmailsPerDay: s.EmailsPerDay})
-	g := google.New(google.Config{HTTP: client, Connections: connections.NewClient(connections.ClientConfig{Service: broker, Telemetry: w}), Telemetry: w})
+	g := google.New(google.Config{HTTP: googleHTTP(p), Key: s.GoogleKey, Account: s.GoogleAccount, Telemetry: w, Now: p.Now})
 	engine := calls.New(calls.Config{Store: st, Google: g, Settings: s, ServicesPath: path, Telemetry: w, Now: p.Now, After: after})
 	h := web.Handler(web.Config{
 		MCP:       p.MCP(w),
@@ -120,6 +123,17 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 		return runtimeError(p, err.Error())
 	}
 	return ExitSuccess
+}
+
+// googleHTTP is the client every request to Google goes through.
+func googleHTTP(p Process) *http.Client {
+	if p.HTTP != nil {
+		return p.HTTP
+	}
+	if _, sandbox := p.LookupEnv(sandboxVariable); sandbox {
+		return standin.Client(filepath.Join(p.Dir, filepath.FromSlash(standinName)))
+	}
+	return DefaultHTTP()
 }
 
 // shutdown ends the trail with reason, giving it what is left of c and never

@@ -2,67 +2,72 @@ package google_test
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptrace"
-	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
-	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
 func TestConstants(t *testing.T) {
-	// R-MHWE-2M5X
+	// R-56LI-XJ06
 	const (
-		calendarURL, gmailURL, calendarScope, mailScope, provider string        = google.CalendarURL, google.GmailURL, google.CalendarScope, google.MailScope, google.Provider
-		wait                                                      time.Duration = google.DefaultTokenWait
-		pages, page, other                                        int           = google.MaxPages, google.MaxPage, google.MaxAnswer
+		calendarURL, gmailURL, accessURL, calendarScope, mailScope string        = google.CalendarURL, google.GmailURL, google.AccessURL, google.CalendarScope, google.MailScope
+		skew, lead                                                 time.Duration = google.Skew, google.Lead
+		pages, page, other, code, description                      int           = google.MaxPages, google.MaxPage, google.MaxAnswer, google.MaxCode, google.MaxDescription
 	)
 	for _, c := range []struct{ got, want string }{
 		{calendarURL, "https://www.googleapis.com/calendar/v3"},
 		{gmailURL, "https://gmail.googleapis.com/gmail/v1"},
+		{accessURL, "https://oauth2.googleapis.com/token"},
 		{calendarScope, "https://www.googleapis.com/auth/calendar.events.owned"},
-		{mailScope, "https://www.googleapis.com/auth/gmail.compose"},
-		{provider, "google"},
+		{mailScope, "https://www.googleapis.com/auth/gmail.send"},
 	} {
 		if c.got != c.want {
 			t.Errorf("got %q, want %q", c.got, c.want)
 		}
 	}
-	if wait != 10*time.Second || pages != 10 || page != 4194304 || other != 1048576 {
-		t.Errorf("limits are %v, %d, %d, %d", wait, pages, page, other)
+	if skew != time.Minute || lead != 5*time.Minute {
+		t.Errorf("times are %v and %v", skew, lead)
+	}
+	if pages != 10 || page != 4194304 || other != 1048576 || code != 64 || description != 300 {
+		t.Errorf("limits are %d, %d, %d, %d, %d", pages, page, other, code, description)
 	}
 }
 
 func TestDeclarations(t *testing.T) {
-	// R-MBSW-5RGG
-	kinds := []error{google.ErrBroken, google.ErrUnavailable, google.ErrRefused}
-	for i, a := range kinds {
-		if a == nil {
-			t.Fatalf("error %d is nil", i)
-		}
-		for j, b := range kinds {
-			if i != j && errors.Is(a, b) {
-				t.Errorf("%v matches %v", a, b)
-			}
-		}
+	// R-57TF-BAQV
+	if google.ErrUnavailable == nil || google.ErrRefused == nil ||
+		errors.Is(google.ErrUnavailable, google.ErrRefused) || errors.Is(google.ErrRefused, google.ErrUnavailable) {
+		t.Errorf("errors %v and %v", google.ErrUnavailable, google.ErrRefused)
+	}
+	var denied error = &google.DeniedError{}
+	if denied.Error() == "" {
+		t.Error("no text")
 	}
 	// The conversions compile only for exactly these fields in this order.
 	_ = struct {
-		HTTP        *http.Client
-		Connections *connections.Client
-		Telemetry   *telemetry.Writer
-		TokenWait   time.Duration
+		Operation         string
+		Status            int
+		Code, Description string
+	}(google.DeniedError{})
+	_ = struct {
+		Email, ID string
+		Private   *rsa.PrivateKey
+	}(google.Key{})
+	_ = struct {
+		HTTP      *http.Client
+		Key       google.Key
+		Account   string
+		Telemetry *telemetry.Writer
+		Now       func() time.Time
 	}(google.Config{})
-	_ = struct{ UserID, Email string }(google.Account{})
 	_ = struct {
 		ID         string
 		Start, End time.Time
@@ -75,205 +80,29 @@ func TestDeclarations(t *testing.T) {
 	declared := struct {
 		New func(google.Config) *google.Client
 	}{google.New}
-	if declared.New(google.Config{}) == nil {
+	if declared.New(newRig(t).config(&http.Client{})) == nil {
 		t.Error("New returned nil")
 	}
 }
 
 func TestMethods(t *testing.T) {
-	// R-IB1E-W01I
+	// R-5BH4-GLYY
 	var client interface {
-		Check(ctx context.Context, a google.Account, scope string) error
-		Busy(ctx context.Context, a google.Account, from, to time.Time, zone *time.Location) ([]google.Busy, error)
-		Stands(ctx context.Context, a google.Account, id string) (bool, error)
-		Insert(ctx context.Context, a google.Account, e google.Event) error
-		Delete(ctx context.Context, a google.Account, id string) error
-		Send(ctx context.Context, a google.Account, raw []byte) error
-	} = newRig(t).client
-	if err := client.Check(context.Background(), account, google.MailScope); err != nil {
+		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
+		Stands(ctx context.Context, id string) (bool, error)
+		Insert(ctx context.Context, e google.Event) error
+		Delete(ctx context.Context, id string) error
+		Send(ctx context.Context, raw []byte) error
+	} = newRig(t, answer(200, `{}`)).client
+	if err := client.Send(context.Background(), rawMail); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestCheckAsksAsTheAccount(t *testing.T) {
-	// R-MFGL-B2OJ
-	for name, ctx := range map[string]context.Context{"another caller": asOther(), "no caller": context.Background()} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t)
-			r.connections.grant("scope-one", "scope-two")
-			if err := r.client.Check(ctx, account, "scope-two"); err != nil {
-				t.Fatal(err)
-			}
-			requests := r.connections.seen()
-			if len(requests) != 1 {
-				t.Fatalf("%d requests to connections, want 1", len(requests))
-			}
-			got := requests[0]
-			if got.method != http.MethodGet || got.url != "/token/"+google.Provider {
-				t.Errorf("asked %s %s", got.method, got.url)
-			}
-			sent := identity.Caller{UserID: got.header.Get("X-User-Id"), Email: got.header.Get("X-User-Email")}
-			if sent.UserID != account.UserID || sent.Email != account.Email {
-				t.Errorf("asked as %+v", sent)
-			}
-			if n := len(r.google.seen()); n != 0 {
-				t.Errorf("%d requests to Google", n)
-			}
-		})
-	}
-}
-
-// refusals are the ways a token is not had, and what each means.
-var refusals = []struct {
-	name   string
-	status int
-	body   string
-	want   error
-}{
-	{"not connected", 404, `{"error":"not_connected"}`, google.ErrBroken},
-	{"reconnect", 409, `{"error":"reconnect","url":"` + reconnectAt + `"}`, google.ErrBroken},
-	{"no scopes", 200, `{"access_token":"` + accessToken + `","expires":"2027-01-05T00:00:00Z","account":"a","scopes":[]}`, google.ErrBroken},
-	{"like scopes", 200, `{"access_token":"` + accessToken + `","expires":"2027-01-05T00:00:00Z","account":"a","scopes":["` + google.CalendarScope + `.readonly","` + google.MailScope + `.more","https://www.googleapis.com/auth"]}`, google.ErrBroken},
-	{"unknown provider", 404, `{"error":"unknown_provider"}`, google.ErrUnavailable},
-	{"provider", 502, `{"error":"provider"}`, google.ErrUnavailable},
-	{"unavailable", 503, `{"error":"unavailable"}`, google.ErrUnavailable},
-	{"unexpected", 500, quoted, google.ErrUnavailable},
-	{"unauthorized", 401, quoted, google.ErrUnavailable},
-	{"unreadable", 200, quoted, google.ErrUnavailable},
-}
-
-func TestCheckFailures(t *testing.T) {
-	// R-MFGL-B2OJ
-	r := newRig(t)
-	for _, scope := range []string{google.CalendarScope, google.MailScope} {
-		requireKind(t, r.client.Check(asOther(), google.Account{Email: account.Email}, scope), google.ErrBroken)
-		for _, c := range refusals {
-			t.Run(c.name, func(t *testing.T) {
-				r.connections.respond(c.status, c.body)
-				requireKind(t, r.client.Check(context.Background(), account, scope), c.want)
-			})
-		}
-	}
-	nobody := google.New(google.Config{
-		HTTP: &http.Client{Transport: r.google}, Telemetry: r.writer,
-		Connections: connectionsAt(filepath.Join(shortDir(t), "none.sock"), r.writer),
-	})
-	requireKind(t, nobody.Check(context.Background(), account, google.CalendarScope), google.ErrUnavailable)
-	if n := len(r.google.seen()); n != 0 {
-		t.Errorf("%d requests to Google", n)
-	}
-}
-
-func TestCheckGivesUpOnSilence(t *testing.T) {
-	// R-MFGL-B2OJ
-	r := newRig(t)
-	accepted := make(chan struct{}, 1)
-	release := make(chan struct{})
-	defer close(release)
-	r.connections.use(func(_ http.ResponseWriter, _ *http.Request) {
-		select {
-		case accepted <- struct{}{}:
-		default:
-		}
-		<-release
-	})
-	// A machine too busy to deliver the request within one wait gets a longer
-	// one; every wait must end by itself, well short of the default.
-	for wait := 50 * time.Millisecond; wait < google.DefaultTokenWait/4; wait *= 2 {
-		client := r.with(wait)
-		result := make(chan error, 1)
-		go func() { result <- client.Check(context.Background(), account, google.CalendarScope) }()
-		select {
-		case err := <-result:
-			requireKind(t, err, google.ErrUnavailable)
-		case <-time.After(google.DefaultTokenWait * 3 / 4):
-			t.Fatal("still waiting for connections")
-		}
-		select {
-		case <-accepted:
-			return
-		default:
-		}
-	}
-	t.Error("connections never got the request")
-}
-
-// TestCheckDefaultWait holds the dial, in a bubble whose clock is not the
-// machine's, so the ten seconds are exact and pass at once.
-func TestCheckDefaultWait(t *testing.T) {
-	// R-MFGL-B2OJ
-	writer, _ := newWriter(t, fixedNow)
-	socket := filepath.Join(shortDir(t), "none.sock")
-	synctest.Test(t, func(t *testing.T) {
-		client := google.New(google.Config{Connections: connectionsAt(socket, writer), Telemetry: writer})
-		release := make(chan struct{})
-		defer close(release)
-		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-			ConnectStart: func(string, string) { <-release },
-		})
-		began := time.Now()
-		requireKind(t, client.Check(ctx, account, google.CalendarScope), google.ErrUnavailable)
-		if waited := time.Since(began); waited != google.DefaultTokenWait {
-			t.Errorf("waited %v, want %v", waited, google.DefaultTokenWait)
-		}
-	})
-}
-
-func TestMethodsCheckFirst(t *testing.T) {
-	// R-IDH7-NJIW
-	for _, m := range methods() {
-		t.Run(m.operation, func(t *testing.T) {
-			r := newRig(t, m.ok)
-			requireKind(t, m.run(asOther(), r.client, google.Account{Email: account.Email}), google.ErrBroken)
-			for _, c := range refusals {
-				r.connections.respond(c.status, c.body)
-				requireKind(t, m.run(asOther(), r.client, account), c.want)
-			}
-			wrong := google.MailScope
-			if m.scope == google.MailScope {
-				wrong = google.CalendarScope
-			}
-			r.connections.grant(wrong)
-			requireKind(t, m.run(asOther(), r.client, account), google.ErrBroken)
-			if n := len(r.google.seen()); n != 0 {
-				t.Fatalf("%d requests to Google without a usable token", n)
-			}
-
-			before := len(r.connections.seen())
-			r.connections.grant(m.scope)
-			if err := m.run(asOther(), r.client, account); err != nil {
-				t.Fatal(err)
-			}
-			asked := r.connections.seen()[before:]
-			if len(asked) != 1 || asked[0].header.Get("X-User-Id") != account.UserID || asked[0].header.Get("X-User-Email") != account.Email {
-				t.Errorf("connections was asked %+v", asked)
-			}
-			if got := onlyRequest(t, r.google).header.Values("Authorization"); len(got) != 1 || got[0] != "Bearer "+accessToken {
-				t.Errorf("Authorization %q", got)
-			}
-		})
-	}
-}
-
-func TestSilentConnectionsHoldsUpNoMethod(t *testing.T) {
-	// R-IDH7-NJIW
-	r := newRig(t)
-	release := make(chan struct{})
-	defer close(release)
-	r.connections.use(func(http.ResponseWriter, *http.Request) { <-release })
-	client := r.with(20 * time.Millisecond)
-	for _, m := range methods() {
-		requireKind(t, m.run(context.Background(), client, account), google.ErrUnavailable)
-	}
-	if n := len(r.google.seen()); n != 0 {
-		t.Errorf("%d requests to Google", n)
-	}
-}
-
 func TestStatusesNotNamed(t *testing.T) {
-	// R-IEP4-1B9L
+	// R-5GCP-ZOXQ R-5HKM-DGOF
 	kinds := map[int]error{
-		400: google.ErrRefused, 401: google.ErrBroken, 402: google.ErrRefused, 403: google.ErrBroken, 404: google.ErrRefused,
+		400: google.ErrRefused, 401: errDenied, 402: google.ErrRefused, 403: errDenied, 404: google.ErrRefused,
 		408: google.ErrUnavailable, 409: google.ErrRefused, 410: google.ErrRefused, 412: google.ErrRefused, 429: google.ErrUnavailable, 499: google.ErrRefused,
 		201: google.ErrUnavailable, 204: google.ErrUnavailable, 302: google.ErrUnavailable, 307: google.ErrUnavailable, 500: google.ErrUnavailable, 503: google.ErrUnavailable, 599: google.ErrUnavailable,
 	}
@@ -294,11 +123,62 @@ func TestStatusesNotNamed(t *testing.T) {
 			t.Run(fmt.Sprintf("%s %d", m.operation, status), func(t *testing.T) {
 				refusal := answer(status, echo())
 				refusal.header = http.Header{"Location": {google.CalendarURL + "/elsewhere"}}
-				r := newRig(t, refusal, m.ok)
-				requireKind(t, m.run(context.Background(), r.client, account), want)
+				r := newRig(t, refusal, m.ok())
+				requireKind(t, m.run(r.client), want)
 				onlyRequest(t, r.google)
 			})
 		}
+	}
+}
+
+func TestTokenStatuses(t *testing.T) {
+	// R-5GCP-ZOXQ R-5HKM-DGOF
+	kinds := map[int]error{
+		400: errDenied, 401: errDenied, 403: errDenied, 404: errDenied, 409: errDenied, 499: errDenied,
+		408: google.ErrUnavailable, 429: google.ErrUnavailable,
+		201: google.ErrUnavailable, 302: google.ErrUnavailable, 307: google.ErrUnavailable, 500: google.ErrUnavailable, 503: google.ErrUnavailable,
+	}
+	for status, want := range kinds {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			r := newRig(t)
+			r.google.grants = []reply{{status: status, quote: func(s seen) string {
+				return `{"error":"rateLimitExceeded","error_description":` + quote(quoted+" "+s.secret()) + `}`
+			}}}
+			err := methods()[0].run(r.client)
+			requireKind(t, err, want)
+			requireSilent(t, err, strings.Split(r.google.asked()[0].secret(), ".")...)
+			requireSilent(t, err, "rateLimitExceeded", keyEmail, keyID, account)
+		})
+	}
+}
+
+func TestForbiddenByReason(t *testing.T) {
+	// R-5GCP-ZOXQ
+	first := func(reason string) string {
+		return `{"error":{"errors":[{"reason":"` + reason + `"},{"reason":"other"}],"status":"OTHER"}}`
+	}
+	bodies := map[string]error{
+		first("rateLimitExceeded"):     google.ErrUnavailable,
+		first("userRateLimitExceeded"): google.ErrUnavailable,
+		first("quotaExceeded"):         google.ErrUnavailable,
+		first("dailyLimitExceeded"):    google.ErrUnavailable,
+		first("accessNotConfigured"):   errDenied,
+		first("ratelimitexceeded"):     errDenied,
+		// Only the first counts, and the status only when there is none.
+		`{"error":{"errors":[{"reason":"other"},{"reason":"quotaExceeded"}]}}`:                       errDenied,
+		`{"error":{"errors":[{"reason":"other"}],"status":"quotaExceeded"}}`:                         errDenied,
+		`{"error":{"errors":[],"status":"quotaExceeded"}}`:                                           google.ErrUnavailable,
+		`{"error":{"status":"quotaExceeded"}}`:                                                       google.ErrUnavailable,
+		`{"error":{"status":"PERMISSION_DENIED"}}`:                                                   errDenied,
+		first("quotaExceeded") + strings.Repeat(" ", google.MaxAnswer-len(first("quotaExceeded"))):   google.ErrUnavailable,
+		first("quotaExceeded") + strings.Repeat(" ", google.MaxAnswer-len(first("quotaExceeded"))+1): errDenied,
+	}
+	for _, m := range methods() {
+		for body, want := range bodies {
+			requireKind(t, m.run(newRig(t, answer(403, body)).client), want)
+		}
+		// The four are the reasons of a 403 alone.
+		requireKind(t, m.run(newRig(t, answer(401, first("quotaExceeded"))).client), errDenied)
 	}
 }
 
@@ -319,10 +199,14 @@ func (b broken) Read(p []byte) (int, error) {
 }
 
 func TestNoAnswer(t *testing.T) {
-	// R-IEP4-1B9L
+	// R-5GCP-ZOXQ R-5HKM-DGOF
 	for _, m := range methods() {
 		r := newRig(t, reply{err: errors.New("lost: " + echo())})
-		requireKind(t, m.run(context.Background(), r.client, account), google.ErrUnavailable)
+		requireKind(t, m.run(r.client), google.ErrUnavailable)
+
+		r = newRig(t)
+		r.google.grants = []reply{{err: errors.New("lost: " + echo())}}
+		requireKind(t, m.run(r.client), google.ErrUnavailable)
 	}
 }
 
@@ -336,18 +220,30 @@ func (endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestUnreadableAnswers(t *testing.T) {
-	// R-IEP4-1B9L
-	common := map[string]func() io.Reader{
-		"text":      func() io.Reader { return strings.NewReader(echo()) },
-		"empty":     func() io.Reader { return strings.NewReader("") },
-		"null":      func() io.Reader { return strings.NewReader("null") },
-		"array":     func() io.Reader { return strings.NewReader(`["` + quoted + `"]`) },
-		"truncated": func() io.Reader { return strings.NewReader(`{"status":"confirmed","items":[`) },
-		"lost":      func() io.Reader { return broken{strings.NewReader(`{"status":"confirmed","items":[]}`)} },
-		"endless":   func() io.Reader { return endless{} },
+// unreadable are bodies that are no JSON object.
+func unreadable() map[string]io.Reader {
+	return map[string]io.Reader{
+		"text":      strings.NewReader(echo()),
+		"empty":     strings.NewReader(""),
+		"null":      strings.NewReader("null"),
+		"array":     strings.NewReader(`["` + quoted + `"]`),
+		"truncated": strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600,"items":[`),
+		"two":       strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600}{}`),
+		"lost":      broken{strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600,"items":[]}`)},
+		"endless":   endless{},
 	}
-	list := map[string]func() io.Reader{}
+}
+
+func TestUnreadableAnswers(t *testing.T) {
+	// R-5GCP-ZOXQ R-5HKM-DGOF
+	for _, m := range methods()[:2] {
+		for name, body := range unreadable() {
+			t.Run(m.operation+" "+name, func(t *testing.T) {
+				r := newRig(t, reply{status: 200, body: body})
+				requireKind(t, m.run(r.client), google.ErrUnavailable)
+			})
+		}
+	}
 	for name, item := range map[string]string{
 		"no times":  `{"id":"a"}`,
 		"no end":    `{"id":"a","start":{"dateTime":"2027-01-05T15:00:00Z"}}`,
@@ -356,85 +252,201 @@ func TestUnreadableAnswers(t *testing.T) {
 		"bad date":  `{"id":"a","start":{"date":"2027-01-05"},"end":{"date":"` + quoted + `"}}`,
 		"wrong day": `{"id":"a","start":{"date":"2027-02-30"},"end":{"date":"2027-03-01"}}`,
 	} {
-		list[name] = func() io.Reader { return strings.NewReader(`{"items":[` + item + `]}`) }
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, answer(200, `{"items":[`+item+`]}`))
+			requireKind(t, methods()[0].run(r.client), google.ErrUnavailable)
+		})
 	}
-	for _, m := range methods()[:2] {
-		bodies := []map[string]func() io.Reader{common}
-		if m.operation == "events.list" {
-			bodies = append(bodies, list)
-		}
-		for _, set := range bodies {
-			for name, body := range set {
-				t.Run(m.operation+" "+name, func(t *testing.T) {
-					r := newRig(t, reply{status: 200, body: body()})
-					requireKind(t, m.run(context.Background(), r.client, account), google.ErrUnavailable)
-				})
+}
+
+func TestDenied(t *testing.T) {
+	// R-5ISI-R8F4
+	long := strings.Repeat("é", 400)
+	for _, c := range []struct {
+		name, code, description string // as Google writes them
+		wantCode, wantText      string
+	}{
+		{"plain", `"access_denied"`, `"Not allowed, by <policy>."`, "access_denied", "Not allowed, by <policy>."},
+		{"space and controls", `" a\t\n b\u0000\u0085c "`, `"\u00a0one\r\n\r\ntwo\u007f three\u2028"`, "a b c", "one two three"},
+		{"invalid UTF-8", "\"inv\xffalid\"", "\"t\xc3wo \xf0\x9f words\"", "invalid", "two words"},
+		{"long", `"` + long + `"`, `"` + long + `"`, strings.Repeat("é", google.MaxCode), strings.Repeat("é", google.MaxDescription)},
+		{"not strings", `7`, `{"a":"b"}`, "", ""},
+		{"null", `null`, `null`, "", ""},
+	} {
+		check := func(t *testing.T, err error, operation string, status int) {
+			t.Helper()
+			var denied *google.DeniedError
+			want := google.DeniedError{Operation: operation, Status: status, Code: c.wantCode, Description: c.wantText}
+			if !errors.As(err, &denied) || *denied != want {
+				t.Errorf("%s: %#v, want %#v", operation, err, want)
 			}
 		}
+		t.Run(c.name, func(t *testing.T) {
+			for _, m := range methods() {
+				r := newRig(t)
+				r.google.grants = []reply{answer(400, `{"error":`+c.code+`,"error_description":`+c.description+`}`)}
+				check(t, m.run(r.client), "token", 400)
+
+				for _, body := range []string{
+					`{"error":{"errors":[{"reason":` + c.code + `}],"status":"OTHER","message":` + c.description + `}}`,
+					`{"error":{"errors":[],"status":` + c.code + `,"message":` + c.description + `}}`,
+					`{"error":{"status":` + c.code + `,"message":` + c.description + `}}`,
+				} {
+					for _, status := range []int{401, 403} {
+						check(t, m.run(newRig(t, answer(status, body)).client), m.operation, status)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDeniedWithNothingToRead(t *testing.T) {
+	// R-5ISI-R8F4
+	require := func(t *testing.T, err error, operation string) {
+		t.Helper()
+		var denied *google.DeniedError
+		if !errors.As(err, &denied) || *denied != (google.DeniedError{Operation: operation, Status: 401}) {
+			t.Errorf("%#v", err)
+		}
+	}
+	first := `{"error":"code","error_description":"text"}`
+	other := `{"error":{"errors":[{"reason":"code"}],"message":"text"}}`
+	tooLong := func(body string) string { return body + strings.Repeat(" ", google.MaxAnswer+1-len(body)) }
+	send := methods()[4]
+	for _, bodies := range [][2]string{{`{}`, `{}`}, {tooLong(first), tooLong(other)}, {first + "{}", other + "{}"}, {`[]`, `[]`}, {`null`, `null`}, {``, ``}} {
+		r := newRig(t)
+		r.google.grants = []reply{answer(401, bodies[0])}
+		require(t, send.run(r.client), "token")
+		require(t, send.run(newRig(t, answer(401, bodies[1])).client), send.operation)
+	}
+	for name := range unreadable() {
+		r := newRig(t)
+		r.google.grants = []reply{{status: 401, body: unreadable()[name]}}
+		require(t, send.run(r.client), "token")
+		require(t, send.run(newRig(t, reply{status: 401, body: unreadable()[name]}).client), send.operation)
+	}
+}
+
+func TestDeniedHidesWhatWasSent(t *testing.T) {
+	// R-5ISI-R8F4
+	for _, c := range []struct {
+		name string
+		said func(secret string) string
+		want func(secret string) string
+	}{
+		{"whole", func(s string) string { return "bad " + s + " sent" }, func(string) string { return "bad [secret] sent" }},
+		{"inside a word", func(s string) string { return "bad '" + s + "', sent" }, func(string) string { return "bad [secret] sent" }},
+		{"twenty bytes", func(s string) string { return "bad x" + s[5:25] + "y" }, func(string) string { return "bad [secret]" }},
+		{"the last twenty", func(s string) string { return s[len(s)-20:] }, func(string) string { return "[secret]" }},
+		{"nineteen bytes", func(s string) string { return "bad x" + s[5:24] + "!" }, func(s string) string { return "bad x" + s[5:24] + "!" }},
+		{"broken by invalid UTF-8", func(s string) string { return "bad " + s[:15] + "\xff" + s[15:30] }, func(string) string { return "bad [secret]" }},
+		{"where the text is cut", func(s string) string { return strings.Repeat("a", 294) + " " + s }, func(string) string { return strings.Repeat("a", 294) + " [secr" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			require := func(err error, sent seen) {
+				t.Helper()
+				var denied *google.DeniedError
+				if !errors.As(err, &denied) {
+					t.Fatal(err)
+				}
+				want := c.want(sent.secret())
+				if denied.Description != want || denied.Code != want[:min(len(want), google.MaxCode)] {
+					t.Errorf("%+v, want %q", *denied, want)
+				}
+				requireSilent(t, err, sent.secret())
+			}
+			r := newRig(t)
+			r.google.grants = []reply{{status: 400, quote: func(s seen) string {
+				said := quote(c.said(s.secret()))
+				return `{"error":` + said + `,"error_description":` + said + `}`
+			}}}
+			err := methods()[0].run(r.client)
+			require(err, r.google.asked()[0])
+
+			for _, m := range methods() {
+				r := newRig(t, reply{status: 401, quote: func(s seen) string {
+					said := quote(c.said(s.secret()))
+					return `{"error":{"errors":[{"reason":` + said + `}],"message":` + said + `}}`
+				}})
+				err := m.run(r.client)
+				require(err, onlyRequest(t, r.google))
+			}
+		})
+	}
+	// A token shorter than twenty bytes is hidden whole.
+	r := newRig(t, answer(401, `{"error":{"status":"xabcx","message":"abc, ab"}}`))
+	r.google.grants = []reply{grant("abc", "3600")}
+	var denied *google.DeniedError
+	if err := methods()[0].run(r.client); !errors.As(err, &denied) || denied.Code != "[secret]" || denied.Description != "[secret] ab" {
+		t.Errorf("%#v", err)
 	}
 }
 
 func TestEveryRequestIsRecorded(t *testing.T) {
-	// R-IOGB-3H75
-	clocks := map[string]func() func() time.Time{
-		"forward": func() func() time.Time { return stepping(time.Millisecond) },
-		"back":    func() func() time.Time { return stepping(-time.Millisecond) },
+	// R-5K0F-505T
+	type event struct {
+		operation string
+		status    int64
 	}
-	for name, clock := range clocks {
+	require := func(t *testing.T, r *rig, want ...event) {
+		t.Helper()
+		events := r.called(t)
+		if len(events) != len(want) {
+			t.Fatalf("%d events, want %d: %v", len(events), len(want), events)
+		}
+		for i, attrs := range events {
+			if len(attrs) != 3 || attrs["operation"] != want[i].operation || attrs["status"] != want[i].status {
+				t.Errorf("event %d is %v, want %v", i, attrs, want[i])
+			}
+			if took, ok := attrs["duration_us"].(int64); !ok || took < 0 {
+				t.Errorf("event %d has duration %v", i, attrs["duration_us"])
+			}
+		}
+	}
+	for name, step := range map[string]time.Duration{"forward": time.Millisecond, "back": -time.Millisecond} {
 		for _, m := range methods() {
 			t.Run(name+" "+m.operation, func(t *testing.T) {
-				r := newRigAt(t, clock(), m.ok, answer(503, quoted), reply{err: errors.New("lost")})
-				if err := m.run(asOther(), r.client, account); err != nil {
+				r := newRigAt(t, stepping(step), m.ok(), answer(503, quoted), reply{err: errors.New("lost")}, answer(401, quoted))
+				r.google.grants = []reply{{err: errors.New("lost")}, answer(400, quoted)}
+				for range 2 {
+					if m.run(r.client) == nil {
+						t.Fatal("no error without a token")
+					}
+				}
+				if err := m.run(r.client); err != nil {
 					t.Fatal(err)
 				}
-				for range 2 {
-					requireKind(t, m.run(asOther(), r.client, account), google.ErrUnavailable)
+				for range 3 {
+					if m.run(r.client) == nil {
+						t.Fatal("no error")
+					}
 				}
-				r.connections.respond(503, `{"error":"unavailable"}`)
-				requireKind(t, m.run(asOther(), r.client, account), google.ErrUnavailable)
-				requireCalled(t, r.called(t), m.operation, int64(m.ok.status), 503, 0)
+				require(t, r, event{"token", 0}, event{"token", 400}, event{"token", 200},
+					event{m.operation, int64(m.status)}, event{m.operation, 503}, event{m.operation, 0}, event{m.operation, 401})
 			})
 		}
 	}
 	t.Run("unreadable redirect", func(t *testing.T) {
+		redirect := func() reply {
+			return reply{status: 302, body: strings.NewReader(quoted), header: http.Header{"Location": {"http://[bad"}}}
+		}
 		for _, m := range methods() {
-			redirect := answer(302, quoted)
-			redirect.header = http.Header{"Location": {"http://[bad"}}
-			r := newRig(t, redirect)
-			requireKind(t, m.run(context.Background(), r.client, account), google.ErrUnavailable)
-			requireCalled(t, r.called(t), m.operation, 302)
+			r := newRig(t, redirect())
+			requireKind(t, m.run(r.client), google.ErrUnavailable)
+			require(t, r, event{"token", 200}, event{m.operation, 302})
+
+			r = newRig(t)
+			r.google.grants = []reply{redirect()}
+			requireKind(t, m.run(r.client), google.ErrUnavailable)
+			require(t, r, event{"token", 302})
 		}
 	})
 	t.Run("each page", func(t *testing.T) {
 		r := newRig(t, answer(200, `{"nextPageToken":"two"}`), answer(200, `{}`))
-		if err := methods()[0].run(context.Background(), r.client, account); err != nil {
+		if err := methods()[0].run(r.client); err != nil {
 			t.Fatal(err)
 		}
-		requireCalled(t, r.called(t), "events.list", 200, 200)
+		require(t, r, event{"token", 200}, event{"events.list", 200}, event{"events.list", 200})
 	})
-	t.Run("check", func(t *testing.T) {
-		r := newRig(t)
-		if err := r.client.Check(context.Background(), account, google.MailScope); err != nil {
-			t.Fatal(err)
-		}
-		requireCalled(t, r.called(t), "")
-	})
-}
-
-// requireCalled checks one event for each status, in order, holding exactly
-// the three attributes.
-func requireCalled(t *testing.T, events []telemetry.Attrs, operation string, statuses ...int64) {
-	t.Helper()
-	if len(events) != len(statuses) {
-		t.Fatalf("%d events, want %d: %v", len(events), len(statuses), events)
-	}
-	for i, status := range statuses {
-		attrs := events[i]
-		if len(attrs) != 3 || attrs["operation"] != operation || attrs["status"] != status {
-			t.Errorf("event %d is %v, want operation %s and status %d", i, attrs, operation, status)
-		}
-		if took, ok := attrs["duration_us"].(int64); !ok || took < 0 {
-			t.Errorf("event %d has duration %v", i, attrs["duration_us"])
-		}
-	}
 }

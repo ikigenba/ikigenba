@@ -102,7 +102,7 @@ func TestConflicts(t *testing.T) {
 }
 
 func TestRequest(t *testing.T) {
-	// R-M21P-3LIW
+	// R-5SJP-TECO
 	t.Run("held", func(t *testing.T) {
 		w := newWorld(t)
 		w.open(thursday)
@@ -115,9 +115,6 @@ func TestRequest(t *testing.T) {
 		listed := w.google.log(opList)[0].query
 		wantEqual(t, "from", parse(t, listed["timeMin"][0]), thursday)
 		wantEqual(t, "to", parse(t, listed["timeMax"][0]), thursday.Add(time.Hour))
-		if w.connections.asks(sendingUser, sendingEmail) == 0 {
-			t.Error("the sending account was not checked")
-		}
 	})
 	t.Run("limit", func(t *testing.T) {
 		w := newWorld(t)
@@ -127,7 +124,7 @@ func TestRequest(t *testing.T) {
 		// The limit is told before the hour, which is not even opened.
 		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
 		wantErr(t, err, store.ErrLimit)
-		wantEqual(t, "contacts", w.connections.total(), 0)
+		wantEqual(t, "contacts", len(w.google.log()), 0)
 	})
 	t.Run("counted", func(t *testing.T) {
 		w := newWorld(t)
@@ -151,7 +148,7 @@ func TestRequest(t *testing.T) {
 		w.must(closeHour(w, thursday))
 		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
 		wantErr(t, err, store.ErrTaken)
-		wantEqual(t, "contacts", w.connections.total(), 0)
+		wantEqual(t, "contacts", len(w.google.log()), 0)
 	})
 	t.Run("Google failing", func(t *testing.T) {
 		w := newWorld(t)
@@ -160,14 +157,32 @@ func TestRequest(t *testing.T) {
 		w.google.fail(opList, 500)
 		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
 		wantErr(t, err, calls.ErrUnavailable)
-		w.google.on(opList, nil)
-		w.connections.set(sendingUser, 404)
-		// A failure is told before a conflict.
-		_, err = w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
-		wantErr(t, err, calls.ErrUnavailable)
-		w.connections.set(sendingUser, 0)
 		wantEqual(t, "state", w.state(thursday), calls.Open)
 		wantEqual(t, "emails", w.drain(), []string{})
+	})
+	t.Run("while Gmail refuses", func(t *testing.T) {
+		w := newWorld(t)
+		w.held(thursday, "eve@example.com") // whose email finds the refusal
+		free := thursday.Add(time.Hour)
+		w.open(free)
+		w.google.fail(opSend, 403)
+		w.start()
+		w.google.forget()
+		// The hour is told first, and the limit before it.
+		_, err := w.engine.Request(t.Context(), client, ask(monday, "dana@example.com"))
+		wantErr(t, err, store.ErrTaken)
+		for range 4 {
+			_, err = w.engine.Request(t.Context(), client, ask(free, "dana@example.com"))
+			wantErr(t, err, calls.ErrUnavailable)
+		}
+		_, err = w.engine.Request(t.Context(), client, ask(free, "dana@example.com"))
+		wantErr(t, err, store.ErrLimit)
+		wantEqual(t, "contacts", w.google.ops(), nil)
+		wantEqual(t, "state", w.state(free), calls.Open)
+		w.google.on(opSend, nil)
+		w.pass()
+		_, err = w.engine.Request(t.Context(), "192.0.2.2", ask(free, "dana@example.com"))
+		w.must(err)
 	})
 	t.Run("blocked since the last pass", func(t *testing.T) {
 		w := newWorld(t)
@@ -245,7 +260,7 @@ func TestConfirm(t *testing.T) {
 			wantEqual(t, "booking", got, w.booking(b.ID))
 			wantEqual(t, "state", got.State, want)
 		}
-		wantEqual(t, "contacts", w.connections.total(), 0)
+		wantEqual(t, "contacts", len(w.google.log()), 0)
 	})
 	t.Run("held", func(t *testing.T) {
 		w := newWorld(t)
@@ -388,8 +403,7 @@ func TestCancelledContexts(t *testing.T) {
 			w.must(call(ctx))
 			wantErr(t, ctx.Err(), context.Canceled)
 			w.google.on(op, nil)
-			wantEqual(t, "ready", w.engine.Ready(), true)
-			wantEqual(t, "broken", w.engine.Broken(), []string{})
+			w.wantGoogle("after "+op, calls.GoogleWorking)
 		}
 		var b store.Booking
 		during(opList, func(ctx context.Context) (err error) {
@@ -403,13 +417,13 @@ func TestCancelledContexts(t *testing.T) {
 		wantEqual(t, "state", b.State, store.Scheduled)
 		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
 	})
-	t.Run("a check abandoned by Stop", func(t *testing.T) {
+	t.Run("a pass abandoned by Stop", func(t *testing.T) {
 		w := newWorld(t)
-		gate := w.connections.hold(t, sendingUser)
+		gate := w.google.hold(t, opToken)
 		w.engine.Start(context.Background())
 		gate.wait(t)
 		w.engine.Stop(over())
-		wantEqual(t, "broken", w.engine.Broken(), []string{})
+		w.wantGoogle("after Stop", calls.GoogleUnknown)
 		w.wantRecorded("account.changed")
 	})
 	t.Run("abandoned by Stop", func(t *testing.T) {
@@ -425,7 +439,7 @@ func TestCancelledContexts(t *testing.T) {
 		w.google.await(t, opInsert, 1)
 		w.engine.Stop(over())
 		wantErr(t, receive(t, result, "Confirm"), calls.ErrUnavailable)
-		wantEqual(t, "broken", w.engine.Broken(), []string{})
+		w.wantGoogle("after Stop", calls.GoogleWorking)
 		w.wantRecorded("account.changed")
 	})
 }
@@ -571,8 +585,7 @@ func TestCancel(t *testing.T) {
 	t.Run("with Google out of reach", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.scheduled(thursday, "a@example.com")
-		w.connections.set(calendarUser, 500)
-		w.connections.set(sendingUser, 500)
+		w.google.fail(opToken, 500)
 		_, err := w.engine.CancelLink(t.Context(), b.Link)
 		w.must(err)
 		w.start()

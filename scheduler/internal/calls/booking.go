@@ -43,11 +43,12 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 	if !offered {
 		return store.Booking{}, store.ErrTaken
 	}
+	// Nobody could be told of the hold.
+	if e.mailRefused() {
+		return store.Booking{}, ErrUnavailable
+	}
 	l, err := e.list(ctx, r.Start, r.Start.Add(slot), false)
 	if err != nil {
-		return store.Booking{}, unavailable(err)
-	}
-	if err := e.check(ctx); err != nil {
 		return store.Booking{}, unavailable(err)
 	}
 	if conflicts(r.Start, l.busy) {
@@ -133,20 +134,18 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	if marked.State != store.Held {
 		return marked, nil
 	}
-	err = e.ask(ctx, calendarAccount, func(a google.Account) error {
-		return e.cfg.Google.Insert(ctx, a, google.Event{
-			ID:          b.ID,
-			Summary:     title,
-			Description: description,
-			Location:    e.cfg.Settings.MeetURL,
-			Start:       b.Start,
-			End:         b.Start.Add(slot),
-			GuestName:   b.Name,
-			GuestEmail:  b.Email,
-		})
-	})
+	err = e.reached(ctx, e.cfg.Google.Insert(ctx, google.Event{
+		ID:          b.ID,
+		Summary:     title,
+		Description: description,
+		Location:    e.cfg.Settings.MeetURL,
+		Start:       b.Start,
+		End:         b.Start.Add(slot),
+		GuestName:   b.Name,
+		GuestEmail:  b.Email,
+	}))
 	if err != nil {
-		return marked, unavailable(err)
+		return marked, ErrUnavailable
 	}
 
 	scheduled, err := e.schedule(ctx, b.ID)

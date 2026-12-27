@@ -1,5 +1,5 @@
 // Package store owns scheduler's records: opened hours, bookings, outgoing
-// mail, the counts behind the limits and the two accounts' user ids.
+// mail and the counts behind the limits.
 package store
 
 import (

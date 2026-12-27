@@ -228,12 +228,13 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-FSSU-KZ64
+// R-FSSU-KZ64 R-4OB1-6YVR
 func TestRefusedSettingsStopBeforeAnything(t *testing.T) {
 	for _, tc := range []struct{ name, key, value, want string }{
 		{"no owner", "SCHEDULER_OWNER_EMAIL", "", "scheduler: SCHEDULER_OWNER_EMAIL is not set\n"},
 		{"zero drain", "DRAIN_SECONDS", "05", ""},
 		{"meet link", "SCHEDULER_MEET_URL", "http://meet.example.com/not-https", ""},
+		{"key cut short", "SCHEDULER_GOOGLE_KEY", keyText()[:len(keyText())/2], "scheduler: SCHEDULER_GOOGLE_KEY is '[secret]', not " + settings.WantKey + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := settingsEnv()
@@ -256,7 +257,7 @@ func TestRefusedSettingsStopBeforeAnything(t *testing.T) {
 	}
 }
 
-// R-LACK-JTAM
+// R-65YM-0VIB
 func TestManifest(t *testing.T) {
 	const manifest string = cli.Manifest
 	want := strings.Join([]string{
@@ -265,7 +266,7 @@ func TestManifest(t *testing.T) {
 		`default = false`,
 		`mcp = true`,
 		`guests = true`,
-		`secrets = ["SCHEDULER_MEET_URL"]`,
+		`secrets = ["SCHEDULER_GOOGLE_KEY", "SCHEDULER_MEET_URL"]`,
 		``,
 		`[env]`,
 		`SCHEDULER_OWNER_NAME = "Michael Greenly"`,
@@ -273,8 +274,7 @@ func TestManifest(t *testing.T) {
 		`SCHEDULER_OWNER_PHONE = "(218) 380-7803"`,
 		`SCHEDULER_HOURS = "9-17"`,
 		`SCHEDULER_TIME_ZONE = "America/Chicago"`,
-		`SCHEDULER_CALENDAR_ACCOUNT = "mike@michaelgreenly.dev"`,
-		`SCHEDULER_SENDING_ACCOUNT = "bot@michaelgreenly.dev"`,
+		`SCHEDULER_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"`,
 		`SCHEDULER_REQUESTS_PER_HOUR = "5"`,
 		`SCHEDULER_MAX_HOLDS = "5"`,
 		`SCHEDULER_EMAILS_PER_DAY = "30"`,
@@ -295,9 +295,9 @@ func TestManifest(t *testing.T) {
 	}
 }
 
-// R-LBKG-XL1B
+// R-676I-EN90
 func TestManifestSettingsAreAccepted(t *testing.T) {
-	env := map[string]string{"SCHEDULER_MEET_URL": meetURL}
+	env := map[string]string{"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_GOOGLE_KEY": keyText()}
 	_, section, found := strings.Cut(cli.Manifest, "\n[env]\n")
 	if !found {
 		t.Fatal("the manifest has no [env]")
@@ -314,8 +314,8 @@ func TestManifestSettingsAreAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.OwnerName != env["SCHEDULER_OWNER_NAME"] || got.MeetURL != meetURL || got.SendingAccount != env["SCHEDULER_SENDING_ACCOUNT"] {
-		t.Fatalf("settings %+v", got)
+	if got.OwnerName != env["SCHEDULER_OWNER_NAME"] || got.MeetURL != meetURL || got.GoogleAccount != env["SCHEDULER_GOOGLE_ACCOUNT"] || !got.GoogleKey.Private.Equal(private()) {
+		t.Fatal("other settings than the manifest's and the two secrets")
 	}
 }
 

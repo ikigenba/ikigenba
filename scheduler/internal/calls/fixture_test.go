@@ -3,15 +3,19 @@ package calls_test
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,9 +27,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
 	"github.com/ikigenba/ikigenba/appkit/db"
-	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler"
@@ -36,22 +38,29 @@ import (
 )
 
 const (
-	calendarEmail = "Calendar@example.com"
-	sendingEmail  = "Bot@example.com"
-	calendarUser  = "calendar-user"
-	sendingUser   = "sending-user"
-	ownBase       = "https://scheduler.example.com"
-	patience      = 20 * time.Second
+	account  = "account@example.com"
+	token    = "made-up-access-token-of-some-length"
+	ownBase  = "https://scheduler.example.com"
+	patience = 20 * time.Second
 )
 
-// The operations of the fake Google, as its log names them.
+// The operations of the fake Google, as its log and a refusal name them.
 const (
-	opList   = "list"
-	opGet    = "get"
-	opInsert = "insert"
-	opDelete = "delete"
-	opSend   = "send"
+	opToken  = "token"
+	opList   = "events.list"
+	opGet    = "events.get"
+	opInsert = "events.insert"
+	opDelete = "events.delete"
+	opSend   = "messages.send"
 )
+
+var private = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
 
 // monday is 9 AM on Monday 2027-01-04 in Chicago; thursday is 10 AM three days
 // later, an hour that leaves the owner his notice.
@@ -69,16 +78,26 @@ type request struct {
 }
 
 // verdict is how the fake Google treats one request: a status other than 0 is
-// answered without acting, and lost acts and then gives no answer.
+// answered without acting, with the reason why, and lost acts and then gives no
+// answer.
 type verdict struct {
 	status int
+	reason string
 	lost   bool
+}
+
+// said is how Google words that answer.
+func (v verdict) said(op string) event {
+	if op == opToken {
+		return event{"error": v.reason}
+	}
+	return event{"error": event{"errors": []event{{"reason": v.reason}}}}
 }
 
 // event is one the fake calendar keeps, as Google spells it.
 type event map[string]any
 
-// fakeGoogle is a calendar and a mailbox.
+// fakeGoogle is a token endpoint, a calendar and a mailbox.
 type fakeGoogle struct {
 	mu       sync.Mutex
 	changed  chan struct{} // closed at each change
@@ -112,8 +131,10 @@ func (g *fakeGoogle) on(op string, rule func(ctx context.Context, r request) ver
 	g.rules[op] = rule
 }
 
-func (g *fakeGoogle) fail(op string, status int) {
-	g.on(op, func(context.Context, request) verdict { return verdict{status: status} })
+func (g *fakeGoogle) fail(op string, status int) { g.refuse(op, status, "") }
+
+func (g *fakeGoogle) refuse(op string, status int, reason string) {
+	g.on(op, func(context.Context, request) verdict { return verdict{status: status, reason: reason} })
 }
 
 func (g *fakeGoogle) put(id string, start, end time.Time) {
@@ -150,6 +171,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	listing := r.URL.Path == "/calendar/v3/calendars/primary/events"
 	switch {
+	case r.URL.String() == google.AccessURL:
+		q.op = opToken
 	case r.URL.Host == "gmail.googleapis.com":
 		q.op = opSend
 	case r.Method == http.MethodGet && listing:
@@ -183,7 +206,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
-	status, body := v.status, any(event{})
+	status, body := v.status, any(v.said(q.op))
 	if status == 0 {
 		status, body = g.act(q)
 	}
@@ -200,7 +223,15 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 func (g *fakeGoogle) act(q request) (int, any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if q.op != opToken && q.token != "Bearer "+token {
+		return http.StatusUnauthorized, event{}
+	}
 	switch q.op {
+	case opToken:
+		if !signed(q.body) {
+			return http.StatusBadRequest, event{}
+		}
+		return http.StatusOK, event{"access_token": token, "expires_in": 3600}
 	case opList:
 		from, _ := time.Parse(time.RFC3339, q.query["timeMin"][0])
 		to, _ := time.Parse(time.RFC3339, q.query["timeMax"][0])
@@ -237,6 +268,25 @@ func (g *fakeGoogle) act(q request) (int, any) {
 		g.sent = append(g.sent, message(q.body))
 		return http.StatusOK, event{}
 	}
+}
+
+// signed says whether a token request carries a statement made with the test's
+// key for the account.
+func signed(body []byte) bool {
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(form.Get("assertion"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var who struct{ Sub string }
+	return rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) == nil &&
+		json.Unmarshal(claims, &who) == nil && who.Sub == account
 }
 
 // span is when an event starts and ends; one of dates is taken in Chicago.
@@ -283,6 +333,15 @@ func (g *fakeGoogle) logged(ops []string) []request {
 		}
 	}
 	return out
+}
+
+// ops returns the operations of all requests, in order.
+func (g *fakeGoogle) ops() []string {
+	var ops []string
+	for _, r := range g.log() {
+		ops = append(ops, r.op)
+	}
+	return ops
 }
 
 func (g *fakeGoogle) mostAtOnce(op string) int {
@@ -401,73 +460,6 @@ func receive[T any](t *testing.T, c <-chan T, what string) T {
 	}
 }
 
-// fakeConnections answers for each user id with the scopes granted, or the
-// status set, and records who asked.
-type fakeConnections struct {
-	mu     sync.Mutex
-	asked  []string // user id and email
-	status map[string]int
-	held   map[string]*gate
-}
-
-func (c *fakeConnections) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	user := r.Header.Get("X-User-Id")
-	c.mu.Lock()
-	c.asked = append(c.asked, user+" "+r.Header.Get("X-User-Email"))
-	status, held := c.status[user], c.held[user]
-	c.mu.Unlock()
-	if held != nil {
-		held.arrived <- struct{}{}
-		select {
-		case <-held.open:
-		case <-r.Context().Done():
-		}
-	}
-	if status != 0 {
-		w.WriteHeader(status)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token": "token-of-" + user, "expires": "2030-01-01T00:00:00Z", "account": user,
-		"scopes": []string{google.CalendarScope, google.MailScope},
-	})
-}
-
-func (c *fakeConnections) set(user string, status int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.status[user] = status
-}
-
-// hold keeps that user's requests waiting.
-func (c *fakeConnections) hold(t *testing.T, user string) *gate {
-	t.Helper()
-	h := newGate(t)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.held = map[string]*gate{user: h}
-	return h
-}
-
-// asks counts the tokens asked for as that user.
-func (c *fakeConnections) asks(user, email string) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := 0
-	for _, a := range c.asked {
-		if a == user+" "+email {
-			n++
-		}
-	}
-	return n
-}
-
-func (c *fakeConnections) total() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.asked)
-}
-
 // clock is the time everything under test reads.
 type clock struct {
 	mu  sync.Mutex
@@ -499,37 +491,34 @@ func (s *source) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// world is an engine between its store and the two fakes.
+// world is an engine between its store and the fake Google.
 type world struct {
-	t           *testing.T
-	clock       *clock
-	db          *db.DB
-	store       *store.Store
-	google      *fakeGoogle
-	connections *fakeConnections
-	settings    settings.Settings
-	services    string
-	writer      *telemetry.Writer
-	capture     *telemetry.Capture
-	cfg         calls.Config
-	engine      *calls.Engine
-	tick        chan time.Time     // delivers to After's channel
-	ended       chan time.Duration // what After was asked for, once a pass
+	t        *testing.T
+	clock    *clock
+	db       *db.DB
+	store    *store.Store
+	google   *fakeGoogle
+	settings settings.Settings
+	services string
+	writer   *telemetry.Writer
+	capture  *telemetry.Capture
+	cfg      calls.Config
+	engine   *calls.Engine
+	tick     chan time.Time     // delivers to After's channel
+	ended    chan time.Duration // what After was asked for, once a pass
 }
 
-// newWorld builds one whose two accounts' user ids are known and where no
-// pass has run.
+// newWorld builds one where no pass has run.
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{
 		t: t, clock: &clock{now: monday}, google: newGoogle(),
-		connections: &fakeConnections{status: map[string]int{}},
-		capture:     &telemetry.Capture{},
-		tick:        make(chan time.Time), ended: make(chan time.Duration, 100),
+		capture: &telemetry.Capture{},
+		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			CalendarAccount: calendarEmail, SendingAccount: sendingEmail,
+			GoogleAccount:   account,
 			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20,
 		},
 	}
@@ -549,22 +538,6 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(func() { _ = w.db.Close() })
 	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
 
-	socket := filepath.Join(dir, "c.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: w.connections, ReadHeaderTimeout: time.Minute}
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		_ = server.Serve(listener)
-	}()
-	t.Cleanup(func() {
-		_ = server.Close()
-		<-served
-	})
-
 	w.services = filepath.Join(dir, "services.json")
 	w.address(ownBase)
 	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w.capture, Stderr: io.Discard, Now: w.clock.Now})
@@ -573,9 +546,8 @@ func newWorld(t *testing.T) *world {
 	w.cfg = calls.Config{
 		Store: w.store,
 		Google: google.New(google.Config{
-			HTTP:        &http.Client{Transport: w.google},
-			Connections: connections.NewClient(connections.ClientConfig{Service: services.Entry{Name: "connections", Socket: socket}, Telemetry: w.writer}),
-			Telemetry:   w.writer,
+			HTTP: &http.Client{Transport: w.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
+			Account: account, Telemetry: w.writer, Now: w.clock.Now,
 		}),
 		Settings: w.settings, ServicesPath: w.services, Telemetry: w.writer, Now: w.clock.Now,
 		After: func(d time.Duration) <-chan time.Time {
@@ -584,8 +556,6 @@ func newWorld(t *testing.T) *world {
 		},
 	}
 	w.engine = w.newEngine()
-	w.must(w.store.Learn(t.Context(), calendarEmail, calendarUser))
-	w.must(w.store.Learn(t.Context(), sendingEmail, sendingUser))
 	return w
 }
 
@@ -610,7 +580,7 @@ func (w *world) address(base string) {
 		return map[string]any{"name": name, "url": url, "description": "", "socket": "", "enabled": true, "mcp": false}
 	}
 	raw, err := json.Marshal(map[string]any{"services": []any{
-		entry("auth", "https://auth.example.com"), entry("scheduler", base), entry("connections", "https://connections.example.com"),
+		entry("auth", "https://auth.example.com"), entry("scheduler", base),
 	}})
 	w.must(err)
 	w.must(os.WriteFile(w.services, raw, 0o600))
@@ -774,6 +744,25 @@ func (w *world) recorded(names ...string) []telemetry.Event {
 		}
 	}
 	return out
+}
+
+// wantGoogle checks the state the engine tells and that nothing denied it.
+func (w *world) wantGoogle(what, state string) {
+	w.t.Helper()
+	wantEqual(w.t, "Google "+what, w.engine.Google(), calls.Google{State: state})
+	wantEqual(w.t, "ready "+what, w.engine.Ready(), state == calls.GoogleWorking)
+}
+
+// wantDenied checks that the engine tells Google refuses it, and by what.
+func (w *world) wantDenied(what, op string, status int, reason string) {
+	w.t.Helper()
+	got := w.engine.Google()
+	wantEqual(w.t, "Google "+what, got.State, calls.GoogleRefusing)
+	if got.Denied == nil {
+		w.t.Fatalf("%s: nothing denied it", what)
+	}
+	wantEqual(w.t, "denied "+what, *got.Denied, google.DeniedError{Operation: op, Status: status, Code: reason})
+	wantEqual(w.t, "ready "+what, w.engine.Ready(), false)
 }
 
 func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {

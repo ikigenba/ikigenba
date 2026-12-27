@@ -28,14 +28,6 @@ func execAll(statements ...string) func(*sql.Tx) error {
 	}
 }
 
-// refuseAccounts has the database refuse every change to the user ids.
-func refuseAccounts(tx *sql.Tx) error {
-	return execAll(
-		"CREATE TRIGGER refuse_insert BEFORE INSERT ON accounts BEGIN SELECT RAISE(ABORT, 'refused'); END",
-		"CREATE TRIGGER refuse_update BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'refused'); END",
-	)(tx)
-}
-
 // stopping waits until e refuses new calls, which it does from the moment
 // Stop is called.
 func stopping(t *testing.T, e *calls.Engine) {
@@ -116,7 +108,7 @@ func TestStartAndStop(t *testing.T) {
 		w := newWorld(t)
 		w.engine.Start(over())
 		w.engine.Stop(context.Background())
-		wantEqual(t, "contacts", w.connections.total(), 0)
+		wantEqual(t, "contacts", len(w.google.log()), 0)
 	})
 	t.Run("nothing after Stop", func(t *testing.T) {
 		w := newWorld(t)
@@ -153,8 +145,7 @@ func TestStartAndStop(t *testing.T) {
 		wantGone(t)
 		// The list came to its end and is kept, and nothing followed it.
 		wantEqual(t, "state", w.state(thursday), calls.Blocked)
-		wantEqual(t, "requests", len(w.google.log()), 1)
-		wantEqual(t, "checks", w.connections.asks(sendingUser, sendingEmail), 0)
+		wantEqual(t, "requests", w.google.ops(), []string{opToken, opList})
 	})
 	t.Run("a call in progress", func(t *testing.T) {
 		w := newWorld(t)
@@ -258,7 +249,7 @@ func TestStartAndStop(t *testing.T) {
 }
 
 func TestPassRemovesOldCounts(t *testing.T) {
-	// R-66XF-3S8Y
+	// R-5NO4-ABDW
 	// used has the client reach its limit and the hour of it go by.
 	used := func(w *world) {
 		w.t.Helper()
@@ -277,7 +268,7 @@ func TestPassRemovesOldCounts(t *testing.T) {
 	t.Run("before any contact", func(t *testing.T) {
 		w := newWorld(t)
 		used(w)
-		asked := w.connections.hold(t, calendarUser)
+		asked := w.google.hold(t, opToken)
 		w.engine.Start(context.Background())
 		asked.wait(t)
 		wantForgotten(w)
@@ -290,12 +281,9 @@ func TestPassRemovesOldCounts(t *testing.T) {
 		wantForgotten(w)
 	})
 	for name, breaks := range map[string]func(w *world){
-		"no user id recorded": func(w *world) { w.must(w.db.Write(w.t.Context(), execAll("DELETE FROM accounts"))) },
-		"connections failing": func(w *world) {
-			w.connections.set(calendarUser, 503)
-			w.connections.set(sendingUser, 503)
-		},
-		"Google failing": func(w *world) { w.google.fail(opList, 503) },
+		"no token given":  func(w *world) { w.google.fail(opToken, 400) },
+		"Google refusing": func(w *world) { w.google.fail(opList, 403) },
+		"Google failing":  func(w *world) { w.google.fail(opList, 503) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -612,7 +600,7 @@ func TestReminders(t *testing.T) {
 }
 
 func TestMail(t *testing.T) {
-	// R-JE27-4NRQ
+	// R-4L2B-N5IK
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	t.Run("in turn", func(t *testing.T) {
 		w := newWorld(t)
@@ -719,6 +707,132 @@ func TestMail(t *testing.T) {
 	})
 }
 
+func TestMailWhileGmailRefuses(t *testing.T) {
+	// R-4L2B-N5IK R-4OQ0-SGQN
+	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
+	// next is the email due now, none of the clock's doing.
+	next := func(w *world) store.Mail {
+		w.t.Helper()
+		m, due, err := w.store.NextMail(w.t.Context())
+		w.must(err)
+		wantEqual(w.t, "an email is due", due, true)
+		return m
+	}
+	results := func(w *world) []any {
+		out := []any{}
+		for _, e := range w.recorded("mail.finished") {
+			out = append(out, e.Attrs["result"], e.Attrs["attempts"])
+		}
+		return out
+	}
+	t.Run("every email waits as it was", func(t *testing.T) {
+		w := newWorld(t)
+		w.held(hour(0), "a@example.com")
+		w.google.fail(opSend, 500)
+		w.start()
+		w.held(hour(1), "b@example.com")
+		w.clock.advance(2 * time.Minute)
+		first := next(w)
+		// Google refuses, then does not answer, then refuses again.
+		for _, status := range []int{403, 503, 401} {
+			w.google.fail(opSend, status)
+			w.google.forget()
+			w.pass()
+			wantEqual(t, "tried", len(w.google.log(opSend)), 1)
+			wantEqual(t, "the email due", next(w), first)
+			wantEqual(t, "finished", results(w), []any{"failed", int64(1)})
+		}
+		w.google.on(opSend, nil)
+		w.pass()
+		wantEqual(t, "sent", w.google.recipients(t), []string{"b@example.com", "a@example.com"})
+		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "sent", int64(1), "sent", int64(2)})
+	})
+	t.Run("an email refused for what it is ends it", func(t *testing.T) {
+		w := newWorld(t)
+		w.held(hour(0), "a@example.com")
+		w.held(hour(1), "b@example.com")
+		w.google.fail(opSend, 403)
+		w.start()
+		tried := 0
+		w.google.on(opSend, func(context.Context, request) verdict {
+			if tried++; tried == 1 {
+				return verdict{status: 400}
+			}
+			return verdict{status: 503}
+		})
+		w.pass()
+		// No refusal stands for the second, so no answer is its own failure.
+		wantEqual(t, "tried", tried, 2)
+		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "failed", int64(1)})
+	})
+	t.Run("the rest go on", func(t *testing.T) {
+		w := newWorld(t)
+		w.held(hour(0), "a@example.com")
+		w.google.fail(opSend, 403)
+		w.start()
+		w.scheduled(hour(1), "b@example.com")
+		// The first cannot be built, the second is not wanted, the third is
+		// the owner's, which needs no address.
+		w.address("")
+		w.pass()
+		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "dropped", int64(0)})
+		w.wantDenied("with the owner's email waiting", opSend, 403, "")
+		wantEqual(t, "the email due", next(w).Kind, store.MailOwnerScheduled)
+	})
+}
+
+func TestRefusalUndoesNothing(t *testing.T) {
+	// R-5W7E-YPKR
+	calendarAndMail := []string{opList, opGet, opInsert, opDelete, opSend}
+	for name, c := range map[string]struct {
+		ops    []string
+		status int
+		reason string
+	}{
+		"no token, 400":  {[]string{opToken}, 400, "invalid_grant"},
+		"no token, 401":  {[]string{opToken}, 401, "invalid_client"},
+		"every call 401": {calendarAndMail, 401, "authError"},
+		"every call 403": {calendarAndMail, 403, "accessNotConfigured"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			call := w.scheduled(thursday, "a@example.com")
+			gone := w.scheduled(thursday.Add(time.Hour), "b@example.com")
+			w.drain()
+			gone, err := w.store.Cancel(t.Context(), gone.ID, true)
+			w.must(err)
+			hold := w.held(thursday.Add(2*time.Hour), "c@example.com")
+			for _, op := range c.ops {
+				w.google.refuse(op, c.status, c.reason)
+			}
+			w.engine.Start(context.Background())
+			for n := range 8 {
+				if n > 0 {
+					w.clock.advance(calls.Every)
+					w.begin()
+				}
+				w.passed()
+				got := w.engine.Google()
+				wantEqual(t, "Google", got.State, calls.GoogleRefusing)
+				wantEqual(t, "denied", []any{got.Denied.Status, got.Denied.Code}, []any{c.status, c.reason})
+				wantEqual(t, "bookings", []store.Booking{w.booking(call.ID), w.booking(gone.ID), w.booking(hold.ID)}, []store.Booking{call, gone, hold})
+			}
+			wantEqual(t, "emails", w.google.recipients(t), []string{})
+			for _, op := range c.ops {
+				w.google.on(op, nil)
+			}
+			w.pass()
+			w.wantGoogle("once it answers", calls.GoogleWorking)
+			sent := w.google.recipients(t)
+			slices.Sort(sent)
+			wantEqual(t, "emails", sent, []string{"b@example.com", "c@example.com", w.settings.OwnerEmail})
+			wantEqual(t, "calendar", w.google.ids(), []string{call.ID})
+			wantEqual(t, "mark", w.booking(gone.ID).Event, false)
+			wantEqual(t, "the call", w.booking(call.ID), call)
+		})
+	}
+}
+
 func TestMailAddress(t *testing.T) {
 	// R-JIXS-NQQI: what the engine gives Build as Base.
 	w := newWorld(t)
@@ -742,7 +856,7 @@ func TestMailAddress(t *testing.T) {
 }
 
 func TestErrandsFollowACall(t *testing.T) {
-	// R-JFA3-IFIF
+	// R-5UZI-KXU2
 	t.Run("with no pass at all", func(t *testing.T) {
 		w := newWorld(t)
 		w.open(thursday, thursday.Add(time.Hour))
@@ -804,7 +918,7 @@ func TestErrandsFollowACall(t *testing.T) {
 		gate.release()
 		w.google.awaitSent(t, 2)
 	})
-	t.Run("in a pass whose accounts answered nothing", func(t *testing.T) {
+	t.Run("in a pass whose calendar did not answer", func(t *testing.T) {
 		w := newWorld(t)
 		w.held(thursday, "dana@example.com") // a due email, from before the start
 		w.google.fail(opList, 500)
@@ -814,20 +928,16 @@ func TestErrandsFollowACall(t *testing.T) {
 		b := w.scheduled(thursday.Add(time.Hour), "eve@example.com")
 		_, err := w.store.Cancel(t.Context(), b.ID, false)
 		w.must(err)
-		w.connections.set(sendingUser, 404)
+		w.drain()
 		w.google.forget()
 		w.pass()
 		wantEqual(t, "removals", deleted(w), []string{b.ID})
-		var ops []string
-		for _, r := range w.google.log() {
-			ops = append(ops, r.op)
-		}
-		wantEqual(t, "order", ops, []string{opList, opDelete})
+		wantEqual(t, "order", w.google.ops(), []string{opList, opDelete})
 	})
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-69D7-VBQC
+	// R-4OQ0-SGQN
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -872,9 +982,8 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w := newWorld(t)
 		w.db.SetFailing(true)
 		w.start()
-		// The sending account's user id cannot be read either, nor its mail.
-		wantEqual(t, "steps", steps(w), []string{"counts", "calendar", "mail", "removal", "reminder", "mail"})
-		wantEqual(t, "broken", w.engine.Broken(), []string{})
+		wantEqual(t, "steps", steps(w), []string{"counts", "calendar", "removal", "reminder", "mail"})
+		w.wantGoogle("after no contact", calls.GoogleUnknown)
 	})
 	for step, c := range map[string]struct {
 		prepare func(w *world)

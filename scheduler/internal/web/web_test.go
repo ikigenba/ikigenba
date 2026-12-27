@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
@@ -56,7 +55,6 @@ func (noGoogle) RoundTrip(*http.Request) (*http.Response, error) {
 
 type fixture struct {
 	cfg     web.Config
-	db      *db.DB
 	store   *store.Store
 	capture *telemetry.Capture
 }
@@ -68,22 +66,20 @@ func newFixture(t *testing.T) *fixture {
 	s := settings.Settings{
 		DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-		CalendarAccount: "calendar@example.com", SendingAccount: "bot@example.com",
+		GoogleAccount:   "account@example.com",
 		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
 	}
 	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: now, Stderr: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{db: d, capture: &telemetry.Capture{}}
+	f := &fixture{capture: &telemetry.Capture{}}
 	w := telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: f.capture, Stderr: io.Discard, Now: now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
 	f.store = store.New(d, store.Config{Now: now, Rand: &counting{}, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	engine := calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
-			HTTP:        &http.Client{Transport: noGoogle{}},
-			Connections: connections.NewClient(connections.ClientConfig{Telemetry: w}),
-			Telemetry:   w,
+			HTTP: &http.Client{Transport: noGoogle{}}, Account: s.GoogleAccount, Telemetry: w, Now: now,
 		}),
 		Settings: s, Telemetry: w, Now: now,
 		After: func(time.Duration) <-chan time.Time { return nil },
@@ -135,15 +131,6 @@ func same(t *testing.T, what string, got, want *httptest.ResponseRecorder) {
 	if got.Code != want.Code || !reflect.DeepEqual(got.Header(), want.Header()) || got.Body.String() != want.Body.String() {
 		t.Fatalf("%s:\ngot  %d %v %q\nwant %d %v %q", what, got.Code, got.Header(), got.Body, want.Code, want.Header(), want.Body)
 	}
-}
-
-func (f *fixture) userID(t *testing.T, email string) string {
-	t.Helper()
-	id, err := f.store.UserID(context.Background(), email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
 }
 
 // R-GIEQ-M5QP
@@ -246,70 +233,6 @@ func TestMCP(t *testing.T) {
 	}
 	if got := f.cfg.MCP.Tools(); len(got) != 4 {
 		t.Fatalf("tools after requests = %v", got)
-	}
-}
-
-// R-GKUJ-DP83
-func TestSignedInRequestsTeach(t *testing.T) {
-	const bot, calendar = "bot@example.com", "calendar@example.com"
-	f := newFixture(t)
-	learned := ""
-	inner := f.cfg.Pages
-	f.cfg.Pages = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		learned = f.userID(t, bot)
-		inner.ServeHTTP(w, r)
-	})
-	h := web.Handler(f.cfg)
-
-	twice := person("", bot)
-	twice["X-User-Id"] = []string{"", "user-bot"}
-	for _, header := range []http.Header{person("", bot), twice} {
-		for _, path := range []string{"/", "/mcp", "/owner"} {
-			do(h, "GET", path, "", header)
-			if got := f.userID(t, bot); got != "" {
-				t.Fatalf("a guest's GET %s taught %q", path, got)
-			}
-		}
-	}
-	do(h, "GET", "/", "", person("user-bot", bot))
-	if learned != "user-bot" {
-		t.Fatalf("the user id was %q when the page was answered", learned)
-	}
-	several := person("", bot)
-	several["X-User-Id"] = []string{"user-first", "user-second"}
-	do(h, "GET", "/", "", several)
-	if got := f.userID(t, bot); got != "user-first" {
-		t.Fatalf("learned %q from two values", got)
-	}
-	for i, x := range [][2]string{{"POST", "/mcp"}, {"GET", "/mcp"}, {"GET", "/nothing-here"}, {"POST", "/owner"}} {
-		user := "user-calendar-" + string(rune('a'+i))
-		do(h, x[0], x[1], "", person(user, calendar))
-		if got := f.userID(t, calendar); got != user {
-			t.Fatalf("%s %s taught %q, want %q", x[0], x[1], got, user)
-		}
-	}
-	do(h, "GET", "/", "", person("user-other", "other@example.com"))
-	if got := [3]string{f.userID(t, bot), f.userID(t, calendar), f.userID(t, "other@example.com")}; got != [3]string{"user-first", "user-calendar-d", ""} {
-		t.Fatalf("user ids = %q", got)
-	}
-}
-
-// R-GKUJ-DP83
-func TestAnswersWhateverLearnReturns(t *testing.T) {
-	f := newFixture(t)
-	f.cfg.Pages = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "made-up page") })
-	h := web.Handler(f.cfg)
-	header := person("user-bot", "bot@example.com")
-	f.db.SetFailing(true)
-	if err := f.cfg.Calls.Learn(context.Background(), identity.Caller{UserID: "user-bot", Email: "bot@example.com"}); err == nil {
-		t.Fatal("Learn did not fail")
-	}
-	page, tool := do(h, "GET", "/", "", header), do(h, "POST", "/mcp", "{}", header)
-	f.db.SetFailing(false)
-	same(t, "GET /", page, do(h, "GET", "/", "", header))
-	same(t, "POST /mcp", tool, do(h, "POST", "/mcp", "{}", header))
-	if page.Code != http.StatusOK || page.Body.String() != "made-up page" {
-		t.Fatalf("answer = %d %q", page.Code, page.Body)
 	}
 }
 

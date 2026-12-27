@@ -86,10 +86,8 @@ type managePage struct {
 
 type ownerPage struct {
 	site
-	Zone, TimesURL string
-	Broken         []string
-	ConnectionsURL string
-	Weeks          []ownerWeek
+	Zone, TimesURL, Google string
+	Weeks                  []ownerWeek
 }
 
 type ownerWeek struct {

@@ -5,11 +5,9 @@ package calls
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
@@ -35,6 +33,14 @@ const (
 	Held      = "held"
 	Scheduled = "scheduled"
 	Blocked   = "blocked"
+)
+
+// The states of the scheduler's access to Google.
+const (
+	GoogleUnknown     = "unknown"
+	GoogleWorking     = "working"
+	GoogleRefusing    = "refusing"
+	GoogleUnavailable = "unavailable"
 )
 
 var (
@@ -98,11 +104,13 @@ type Engine struct {
 	// mu guards what follows.
 	mu       sync.Mutex
 	stopped  bool
-	prompted bool // the errands are to run once more
-	running  bool // a goroutine is seeing to prompted
-	contacts [2]contact
-	busy     []google.Busy // of the last pass that read them
-	read     time.Time     // when it had, zero before the first
+	prompted bool                // the errands are to run once more
+	running  bool                // a goroutine is seeing to prompted
+	busy     []google.Busy       // of the last pass that read them
+	read     time.Time           // when it had, zero before the first
+	fault    error               // of the last calendar contact, nil when it succeeded
+	refusal  *google.DeniedError // Gmail's, while a mail refusal stands
+	told     string              // the state the last account.changed told
 }
 
 // New returns an engine that does nothing by itself until Start.
@@ -189,20 +197,6 @@ func (e *Engine) within(ctx context.Context) (context.Context, context.CancelFun
 		unhook()
 		cancel()
 	}
-}
-
-// Learn keeps the user id of c when c is one of the two Google accounts.
-func (e *Engine) Learn(ctx context.Context, c identity.Caller) error {
-	if c.UserID == "" ||
-		!strings.EqualFold(c.Email, e.cfg.Settings.CalendarAccount) &&
-			!strings.EqualFold(c.Email, e.cfg.Settings.SendingAccount) {
-		return nil
-	}
-	known, err := e.cfg.Store.UserID(ctx, c.Email)
-	if err != nil || known == c.UserID {
-		return err
-	}
-	return e.cfg.Store.Learn(ctx, c.Email, c.UserID)
 }
 
 // Hours returns the hours not before from that are opened or occupied, but

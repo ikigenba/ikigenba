@@ -5,18 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
-
-	"github.com/ikigenba/ikigenba/appkit/telemetry"
 )
-
-const called = "google.called"
 
 // The operations, as Google's documentation names them.
 const (
@@ -53,8 +47,8 @@ type listed struct {
 
 // Busy lists what takes time away between from and to, all-day events running
 // from midnight to midnight in zone.
-func (c *Client) Busy(ctx context.Context, a Account, from, to time.Time, zone *time.Location) ([]Busy, error) {
-	token, err := c.token(ctx, a, CalendarScope)
+func (c *Client) Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]Busy, error) {
+	token, err := c.token(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +71,7 @@ func (c *Client) Busy(ctx context.Context, a Account, from, to time.Time, zone *
 		}
 		query.Set("pageToken", next)
 	}
-	return nil, fmt.Errorf("%s: too many pages: %w", opList, ErrUnavailable)
+	return nil, unavailable(opList, "too many pages")
 }
 
 // page appends one page's busy times and returns the next page's token.
@@ -88,7 +82,7 @@ func (c *Client) page(ctx context.Context, token string, query url.Values, zone 
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return "", statusError(opList, response.StatusCode)
+		return "", c.refusal(opList, token, response)
 	}
 	var answer struct {
 		NextPageToken string   `json:"nextPageToken"`
@@ -103,7 +97,7 @@ func (c *Client) page(ctx context.Context, token string, query url.Values, zone 
 		}
 		start, end, err := event.span(zone)
 		if err != nil {
-			return "", unreadable(opList)
+			return "", unavailable(opList, "unreadable answer")
 		}
 		*busy = append(*busy, Busy{ID: event.ID, Start: start, End: end})
 	}
@@ -138,8 +132,8 @@ func (l listed) span(zone *time.Location) (start, end time.Time, err error) {
 }
 
 // Stands reports whether the event id is still on the calendar.
-func (c *Client) Stands(ctx context.Context, a Account, id string) (bool, error) {
-	token, err := c.token(ctx, a, CalendarScope)
+func (c *Client) Stands(ctx context.Context, id string) (bool, error) {
+	token, err := c.token(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -153,7 +147,7 @@ func (c *Client) Stands(ctx context.Context, a Account, id string) (bool, error)
 		return false, nil
 	case http.StatusOK:
 	default:
-		return false, statusError(opGet, response.StatusCode)
+		return false, c.refusal(opGet, token, response)
 	}
 	var answer struct {
 		Status string `json:"status"`
@@ -166,7 +160,7 @@ func (c *Client) Stands(ctx context.Context, a Account, id string) (bool, error)
 
 // Insert puts e on the calendar and has Google invite its guest. An event
 // already there under e's id is an earlier attempt that succeeded.
-func (c *Client) Insert(ctx context.Context, a Account, e Event) error {
+func (c *Client) Insert(ctx context.Context, e Event) error {
 	type at struct {
 		DateTime string `json:"dateTime"`
 	}
@@ -188,118 +182,78 @@ func (c *Client) Insert(ctx context.Context, a Account, e Event) error {
 		End:       at{e.End.UTC().Format(time.RFC3339)},
 		Attendees: []guest{{Email: e.GuestEmail, DisplayName: e.GuestName}},
 	}
-	status, err := c.act(ctx, a, CalendarScope, opInsert, http.MethodPost, eventsURL+"?sendUpdates=all", body)
-	if err != nil || status == http.StatusOK || status == http.StatusConflict {
-		return err
-	}
-	return statusError(opInsert, status)
+	return c.act(ctx, opInsert, http.MethodPost, eventsURL+"?sendUpdates=all", body, func(status int) bool {
+		return status == http.StatusOK || status == http.StatusConflict
+	})
 }
 
 // Delete takes the event id off the calendar and has Google tell its guest.
-func (c *Client) Delete(ctx context.Context, a Account, id string) error {
-	status, err := c.act(ctx, a, CalendarScope, opDelete, http.MethodDelete, eventURL(id)+"?sendUpdates=all", nil)
-	if err != nil || status >= 200 && status <= 299 || status == http.StatusNotFound || status == http.StatusGone {
-		return err
-	}
-	return statusError(opDelete, status)
+func (c *Client) Delete(ctx context.Context, id string) error {
+	return c.act(ctx, opDelete, http.MethodDelete, eventURL(id)+"?sendUpdates=all", nil, func(status int) bool {
+		return status >= 200 && status <= 299 || status == http.StatusNotFound || status == http.StatusGone
+	})
 }
 
-// Send sends raw, a whole message, from a's mailbox.
-func (c *Client) Send(ctx context.Context, a Account, raw []byte) error {
+// Send sends raw, a whole message, from the account's mailbox.
+func (c *Client) Send(ctx context.Context, raw []byte) error {
 	body := struct {
 		Raw string `json:"raw"`
 	}{base64.URLEncoding.EncodeToString(raw)}
-	status, err := c.act(ctx, a, MailScope, opSend, http.MethodPost, GmailURL+"/users/me/messages/send", body)
-	if err != nil || status == http.StatusOK {
-		return err
-	}
-	return statusError(opSend, status)
+	return c.act(ctx, opSend, http.MethodPost, GmailURL+"/users/me/messages/send", body, func(status int) bool {
+		return status == http.StatusOK
+	})
 }
 
-// act makes a call whose answer is its status alone.
-func (c *Client) act(ctx context.Context, a Account, scope, operation, method, target string, body any) (int, error) {
-	token, err := c.token(ctx, a, scope)
+// act makes a call whose answer is its status alone, done telling the ones
+// that mean it succeeded.
+func (c *Client) act(ctx context.Context, operation, method, target string, body any, done func(status int) bool) error {
+	token, err := c.token(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	response, err := c.exchange(ctx, token, operation, method, target, body)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	_ = response.Body.Close()
-	return response.StatusCode, nil
+	defer func() { _ = response.Body.Close() }()
+	if done(response.StatusCode) {
+		return nil
+	}
+	return c.refusal(operation, token, response)
 }
 
-// exchange sends one request and records it. Its error never wraps the
-// transport's, which quotes the address asked.
+// exchange sends one request to Calendar or Gmail.
 func (c *Client) exchange(ctx context.Context, token, operation, method, target string, body any) (*http.Response, error) {
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("%s: request not built: %w", operation, ErrUnavailable)
+			return nil, unavailable(operation, "request not built")
 		}
 		payload = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target, payload)
 	if err != nil {
-		return nil, fmt.Errorf("%s: request not built: %w", operation, ErrUnavailable)
+		return nil, unavailable(operation, "request not built")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	start := c.telemetry.Now()
-	response, err := c.http.Do(request)
-	elapsed := max(c.telemetry.Now().Sub(start).Microseconds(), 0)
-	status := 0
-	if err == nil {
-		status = response.StatusCode
-	}
-	c.telemetry.Emit(ctx, called, telemetry.Attrs{"operation": operation, "status": int64(status), "duration_us": elapsed})
-	if err != nil {
-		return nil, fmt.Errorf("%s: no answer: %w", operation, ErrUnavailable)
-	}
-	return response, nil
+	return c.send(ctx, operation, request)
 }
 
 func eventURL(id string) string { return eventsURL + "/" + url.PathEscape(id) }
 
-func statusError(operation string, status int) error {
-	kind := ErrUnavailable
-	switch {
-	case status == http.StatusUnauthorized, status == http.StatusForbidden:
-		kind = ErrBroken
-	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
-	case status >= 400 && status <= 499:
-		kind = ErrRefused
-	}
-	return fmt.Errorf("%s: status %d: %w", operation, status, kind)
-}
-
-func unreadable(operation string) error {
-	return fmt.Errorf("%s: unreadable answer: %w", operation, ErrUnavailable)
-}
-
 // decode reads one JSON object of at most limit bytes into v.
 func decode(operation string, body io.Reader, limit int64, v any) error {
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	data, err := read(operation, body, limit)
 	if err != nil {
-		return unreadable(operation)
+		return err
 	}
-	if int64(len(data)) > limit {
-		return fmt.Errorf("%s: answer too long: %w", operation, ErrUnavailable)
-	}
-	if err := object(data, v); err != nil {
-		return unreadable(operation)
+	// JSON's null would otherwise decode as an empty answer.
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || json.Unmarshal(data, v) != nil {
+		return unavailable(operation, "unreadable answer")
 	}
 	return nil
-}
-
-// object refuses JSON's null, which would otherwise decode as an empty answer.
-func object(data []byte, v any) error {
-	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("not an object")
-	}
-	return json.Unmarshal(data, v)
 }

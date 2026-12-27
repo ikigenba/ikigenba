@@ -66,11 +66,6 @@ func Own(servicesPath string) string {
 	return strings.TrimRight(entryURL(servicesPath, "scheduler"), "/")
 }
 
-// Connections returns the connections service's address, or empty when the host has none.
-func Connections(servicesPath string) string {
-	return strings.TrimRight(entryURL(servicesPath, "connections"), "/")
-}
-
 // Calendar returns the calendar's address, in zone when it is not empty.
 func Calendar(base, zone string) string {
 	if zone == "" {

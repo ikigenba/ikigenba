@@ -1,17 +1,14 @@
-// Package google speaks to Google: Calendar as the calendar account and Gmail
-// as the sending account. Only this package reads or writes Google's JSON.
+// Package google speaks to Google as the one account the settings name: for a
+// token, for Calendar and for Gmail. Only this package reads or writes Google's
+// JSON.
 package google
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/connections"
-	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 )
 
@@ -20,49 +17,46 @@ const (
 	CalendarURL = "https://www.googleapis.com/calendar/v3"
 	// GmailURL is the base of every Gmail request.
 	GmailURL = "https://gmail.googleapis.com/gmail/v1"
+	// AccessURL is the one address a signed statement is sent to.
+	AccessURL = "https://oauth2.googleapis.com/token"
 	// CalendarScope is the scope every Calendar call needs.
 	CalendarScope = "https://www.googleapis.com/auth/calendar.events.owned"
 	// MailScope is the scope sending needs.
-	MailScope = "https://www.googleapis.com/auth/gmail.compose"
-	// Provider is the name connections knows Google by.
-	Provider = "google"
-	// DefaultTokenWait is how long connections has to answer.
-	DefaultTokenWait = 10 * time.Second
+	MailScope = "https://www.googleapis.com/auth/gmail.send"
+	// Skew is how long before now a statement is dated, for a clock that runs ahead.
+	Skew = time.Minute
+	// Lead is how long before its end a token is no longer used.
+	Lead = 5 * time.Minute
 	// MaxPages is the most pages one list is read for.
 	MaxPages = 10
 	// MaxPage is the most bytes read of one page of a list.
 	MaxPage = 4 << 20
 	// MaxAnswer is the most bytes read of any other answer.
 	MaxAnswer = 1 << 20
+	// MaxCode is the most characters kept of the code Google denied with.
+	MaxCode = 64
+	// MaxDescription is the most characters kept of what Google said of it.
+	MaxDescription = 300
 )
 
-var (
-	// ErrBroken means a person has to act before the account works again.
-	ErrBroken = errors.New("google: account broken")
-	// ErrUnavailable means no usable answer came, which may pass by itself.
-	ErrUnavailable = errors.New("google: unavailable")
-	// ErrRefused means Google refused this one request.
-	ErrRefused = errors.New("google: request refused")
-)
-
-// Config supplies the client's dependencies.
+// Config supplies the client's dependencies, all of them required.
 type Config struct {
-	HTTP        *http.Client
-	Connections *connections.Client
-	Telemetry   *telemetry.Writer
-	TokenWait   time.Duration
+	HTTP      *http.Client
+	Key       Key
+	Account   string
+	Telemetry *telemetry.Writer
+	Now       func() time.Time
 }
 
 // Client makes the calls to Google and is safe for concurrent use.
 type Client struct {
-	http        *http.Client
-	connections *connections.Client
-	telemetry   *telemetry.Writer
-	tokenWait   time.Duration
+	http      *http.Client
+	key       Key
+	account   string
+	telemetry *telemetry.Writer
+	now       func() time.Time
+	tokens    tokens
 }
-
-// Account is the suite user a call acts as.
-type Account struct{ UserID, Email string }
 
 // Busy is a span of time an event takes away.
 type Busy struct {
@@ -79,22 +73,15 @@ type Event struct {
 
 // New builds a client without contacting anything.
 func New(cfg Config) *Client {
-	base := cfg.HTTP
-	if base == nil {
-		base = http.DefaultClient
-	}
-	direct := *base
-	direct.Transport = unredirected{base.Transport}
-	wait := cfg.TokenWait
-	if wait == 0 {
-		wait = DefaultTokenWait
-	}
-	return &Client{http: &direct, connections: cfg.Connections, telemetry: cfg.Telemetry, tokenWait: wait}
+	direct := *cfg.HTTP
+	direct.Transport = unredirected{direct.Transport}
+	return &Client{http: &direct, key: cfg.Key, account: cfg.Account, telemetry: cfg.Telemetry, now: cfg.Now}
 }
 
 // unredirected takes the address off every answer, so that the client neither
-// follows a redirect, sending the token to a place this package did not name,
-// nor discards the answer because the address cannot be read.
+// follows a redirect, sending a token or a signed statement to a place this
+// package did not name, nor discards the answer because the address cannot be
+// read.
 type unredirected struct{ base http.RoundTripper }
 
 func (u unredirected) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -110,35 +97,28 @@ func (u unredirected) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, nil
 }
 
-// Check reports whether a's connection can serve scope, without asking Google.
-func (c *Client) Check(ctx context.Context, a Account, scope string) error {
-	_, err := c.token(ctx, a, scope)
-	return err
-}
+var (
+	// ErrUnavailable means no usable answer came, which may pass by itself.
+	ErrUnavailable = errors.New("google: unavailable")
+	// ErrRefused means Google refused this one request.
+	ErrRefused = errors.New("google: request refused")
+)
 
-// token's errors never wrap what connections said, which may quote an answer.
-func (c *Client) token(ctx context.Context, a Account, scope string) (string, error) {
-	if a.UserID == "" {
-		return "", fmt.Errorf("token: no user known: %w", ErrBroken)
+const called = "google.called"
+
+// send makes one request and records it. Its error never wraps the transport's,
+// which quotes the address asked.
+func (c *Client) send(ctx context.Context, operation string, request *http.Request) (*http.Response, error) {
+	start := c.telemetry.Now()
+	response, err := c.http.Do(request)
+	elapsed := max(c.telemetry.Now().Sub(start).Microseconds(), 0)
+	status := 0
+	if err == nil {
+		status = response.StatusCode
 	}
-	if c.connections == nil {
-		return "", fmt.Errorf("token: no connections: %w", ErrUnavailable)
+	c.telemetry.Emit(ctx, called, telemetry.Attrs{"operation": operation, "status": int64(status), "duration_us": elapsed})
+	if err != nil {
+		return nil, unavailable(operation, "no answer")
 	}
-	caller, _ := identity.FromContext(ctx)
-	caller.UserID, caller.Email = a.UserID, a.Email
-	ctx, cancel := context.WithTimeout(identity.NewContext(ctx, caller), c.tokenWait)
-	defer cancel()
-	token, err := c.connections.Token(ctx, Provider)
-	var reconnect *connections.ReconnectError
-	switch {
-	case errors.Is(err, connections.ErrNotConnected):
-		return "", fmt.Errorf("token: not connected: %w", ErrBroken)
-	case errors.As(err, &reconnect):
-		return "", fmt.Errorf("token: needs reconnecting: %w", ErrBroken)
-	case err != nil:
-		return "", fmt.Errorf("token: no answer to use: %w", ErrUnavailable)
-	case !slices.Contains(token.Scopes, scope):
-		return "", fmt.Errorf("token: scope not granted: %w", ErrBroken)
-	}
-	return token.AccessToken, nil
+	return response, nil
 }

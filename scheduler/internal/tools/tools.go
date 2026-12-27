@@ -66,7 +66,7 @@ func (h handlers) list(ctx context.Context, _ NoArgs) (TimesResult, error) {
 		return TimesResult{}, err
 	}
 	zone := h.cfg.Settings.Location()
-	out := TimesResult{Zone: h.cfg.Settings.TimeZone, Times: make([]Time, 0, len(hours)), BrokenAccounts: h.cfg.Calls.Broken()}
+	out := TimesResult{Zone: h.cfg.Settings.TimeZone, Times: make([]Time, 0, len(hours)), Google: access(h.cfg.Calls.Google())}
 	for _, hour := range hours {
 		at := when.At(hour.Start, zone)
 		t := Time{Time: when.ID(hour.Start), Date: at.Date, Hours: at.Time, State: hour.State, Opened: hour.Opened}
@@ -80,6 +80,14 @@ func (h handlers) list(ctx context.Context, _ NoArgs) (TimesResult, error) {
 		out.Times = append(out.Times, t)
 	}
 	return out, nil
+}
+
+func access(g calls.Google) Google {
+	out := Google{State: g.State}
+	if d := g.Denied; d != nil {
+		out.Refusal = &Refusal{Operation: d.Operation, Status: d.Status, Error: d.Code, Description: d.Description}
+	}
+	return out
 }
 
 func (h handlers) open(ctx context.Context, a TimesArgs) (ChangeResult, error) {

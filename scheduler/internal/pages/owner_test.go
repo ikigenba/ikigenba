@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
@@ -94,14 +95,14 @@ func (f *fixture) screen(zoneName string, first, last int, weeks []ownerWeek, ca
 		}
 		rows = append(rows, data{"ID": week.monday.Format("2006-01-02"), "Days": days, "Hours": hours, "Selected": week.selected})
 	}
-	return data{"Zone": zoneName, "TimesURL": "/owner/times", "Broken": []string{}, "ConnectionsURL": "https://connections.example.test", "Weeks": rows}
+	return data{"Zone": zoneName, "TimesURL": "/owner/times", "Google": calls.GoogleWorking, "Weeks": rows}
 }
 
 func date(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// R-KIAV-R38N R-KJIS-4UZC R-KKQO-IMQ1
+// R-5YN7-Q925 R-KJIS-4UZC R-KKQO-IMQ1
 func TestOwnerScreen(t *testing.T) {
 	now := at(ownerZ, 2026, time.December, 30, 12) // a Wednesday
 	f := newFixture(t, at(ownerZ, 2026, time.December, 21, 12))
@@ -170,20 +171,20 @@ func TestOwnerScreen(t *testing.T) {
 	f.want(f.get("/owner?call="+scheduled.ID, asOwner), "owner", show(scheduled.ID, details(scheduled, "Sam", nil, "/owner/cancel?call="+scheduled.ID)))
 	f.want(f.get("/owner?call="+passed.ID, asOwner), "owner", show(passed.ID, details(passed, "Pat", nil, "")))
 
-	f.google.fail(true)
+	f.google.fail(http.StatusServiceUnavailable)
 	f.pass()
-	// The pass could neither read the calendar nor send the emails waiting.
-	f.want(f.get("/owner", asOwner), "owner", show("", nil).with("Broken", []string{"calendar@example.com", "bot@example.com"}))
+	f.want(f.get("/owner", asOwner), "owner", show("", nil).with("Google", calls.GoogleUnavailable))
+	f.google.fail(http.StatusUnauthorized)
+	f.pass()
+	f.want(f.get("/owner", asOwner), "owner", show("", nil).with("Google", calls.GoogleRefusing))
 }
 
-// R-KIAV-R38N
-func TestOwnerScreenWithoutConnections(t *testing.T) {
+// R-5YN7-Q925
+func TestOwnerScreenOfWholeDaysBeforeTheFirstPass(t *testing.T) {
 	f := newFixture(t, at(ownerZ, 2027, time.January, 9, 12), hours(0, 24)) // a Saturday
-	f.services = ""
-	f.handler = newHandler(f)
 	weeks := []ownerWeek{{monday: date(2027, 1, 11)}, {monday: date(2027, 1, 18)}, {monday: date(2027, 1, 25)}}
 	always := func(time.Time) bool { return true }
-	f.want(f.get("/owner", asOwner), "owner", f.screen(when.CentralTime, 0, 24, weeks, always, nil).with("ConnectionsURL", ""))
+	f.want(f.get("/owner", asOwner), "owner", f.screen(when.CentralTime, 0, 24, weeks, always, nil).with("Google", calls.GoogleUnknown))
 }
 
 // R-KJIS-4UZC

@@ -194,10 +194,10 @@ func TestCalendarOrFull(t *testing.T) {
 		f.want(f.get("/?zone="+url.QueryEscape(unknown)), "calendar", shown(ownerZ, free(hour, ownerZ)))
 	}
 
-	f.google.fail(true)
+	f.google.fail(http.StatusInternalServerError)
 	f.pass()
 	f.want(f.get("/"), "calendar-full", shown(ownerZ, taken(hour, ownerZ)).with("ZoneChosen", false))
-	f.google.fail(false)
+	f.google.fail(0)
 	f.pass()
 	f.want(f.get("/"), "calendar", shown(ownerZ, free(hour, ownerZ)).with("ZoneChosen", false))
 	f.hold(hour, "Dana Green", ownerZ)
@@ -561,7 +561,7 @@ func TestPostDetailsAnswers(t *testing.T) {
 	f.want(f.post("/details?time=2027-01-08T15:00:00Z"+zone, form("Kim")), "details",
 		detailsData(fifth, denver, "").of("Kim", "kim@example.com", "555", "hello").with("OverLimit", true))
 
-	f.google.fail(true)
+	f.google.fail(http.StatusInternalServerError)
 	f.want(f.post("/details?time=2027-01-08T15:00:00Z"+zone, form("Kim")), "calendar-full",
 		calendar(denver, workdays, [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}}, slots{
 			"January 4": {taken(first, denver)}, "January 5": {taken(second, denver)}, "January 6": {taken(third, denver)}, "January 7": {taken(fourth, denver)}, "January 8": {taken(fifth, denver)},
@@ -745,10 +745,10 @@ func TestConfirm(t *testing.T) {
 	target := "/confirm?k=" + b.Link
 	f.want(f.get(target), "confirm", page)
 
-	f.google.fail(true)
+	f.google.fail(http.StatusInternalServerError)
 	f.want(f.post(target, nil), "confirm", page.with("Failed", true))
 	f.want(f.get(target), "confirm", page)
-	f.google.fail(false)
+	f.google.fail(0)
 	for range 2 {
 		f.want(f.post(target, nil), "scheduled", scheduledData(b, denver))
 	}

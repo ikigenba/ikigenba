@@ -128,15 +128,11 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 	}
 
 	s := cfg.Settings
-	reply := address("", s.OwnerEmail)
-	if !strings.EqualFold(s.OwnerEmail, s.SendingAccount) {
-		reply += ", " + address("", s.SendingAccount)
-	}
 	var message bytes.Buffer
 	for _, field := range [][2]string{
-		{"From", address(s.OwnerName, s.SendingAccount)},
+		{"From", address(s.OwnerName, s.GoogleAccount)},
 		{"To", address(toName, to)},
-		{"Reply-To", reply},
+		{"Reply-To", address("", s.OwnerEmail)},
 		{"Subject", encodeHeader(oneLine(subject.String()))},
 		{"Date", now.UTC().Format(time.RFC1123Z)},
 		{"MIME-Version", "1.0"},

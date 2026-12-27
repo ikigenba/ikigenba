@@ -1,22 +1,49 @@
 package settings_test
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 )
 
 var order = []string{
 	"DRAIN_SECONDS", "SCHEDULER_OWNER_NAME", "SCHEDULER_OWNER_EMAIL", "SCHEDULER_OWNER_PHONE", "SCHEDULER_MEET_URL",
-	"SCHEDULER_HOURS", "SCHEDULER_TIME_ZONE", "SCHEDULER_CALENDAR_ACCOUNT", "SCHEDULER_SENDING_ACCOUNT",
+	"SCHEDULER_HOURS", "SCHEDULER_TIME_ZONE", "SCHEDULER_GOOGLE_ACCOUNT", "SCHEDULER_GOOGLE_KEY",
 	"SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
 }
+
+// keyText is a key as Google hands one over, made for this run.
+var keyText = sync.OnceValue(func() string {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		panic(err)
+	}
+	text, err := json.Marshal(map[string]string{
+		"client_email": "signer@service.example.com", "private_key_id": "made-up-key-id",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(text)
+})
 
 func valid() map[string]string {
 	return map[string]string{
@@ -26,8 +53,8 @@ func valid() map[string]string {
 		"SCHEDULER_MEET_URL":          "https://meet.example.com/abc-defg-hij",
 		"SCHEDULER_HOURS":             "9-17",
 		"SCHEDULER_TIME_ZONE":         "America/Chicago",
-		"SCHEDULER_CALENDAR_ACCOUNT":  "calendar@example.com",
-		"SCHEDULER_SENDING_ACCOUNT":   "sending@example.com",
+		"SCHEDULER_GOOGLE_ACCOUNT":    "calendar@example.com",
+		"SCHEDULER_GOOGLE_KEY":        keyText(),
 		"SCHEDULER_REQUESTS_PER_HOUR": "5",
 		"SCHEDULER_MAX_HOLDS":         "10",
 		"SCHEDULER_EMAILS_PER_DAY":    "50",
@@ -38,7 +65,7 @@ func want() settings.Settings {
 	return settings.Settings{
 		DrainSeconds: 5, OwnerName: "Sam Owner", OwnerEmail: "sam@example.com", OwnerPhone: "(218) 555-0100",
 		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-		CalendarAccount: "calendar@example.com", SendingAccount: "sending@example.com",
+		GoogleAccount:   "calendar@example.com",
 		RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
 	}
 }
@@ -63,11 +90,15 @@ func accepts(t *testing.T, name, value string) settings.Settings {
 	return s
 }
 
+func secret(name string) bool {
+	return name == "SCHEDULER_MEET_URL" || name == "SCHEDULER_GOOGLE_KEY"
+}
+
 func refuses(t *testing.T, name, value, wanted string) {
 	t.Helper()
 	_, err := settings.Read(in(with(name, value)))
 	shown := value
-	if name == "SCHEDULER_MEET_URL" {
+	if secret(name) {
 		shown = settings.Hidden
 	}
 	var e *settings.Error
@@ -76,20 +107,25 @@ func refuses(t *testing.T, name, value, wanted string) {
 	}
 }
 
-// R-FE61-ZQ9S
+// R-4PIX-KQMG
 func TestSettingsFields(t *testing.T) {
 	// Assigning to an unnamed struct holds the fields to these names, types and order.
 	var s struct {
 		DrainSeconds                               int64
 		OwnerName, OwnerEmail, OwnerPhone, MeetURL string
 		OpenHour, CloseHour                        int
-		TimeZone, CalendarAccount, SendingAccount  string
+		TimeZone, GoogleAccount                    string
+		GoogleKey                                  google.Key
 		RequestsPerHour, MaxHolds, EmailsPerDay    int
 	}
 	got, err := settings.Read(in(valid()))
 	s = got
-	if err != nil || s != want() {
-		t.Fatalf("%+v %v", s, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.GoogleKey = google.Key{}
+	if s != want() {
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -114,16 +150,16 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-FGLU-R9R6
+// R-4QQT-YID5
 func TestWants(t *testing.T) {
 	const all = settings.WantSeconds + settings.WantName + settings.WantEmail + settings.WantPhone +
-		settings.WantURL + settings.WantHours + settings.WantZone + settings.WantCount
+		settings.WantURL + settings.WantHours + settings.WantZone + settings.WantKey + settings.WantCount
 	if strings.Contains(all, "\n") {
 		t.Fatal("a newline")
 	}
 	for _, w := range []string{
 		settings.WantSeconds, settings.WantName, settings.WantEmail, settings.WantPhone,
-		settings.WantURL, settings.WantHours, settings.WantZone, settings.WantCount,
+		settings.WantURL, settings.WantHours, settings.WantZone, settings.WantKey, settings.WantCount,
 	} {
 		if w == "" {
 			t.Fatal("empty")
@@ -131,7 +167,7 @@ func TestWants(t *testing.T) {
 	}
 }
 
-// R-FHTR-51HV
+// R-4T6M-Q1UJ
 func TestReadOrderAndFirstError(t *testing.T) {
 	var keys []string
 	_, err := settings.Read(func(k string) (string, bool) { keys = append(keys, k); return in(valid())(k) })
@@ -149,8 +185,8 @@ func TestReadOrderAndFirstError(t *testing.T) {
 		"SCHEDULER_MEET_URL":          {"http://meet.example.com/private", settings.WantURL},
 		"SCHEDULER_HOURS":             {"17-9", settings.WantHours},
 		"SCHEDULER_TIME_ZONE":         {"Nowhere", settings.WantZone},
-		"SCHEDULER_CALENDAR_ACCOUNT":  {"calendar", settings.WantEmail},
-		"SCHEDULER_SENDING_ACCOUNT":   {"sending", settings.WantEmail},
+		"SCHEDULER_GOOGLE_ACCOUNT":    {"calendar", settings.WantEmail},
+		"SCHEDULER_GOOGLE_KEY":        {"made-up words", settings.WantKey},
 		"SCHEDULER_REQUESTS_PER_HOUR": {"0", settings.WantCount},
 		"SCHEDULER_MAX_HOLDS":         {"none", settings.WantCount},
 		"SCHEDULER_EMAILS_PER_DAY":    {"-1", settings.WantCount},
@@ -162,7 +198,7 @@ func TestReadOrderAndFirstError(t *testing.T) {
 		}
 		_, err := settings.Read(in(env))
 		expected := settings.Error{Name: name, Value: bad[name][0], Want: bad[name][1]}
-		if name == "SCHEDULER_MEET_URL" {
+		if secret(name) {
 			expected.Value = settings.Hidden
 		}
 		var refused *settings.Error
@@ -186,7 +222,7 @@ func TestReadOrderAndFirstError(t *testing.T) {
 	}
 }
 
-// R-FJ1N-IT8K
+// R-4UEJ-3TL8
 func TestErrorText(t *testing.T) {
 	if got := (&settings.MissingError{Name: "SOME_NAME"}).Error(); got != "SOME_NAME is not set" {
 		t.Fatal(got)
@@ -199,6 +235,30 @@ func TestErrorText(t *testing.T) {
 		if err == nil || err.Error() != "SCHEDULER_MEET_URL is '"+settings.Hidden+"', not "+settings.WantURL {
 			t.Fatalf("%v", err)
 		}
+	}
+	for _, secret := range []string{keyText()[1:], keyText()[:len(keyText())-1], "private words"} {
+		_, err := settings.Read(in(with("SCHEDULER_GOOGLE_KEY", secret)))
+		if err == nil || err.Error() != "SCHEDULER_GOOGLE_KEY is '"+settings.Hidden+"', not "+settings.WantKey {
+			t.Fatal("the text is another")
+		}
+	}
+}
+
+// R-4OB1-6YVR
+func TestGoogleKey(t *testing.T) {
+	key, err := google.ParseKey(keyText())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := accepts(t, "SCHEDULER_GOOGLE_KEY", keyText()).GoogleKey
+	if got.Email != key.Email || got.ID != key.ID || !key.Private.Equal(got.Private) {
+		t.Error("another key")
+	}
+	for _, v := range []string{keyText()[:len(keyText())/2], "{}", " ", keyText() + keyText()} {
+		if _, err := google.ParseKey(v); err == nil {
+			t.Fatal("a key that is accepted")
+		}
+		refuses(t, "SCHEDULER_GOOGLE_KEY", v, settings.WantKey)
 	}
 }
 
@@ -223,8 +283,8 @@ func TestDrainSeconds(t *testing.T) {
 	}
 }
 
-// R-FLHG-ACPY
-func TestOwnerAccountsAndLink(t *testing.T) {
+// R-4VMF-HLBX
+func TestOwnerAccountAndLink(t *testing.T) {
 	for _, v := range []string{"Sam", " Sam Owner ", "Zoë O'Neil", "李"} {
 		if s := accepts(t, "SCHEDULER_OWNER_NAME", v); s.OwnerName != v {
 			t.Errorf("%q", s.OwnerName)
@@ -235,13 +295,12 @@ func TestOwnerAccountsAndLink(t *testing.T) {
 	}
 
 	emails := map[string]func(settings.Settings) string{
-		"SCHEDULER_OWNER_EMAIL":      func(s settings.Settings) string { return s.OwnerEmail },
-		"SCHEDULER_CALENDAR_ACCOUNT": func(s settings.Settings) string { return s.CalendarAccount },
-		"SCHEDULER_SENDING_ACCOUNT":  func(s settings.Settings) string { return s.SendingAccount },
+		"SCHEDULER_OWNER_EMAIL":    func(s settings.Settings) string { return s.OwnerEmail },
+		"SCHEDULER_GOOGLE_ACCOUNT": func(s settings.Settings) string { return s.GoogleAccount },
 	}
 	for name, field := range emails {
 		if s := accepts(t, name, "Dana+x@mail.example.com"); field(s) != "Dana+x@mail.example.com" {
-			t.Errorf("%s: %+v", name, s)
+			t.Errorf("%s: %q", name, field(s))
 		}
 		for _, v := range []string{"dana", "dana@example", "Dana <dana@example.com>", " dana@example.com"} {
 			refuses(t, name, v, settings.WantEmail)

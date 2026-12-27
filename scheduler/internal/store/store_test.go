@@ -331,11 +331,9 @@ type methods interface {
 	NextMail(ctx context.Context) (store.Mail, bool, error)
 	MailDone(ctx context.Context, id int64) error
 	MailFailed(ctx context.Context, id int64) error
-	Learn(ctx context.Context, email, userID string) error
-	UserID(ctx context.Context, email string) (string, error)
 }
 
-// R-64HM-C8RK R-H351-49CI: every method is called through the interface, over
+// R-545Q-5ZIS R-H351-49CI: every method is called through the interface, over
 // a failing handle, over a closed one, and then over a working one again.
 func TestEveryMethodUnreachable(t *testing.T) {
 	f := newFixture(t, 1, 100, 100)
@@ -345,7 +343,6 @@ func TestEveryMethodUnreachable(t *testing.T) {
 	called := f.call("called@example.com", noon.Add(2*time.Hour))
 	free := noon.Add(3 * time.Hour)
 	f.opened(free)
-	ok(t, f.s.Learn(ctx, "owner@example.com", "u-1"))
 	mail, _, err := f.s.NextMail(ctx)
 	ok(t, err)
 
@@ -353,13 +350,12 @@ func TestEveryMethodUnreachable(t *testing.T) {
 		hours  []store.Hour
 		marked []store.Booking
 		mail   store.Mail
-		user   string
 	}
 	read := func() state {
 		t.Helper()
 		m, _, err := f.s.NextMail(ctx)
 		ok(t, err)
-		return state{must(f.s.Hours(ctx, noon))(t), must(f.s.Marked(ctx))(t), m, must(f.s.UserID(ctx, "owner@example.com"))(t)}
+		return state{must(f.s.Hours(ctx, noon))(t), must(f.s.Marked(ctx))(t), m}
 	}
 	before := read()
 	fails := func() {
@@ -386,8 +382,6 @@ func TestEveryMethodUnreachable(t *testing.T) {
 			"NextMail":   func() error { _, _, err := s.NextMail(ctx); return err },
 			"MailDone":   func() error { return s.MailDone(ctx, mail.ID) },
 			"MailFailed": func() error { return s.MailFailed(ctx, mail.ID) },
-			"Learn":      func() error { return s.Learn(ctx, "owner@example.com", "u-2") },
-			"UserID":     func() error { _, err := s.UserID(ctx, "owner@example.com"); return err },
 		} {
 			if err := call(); !errors.Is(err, store.ErrUnreachable) {
 				t.Fatalf("%s: got error %v", name, err)
@@ -1280,8 +1274,6 @@ func TestLimitsStopNothingElse(t *testing.T) {
 	must(f.s.Hours(ctx, noon))(t)
 	must(f.s.Marked(ctx))(t)
 	ok(t, f.s.Unmark(ctx, d.ID))
-	ok(t, f.s.Learn(ctx, "owner@example.com", "u-1"))
-	must(f.s.UserID(ctx, "owner@example.com"))(t)
 	m, _, err := f.s.NextMail(ctx)
 	ok(t, err)
 	ok(t, f.s.MailFailed(ctx, m.ID))
@@ -1292,18 +1284,75 @@ func TestLimitsStopNothingElse(t *testing.T) {
 	errIs(t, f.s.Admit(ctx, "192.0.2.2"), store.ErrLimit)
 }
 
-// R-HSQX-5FX3
-func TestLearn(t *testing.T) {
-	f := newFixture(t)
-	eq(t, must(f.s.UserID(ctx, "owner@example.com"))(t), "")
-	ok(t, f.s.Learn(ctx, " Owner@Example.com ", "u-1"))
-	ok(t, f.s.Learn(ctx, "sender@example.com", "u-2"))
-	eq(t, must(f.s.UserID(ctx, "owner@example.com"))(t), "u-1")
-	ok(t, f.s.Learn(ctx, "owner@example.com", "u-3"))
-	f.reopen()
-	eq(t, must(f.s.UserID(ctx, "OWNER@example.com\n"))(t), "u-3")
-	eq(t, must(f.s.UserID(ctx, "sender@example.com"))(t), "u-2")
-	eq(t, must(f.s.UserID(ctx, "stranger@example.com"))(t), "")
+// R-55DM-JR9H: one course through every method, its every answer the same
+// whatever became of the table; the other tests prove those answers over a
+// table that holds nothing.
+func TestAccountsTableIsNotUsed(t *testing.T) {
+	course := func(t *testing.T, statements ...string) []any {
+		f := newFixture(t, 2, 3, 100)
+		ok(t, f.d.Write(ctx, func(tx *sql.Tx) error {
+			for _, q := range statements {
+				if _, err := tx.Exec(q); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		var said []any
+		say := func(v ...any) { said = append(said, v...) }
+		for range 3 {
+			say(f.s.Admit(ctx, "192.0.2.1"))
+		}
+		f.advance(store.RequestWindow)
+		say(f.s.Forget(ctx), f.s.Admit(ctx, "192.0.2.1"))
+		say(f.s.Open(ctx, []time.Time{noon, noon.Add(time.Hour), noon.Add(2 * time.Hour), noon.Add(3 * time.Hour)}))
+		say(f.s.Close(ctx, []time.Time{noon.Add(3 * time.Hour)}))
+		a, err := f.s.Hold(ctx, request("owner@example.com", noon))
+		say(a, err)
+		say(f.s.Hold(ctx, request("owner@example.com", noon.Add(time.Hour))))
+		say(f.s.Hold(ctx, request("b@example.com", noon)))
+		b, err := f.s.Hold(ctx, request("b@example.com", noon.Add(time.Hour)))
+		say(b, err)
+		say(f.s.ByLink(ctx, a.Link))
+		say(f.s.ByID(ctx, a.ID))
+		say(f.s.ByID(ctx, "unknown"))
+		say(f.s.Mark(ctx, a.ID))
+		say(f.s.Schedule(ctx, a.ID))
+		say(f.s.Mark(ctx, b.ID))
+		f.reopen()
+		say(f.s.Remind(ctx, a.ID))
+		say(f.s.Remind(ctx, a.ID))
+		say(f.s.Cancel(ctx, b.ID, true))
+		say(f.s.Cancel(ctx, b.ID, false))
+		say(f.s.Marked(ctx))
+		say(f.s.Unmark(ctx, b.ID))
+		say(f.s.Marked(ctx))
+		say(f.s.Cancel(ctx, a.ID, true))
+		hours, err := f.s.Hours(ctx, noon)
+		say(len(hours), err)
+		for _, h := range hours {
+			say(h.Start, h.Opened)
+			if h.Booking != nil {
+				say(*h.Booking)
+			}
+		}
+		m, found, err := f.s.NextMail(ctx)
+		say(m, found, err, f.s.MailFailed(ctx, m.ID))
+		for found {
+			m, found, err = f.s.NextMail(ctx)
+			say(m, found, err, f.s.MailDone(ctx, m.ID))
+		}
+		f.advance(2 * time.Minute)
+		say(f.s.NextMail(ctx))
+		return said
+	}
+	want := course(t)
+	for name, statement := range map[string]string{
+		"with rows": "INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')",
+		"dropped":   "DROP TABLE accounts",
+	} {
+		t.Run(name, func(t *testing.T) { eq(t, course(t, statement), want) })
+	}
 }
 
 // R-H98J-141Z R-HE44-K70R R-HLFI-UTGX R-HMNF-8L7M R-HP38-04P0: the database

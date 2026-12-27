@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -26,6 +27,7 @@ const (
 	WantURL     = "an absolute https URL with a host, in printable ASCII without spaces"
 	WantHours   = "two whole hours from 0 to 24, the earlier first, such as 9-17"
 	WantZone    = "a time zone such as America/Chicago"
+	WantKey     = "the JSON key of a Google service account"
 	WantCount   = "a whole number from 1 to 1000000"
 )
 
@@ -40,7 +42,8 @@ type Settings struct {
 	DrainSeconds                               int64
 	OwnerName, OwnerEmail, OwnerPhone, MeetURL string
 	OpenHour, CloseHour                        int
-	TimeZone, CalendarAccount, SendingAccount  string
+	TimeZone, GoogleAccount                    string
+	GoogleKey                                  google.Key
 	RequestsPerHour, MaxHolds, EmailsPerDay    int
 }
 
@@ -74,8 +77,8 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"SCHEDULER_MEET_URL", WantURL, text(&s.MeetURL, validURL)},
 		{"SCHEDULER_HOURS", WantHours, s.setHours},
 		{"SCHEDULER_TIME_ZONE", WantZone, text(&s.TimeZone, validZone)},
-		{"SCHEDULER_CALENDAR_ACCOUNT", WantEmail, text(&s.CalendarAccount, ValidEmail)},
-		{"SCHEDULER_SENDING_ACCOUNT", WantEmail, text(&s.SendingAccount, ValidEmail)},
+		{"SCHEDULER_GOOGLE_ACCOUNT", WantEmail, text(&s.GoogleAccount, ValidEmail)},
+		{"SCHEDULER_GOOGLE_KEY", WantKey, s.setKey},
 		{"SCHEDULER_REQUESTS_PER_HOUR", WantCount, count(&s.RequestsPerHour)},
 		{"SCHEDULER_MAX_HOLDS", WantCount, count(&s.MaxHolds)},
 		{"SCHEDULER_EMAILS_PER_DAY", WantCount, count(&s.EmailsPerDay)},
@@ -85,7 +88,7 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 			return Settings{}, &MissingError{item.name}
 		}
 		if !item.set(v) {
-			if item.name == "SCHEDULER_MEET_URL" {
+			if item.name == "SCHEDULER_MEET_URL" || item.name == "SCHEDULER_GOOGLE_KEY" {
 				v = Hidden
 			}
 			return Settings{}, &Error{item.name, v, item.want}
@@ -137,6 +140,12 @@ func (s *Settings) setHours(v string) bool {
 	b, okB := whole(to, 24)
 	s.OpenHour, s.CloseHour = a, b
 	return found && okA && okB && a < b
+}
+
+func (s *Settings) setKey(v string) bool {
+	key, err := google.ParseKey(v)
+	s.GoogleKey = key
+	return err == nil
 }
 
 func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }

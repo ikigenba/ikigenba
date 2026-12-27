@@ -3,7 +3,11 @@ package main_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"maps"
 	"net"
@@ -29,7 +33,7 @@ const ownerEmail = "owner@example.test"
 // TestBinary is the one test that runs the binary; every other test goes
 // through the run seam.
 //
-// R-GER1-GUIM R-G2K1-N53O R-G3RY-0WUD
+// R-GER1-GUIM R-G2K1-N53O R-B0EC-72HA
 func TestBinary(t *testing.T) {
 	const commit, release = "0123456789abcdef-dirty", "binary-test-release"
 	t.Setenv(version.CommitVariable, commit)
@@ -40,7 +44,7 @@ func TestBinary(t *testing.T) {
 	configured := map[string]string{
 		"SCHEDULER_OWNER_NAME": "Robin Fields", "SCHEDULER_OWNER_EMAIL": ownerEmail, "SCHEDULER_OWNER_PHONE": "(218) 555-0100",
 		"SCHEDULER_MEET_URL": "https://meet.example.com/abc-defg-hij", "SCHEDULER_HOURS": "9-17", "SCHEDULER_TIME_ZONE": "America/Chicago",
-		"SCHEDULER_CALENDAR_ACCOUNT": "calendar@example.test", "SCHEDULER_SENDING_ACCOUNT": "sending@example.test",
+		"SCHEDULER_GOOGLE_ACCOUNT": "account@example.test", "SCHEDULER_GOOGLE_KEY": throwawayKey(t),
 		"SCHEDULER_REQUESTS_PER_HOUR": "5", "SCHEDULER_MAX_HOLDS": "5", "SCHEDULER_EMAILS_PER_DAY": "30",
 	}
 	maps.Copy(configured, identified)
@@ -91,6 +95,7 @@ func TestBinary(t *testing.T) {
 		capture, path := trailSocket(t)
 		env := maps.Clone(configured)
 		env[services.Variable] = path
+		env["IKIGENBA_SANDBOX"] = "1" // so that its Google is the stand-in
 		child := start(t, workdir(t, root), env)
 		result, err := child.mcp.CallTool(context.Background(), identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
 		if err != nil || result.IsError() {
@@ -130,6 +135,28 @@ func environment(values map[string]string) []string {
 		env = append(env, name+"="+value)
 	}
 	return env
+}
+
+// throwawayKey is a service account's key made for this run, as the setting
+// carries one.
+func throwawayKey(t *testing.T) string {
+	t.Helper()
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := json.Marshal(map[string]string{
+		"client_email": "signer@example.test", "private_key_id": "made-up-key",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
 }
 
 func buildBinary(t *testing.T) string {

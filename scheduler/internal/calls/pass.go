@@ -7,7 +7,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
-	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
@@ -30,10 +29,10 @@ const (
 	mailDropped = "dropped"
 )
 
-// pass removes the old counts, reads the calendar, checks the sending account
-// and runs the errands. The counts come first, so that the client addresses in
-// them never wait on Google. It is done for nobody, so it carries no caller. Once Stop is called it ends
-// after the exchange it is in, whose outcome is still recorded.
+// pass removes the old counts, reads the calendar and runs the errands. The
+// counts come first, so that the client addresses in them never wait on
+// Google. It is done for nobody, so it carries no caller. Once Stop is called
+// it ends after the exchange it is in, whose outcome is still recorded.
 func (e *Engine) pass() {
 	if e.halted() {
 		return
@@ -43,10 +42,6 @@ func (e *Engine) pass() {
 		return
 	}
 	e.readCalendar(e.life)
-	if e.halted() {
-		return
-	}
-	e.failed(e.life, stepMail, e.check(e.life))
 	e.errands(e.life)
 }
 
@@ -93,16 +88,8 @@ func (e *Engine) askAfter(ctx context.Context, id string) {
 	if b.State != store.Scheduled {
 		return
 	}
-	stands := true
-	err = e.ask(ctx, calendarAccount, func(a google.Account) (err error) {
-		stands, err = e.cfg.Google.Stands(ctx, a, id)
-		return err
-	})
-	if err != nil {
-		e.failed(ctx, stepCalendar, err)
-		return
-	}
-	if stands {
+	stands, err := e.cfg.Google.Stands(ctx, id)
+	if e.reached(ctx, err) != nil || stands {
 		return
 	}
 	// One the visitor cancelled meanwhile is cancelled already, and its event
@@ -181,13 +168,9 @@ func (e *Engine) removeEvent(ctx context.Context, id string) {
 	if e.halted() {
 		return
 	}
-	err := e.ask(ctx, calendarAccount, func(a google.Account) error {
-		return e.cfg.Google.Delete(ctx, a, id)
-	})
-	if err == nil {
-		err = e.cfg.Store.Unmark(ctx, id)
+	if e.reached(ctx, e.cfg.Google.Delete(ctx, id)) == nil {
+		e.failed(ctx, stepRemoval, e.cfg.Store.Unmark(ctx, id))
 	}
-	e.failed(ctx, stepRemoval, err)
 }
 
 func (e *Engine) queueReminders(ctx context.Context) {
@@ -228,52 +211,55 @@ func (e *Engine) sendMail(ctx context.Context) {
 			return
 		}
 		if !due {
+			e.noMail(ctx)
 			return
 		}
 		// An email the store could not settle is still the next one due, so
 		// the rest wait for the next errands rather than it going round.
-		if err := e.settle(ctx, m); err != nil {
+		refusing, err := e.settle(ctx, m)
+		if err != nil {
 			e.failed(ctx, stepMail, err)
+		}
+		if err != nil || refusing {
 			return
 		}
 	}
 }
 
-// settle sends, drops or puts off one email. Its error is the store's.
-func (e *Engine) settle(ctx context.Context, m store.Mail) error {
+// settle sends, drops or puts off one email, or leaves it as it was when Gmail
+// refuses the scheduler, which stops every email alike. Its error is the
+// store's.
+func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err error) {
 	if e.sent[m.ID] {
-		return e.mailDone(ctx, m.ID)
+		return false, e.mailDone(ctx, m.ID)
 	}
 	b, err := e.cfg.Store.ByID(ctx, m.Booking)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+		return false, err
 	}
 	now := e.cfg.Now()
 	if err != nil || !mails.Wanted(m.Kind, b, now) {
 		if err := e.mailDone(ctx, m.ID); err != nil {
-			return err
+			return false, err
 		}
 		e.recordMail(ctx, m, mailDropped, m.Attempts)
-		return nil
+		return false, nil
 	}
 
 	raw, err := mails.Build(e.mails(), m.Kind, b, now)
 	if err == nil {
-		err = e.ask(ctx, sendingAccount, func(a google.Account) error {
-			return e.cfg.Google.Send(ctx, a, raw)
-		})
-	}
-	if errors.Is(err, store.ErrUnreachable) {
-		return err // the account could not be read, so nothing was attempted
+		if refusing, err = e.send(ctx, raw); refusing {
+			return true, nil
+		}
 	}
 	if err != nil {
 		e.recordMail(ctx, m, mailFailed, m.Attempts+1)
-		return e.cfg.Store.MailFailed(ctx, m.ID)
+		return false, e.cfg.Store.MailFailed(ctx, m.ID)
 	}
 	e.recordMail(ctx, m, mailSent, m.Attempts+1)
 	// Until its row is gone it must not be sent again.
 	e.sent[m.ID] = true
-	return e.mailDone(ctx, m.ID)
+	return false, e.mailDone(ctx, m.ID)
 }
 
 // mailDone removes an email for good. Its id may then name another.

@@ -24,21 +24,16 @@ type Config struct {
 }
 
 // Handler registers the tools once and dispatches by path alone, without
-// cleaning it. Every signed-in caller is handed to the engine first, which
-// learns the user ids of the two Google accounts that way.
+// cleaning it.
 func Handler(cfg Config) http.Handler {
 	tools.Register(cfg.MCP, tools.Config{Calls: cfg.Calls, Settings: cfg.Settings, Now: cfg.Now})
 	mcpHandler := identity.Require(cfg.MCP)
-	routes := identity.Optional(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c, ok := identity.FromContext(r.Context()); ok && c.UserID != "" {
-			// What cannot be learned now is learned from a later request.
-			_ = cfg.Calls.Learn(r.Context(), c)
-		}
+	pagesHandler := identity.Optional(cfg.Pages)
+	return telemetry.Middleware(cfg.Telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp" {
 			mcpHandler.ServeHTTP(w, r)
 			return
 		}
-		cfg.Pages.ServeHTTP(w, r)
+		pagesHandler.ServeHTTP(w, r)
 	}))
-	return telemetry.Middleware(cfg.Telemetry, routes)
 }

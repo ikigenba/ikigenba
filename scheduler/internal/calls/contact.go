@@ -3,7 +3,6 @@ package calls
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -13,97 +12,114 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 )
 
-// account is one of the two Google accounts.
-type account int
+// Google is how the scheduler's access to Google stands. Denied is what Google
+// refused it with, nil unless State is GoogleRefusing.
+type Google struct {
+	State  string
+	Denied *google.DeniedError
+}
 
-const (
-	calendarAccount account = iota
-	sendingAccount
-)
-
-// contact is how the contacts with one account went.
-type contact struct {
-	made      bool // there was one
-	working   bool // the last one succeeded
-	succeeded bool // one succeeded, whenever it was
+// Google says how the scheduler's access to Google stands.
+func (e *Engine) Google() Google {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.access()
 }
 
 // Ready says whether visitors can be shown open hours.
-func (e *Engine) Ready() bool {
-	now := e.cfg.Now()
+func (e *Engine) Ready() bool { return e.Google().State == GoogleWorking }
+
+// access is Google's answer. mu is held.
+func (e *Engine) access() Google {
+	var denied *google.DeniedError
+	switch {
+	case errors.As(e.fault, &denied):
+		return Google{State: GoogleRefusing, Denied: denied}
+	case e.refusal != nil:
+		return Google{State: GoogleRefusing, Denied: e.refusal}
+	case e.fault != nil:
+		return Google{State: GoogleUnavailable}
+	case e.read.IsZero():
+		return Google{State: GoogleUnknown}
+	case e.cfg.Now().Sub(e.read) >= Fresh:
+		return Google{State: GoogleUnavailable}
+	}
+	return Google{State: GoogleWorking}
+}
+
+// tell records the state when it is not the one last told; that Google works
+// is no news before anything else was told. mu is held over it and the change
+// it follows, so that the trail tells the changes in the order they happened;
+// Emit only queues.
+func (e *Engine) tell(ctx context.Context) {
+	now := e.access()
+	if now.State == GoogleUnknown || now.State == e.told || e.told == "" && now.State == GoogleWorking {
+		return
+	}
+	e.told = now.State
+	attrs := telemetry.Attrs{"state": now.State}
+	if now.Denied != nil {
+		attrs["operation"], attrs["status"] = now.Denied.Operation, int64(now.Denied.Status)
+	}
+	e.cfg.Telemetry.Emit(ctx, trail.AccountChanged, attrs)
+}
+
+// noteCalendar keeps how a calendar contact ended. One that failed because the
+// engine abandoned it tells nothing of Google. mu is held.
+func (e *Engine) noteCalendar(ctx context.Context, err error) {
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	e.fault = err
+	e.tell(ctx)
+}
+
+// reached keeps how a calendar contact other than Busy ended and returns err.
+// Google refusing what was asked says nothing against the calendar.
+func (e *Engine) reached(ctx context.Context, err error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.fresh(now) && e.contacts[calendarAccount].working && e.contacts[sendingAccount].working
-}
-
-// Broken returns the emails of the accounts the scheduler cannot work with.
-func (e *Engine) Broken() []string {
-	now := e.cfg.Now()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	broken := []string{}
-	calendar, sending := e.contacts[calendarAccount], e.contacts[sendingAccount]
-	if calendar.made && !calendar.working || calendar.succeeded && !e.fresh(now) {
-		broken = append(broken, e.email(calendarAccount))
-	}
-	if sending.made && !sending.working &&
-		(len(broken) == 0 || !strings.EqualFold(broken[0], e.email(sendingAccount))) {
-		broken = append(broken, e.email(sendingAccount))
-	}
-	return broken
-}
-
-// fresh says whether a pass has read the busy times lately. mu is held.
-func (e *Engine) fresh(now time.Time) bool {
-	return !e.read.IsZero() && now.Sub(e.read) < Fresh
-}
-
-func (e *Engine) email(who account) string {
-	if who == calendarAccount {
-		return e.cfg.Settings.CalendarAccount
-	}
-	return e.cfg.Settings.SendingAccount
-}
-
-// as returns the account to act as. Its user id is empty until it is learned,
-// and Google's client then says the account is broken.
-func (e *Engine) as(ctx context.Context, who account) (google.Account, error) {
-	id, err := e.cfg.Store.UserID(ctx, e.email(who))
-	if err != nil {
-		return google.Account{}, err
-	}
-	return google.Account{UserID: id, Email: e.email(who)}, nil
-}
-
-// ask makes a contact other than Busy and Check: a refusal of what was asked
-// says nothing against the account.
-func (e *Engine) ask(ctx context.Context, who account, call func(google.Account) error) error {
-	a, err := e.as(ctx, who)
-	if err != nil {
-		return err
-	}
-	err = call(a)
-	if err == nil || ctx.Err() == nil {
-		e.mu.Lock()
-		e.note(ctx, who, err == nil || errors.Is(err, google.ErrRefused))
-		e.mu.Unlock()
+	if errors.Is(err, google.ErrRefused) {
+		e.noteCalendar(ctx, nil)
+	} else {
+		e.noteCalendar(ctx, err)
 	}
 	return err
 }
 
-// check asks whether the sending account can send.
-func (e *Engine) check(ctx context.Context) error {
-	a, err := e.as(ctx, sendingAccount)
-	if err != nil {
-		return err
+// send sends one email. It says whether Gmail refuses the scheduler, and then
+// the email was not at fault and is to wait. No answer ends no refusal.
+func (e *Engine) send(ctx context.Context, raw []byte) (refusing bool, err error) {
+	err = e.cfg.Google.Send(ctx, raw)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var denied *google.DeniedError
+	switch {
+	case errors.As(err, &denied):
+		if ctx.Err() != nil {
+			return true, err // abandoned, which tells nothing of Google
+		}
+		e.refusal = denied
+	case err == nil || errors.Is(err, google.ErrRefused):
+		e.refusal = nil
 	}
-	err = e.cfg.Google.Check(ctx, a, google.MailScope)
-	if err == nil || ctx.Err() == nil {
-		e.mu.Lock()
-		e.note(ctx, sendingAccount, err == nil)
-		e.mu.Unlock()
-	}
-	return err
+	e.tell(ctx)
+	return e.refusal != nil, err
+}
+
+// noMail ends a refusal of Gmail's: no email is due that would find its end.
+func (e *Engine) noMail(ctx context.Context) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.refusal = nil
+	e.tell(ctx)
+}
+
+// mailRefused says whether Gmail refuses the scheduler.
+func (e *Engine) mailRefused() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.refusal != nil
 }
 
 // list is what the calendar held between two moments.
@@ -123,23 +139,17 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 	if err != nil {
 		return list{}, err
 	}
-	a, err := e.as(ctx, calendarAccount)
-	if err != nil {
-		return list{}, err
-	}
-	all, err := e.cfg.Google.Busy(ctx, a, from, to, e.zone)
-	if err != nil {
-		if ctx.Err() == nil {
-			e.mu.Lock()
-			e.note(ctx, calendarAccount, false)
-			e.mu.Unlock()
-		}
-		return list{}, err
-	}
-
 	own := make(map[string]bool, len(marked))
 	for _, b := range marked {
 		own[b.ID] = true
+	}
+
+	all, err := e.cfg.Google.Busy(ctx, from, to, e.zone)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil {
+		e.noteCalendar(ctx, err)
+		return list{}, err
 	}
 	l := list{marked: marked, events: make(map[string]bool, len(all))}
 	for _, b := range all {
@@ -148,36 +158,15 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 			l.busy = append(l.busy, b)
 		}
 	}
-	now := e.cfg.Now()
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if keep {
-		e.busy, e.read = l.busy, now
+		e.busy, e.read = l.busy, e.cfg.Now()
 	}
-	e.note(ctx, calendarAccount, true)
+	e.noteCalendar(ctx, nil)
 	return l, nil
 }
 
-// note keeps how a contact went and records a change. mu is held, so that the
-// trail tells the changes in the order they happened; Emit only queues.
-func (e *Engine) note(ctx context.Context, who account, working bool) {
-	c := &e.contacts[who]
-	// An account never contacted counts as working: only its failure is news.
-	changed := working != (c.working || !c.made)
-	c.made, c.working = true, working
-	c.succeeded = c.succeeded || working
-	if !changed {
-		return
-	}
-	name := "calendar"
-	if who == sendingAccount {
-		name = "sending"
-	}
-	e.cfg.Telemetry.Emit(ctx, trail.AccountChanged, telemetry.Attrs{"account": name, "working": working})
-}
-
-// unavailable is what a call returns when a contact failed: the store's error
-// when it was the store that did, and ErrUnavailable otherwise.
+// unavailable is what a call returns when list failed: the store's error when
+// it was the store that did, and ErrUnavailable otherwise.
 func unavailable(err error) error {
 	if errors.Is(err, store.ErrUnreachable) {
 		return err
