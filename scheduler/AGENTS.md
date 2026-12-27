@@ -1,20 +1,20 @@
 # scheduler
 
-An app of the Ikigenba platform: someone who visits the owner's site schedules a video call with him, at `scheduler.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/scheduler.sock` on a host), behind the host's nginx. The owner opens hours on his screen or through an agent; a visitor picks one, gives a name and an email address, and confirms from an email within two hours; the call then goes on the owner's Google Calendar with the visitor as guest, a reminder goes out the day before, and either side can cancel. Two people never get the same hour, which the database itself enforces.
+An app of the Ikigenba platform: someone who visits the owner's site schedules a video call with him, at `scheduler.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/scheduler.sock` on a host), behind the host's nginx. The owner opens hours on his screen or through an agent; a visitor picks one, gives a name and an email address, and confirms from an email within two hours; the call then goes on the owner's Google Calendar, the visitor gets an email with the link and a reminder the day before, and either side can cancel. The visitor is no guest on the owner's event, and Google sends them nothing; the scheduled email has links that add the call to a calendar of their own. Two people never get the same hour, which the database itself enforces.
 
 It is unlike the other apps in three ways. Its visitors are strangers with no credential: the manifest sets `guests = true`, and every page but the owner's is theirs. Its owner's screen and tools are for one person, named by a setting, not for every signed-in user. And its pages wear the owner's own site's look, not the suite's style or chrome, so it has no banner, tools page or about screen.
 
 It calls no sibling but telemetry, and outside the suite only Google: the owner's Calendar and Gmail's send, both as his account, through a service account that acts for him (see Google access). It keeps its records in its own SQLite database, `state/scheduler.db` resolved against the working directory and opened through appkit's `db` package; it is the only writer of it. It emits nothing on the bus and accepts nothing from it.
 
-**The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the six emails design names and no other. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
+**The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the eight emails design names and no other. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
 
 **The Meet link never appears in this repository**, which is public: the link lets anyone ask to join the owner's calls. It is the secret `SCHEDULER_MEET_URL`; design, tests and fixtures use a made-up one, `https://meet.example.com/abc-defg-hij`.
 
-This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql` and `0002_drop_accounts.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
+This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql` and `0003_own_email.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
 ## Assets
 
-`assets/` holds the pages and the emails, Go templates that each open with a comment naming the data they take, and the pages' stylesheet, script, font and the font's licence. The `.html` files are `html/template` and parse into one set; the `.txt` templates are the emails' plain text and subjects and the calendar event's title and description, `text/template`, and parse into another. They are written by the user or the delivering agent and are inputs to the spec: the build run reads them and never writes them. They follow the owner's site, not the repository's `design/`. That site's address, navigation, social links and place are written in the templates, not settings: a change to them is an edit to the assets. The code executes them by template name; it never writes markup of its own. Go's `embed` reaches only files at or below the embedding package's directory, so the module's root package (the directory holding `go.mod`) embeds `assets/`, and design names what it exports.
+`assets/` holds the pages and the emails, Go templates that each open with a comment naming the data they take, and the pages' stylesheet, script, font and the font's licence. The `.html` files are `html/template` and parse into one set; the `.txt` templates are the emails' plain text and subjects, the words of the owner's calendar event (`event.txt`) and those of the entry a visitor can add to a calendar of their own (`entry.txt`), `text/template`, and parse into another. They are written by the user or the delivering agent and are inputs to the spec: the build run reads them and never writes them. They follow the owner's site, not the repository's `design/`. That site's address, navigation, social links and place are written in the templates, not settings: a change to them is an edit to the assets. The code executes them by template name; it never writes markup of its own. Go's `embed` reaches only files at or below the embedding package's directory, so the module's root package (the directory holding `go.mod`) embeds `assets/`, and design names what it exports.
 
 Every word a person or an agent reads, and every class, id and attribute, lives in exactly one place, a template under `assets/` or a named copy constant in the source; a test and a requirement never spell one. Design names each template and the data it receives, never its text, hooks, markup or styles. A test proves a page or an email by executing the named template with the data the design says and comparing, or by checking that a value the test supplied appears in the body; it never looks for a word or a tag. A change to copy or markup is an edit to the asset alone. A needed template that is missing or wrong, or a template that cannot show a state the design names, is an issue: the run files it in `specs/issues/` and never edits the asset to close it.
 
@@ -92,18 +92,51 @@ These rules govern the unit tests: everything `go test ./...` runs.
 There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns. The scheduler got its service account after the checks of 2026-12-26, and with it mail from the owner's own account; a result that this puts in doubt is marked to be repeated.
 
 - Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
-- The invitation arrives and is usable at an address that is not Google's. Not tested.
+- The scheduled email arrives as soon as a call is confirmed, in the inbox of an address outside the owner's domain, and in Gmail it shows no Yes, No or Maybe. Google sends the visitor nothing. To be tested.
+- Each calendar link in it adds the right hour, for a visitor in a zone other than Central too, and none asks the visitor to accept: Google's, Outlook's with a personal and with a work account, and the Apple file on an iPhone and on a Mac. To be tested.
+- An event the owner moves in Google Calendar brings him one email within two minutes, and the visitor nothing; moved back and away again, it brings another. To be tested.
 - Every email comes from the owner's account, and a reply to it goes to the owner alone. To be tested.
-- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the domain they come from. The owner's notices, which he now sends to himself, show up in his inbox. To be repeated: on 2026-12-26 it passed, but from another account and only to an address of the same domain.
+- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the domain they come from. The owner's notices, which he now sends to himself, show up in his inbox. On 2026-12-27 SPF, DKIM and DMARC passed at an address outside the domain. The inbox is to be repeated: on 2026-12-26 it passed, but from another account and only to an address of the same domain.
 - An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. To be repeated: all seen on 2026-12-26, before the service account.
 - `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser. Checked on 2026-12-26 in headless Chrome and Firefox; Safari and touch are not tested.
 - The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. Not tested live, by the owner's choice on 2026-12-26 not to wait for either; the unit tests cover both.
-- A call is requested, confirmed and put on the calendar with the invitation sent, all through the service account. To be tested.
+- A call is requested, confirmed and put on the calendar with no guests, its event showing the visitor's details, the longest note among them, all through the service account. To be tested.
+- A call scheduled before the scheduler sent its own scheduled email has the visitor as a guest; cancelling one still works, and Google tells the guest. To be tested while one is left.
 - The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event were, on 2026-12-26, and are to be repeated.
 
 An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work; only its wording differs, such as "press the button" where there is a link.
 
 Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
+
+### Lifting the notice for a test
+
+Routine live tests of the scheduler lift the 48 hours' notice, so they run on the nearest times, any day and hour, today included; afterwards it is restored, and checked to be restored. Only a confirming round the owner asks for honours the real limits (owner, 2026-12-27). It is for a test only: while it is lifted, real visitors can book the next hour of whatever is open.
+
+It is done on the space's host with a drop-in under `/run`, which no release and no committed file carries. The unit opsctl writes reads the app's env file with one `EnvironmentFile=`; a drop-in's is read after it, and of two files that set one variable systemd takes the later. An `Environment=` line would not do, since any file overrides it.
+
+1. Write the two files, and restart:
+
+   ```
+   sudo mkdir -p /run/systemd/system/ikigenba-scheduler.service.d
+   printf 'SCHEDULER_NOTICE_HOURS=0\nSCHEDULER_DAYS=monday-sunday\nSCHEDULER_HOURS=0-24\n' | sudo tee /run/scheduler-test.env
+   printf '[Service]\nEnvironmentFile=/run/scheduler-test.env\n' | sudo tee /run/systemd/system/ikigenba-scheduler.service.d/test.conf
+   sudo systemctl daemon-reload
+   sudo systemctl restart ikigenba-scheduler.service
+   ```
+
+2. Test. A call for an hour tomorrow, in the visitor's zone, that is less than 24 hours away gets its reminder at the next pass, within two minutes of the scheduled email, so the reminder can be checked the same day. A call for today gets no reminder.
+3. Cancel the test calls and close every hour opened for the test, before restoring: afterwards one outside the real days or hours is not on the owner's screen, `close_times` cannot reach it, and visitors would still see it.
+4. Restore, all three settings together:
+
+   ```
+   sudo rm /run/systemd/system/ikigenba-scheduler.service.d/test.conf /run/scheduler-test.env
+   sudo systemctl daemon-reload
+   sudo systemctl restart ikigenba-scheduler.service
+   ```
+
+5. Check that it is restored: `systemctl show ikigenba-scheduler.service -p DropInPaths -p EnvironmentFiles` names neither file, the owner's screen shows Monday to Friday and the real hours, and an hour opened less than 48 hours ahead, once there is one, shows there as too soon to book; close it again.
+
+A deploy does not end it; only these steps or a reboot of the host does.
 
 ## Gates
 
@@ -165,7 +198,13 @@ The stand-in is the folder `~/.local/state/ikigenba/sandbox/<name>/apps/schedule
   ```
 
 - **Delete a call's event as the owner would**: remove its file from `events/`. The file's name is the booking's id, which `list_times` gives.
-- **Have Google refuse**: `echo token > refuse`, or `calendar`, `gmail` or `outage`, or several words. `rm refuse` ends it.
+- **Move a call's event as the owner would**: give its file another start, then read the owner's email once the next pass has run:
+
+  ```
+  jq '.start.dateTime = "2027-01-07T18:00:00Z" | .end.dateTime = "2027-01-07T19:00:00Z"' events/<id>.json > moved.json && mv moved.json events/<id>.json
+  ```
+
+- **Have Google refuse**: `echo token > refuse`, or `calendar`, `gmail` or `outage`, or several words. An email address there, `echo dana@example.com > refuse`, has Gmail refuse for good the messages to it and no other: written after the confirmation has arrived and before Confirm is pressed, it leaves the call marked as one whose link was not sent. `rm refuse` ends it.
 
 A change to the calendar or to `refuse` shows after the next pass, within two minutes, or at once in what asks Google itself, such as a request for a time or Confirm. `gmail` alone shows only once an email is due, so ask for a time after writing it. The newest 50 emails are kept, and at most 50 events. `sandbox wipe` removes it all.
 
@@ -224,7 +263,8 @@ If the key leaks, delete it from the service account first and replace it after.
 `D01-layout-and-run-seam` lists the settings. All but the Meet link and the Google key are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy; the key's steps are under Google access. What a change leaves behind:
 
 - **The Google account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar. The new account must belong to the same Workspace domain, or the delegation has to be made in its own, and a new domain needs DKIM.
-- **The Meet link**: invitations already sent keep the old link; the pages and reminders show the new one.
-- **The hours or the zone**: hours already open stay open to visitors, but one outside the new hours is neither on the owner's screen nor in reach of `close_times`, so close those first.
+- **The Meet link**: scheduled emails already sent, the entries visitors added to their own calendars and the owner's events keep the old link; the pages, the reminders and the file of a calendar link opened later show the new one.
+- **The hours, the days or the zone** (`SCHEDULER_HOURS`, `SCHEDULER_DAYS`, `SCHEDULER_TIME_ZONE`): hours already open stay open to visitors, but one outside the new hours or days is neither on the owner's screen nor in reach of `close_times`, so close those first. A call there is still in `list_times`.
+- **The notice** (`SCHEDULER_NOTICE_HOURS`): holds and calls stay as they are; from the restart on, an open hour can be booked down to the new notice. 0 lets a visitor book any hour still to come, and a call for the same day gets no reminder.
 
-The two-hour hold, the 48 hours' notice, the three weeks, the reminder's 24 hours and Monday to Friday are not settings but rules in the design (`D04-store`, `D05-when`, `D07-calls`), and changing one is a design change.
+The two-hour hold, the three weeks and the reminder's 24 hours are not settings but rules in the design (`D04-store`, `D05-when`, `D07-calls`), and changing one is a design change.
