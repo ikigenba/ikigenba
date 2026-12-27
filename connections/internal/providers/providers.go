@@ -81,7 +81,7 @@ func Table() []Provider {
 	p.AuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
 	p.TokenURL = "https://oauth2.googleapis.com/token"
 	p.RevokeURL = "https://oauth2.googleapis.com/revoke"
-	p.Scopes = []string{"openid", "email", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/calendar.events.owned"}
+	p.Scopes = []string{"openid", "email", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"}
 	p.Granted = map[string]string{"email": "https://www.googleapis.com/auth/userinfo.email"}
 	p.Extra = url.Values{"access_type": {"offline"}, "prompt": {"consent"}}
 	p.ClientIDVar = "GOOGLE_CLIENT_ID"

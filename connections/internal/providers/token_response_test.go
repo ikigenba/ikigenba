@@ -133,7 +133,7 @@ func TestExchangeGrantFields(t *testing.T) {
 	for _, scope := range p.Scopes {
 		defaultScopes = append(defaultScopes, p.GrantedName(scope))
 	}
-	orderedScope := " extra-first  " + p.Scopes[5] + " " + p.Scopes[4] + " " + p.GrantedName("email") + " extra-second openid " + p.Scopes[2] + " " + p.Scopes[3] + " extra-first "
+	orderedScope := " extra-first  " + p.Scopes[4] + " " + p.GrantedName("email") + " extra-second openid " + p.Scopes[2] + " " + p.Scopes[3] + " extra-first "
 	for _, custom := range []bool{false, true} {
 		p.Account = nil
 		account := providers.Account{Email: "email@example.test", Subject: "subject"}
