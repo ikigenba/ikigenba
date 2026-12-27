@@ -332,7 +332,7 @@ func TestTokensAndStrangers(t *testing.T) {
 }
 
 func TestEvents(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	r := newRig(t)
 	r.want(404, http.MethodGet, events+"/"+id, "")
 	r.want(410, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
@@ -372,7 +372,7 @@ func TestEvents(t *testing.T) {
 }
 
 func TestInsertLimits(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	r := newRig(t)
 	for _, bad := range []string{"", "abcd", strings.Repeat("a", 65), "abcdw", "ABCDE", "abc-de", "../mails/x", "../../x", "abcde/", "a\\u0000bcde"} {
 		r.want(400, http.MethodPost, telling, `{"id":"`+bad+`"}`)
@@ -425,7 +425,7 @@ func TestInsertLimits(t *testing.T) {
 }
 
 func TestFilesThatAreNoEvents(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	r := newRig(t)
 	for name, body := range map[string]string{
 		"empty.json": "", "words.json": "words", "null.json": "null", "array.json": "[]", "two.json": "{}{}",
@@ -435,6 +435,14 @@ func TestFilesThatAreNoEvents(t *testing.T) {
 		r.want(500, http.MethodGet, list(), "")
 		if id := strings.TrimSuffix(name, ".json"); id != "" {
 			r.want(404, http.MethodGet, events+"/"+id, "")
+		}
+		// It is in the way of its id, also of one that is otherwise refused.
+		if id, named := strings.CutSuffix(name, ".json"); named && id != "" {
+			r.want(500, http.MethodPost, telling, event(id))
+			r.want(500, http.MethodPost, telling, `{"id":"`+id+`","summary":"`+strings.Repeat("a", standin.MaxFile)+`"}`)
+			if r.files()["events/"+name] != body {
+				t.Errorf("%s was changed", name)
+			}
 		}
 		r.remove("events/" + name)
 		r.listed()
@@ -446,7 +454,7 @@ func TestFilesThatAreNoEvents(t *testing.T) {
 }
 
 func TestIdsStayInTheFolder(t *testing.T) {
-	// R-V6KD-FP9R R-VA82-L0HU
+	// R-V6KD-FP9R R-V7M9-R9F1
 	r := newRig(t)
 	outside := filepath.Join(filepath.Dir(r.dir), "outside.json")
 	if err := os.WriteFile(outside, []byte(`{}`), 0o600); err != nil {
@@ -472,7 +480,7 @@ func TestIdsStayInTheFolder(t *testing.T) {
 }
 
 func TestOnlyRegularFilesAreEvents(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	for name, put := range map[string]func(path string) error{
 		"dangling link": func(path string) error { return os.Symlink("nowhere.json", path) },
 		"folder":        func(path string) error { return os.Mkdir(path, 0o700) },
@@ -513,7 +521,7 @@ func within(t *testing.T, run func()) {
 }
 
 func TestPipesHoldUpNothing(t *testing.T) {
-	// R-BMCJ-2XTS
+	// R-VA22-ISWF
 	for name, ask := range map[string][3]string{
 		"refuse": {http.MethodPost, google.AccessURL, grantType},
 		"events": {http.MethodGet, list(), ""},
@@ -529,7 +537,7 @@ func TestPipesHoldUpNothing(t *testing.T) {
 }
 
 func TestFullListIsHeldOnce(t *testing.T) {
-	// R-BMCJ-2XTS
+	// R-VA22-ISWF
 	r := newRig(t)
 	const frame = `{"summary":""}`
 	full := `{"summary":"` + strings.Repeat("a", standin.MaxFile-len(frame)) + `"}`
@@ -549,8 +557,21 @@ func TestFullListIsHeldOnce(t *testing.T) {
 		runtime.ReadMemStats(&stats)
 		return stats.HeapAlloc
 	}
-	before := held()
-	response, err := r.client.Do(request)
+	before, most := held(), uint64(0)
+	var response *http.Response
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		response, err = r.client.Do(request)
+	}()
+	for listing := true; listing; {
+		select {
+		case <-done:
+			listing = false
+		default:
+			most = max(most, held())
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,10 +585,13 @@ func TestFullListIsHeldOnce(t *testing.T) {
 	if size < events || after > before+events+events/8 {
 		t.Errorf("held %d bytes, and %d with a list of %d", before, after, size)
 	}
+	if most > before+4*events {
+		t.Errorf("held %d bytes, and %d while listing", before, most)
+	}
 }
 
 func TestInsertsAtOnce(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	r := newRig(t)
 	// Two clients, as two processes over one folder would be.
 	other := &rig{t: t, dir: r.dir, client: standin.Client(r.dir), token: r.token}
@@ -602,7 +626,7 @@ func TestInsertsAtOnce(t *testing.T) {
 }
 
 func TestReadsDuringWrites(t *testing.T) {
-	// R-VA82-L0HU
+	// R-V7M9-R9F1
 	r := newRig(t)
 	other := &rig{t: t, dir: r.dir, client: standin.Client(r.dir), token: r.token}
 	body := `{"id":"` + id + `","summary":"` + strings.Repeat("a", 32<<10) + `",` + hour + `}`
@@ -780,7 +804,7 @@ func (c *counted) Read(p []byte) (int, error) {
 }
 
 func TestBodyLimit(t *testing.T) {
-	// R-BMCJ-2XTS
+	// R-VA22-ISWF
 	r := newRig(t)
 	for _, target := range []string{google.AccessURL, telling, messages} {
 		body := &counted{}
@@ -806,7 +830,7 @@ func TestBodyLimit(t *testing.T) {
 }
 
 func TestUnusableFolder(t *testing.T) {
-	// R-BMCJ-2XTS
+	// R-VA22-ISWF
 	inTheWay := func(name string) *rig {
 		r := newRig(t)
 		r.remove(name)
