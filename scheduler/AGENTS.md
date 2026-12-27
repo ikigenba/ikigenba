@@ -89,10 +89,14 @@ There are none. Google's paths, parameters, statuses and scopes are the ones its
 
 - Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
 - The invitation arrives and is usable at an address that is not Google's. Not tested: the owner has no such address and chose on 2026-12-26 not to wait for one.
-- A reply to an email goes to both reply addresses. If Gmail keeps only one, the design changes to the owner's alone.
-- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the sending account's domain.
-- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told.
-- `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser.
+- A reply to an email goes to both reply addresses. If Gmail keeps only one, the design changes to the owner's alone. On 2026-12-26 a received email's headers named both, the owner's first.
+- The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the sending account's domain. On 2026-12-26 it passed and the emails reached the inbox, but only at an address of the same domain; one outside it is not tested.
+- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. All seen on 2026-12-26.
+- `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser. Checked on 2026-12-26 in headless Chrome and Firefox; Safari and touch are not tested.
+- The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. Not tested live, by the owner's choice on 2026-12-26 not to wait for either; the unit tests cover both.
+- The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event were, on 2026-12-26.
+
+An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work; only its wording differs, such as "press the button" where there is a link.
 
 Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
 
