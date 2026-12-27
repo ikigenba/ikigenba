@@ -257,6 +257,11 @@ p + .actions { margin-top: var(--space-6); }
 .hour-cell.blocked { background: var(--color-surface-2); border-color: var(--color-border-strong); color: var(--color-text-muted); }
 .hour-cell[aria-current="true"] { outline: 2px solid var(--color-text); outline-offset: 1px; }
 
+/* A week of six or seven days: a narrow cell wraps its words. */
+.owner tr:has(> :nth-child(7)) > td .hour-cell span { white-space: normal; }
+.owner tr:has(> :nth-child(7)) > td .hour-cell .why { display: none; }
+.owner tr:has(> :nth-child(7)) > :is(th, td) { padding-left: 3px; }
+
 .details {
   padding: var(--space-6); background: var(--color-surface);
   border: 1px solid var(--color-border-strong); border-radius: var(--radius-xl); box-shadow: var(--shadow-md);
@@ -311,4 +316,7 @@ p + .actions { margin-top: var(--space-6); }
   .owner thead i, .hour-cell i, .hour-cell .why { display: none; }
   .hour-cell { min-height: 50px; padding: 0 2px; font-size: 12px; line-height: 1.2; }
   .hour-cell span { font-size: 11px; letter-spacing: -.02em; }
+  /* Six or seven days are too many for a phone's width, so they scroll. */
+  .owner .calendar:has(tr > :nth-child(7)) { overflow-x: auto; }
+  .owner table:has(tr > :nth-child(7)) { min-width: 520px; }
 }

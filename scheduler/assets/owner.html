@@ -21,8 +21,9 @@
      every state but "working" visitors see no open time).
      .Weeks (a slice, in order), each with:
        .ID (string, the week's Monday, "2026-12-28");
-       .Days (a slice, its days Monday to Friday), each with .Weekday
-       (string, "Monday"), .Month (string, "December") and .Day (int, 28);
+       .Days (a slice, the days of the week he can open, in order, Monday to
+       Friday or as many as all seven), each with .Weekday (string,
+       "Monday"), .Month (string, "December") and .Day (int, 28);
        .Hours (a slice, one row for each hour he can open), each with .Hour
        (string, "9 AM") and .Cells (a slice, one for each of .Days, in the
        same order);
