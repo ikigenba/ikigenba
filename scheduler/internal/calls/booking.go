@@ -79,7 +79,7 @@ func (e *Engine) offered(ctx context.Context, start time.Time) (bool, error) {
 func (e *Engine) hold(ctx context.Context, r store.Request) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
-	fixed, err := e.cfg.Store.ByLink(ctx, r.Fix)
+	fixed, err := e.cfg.Store.ByFix(ctx, r.Fix)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return store.Booking{}, err
 	}

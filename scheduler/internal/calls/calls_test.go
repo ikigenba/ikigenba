@@ -63,7 +63,7 @@ func TestTypes(t *testing.T) {
 }
 
 func TestMethods(t *testing.T) {
-	// R-5MG7-WJN7
+	// R-XI7T-BR7F
 	w := newWorld(t)
 	var e interface {
 		Start(ctx context.Context)
@@ -75,6 +75,7 @@ func TestMethods(t *testing.T) {
 		CloseTimes(ctx context.Context, starts []time.Time) (int, error)
 		Request(ctx context.Context, address string, r store.Request) (store.Booking, error)
 		Find(ctx context.Context, link string) (store.Booking, error)
+		FindFix(ctx context.Context, secret string) (store.Booking, error)
 		Confirm(ctx context.Context, link string) (store.Booking, error)
 		CancelLink(ctx context.Context, link string) (store.Booking, error)
 		CancelCall(ctx context.Context, id string) (store.Booking, error)
@@ -100,6 +101,9 @@ func TestMethods(t *testing.T) {
 	found, err := e.Find(t.Context(), b.Link)
 	w.must(err)
 	wantEqual(t, "found", found, b)
+	found, err = e.FindFix(t.Context(), b.Fix)
+	w.must(err)
+	wantEqual(t, "found by its fix", found, b)
 }
 
 func TestStoreErrorsAreReturned(t *testing.T) {
@@ -115,6 +119,7 @@ func TestStoreErrorsAreReturned(t *testing.T) {
 			"CloseTimes": func() error { _, err := e.CloseTimes(ctx, []time.Time{thursday}); return err },
 			"Request":    func() error { _, err := e.Request(ctx, "192.0.2.1", ask(thursday, "eve@example.com")); return err },
 			"Find":       func() error { _, err := e.Find(ctx, b.Link); return err },
+			"FindFix":    func() error { _, err := e.FindFix(ctx, b.Fix); return err },
 			"Confirm":    func() error { _, err := e.Confirm(ctx, b.Link); return err },
 			"CancelLink": func() error { _, err := e.CancelLink(ctx, b.Link); return err },
 			"CancelCall": func() error { _, err := e.CancelCall(ctx, b.ID); return err },

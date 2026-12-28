@@ -101,6 +101,7 @@ func settingsEnv() map[string]string {
 		"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_HOURS": "9-17", "SCHEDULER_DAYS": "monday-friday", "SCHEDULER_TIME_ZONE": "America/Chicago",
 		"SCHEDULER_GOOGLE_ACCOUNT": account, "SCHEDULER_GOOGLE_KEY": keyText(),
 		"SCHEDULER_NOTICE_HOURS": "48", "SCHEDULER_REQUESTS_PER_HOUR": "1000", "SCHEDULER_MAX_HOLDS": "1000", "SCHEDULER_EMAILS_PER_DAY": "1000",
+		"SCHEDULER_SITE_URL": "https://example.com/schedule/",
 	}
 }
 
@@ -609,7 +610,7 @@ func (r *rig) checkNames(t *testing.T) {
 	}
 }
 
-// checkKeys holds every run of this package to R-BZ6W-SUGX.
+// checkKeys holds every run of this package to R-WW9M-FVUX.
 func (r *rig) checkKeys(t *testing.T) {
 	t.Helper()
 	allowed := []string{"DRAIN_SECONDS", "IKIGENBA_SANDBOX", "IKIGENBA_SERVICES", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET"}

@@ -65,6 +65,7 @@ SCHEDULER_NOTICE_HOURS = "48"
 SCHEDULER_REQUESTS_PER_HOUR = "5"
 SCHEDULER_MAX_HOLDS = "5"
 SCHEDULER_EMAILS_PER_DAY = "30"
+SCHEDULER_SITE_URL = "https://michaelgreenly.dev/schedule/"
 
 [database]
 engine = "sqlite"
@@ -75,6 +76,10 @@ memory_max = "128M"
 
 [home]
 group = "application"
+
+[pages]
+origin = "https://michaelgreenly.dev"
+path = "/visitor/"
 `
 
 // NginxConf hides the suite's internal bus paths at the public host.

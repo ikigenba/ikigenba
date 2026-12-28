@@ -32,6 +32,7 @@ const (
 	WantKey     = "the JSON key of a Google service account"
 	WantNotice  = "a whole number of hours from 0 to 1000000"
 	WantCount   = "a whole number from 1 to 1000000"
+	WantSite    = "an https address without a port that ends with a slash, such as https://example.com/schedule/"
 )
 
 const (
@@ -52,6 +53,7 @@ type Settings struct {
 	TimeZone, GoogleAccount                              string
 	GoogleKey                                            google.Key
 	NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
+	SiteURL                                              string
 }
 
 // Owner is the owner as visitors see him.
@@ -91,6 +93,7 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"SCHEDULER_REQUESTS_PER_HOUR", WantCount, count(&s.RequestsPerHour, 1)},
 		{"SCHEDULER_MAX_HOLDS", WantCount, count(&s.MaxHolds, 1)},
 		{"SCHEDULER_EMAILS_PER_DAY", WantCount, count(&s.EmailsPerDay, 1)},
+		{"SCHEDULER_SITE_URL", WantSite, text(&s.SiteURL, validSite)},
 	} {
 		v, ok := lookup(item.name)
 		if !ok || v == "" {
@@ -189,6 +192,25 @@ func validURL(s string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != ""
 }
 
+// validSite takes only an address whose origin is spelled as a browser spells
+// one, since origins are compared byte for byte.
+func validSite(s string) bool {
+	if !printable(s) || !strings.HasPrefix(s, "https://") || !strings.HasSuffix(s, "/") || strings.ContainsAny(s, `?#@\`) {
+		return false
+	}
+	host := siteHost(s)
+	return host != "" && strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789-.") == ""
+}
+
+// siteHost is the host of an address, empty when it cannot be read.
+func siteHost(s string) string {
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
 // ValidEmail reports whether s is a bare email address scheduler can write to.
 func ValidEmail(s string) bool {
 	if len(s) > maxEmail || !printable(s) || strings.Count(s, "@") != 1 {
@@ -230,6 +252,9 @@ func (s Settings) Drain() time.Duration {
 
 // Notice is how far ahead an hour must be for a visitor to book it.
 func (s Settings) Notice() time.Duration { return time.Duration(s.NoticeHours) * time.Hour }
+
+// SiteOrigin returns the origin of the owner's site, as a browser spells it.
+func (s Settings) SiteOrigin() string { return "https://" + siteHost(s.SiteURL) }
 
 // Location returns the owner's zone, or UTC for settings Read did not accept.
 func (s Settings) Location() *time.Location {

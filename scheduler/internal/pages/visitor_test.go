@@ -3,6 +3,7 @@ package pages_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"io/fs"
 	"maps"
@@ -270,7 +271,7 @@ func TestEveryPage(t *testing.T) {
 	f.want(f.get(target), "details", detailsData(first, denver, ""))
 	w := f.post(target, typedForm("Dana"))
 	dana := *f.records()[0].Booking
-	f.want(w, "check-email", data{"Email": "dana@example.com", "FixURL": target + "&fix=" + dana.Link})
+	f.want(w, "check-email", data{"Email": "dana@example.com", "FixURL": target + "&fix=" + dana.Fix})
 	f.want(f.get("/confirm?k="+dana.Link), "confirm", confirmData(dana, denver))
 	f.want(f.get("/cancel?k="+dana.Link), "manage", manageData(dana, denver))
 
@@ -436,7 +437,7 @@ func (d data) of(name, email, phone, note string) data {
 	return d.with("Name", name).with("Email", email).with("Phone", phone).with("Note", note)
 }
 
-// R-QFI3-U12M R-WLS5-7FEW R-WZ71-EWKJ R-JYSH-MRDJ
+// R-XN3E-UU67 R-XOBB-8LWW R-WZ71-EWKJ R-JYSH-MRDJ
 func TestGetDetails(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon)
@@ -452,30 +453,32 @@ func TestGetDetails(t *testing.T) {
 	}
 	const bookableID, otherID = "2027-01-04T15:00:00Z", "2027-01-05T15:00:00Z"
 	filled := func(start time.Time, zone string) data {
-		return detailsData(start, zone, held.Link).of("Dana Green", "dana@example.com", "+44 20 7946 0000", "a note of Dana Green")
+		return detailsData(start, zone, held.Fix).of("Dana Green", "dana@example.com", "+44 20 7946 0000", "a note of Dana Green")
 	}
 
 	// Before the first pass has ended there is no form, not even the fix's.
 	f.want(f.get(target(bookableID, denver, "")), "went-wrong", nil)
-	f.want(f.get(target(otherID, denver, held.Link)), "went-wrong", nil)
+	f.want(f.get(target(otherID, denver, held.Fix)), "went-wrong", nil)
 	f.wantNotFound(f.get(target("soon", denver, "")))
 
 	f.start()
 	f.want(f.get(target(bookableID, denver, "")), "details", detailsData(bookable, denver, ""))
 	f.want(f.get("/details?time="+bookableID), "details", detailsData(bookable, ownerZ, ""))
 	f.want(f.get(target(bookableID, "Nowhere/At_All", "")), "details", detailsData(bookable, ownerZ, ""))
-	f.want(f.get(target(otherID, denver, held.Link)), "details", filled(other, denver))
-	f.want(f.get(target(bookableID, denver, held.Link)), "details", filled(bookable, denver))
+	for _, secret := range []string{held.Fix, held.Link} {
+		f.want(f.get(target(otherID, denver, secret)), "details", filled(other, denver))
+		f.want(f.get(target(bookableID, denver, secret)), "details", filled(bookable, denver))
+	}
 	f.want(f.get(target(bookableID, denver, "unknown")), "details", detailsData(bookable, denver, ""))
 	// A standing fix gives no form for another hour that is not bookable.
-	f.want(f.get(target("2027-01-06T15:00:00Z", denver, held.Link)), "calendar-taken", month(denver, free(bookable, denver), taken(other, denver)))
+	f.want(f.get(target("2027-01-06T15:00:00Z", denver, held.Fix)), "calendar-taken", month(denver, free(bookable, denver), taken(other, denver)))
 
 	// Held by somebody, never opened, and passed.
 	for _, id := range []string{otherID, "2027-01-06T15:00:00Z", "2026-12-28T16:00:00Z", "0001-01-01T00:00:00Z"} {
 		f.want(f.get(target(id, "", "")), "calendar-taken", month(ownerZ, free(bookable, ownerZ), taken(other, ownerZ)))
 	}
 	for _, id := range []string{"", "tomorrow", "2027-01-04T15:00:00", "2027-01-04T09:00:00-06:00", "2027-01-04T15:00:00.5Z"} {
-		f.wantNotFound(f.get(target(id, denver, held.Link)))
+		f.wantNotFound(f.get(target(id, denver, held.Fix)))
 	}
 
 	f.hold(bookable, "Sam Reed", ownerZ)
@@ -483,16 +486,42 @@ func TestGetDetails(t *testing.T) {
 	if _, err := f.store.Cancel(context.Background(), held.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	f.want(f.get(target(otherID, denver, held.Link)), "details", detailsData(other, denver, ""))
+	f.want(f.get(target(otherID, denver, held.Fix)), "details", detailsData(other, denver, ""))
 }
 
-// R-QFI3-U12M
+// R-XOBB-8LWW R-XPJ7-MDNL R-XQR4-05EA: a hold stored by the release before this
+// one has no secret but its link, which corrects it here as it did there.
+func TestHoldOfTheReleaseBefore(t *testing.T) {
+	const target = "/details?time=2027-01-04T15%3A00%3A00Z&zone=America%2FChicago"
+	f := newFixture(t, noon).start()
+	start := at(ownerZ, 2027, time.January, 4, 9)
+	f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", ownerZ)
+	held := f.hold(start, "Dana Green", ownerZ)
+	if err := f.db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), "UPDATE bookings SET fix = NULL WHERE id = ?", held.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	filled := detailsData(start, ownerZ, held.Link).of("Dana Green", "dana@example.com", "+44 20 7946 0000", "a note of Dana Green")
+	cookie := header("Cookie", "hold="+held.Link)
+	f.want(f.get(target+"&fix="+held.Link), "details", filled)
+	f.want(f.get(target, cookie), "details", filled)
+	f.want(f.post(target, typedForm("Sam"), cookie), "check-email", data{"Email": "sam@example.com", "FixURL": target + "&fix=" + held.Link})
+	f.post(target, typedForm("Dora"), cookie)
+	dora := f.records()[0].Booking
+	if dora == nil || dora.Email != "dora@example.com" || f.booking(held.ID).State != store.Cancelled {
+		t.Errorf("the hour has %+v", dora)
+	}
+}
+
+// R-XN3E-UU67
 func TestFixEndsWithItsHold(t *testing.T) {
 	f := newFixture(t, noon).start()
 	start := at(ownerZ, 2027, time.January, 4, 9)
 	held := f.hold(start, "Dana Green", ownerZ)
-	target := "/details?time=2027-01-04T15:00:00Z&fix=" + held.Link
-	filled := detailsData(start, ownerZ, held.Link).of("Dana Green", "dana@example.com", "+44 20 7946 0000", "a note of Dana Green")
+	target := "/details?time=2027-01-04T15:00:00Z&fix=" + held.Fix
+	filled := detailsData(start, ownerZ, held.Fix).of("Dana Green", "dana@example.com", "+44 20 7946 0000", "a note of Dana Green")
 	f.setClock(noon.Add(2*time.Hour - time.Second))
 	f.pass()
 	f.want(f.get(target), "details", filled)
@@ -535,7 +564,7 @@ func TestCleanFields(t *testing.T) {
 	}
 }
 
-// R-WN01-L75L
+// R-XPJ7-MDNL
 func TestPostDetailsWithProblems(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon, limits(1, 1000)).start()
@@ -555,9 +584,9 @@ func TestPostDetailsWithProblems(t *testing.T) {
 		w := f.post(target, url.Values{"name": {c.name}, "email": {c.email}, "phone": {"555"}, "note": {"hello"}})
 		f.want(w, "details", detailsData(start, denver, "").of(strings.TrimSpace(c.name), c.email, "555", "hello").with("NameMissing", c.nameMissing).with("EmailInvalid", c.emailWrong))
 	}
-	// A correction keeps its link, and what was typed replaces what was held.
-	f.want(f.post(target+"&fix="+held.Link, url.Values{"email": {"new"}}), "details",
-		detailsData(start, denver, held.Link).of("", "new", "", "").with("NameMissing", true).with("EmailInvalid", true))
+	// A correction keeps its secret, and what was typed replaces what was held.
+	f.want(f.post(target+"&fix="+held.Fix, url.Values{"email": {"new"}}), "details",
+		detailsData(start, denver, held.Fix).of("", "new", "", "").with("NameMissing", true).with("EmailInvalid", true))
 	// For a time that is gone GET answers the calendar.
 	f.want(f.post("/details?time=2027-01-07T15:00:00Z", nil), "calendar-taken", calendar(ownerZ, workdays,
 		[][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}},
@@ -585,7 +614,7 @@ func TestPostDetailsWithProblems(t *testing.T) {
 		t.Fatalf("recorded %+v", b)
 	}
 	f.want(f.post(second, form, none), "too-many", nil)
-	f.post("/details?time=2027-01-05T15:00:00Z&fix="+f.records()[1].Booking.Link, form, header("X-Real-Ip", "192.0.2.2"))
+	f.post("/details?time=2027-01-05T15:00:00Z&fix="+f.records()[1].Booking.Fix, form, header("X-Real-Ip", "192.0.2.2"))
 	if b := f.records()[1].Booking; b == nil || b.Name != "Kim" || b.State != store.Held {
 		t.Fatalf("the fix was not handed on: %+v", b)
 	}
@@ -596,7 +625,7 @@ func TestPostDetailsWithProblems(t *testing.T) {
 	f.want(f.post(target, nil), "went-wrong", nil)
 }
 
-// R-WO7X-YYWA R-WZ71-EWKJ
+// R-XQR4-05EA R-WZ71-EWKJ
 func TestPostDetailsAnswers(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon, limits(1000, 3)).start()
@@ -612,11 +641,11 @@ func TestPostDetailsAnswers(t *testing.T) {
 
 	w := f.post(firstT+zone, typedForm("Dana"))
 	dana := f.records()[0].Booking
-	f.want(w, "check-email", checkEmail("dana@example.com", firstT+zone+"&fix="+dana.Link))
+	f.want(w, "check-email", checkEmail("dana@example.com", firstT+zone+"&fix="+dana.Fix))
 	// A correction of the address, to another hour.
-	w = f.post(secondT+zone+"&fix="+dana.Link, typedForm("Dora"))
+	w = f.post(secondT+zone+"&fix="+dana.Fix, typedForm("Dora"))
 	dora := f.records()[1].Booking
-	f.want(w, "check-email", checkEmail("dora@example.com", secondT+zone+"&fix="+dora.Link))
+	f.want(w, "check-email", checkEmail("dora@example.com", secondT+zone+"&fix="+dora.Fix))
 	if f.booking(dana.ID).State != store.Cancelled {
 		t.Error("the corrected hold stands")
 	}
@@ -627,8 +656,8 @@ func TestPostDetailsAnswers(t *testing.T) {
 	f.want(f.post(firstT+zone, form), "check-email", checkEmail("DORA@example.com", firstT+zone))
 	w = f.post(firstT+zone, typedForm("Kim"))
 	kim := f.records()[0].Booking
-	f.want(w, "check-email", checkEmail("kim@example.com", firstT+zone+"&fix="+kim.Link))
-	f.want(f.post(thirdT+zone+"&fix="+kim.Link, form), "check-email", checkEmail("DORA@example.com", thirdT+zone+"&fix="+kim.Link))
+	f.want(w, "check-email", checkEmail("kim@example.com", firstT+zone+"&fix="+kim.Fix))
+	f.want(f.post(thirdT+zone+"&fix="+kim.Fix, form), "check-email", checkEmail("DORA@example.com", thirdT+zone+"&fix="+kim.Fix))
 
 	// Taken, by a hold and by an event the last pass did not see.
 	f.want(f.post(firstT+zone, typedForm("Sam")), "calendar-taken", month(taken(first, denver), taken(second, denver), free(third, denver)))
@@ -654,7 +683,7 @@ func TestPostDetailsAnswers(t *testing.T) {
 	}
 }
 
-// R-WPFU-CQMZ
+// R-XRZ0-DX4Z
 func TestNothingOfAnothersBooking(t *testing.T) {
 	const denver, target = "America/Denver", "/details?time=2027-01-04T15%3A00%3A00Z&zone=America%2FDenver"
 	form := typedForm("Dana")
@@ -667,7 +696,7 @@ func TestNothingOfAnothersBooking(t *testing.T) {
 			f := newFixture(t, noon).start()
 			start, elsewhere := at(ownerZ, 2027, time.January, 4, 9), at(ownerZ, 2027, time.January, 8, 9)
 			f.open(start, theirs.Start)
-			if len(answers) > 0 { // so that the other booking has another id, link and end
+			if len(answers) > 0 { // so that the other booking has other secrets and another end
 				f.hold(elsewhere, "Pat First", ownerZ)
 				f.setClock(noon.Add(-time.Minute))
 			}
@@ -710,6 +739,49 @@ func TestNothingOfAnothersBooking(t *testing.T) {
 	}
 }
 
+// R-XUET-5GMD
+func TestALinkComesByItsEmailAlone(t *testing.T) {
+	const target, second = "/details?time=2027-01-04T15:00:00Z", "/details?time=2027-01-05T15:00:00Z"
+	f := newFixture(t, noon).start()
+	f.open(at(ownerZ, 2027, time.January, 4, 9), at(ownerZ, 2027, time.January, 5, 9))
+	var bookings []store.Booking
+	post := func(what, target string, form url.Values, edits ...edit) *httptest.ResponseRecorder {
+		t.Helper()
+		w := f.post(target, form, edits...)
+		for _, hour := range f.records() {
+			if hour.Booking != nil && !slices.Contains(bookings, *hour.Booking) {
+				bookings = append(bookings, *hour.Booking)
+			}
+		}
+		var headers strings.Builder
+		if err := w.Header().Write(&headers); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range w.Result().Cookies() {
+			value, _ := base64.RawURLEncoding.DecodeString(c.Value)
+			headers.Write(value)
+		}
+		for _, b := range bookings {
+			if strings.Contains(headers.String()+w.Body.String(), b.Link) {
+				t.Errorf("%s tells the link of the hold of %s", what, b.Name)
+			}
+		}
+		return w
+	}
+	w := post("a hold", target, typedForm("Dana"))
+	post("a hold met", second, typedForm("Dana"))
+	post("a hold met by its own browser", second, typedForm("Dana"), browser(w))
+	post("a form with problems", target, nil, browser(w))
+	w = post("a correction by the cookie", target, typedForm("Dora"), browser(w))
+	post("a correction", second+"&fix="+bookings[len(bookings)-1].Fix, typedForm("Dora"))
+	f.hold(at(ownerZ, 2027, time.January, 6, 9), "Kim Lee", ownerZ)
+	post("a correction that meets a hold", second+"&fix="+bookings[len(bookings)-1].Fix, typedForm("Kim"), browser(w))
+	post("a taken hour", second, typedForm("Sam"))
+	if len(bookings) != 4 {
+		t.Errorf("%d bookings were made or met", len(bookings))
+	}
+}
+
 // browser is the cookies an answer leaves in a browser, as it sends them back.
 func browser(w *httptest.ResponseRecorder) edit {
 	var kept []string
@@ -732,7 +804,7 @@ func wantCookie(t *testing.T, got, cookie, maxAge string) {
 	}
 }
 
-// R-WQNQ-QIDO R-WRVN-4A4D
+// R-XT6W-ROVO R-WRVN-4A4D
 func TestCookies(t *testing.T) {
 	f := newFixture(t, noon, limits(1000, 1)).start()
 	start, other := at(ownerZ, 2027, time.January, 4, 9), at(ownerZ, 2027, time.January, 5, 9)
@@ -745,7 +817,7 @@ func TestCookies(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("Set-Cookie %q", got)
 	}
-	wantCookie(t, got[0], "hold="+b.Link, "7200")
+	wantCookie(t, got[0], "hold="+b.Fix, "7200")
 	wantCookie(t, got[1], "typed=", "0")
 
 	met := f.post(second, typedForm("Dana"))
@@ -758,7 +830,7 @@ func TestCookies(t *testing.T) {
 
 	// No other answer sets one.
 	answers := map[string]*httptest.ResponseRecorder{
-		"the held form": f.get(target, browser(w)), "the typed form": f.get(second, browser(met)), "a link's form": f.get(target + "&fix=" + b.Link),
+		"the held form": f.get(target, browser(w)), "the typed form": f.get(second, browser(met)), "a correction's form": f.get(target + "&fix=" + b.Fix),
 		"the confirm page": f.get("/confirm?k=" + b.Link), "the cancel page": f.get("/cancel?k=" + b.Link),
 		"a form with problems": f.post(second, nil), "a taken hour": f.post(target, typedForm("Kim")),
 		"too many": f.post(second, typedForm("Kim")), "a call already": f.post(second, typedForm("Sam")), "no hour": f.post("/details", typedForm("Kim")),
@@ -775,7 +847,7 @@ func TestCookies(t *testing.T) {
 	}
 }
 
-// R-WQNQ-QIDO
+// R-XT6W-ROVO
 func TestHoldCookieEndsWithAShortHold(t *testing.T) {
 	f := newFixture(t, noon, func(s *settings.Settings) { s.NoticeHours = 0 }).start()
 	start := noon.Add(time.Hour)
@@ -791,14 +863,14 @@ func TestHoldCookieEndsWithAShortHold(t *testing.T) {
 		if len(got) != 2 {
 			t.Fatalf("Set-Cookie %q", got)
 		}
-		wantCookie(t, got[0], "hold="+b.Link, maxAge)
+		wantCookie(t, got[0], "hold="+b.Fix, maxAge)
 		if _, err := f.store.Cancel(context.Background(), b.ID, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-// R-WRVN-4A4D R-WLS5-7FEW R-WN01-L75L
+// R-WRVN-4A4D R-XOBB-8LWW R-XPJ7-MDNL
 func TestTypedComesBack(t *testing.T) {
 	const denver = "America/Denver"
 	const target, second = "/details?time=2027-01-04T15%3A00%3A00Z&zone=America%2FDenver", "/details?time=2027-01-05T15%3A00%3A00Z&zone=America%2FDenver"
@@ -857,7 +929,7 @@ func TestTypedComesBack(t *testing.T) {
 	f.want(f.get(target, cookie), "details", full)
 	f.want(f.post(target, url.Values{"email": {"new"}}, cookie), "details", detailsData(start, denver, "").of("", "new", "", "").with("NameMissing", true).with("EmailInvalid", true))
 	// What was typed comes before what a hold has.
-	f.want(f.get(target+"&fix="+kim.Link, cookie), "details", detailsData(start, denver, kim.Link).of("Dana", "dana@example.com", "555", "hello"))
+	f.want(f.get(target+"&fix="+kim.Fix, cookie), "details", detailsData(start, denver, kim.Fix).of("Dana", "dana@example.com", "555", "hello"))
 	value := w.Result().Cookies()[0].Value
 	forged := func(name string) string {
 		return base64.RawURLEncoding.EncodeToString([]byte(strings.Join([]string{"2027-01-04T15:00:00Z", name, "dana@example.com", "555", "hello"}, "\x00")))
@@ -877,7 +949,7 @@ func TestTypedComesBack(t *testing.T) {
 	f.want(f.get(target, cookie), "went-wrong", nil)
 }
 
-// R-QFI3-U12M
+// R-XN3E-UU67
 func TestBackToOnesOwnHold(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
@@ -885,7 +957,7 @@ func TestBackToOnesOwnHold(t *testing.T) {
 	f.open(start, other)
 	const target, second = "/details?time=2027-01-04T15%3A00%3A00Z&zone=America%2FDenver", "/details?time=2027-01-05T15%3A00%3A00Z&zone=America%2FDenver"
 	filled := func(b *store.Booking) data {
-		return detailsData(start, denver, b.Link).of(b.Name, b.Email, "555", "hello")
+		return detailsData(start, denver, b.Fix).of(b.Name, b.Email, "555", "hello")
 	}
 	month := func(first, second data) data {
 		return calendar(denver, workdays, [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}},
@@ -895,12 +967,13 @@ func TestBackToOnesOwnHold(t *testing.T) {
 	cookie := browser(f.post(target, typedForm("Dana")))
 	dana := f.records()[0].Booking
 	f.want(f.get(target, cookie), "details", filled(dana))
+	f.want(f.get(target, header("Cookie", "hold="+dana.Link)), "details", filled(dana)) // as the release before this one set it
 	f.want(f.post(target, url.Values{"name": {"Dana"}}, cookie), "details",
-		detailsData(start, denver, dana.Link).of("Dana", "", "", "").with("EmailInvalid", true))
+		detailsData(start, denver, dana.Fix).of("Dana", "", "", "").with("EmailInvalid", true))
 
 	// It is the browser's own hold only, and only for the hour it holds.
 	for _, stranger := range []edit{
-		func(*http.Request) {}, header("Cookie", "hold="), header("Cookie", "hold=unknown"), header("Cookie", "hold="+dana.ID), header("Cookie", "other="+dana.Link),
+		func(*http.Request) {}, header("Cookie", "hold="), header("Cookie", "hold=unknown"), header("Cookie", "hold="+dana.ID), header("Cookie", "other="+dana.Fix),
 	} {
 		f.want(f.get(target, stranger), "calendar-taken", month(taken(start, denver), free(other, denver)))
 		f.want(f.post(target, typedForm("Sam"), stranger), "calendar-taken", month(taken(start, denver), free(other, denver)))
@@ -918,15 +991,15 @@ func TestBackToOnesOwnHold(t *testing.T) {
 	if again.ID == dana.ID || again.State != store.Held || f.booking(dana.ID).State != store.Cancelled {
 		t.Fatalf("not replaced: %+v", again)
 	}
-	f.want(f.get(target+"&fix="+dana.Link, cookie), "details", filled(again))
-	cookie = browser(f.post(target+"&fix="+dana.Link, typedForm("Dora"), cookie))
+	f.want(f.get(target+"&fix="+dana.Fix, cookie), "details", filled(again))
+	cookie = browser(f.post(target+"&fix="+dana.Fix, typedForm("Dora"), cookie))
 	dora := f.records()[0].Booking
 	if dora.Email != "dora@example.com" || f.booking(again.ID).State != store.Cancelled {
 		t.Fatalf("not replaced: %+v", dora)
 	}
 	// A fix that stands comes before the cookie.
 	sam := f.hold(at(ownerZ, 2027, time.January, 6, 9), "Sam Reed", ownerZ)
-	f.want(f.get(target+"&fix="+sam.Link, cookie), "calendar-taken", calendar(denver, workdays,
+	f.want(f.get(target+"&fix="+sam.Fix, cookie), "calendar-taken", calendar(denver, workdays,
 		[][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}},
 		slots{"January 4": {taken(start, denver)}, "January 5": {free(other, denver)}, "January 6": {taken(sam.Start, denver)}}))
 

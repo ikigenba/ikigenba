@@ -74,8 +74,8 @@ func Calendar(base, zone string) string {
 	return base + "/?zone=" + url.QueryEscape(zone)
 }
 
-// Details returns the address of the form for one hour; fix is the link of the
-// hold it replaces, or empty.
+// Details returns the address of the form for one hour; fix is the correcting
+// secret of the hold it replaces, or empty.
 func Details(base, hour, zone, fix string) string {
 	u := base + "/details?time=" + url.QueryEscape(hour) + "&zone=" + url.QueryEscape(zone)
 	if fix != "" {
@@ -92,3 +92,10 @@ func Cancel(base, link string) string { return base + "/cancel?k=" + url.QueryEs
 
 // Entry returns the address of the calendar file for a booking.
 func Entry(base, link string) string { return base + "/video-call.ics?k=" + url.QueryEscape(link) }
+
+// SiteEntry returns the address of the page for a booking's calendar file on the
+// owner's site. The link comes after the #, which a browser sends to no server.
+func SiteEntry(site, link string) string { return site + "calendar/#k=" + url.QueryEscape(link) }
+
+// SiteFailed returns the address of that page when scheduler could not answer.
+func SiteFailed(site string) string { return site + "calendar/#failed" }

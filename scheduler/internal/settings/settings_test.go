@@ -23,6 +23,7 @@ var order = []string{
 	"DRAIN_SECONDS", "SCHEDULER_OWNER_NAME", "SCHEDULER_OWNER_EMAIL", "SCHEDULER_OWNER_PHONE", "SCHEDULER_MEET_URL",
 	"SCHEDULER_HOURS", "SCHEDULER_DAYS", "SCHEDULER_TIME_ZONE", "SCHEDULER_GOOGLE_ACCOUNT", "SCHEDULER_GOOGLE_KEY",
 	"SCHEDULER_NOTICE_HOURS", "SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
+	"SCHEDULER_SITE_URL",
 }
 
 // keyText is a key as Google hands one over, made for this run.
@@ -60,6 +61,7 @@ func valid() map[string]string {
 		"SCHEDULER_REQUESTS_PER_HOUR": "5",
 		"SCHEDULER_MAX_HOLDS":         "10",
 		"SCHEDULER_EMAILS_PER_DAY":    "50",
+		"SCHEDULER_SITE_URL":          "https://example.com/schedule/",
 	}
 }
 
@@ -70,6 +72,7 @@ func want() settings.Settings {
 		FirstDay: time.Tuesday, LastDay: time.Saturday, TimeZone: "America/Chicago",
 		GoogleAccount: "calendar@example.com",
 		NoticeHours:   48, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
+		SiteURL: "https://example.com/schedule/",
 	}
 }
 
@@ -110,7 +113,7 @@ func refuses(t *testing.T, name, value, wanted string) {
 	}
 }
 
-// R-C1MP-KDYB
+// R-WXHI-TNLM
 func TestSettingsFields(t *testing.T) {
 	// Assigning to an unnamed struct holds the fields to these names, types and order.
 	var s struct {
@@ -121,6 +124,7 @@ func TestSettingsFields(t *testing.T) {
 		TimeZone, GoogleAccount                              string
 		GoogleKey                                            google.Key
 		NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
+		SiteURL                                              string
 	}
 	got, err := settings.Read(in(valid()))
 	s = got
@@ -154,18 +158,18 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-C2UL-Y5P0
+// R-WYPF-7FCB
 func TestWants(t *testing.T) {
 	const all = settings.WantSeconds + settings.WantName + settings.WantEmail + settings.WantPhone +
 		settings.WantURL + settings.WantHours + settings.WantDays + settings.WantZone + settings.WantKey +
-		settings.WantNotice + settings.WantCount
+		settings.WantNotice + settings.WantCount + settings.WantSite
 	if strings.Contains(all, "\n") {
 		t.Fatal("a newline")
 	}
 	for _, w := range []string{
 		settings.WantSeconds, settings.WantName, settings.WantEmail, settings.WantPhone,
 		settings.WantURL, settings.WantHours, settings.WantDays, settings.WantZone, settings.WantKey,
-		settings.WantNotice, settings.WantCount,
+		settings.WantNotice, settings.WantCount, settings.WantSite,
 	} {
 		if w == "" {
 			t.Fatal("empty")
@@ -173,7 +177,7 @@ func TestWants(t *testing.T) {
 	}
 }
 
-// R-C42I-BXFP
+// R-X157-YYTP
 func TestReadOrderAndFirstError(t *testing.T) {
 	var keys []string
 	_, err := settings.Read(func(k string) (string, bool) { keys = append(keys, k); return in(valid())(k) })
@@ -198,6 +202,7 @@ func TestReadOrderAndFirstError(t *testing.T) {
 		"SCHEDULER_REQUESTS_PER_HOUR": {"0", settings.WantCount},
 		"SCHEDULER_MAX_HOLDS":         {"none", settings.WantCount},
 		"SCHEDULER_EMAILS_PER_DAY":    {"-1", settings.WantCount},
+		"SCHEDULER_SITE_URL":          {"https://example.com/schedule", settings.WantSite},
 	}
 	for i, name := range order {
 		env := valid()
@@ -411,6 +416,29 @@ func TestNotice(t *testing.T) {
 	}
 	for _, v := range []string{"048", "-1", "1.5", "00", "-0", "+1", "1000001", "99999999999999999999", "1e3", "1_000", " 1", "1 ", "48h", "x"} {
 		refuses(t, "SCHEDULER_NOTICE_HOURS", v, settings.WantNotice)
+	}
+}
+
+// R-X2D4-CQKE
+func TestSite(t *testing.T) {
+	for v, origin := range map[string]string{
+		"https://example.com/schedule/":       "https://example.com",
+		"https://example.com/":                "https://example.com",
+		"https://a-1.example.com/a/b%20c/&=/": "https://a-1.example.com",
+		"https://192.0.2.1/":                  "https://192.0.2.1",
+	} {
+		if s := accepts(t, "SCHEDULER_SITE_URL", v); s.SiteURL != v || s.SiteOrigin() != origin {
+			t.Errorf("%q: %q from %q", v, s.SiteURL, s.SiteOrigin())
+		}
+	}
+	for _, v := range []string{
+		"https://example.com/schedule", "https://example.com", "http://example.com/schedule/", "HTTPS://example.com/schedule/", "//example.com/schedule/",
+		"https:/example.com/", "https://", "https:///schedule/", "https://Example.com/schedule/", "https://example.com:8443/schedule/", "https://example.com:/schedule/",
+		"https://[::1]/schedule/", "https://under_score.example.com/", "https://ex%61mple.com/", "https://example.com/%zz/",
+		"https://example.com/schedule/?a=/", "https://example.com/schedule/#/", "https://dana@example.com/schedule/", "https://example.com/dana@/", `https://example.com/a\b/`,
+		"https://example.com/a b/", " https://example.com/", "https://example.com/\n", "https://example.com/\x7f/", "https://exämple.com/", "https://example.com/é/",
+	} {
+		refuses(t, "SCHEDULER_SITE_URL", v, settings.WantSite)
 	}
 }
 

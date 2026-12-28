@@ -383,6 +383,86 @@ func TestConfirm(t *testing.T) {
 	})
 }
 
+func TestCorrection(t *testing.T) {
+	// R-XLVI-H2FI
+	later := thursday.Add(time.Hour)
+	for name, c := range map[string]struct {
+		secret func(store.Booking) string
+		start  time.Time
+	}{
+		"by its fix":                  {func(b store.Booking) string { return b.Fix }, thursday},
+		"by its link":                 {func(b store.Booking) string { return b.Link }, thursday},
+		"by its fix to another hour":  {func(b store.Booking) string { return b.Fix }, later},
+		"by its link to another hour": {func(b store.Booking) string { return b.Link }, later},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.open(thursday, later)
+			wrong, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@exmple.com"))
+			w.must(err)
+			r := ask(c.start, "dana@example.com")
+			r.Fix = c.secret(wrong)
+			right, err := w.engine.Request(t.Context(), client, r)
+			w.must(err)
+			wantEqual(t, "the first hold", w.booking(wrong.ID).State, store.Cancelled)
+			w.wantRecorded("booking.cancelled", telemetry.Attrs{"booking": wrong.ID, "start": "2027-01-07T16:00:00Z", "by": "correction"})
+			for _, secret := range []string{right.Link, right.Fix} {
+				if secret == wrong.Link || secret == wrong.Fix {
+					t.Error("the new hold has a secret of the old one")
+				}
+			}
+
+			got, err := w.engine.Confirm(t.Context(), wrong.Link)
+			w.must(err)
+			wantEqual(t, "confirmed by the first link", got.State, store.Cancelled)
+			wantEqual(t, "the new hold", w.booking(right.ID).State, store.Held)
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+			got, err = w.engine.Confirm(t.Context(), right.Link)
+			w.must(err)
+			wantEqual(t, "confirmed by the second", []string{got.ID, got.State}, []string{right.ID, store.Scheduled})
+			wantEqual(t, "calendar", w.google.ids(), []string{right.ID})
+		})
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	// R-XJFP-PIY4
+	w := newWorld(t)
+	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
+	ended := w.held(thursday, "a@example.com")
+	w.clock.advance(store.HoldFor)
+	cancelled := w.held(hour(1), "b@example.com")
+	_, err := w.store.Cancel(t.Context(), cancelled.ID, false)
+	w.must(err)
+	hold, call := w.held(hour(2), "c@example.com"), w.scheduled(hour(3), "d@example.com")
+	w.drain()
+	for _, b := range []store.Booking{hold, call, w.booking(ended.ID), w.booking(cancelled.ID)} {
+		got, err := w.engine.Find(t.Context(), b.Link)
+		w.must(err)
+		wantEqual(t, "by its link", got, b)
+		for _, secret := range []string{b.Fix, b.Link} {
+			got, err = w.engine.FindFix(t.Context(), secret)
+			w.must(err)
+			wantEqual(t, "to be corrected", got, b)
+		}
+		_, err = w.engine.Find(t.Context(), b.Fix)
+		wantErr(t, err, store.ErrNotFound)
+		_, err = w.engine.Confirm(t.Context(), b.Fix)
+		wantErr(t, err, store.ErrNotFound)
+		_, err = w.engine.CancelLink(t.Context(), b.Fix)
+		wantErr(t, err, store.ErrNotFound)
+		wantEqual(t, "afterwards", w.booking(b.ID), b)
+	}
+	for _, unknown := range []string{"", "unknown", hold.ID} {
+		_, err := w.engine.Find(t.Context(), unknown)
+		wantErr(t, err, store.ErrNotFound)
+		_, err = w.engine.FindFix(t.Context(), unknown)
+		wantErr(t, err, store.ErrNotFound)
+	}
+	wantEqual(t, "emails", w.drain(), []string{})
+	wantEqual(t, "contacts", len(w.google.log()), 0)
+}
+
 func TestCancelledContexts(t *testing.T) {
 	// R-BJTH-LTXT
 	t.Run("cancelled before", func(t *testing.T) {

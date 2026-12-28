@@ -264,6 +264,11 @@ func (e *Engine) Find(ctx context.Context, link string) (store.Booking, error) {
 	return e.cfg.Store.ByLink(ctx, link)
 }
 
+// FindFix returns the booking that secret corrects.
+func (e *Engine) FindFix(ctx context.Context, secret string) (store.Booking, error) {
+	return e.cfg.Store.ByFix(ctx, secret)
+}
+
 // bookable says whether an hour from start leaves the owner his notice.
 func (e *Engine) bookable(start, now time.Time) bool {
 	return start.After(now.Add(e.cfg.Settings.Notice()))

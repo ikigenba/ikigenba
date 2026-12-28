@@ -131,12 +131,13 @@ func (h *handler) readVisit(w http.ResponseWriter, r *http.Request) (visit, bool
 	return v, true
 }
 
-// held returns the booking a link names while it is a hold, and nil otherwise.
-func (h *handler) held(r *http.Request, link string) (*store.Booking, error) {
-	if link == "" {
+// held returns the booking a secret corrects while it is a hold, and nil
+// otherwise.
+func (h *handler) held(r *http.Request, secret string) (*store.Booking, error) {
+	if secret == "" {
 		return nil, nil
 	}
-	b, err := h.cfg.Calls.Find(r.Context(), link)
+	b, err := h.cfg.Calls.FindFix(r.Context(), secret)
 	if errors.Is(err, store.ErrNotFound) || err == nil && b.State != store.Held {
 		return nil, nil
 	}
@@ -146,11 +147,12 @@ func (h *handler) held(r *http.Request, link string) (*store.Booking, error) {
 	return &b, nil
 }
 
-func (v visit) link() string {
+// secret is the correcting secret of the hold a new one replaces.
+func (v visit) secret() string {
 	if v.fix == nil {
 		return ""
 	}
-	return v.fix.Link
+	return v.fix.Correcting()
 }
 
 func (h *handler) getDetails(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +190,7 @@ func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f field
 	}
 	h.page(w, r, http.StatusOK, "details", detailsPage{
 		site:      h.site(h.cfg.Now()),
-		SubmitURL: urls.Details("", when.ID(v.start), v.zone.String(), v.link()),
+		SubmitURL: urls.Details("", when.ID(v.start), v.zone.String(), v.secret()),
 		fields:    f,
 		problems:  p,
 	})
@@ -239,17 +241,17 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 		Phone: f.Phone,
 		Note:  f.Note,
 		Zone:  v.zone.String(),
-		Fix:   v.link(),
+		Fix:   v.secret(),
 	})
 	switch {
 	case err == nil:
 		now := h.cfg.Now()
-		http.SetCookie(w, detailsCookie(holdCookie, b.Link, b.HoldEnds.Sub(now)))
+		http.SetCookie(w, detailsCookie(holdCookie, b.Fix, b.HoldEnds.Sub(now)))
 		http.SetCookie(w, detailsCookie(typedCookie, "", 0))
 		h.page(w, r, http.StatusOK, "check-email", checkEmailPage{
 			site:   h.site(now),
 			Email:  b.Email,
-			FixURL: urls.Details("", when.ID(b.Start), b.Zone, b.Link),
+			FixURL: urls.Details("", when.ID(b.Start), b.Zone, b.Fix),
 		})
 	case errors.Is(err, store.ErrHeld):
 		// All of this is the request's own: whoever sent it may not be the one
@@ -258,7 +260,7 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 		h.page(w, r, http.StatusOK, "check-email", checkEmailPage{
 			site:   h.site(h.cfg.Now()),
 			Email:  f.Email,
-			FixURL: urls.Details("", when.ID(v.start), v.zone.String(), v.link()),
+			FixURL: urls.Details("", when.ID(v.start), v.zone.String(), v.secret()),
 		})
 	case errors.Is(err, store.ErrAlready):
 		h.page(w, r, http.StatusOK, "already-booked", h.site(h.cfg.Now()))

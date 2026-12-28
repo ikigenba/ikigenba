@@ -310,7 +310,7 @@ func TestErrorsAndCopy(t *testing.T) {
 	}
 }
 
-// R-VTQG-EPCX: each conversion compiles only for exactly these fields in this order.
+// R-X8GM-9L9V: each conversion compiles only for exactly these fields in this order.
 func TestTypes(t *testing.T) {
 	newStore := []func(*db.DB, store.Config) *store.Store{store.New}[0]
 	f := newFixture(t)
@@ -323,7 +323,7 @@ func TestTypes(t *testing.T) {
 		t.Fatal("no store")
 	}
 	eq(t, store.Booking(struct {
-		ID, Link                       string
+		ID, Link, Fix                  string
 		Start                          time.Time
 		State                          string
 		HoldEnds                       time.Time
@@ -356,6 +356,7 @@ type methods interface {
 	Forget(ctx context.Context) error
 	Hold(ctx context.Context, r store.Request) (store.Booking, error)
 	ByLink(ctx context.Context, link string) (store.Booking, error)
+	ByFix(ctx context.Context, secret string) (store.Booking, error)
 	ByID(ctx context.Context, id string) (store.Booking, error)
 	Mark(ctx context.Context, id string) (store.Booking, error)
 	Schedule(ctx context.Context, id string) (store.Booking, error)
@@ -370,7 +371,7 @@ type methods interface {
 	MailFailed(ctx context.Context, id int64, refused bool) error
 }
 
-// R-VUYC-SH3M R-H351-49CI: every method is called through the interface, over
+// R-X9OI-ND0K R-H351-49CI: every method is called through the interface, over
 // a failing handle, over a closed one, and then over a working one again.
 func TestEveryMethodUnreachable(t *testing.T) {
 	f := newFixture(t, 1, 100, 100)
@@ -407,6 +408,7 @@ func TestEveryMethodUnreachable(t *testing.T) {
 			"Forget": func() error { return s.Forget(ctx) },
 			"Hold":   func() error { _, err := s.Hold(ctx, request("new@example.com", free)); return err },
 			"ByLink": func() error { _, err := s.ByLink(ctx, held.Link); return err },
+			"ByFix":  func() error { _, err := s.ByFix(ctx, held.Fix); return err },
 			"ByID":   func() error { _, err := s.ByID(ctx, held.ID); return err },
 			"Mark":   func() error { _, err := s.Mark(ctx, held.ID); return err },
 			"Schedule": func() error {
@@ -459,7 +461,7 @@ func TestHoldFailingHalfWay(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS
+// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS R-XGZW-XZGQ
 func TestMigrations(t *testing.T) {
 	want := strings.Join([]string{
 		`CREATE TABLE times (start INTEGER PRIMARY KEY);`,
@@ -481,6 +483,7 @@ func TestMigrations(t *testing.T) {
 		`ALTER TABLE bookings ADD COLUMN moved INTEGER;`,
 	}, "\n")+"\n")
 	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0004_time_taken.sql"))(t)), "ALTER TABLE bookings ADD COLUMN taken INTEGER NOT NULL DEFAULT 0 CHECK (taken IN (0, 1));\n")
+	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0005_fix.sql"))(t)), "ALTER TABLE bookings ADD COLUMN fix TEXT;\nCREATE UNIQUE INDEX bookings_fix ON bookings (fix);\n")
 }
 
 // R-H5KT-VSTW
@@ -820,7 +823,7 @@ func TestAdmitEmails(t *testing.T) {
 	ok(t, f.s.Admit(ctx, "192.0.2.2"))
 }
 
-// R-VW69-68UB: each refusal comes before those after it.
+// R-XAWF-14R9: each refusal comes before those after it.
 func TestHoldOrderOfRefusals(t *testing.T) {
 	f := newFixture(t, 100, 2, 4)
 	free := noon.Add(5 * time.Hour)
@@ -847,7 +850,7 @@ func TestHoldOrderOfRefusals(t *testing.T) {
 	ok(t, hold("dana@example.com", free))
 }
 
-// R-VW69-68UB
+// R-XAWF-14R9
 func TestHoldLimitCountsOnlyHolds(t *testing.T) {
 	f := newFixture(t, 100, 1, 100)
 	f.call("one@example.com", noon)
@@ -866,7 +869,7 @@ func TestHoldLimitCountsOnlyHolds(t *testing.T) {
 	must(f.s.Hold(ctx, request("four@example.com", noon.Add(2*time.Hour))))(t)
 }
 
-// R-VW69-68UB: the day's emails come before the address with a call too.
+// R-XAWF-14R9: the day's emails come before the address with a call too.
 func TestHoldEmailLimitBeforeACall(t *testing.T) {
 	f := newFixture(t, 100, 100, 2)
 	f.call("dana@example.com", noon)
@@ -882,7 +885,7 @@ func TestHoldEmailLimitBeforeACall(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-VW69-68UB
+// R-XAWF-14R9
 func TestHoldAddress(t *testing.T) {
 	f := newFixture(t)
 	called := f.call("Dana@example.com", noon)
@@ -891,8 +894,8 @@ func TestHoldAddress(t *testing.T) {
 	r := request("dana@EXAMPLE.com", later)
 	_, err := f.s.Hold(ctx, r)
 	errIs(t, err, store.ErrAlready)
-	// A link that names no hold that stands is as none.
-	for _, fix := range []string{called.Link, "nothing", called.ID} {
+	// A secret that names no hold that stands is as none.
+	for _, fix := range []string{called.Fix, called.Link, "nothing", called.ID} {
 		r.Fix = fix
 		_, err = f.s.Hold(ctx, r)
 		errIs(t, err, store.ErrAlready)
@@ -906,13 +909,13 @@ func TestHoldAddress(t *testing.T) {
 	other := f.hold("other@example.com", later.Add(time.Hour))
 	f.opened(later.Add(2 * time.Hour))
 	r = request("dana@example.com", later.Add(2*time.Hour))
-	r.Fix = other.Link
+	r.Fix = other.Fix
 	_, err = f.s.Hold(ctx, r)
 	errIs(t, err, store.ErrHeld)
 	eq(t, f.byID(other.ID), other)
 }
 
-// R-VW69-68UB
+// R-XAWF-14R9
 func TestHoldHour(t *testing.T) {
 	f := newFixture(t)
 	taken := func(email string, start time.Time) {
@@ -941,17 +944,37 @@ func TestHoldHour(t *testing.T) {
 	must(f.s.Mark(ctx, b.ID))(t)
 	f.set(b.HoldEnds)
 	taken("d@example.com", later)
-	// Nor does the link of an ended hold open it.
+	// Nor does either secret of an ended hold open it.
 	r := request("d@example.com", later)
-	r.Fix = b.Link
-	_, err := f.s.Hold(ctx, r)
-	errIs(t, err, store.ErrTaken)
+	for _, fix := range []string{b.Link, b.Fix} {
+		r.Fix = fix
+		_, err := f.s.Hold(ctx, r)
+		errIs(t, err, store.ErrTaken)
+	}
 	ok(t, f.s.Unmark(ctx, b.ID))
 	must(f.s.Hold(ctx, r))(t)
 	eq(t, f.byID(b.ID).State, store.Expired)
 }
 
-// R-VW69-68UB: the notice is the one the store was given.
+// R-XAWF-14R9: the hold replaced, named by either of its secrets, stands in the
+// way neither of its address, nor of the limit of holds, nor of its hour.
+func TestHoldInPlaceOfAnother(t *testing.T) {
+	f := newFixture(t, 100, 1, 100)
+	last := f.hold("dana@example.com", noon)
+	for _, secret := range []func(store.Booking) string{
+		func(b store.Booking) string { return b.Fix },
+		func(b store.Booking) string { return b.Link },
+	} {
+		r := request("dana@example.com", noon)
+		r.Fix = secret(last)
+		b := must(f.s.Hold(ctx, r))(t)
+		eq(t, f.byID(last.ID).State, store.Cancelled)
+		eq(t, f.occupies(noon), &b)
+		last = b
+	}
+}
+
+// R-XAWF-14R9: the notice is the one the store was given.
 func TestHoldNotice(t *testing.T) {
 	f := newFixture(t)
 	f.opened(noon)
@@ -991,7 +1014,7 @@ func TestHoldSucceeds(t *testing.T) {
 	f.opened(noon)
 	r := request("Dana@example.com", noon)
 	b := must(f.s.Hold(ctx, r))(t)
-	eq(t, b, store.Booking{ID: b.ID, Link: b.Link, Start: noon, State: store.Held, HoldEnds: f.clock().Add(2 * time.Hour),
+	eq(t, b, store.Booking{ID: b.ID, Link: b.Link, Fix: b.Fix, Start: noon, State: store.Held, HoldEnds: f.clock().Add(2 * time.Hour),
 		Name: r.Name, Email: r.Email, Phone: r.Phone, Note: r.Note, Zone: r.Zone})
 	f.reopen()
 	eq(t, f.byID(b.ID), b)
@@ -1123,17 +1146,18 @@ func TestHoldAfterAnEndedOne(t *testing.T) {
 	eq(t, f.byID(second.ID).State, store.Scheduled)
 }
 
-// R-HHRT-PI8U
-func TestIDsAndLinks(t *testing.T) {
+// R-XC4B-EWHY
+func TestIDsAndSecrets(t *testing.T) {
 	f := newFixture(t)
 	b := f.hold("dana@example.com", noon)
-	drawn := make([]byte, 32)
+	drawn := make([]byte, 48)
 	must(io.ReadFull(&sequence{}, drawn))(t)
 	eq(t, b.ID, strings.ToLower(base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[:16])))
-	eq(t, b.Link, strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[16:])))
-	eq(t, []int{len(b.ID), len(b.Link)}, []int{26, 26})
+	eq(t, b.Link, strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[16:32])))
+	eq(t, b.Fix, strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[32:])))
+	eq(t, []int{len(b.ID), len(b.Link), len(b.Fix)}, []int{26, 26, 26})
 	eq(t, strings.Trim(b.ID, "0123456789abcdefghijklmnopqrstuv"), "")
-	eq(t, strings.Trim(b.Link, "abcdefghijklmnopqrstuvwxyz234567"), "")
+	eq(t, strings.Trim(b.Link+b.Fix, "abcdefghijklmnopqrstuvwxyz234567"), "")
 
 	calls := []func() error{}
 	for n := range 16 {
@@ -1164,6 +1188,35 @@ func TestFind(t *testing.T) {
 			errIs(t, err, store.ErrNotFound)
 		}
 	}
+}
+
+// R-60WV-QQ86
+func TestFindByCorrectingSecret(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.hold("a@example.com", noon), f.call("b@example.com", noon.Add(time.Hour))
+	for range 2 {
+		for _, want := range []store.Booking{a, b} {
+			eq(t, want.Correcting(), want.Fix)
+			for _, secret := range []string{want.Fix, want.Link} {
+				eq(t, must(f.s.ByFix(ctx, secret))(t), want)
+			}
+			_, err := f.s.ByLink(ctx, want.Fix)
+			errIs(t, err, store.ErrNotFound)
+			for _, secret := range []string{"", want.ID, strings.ToUpper(want.Fix), want.Fix[:25], want.Fix + " ", want.Link[:25], "%"} {
+				_, err := f.s.ByFix(ctx, secret)
+				errIs(t, err, store.ErrNotFound)
+			}
+		}
+		f.reopen()
+	}
+
+	// One stored by a release that knew no fix is corrected by its link.
+	ok(t, f.write(insertBooking, "raw", "raw-link", noon.Add(2*time.Hour).UnixMilli(), "held", 1, noon.UnixMilli(), "raw@example.com"))
+	raw := f.byID("raw")
+	eq(t, []string{raw.Fix, raw.Correcting()}, []string{"", "raw-link"})
+	eq(t, must(f.s.ByFix(ctx, raw.Correcting()))(t), raw)
+	_, err := f.s.ByFix(ctx, "")
+	errIs(t, err, store.ErrNotFound)
 }
 
 // R-HK7M-H1Q8
@@ -1748,9 +1801,10 @@ func TestLimitsStopNothingElse(t *testing.T) {
 }
 
 // earlier is the bookings, one of each kind, that a release before this one
-// left at a fixture's first now, as a Store answers them, in order of Start;
-// with own they have what the columns of the third migration say.
-func (f *fixture) earlier(own bool) []store.Booking {
+// left at a fixture's first now, as a Store answers them, in order of Start.
+// They have what the columns say of the first migrations, as many as the
+// release knew.
+func (f *fixture) earlier(migrations int) []store.Booking {
 	now := f.clock()
 	bookings := []store.Booking{
 		{ID: "started", Start: now.Add(-time.Hour), State: store.Scheduled, Event: true},
@@ -1770,20 +1824,21 @@ func (f *fixture) earlier(own bool) []store.Booking {
 			b.HoldEnds = now
 		}
 		b.Name, b.Email, b.Phone, b.Note, b.Zone = "Name of "+b.ID, " "+b.ID+"@Example.com", "+1 555 0100", "a note", "America/Chicago"
-		if own {
+		if migrations >= 3 {
 			b.NotSent = b.ID == "call"
 			if b.ID == "reminded" || b.ID == "cancelled" {
 				b.Moved = b.Start.Add(30 * time.Minute)
 			}
 		}
+		b.Taken = migrations >= 4 && b.ID == "gone"
 	}
 	return bookings
 }
 
 // insertEarlier writes the rows of earlier, with opened hours, emails and
-// counts beside them, by statements that name the columns of the first schema,
-// and with own those of the third migration too.
-func (f *fixture) insertEarlier(own bool) {
+// counts beside them, by statements that name every column of so many
+// migrations and no other.
+func (f *fixture) insertEarlier(migrations int) {
 	f.t.Helper()
 	now := f.clock()
 	insert := func(q string, args ...any) {
@@ -1793,7 +1848,7 @@ func (f *fixture) insertEarlier(own bool) {
 	for _, start := range []time.Time{noon, noon.Add(8 * time.Hour), noon.Add(9 * time.Hour)} {
 		insert("INSERT INTO times (start) VALUES (?)", start.UnixMilli())
 	}
-	for _, b := range f.earlier(own) {
+	for _, b := range f.earlier(migrations) {
 		// The hold that ended was never put away.
 		state := b.State
 		if b.ID == "ended" {
@@ -1801,13 +1856,16 @@ func (f *fixture) insertEarlier(own bool) {
 		}
 		live := state == store.Held || state == store.Scheduled
 		row := []any{b.ID, b.Link, b.Start.UnixMilli(), state, live, b.HoldEnds.UnixMilli(), b.Event, b.ID == "reminded", b.Name, b.Email, b.ID + "@example.com", b.Phone, b.Note, b.Zone}
-		if !own {
-			insert("INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row...)
-			continue
+		columns := "id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone"
+		if migrations >= 3 {
+			columns += ", was_scheduled, not_sent, moved"
+			row = append(row, b.ID == "cancelled", b.NotSent, sql.NullInt64{Int64: b.Moved.UnixMilli(), Valid: !b.Moved.IsZero()})
 		}
-		moved := sql.NullInt64{Int64: b.Moved.UnixMilli(), Valid: !b.Moved.IsZero()}
-		insert("INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone, was_scheduled, not_sent, moved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			append(row, b.ID == "cancelled", b.NotSent, moved)...)
+		if migrations >= 4 {
+			columns += ", taken"
+			row = append(row, b.Taken)
+		}
+		insert("INSERT INTO bookings ("+columns+") VALUES (?"+strings.Repeat(", ?", len(row)-1)+")", row...)
 	}
 	insert("INSERT INTO mails (id, kind, booking, attempts, due) VALUES (3, 'confirm', 'held', 0, ?), (4, 'owner-scheduled', 'call', 2, ?), (7, 'reminder', 'reminded', 5, ?)",
 		now.UnixMilli(), now.Add(4*time.Minute).UnixMilli(), now.Add(-time.Minute).UnixMilli())
@@ -1817,11 +1875,11 @@ func (f *fixture) insertEarlier(own bool) {
 
 // answersEarlier checks that the store answers by the rows of insertEarlier,
 // with limits of 2 requests, 4 holds and 4 emails.
-func (f *fixture) answersEarlier(own bool) {
+func (f *fixture) answersEarlier(migrations int) {
 	t := f.t
 	t.Helper()
 	start := f.clock()
-	bookings := f.earlier(own)
+	bookings := f.earlier(migrations)
 	byID := map[string]store.Booking{}
 	for _, b := range bookings {
 		byID[b.ID] = b
@@ -1884,42 +1942,43 @@ func (f *fixture) answersEarlier(own bool) {
 	}
 }
 
-// R-W3HN-GVAH
+// R-XEK4-6FZC
 func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
-	first, second, third := "0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql"
+	files := []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql"}
 	accounts := "INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')"
 	for name, tc := range map[string]struct {
-		migrations, statements []string
-		own                    bool
+		migrations int
+		statements []string
 	}{
-		"accounts empty":     {[]string{first}, nil, false},
-		"accounts with rows": {[]string{first}, []string{accounts}, false},
-		"accounts dropped":   {[]string{first, second}, nil, false},
-		"own email":          {[]string{first, second, third}, nil, true},
+		"accounts empty":     {1, nil},
+		"accounts with rows": {1, []string{accounts}},
+		"accounts dropped":   {2, nil},
+		"own email":          {3, nil},
+		"time taken":         {4, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			earlier := fstest.MapFS{}
-			for _, file := range tc.migrations {
+			for _, file := range files[:tc.migrations] {
 				earlier[file] = &fstest.MapFile{Data: must(fs.ReadFile(scheduler.Migrations(), file))(t)}
 			}
 			f := newFixtureOver(t, earlier, 2, 4, 4)
 			for _, q := range tc.statements {
 				ok(t, f.write(q))
 			}
-			f.insertEarlier(tc.own)
+			f.insertEarlier(tc.migrations)
 			f.migrations = scheduler.Migrations()
 			f.reopen()
-			f.answersEarlier(tc.own)
+			f.answersEarlier(tc.migrations)
 		})
 	}
 }
 
-// R-CQ0P-7SS7: the release before this one writes on this schema.
-func TestTheReleaseBeforeWritesOnThisSchema(t *testing.T) {
-	for _, own := range []bool{false, true} {
+// R-XFS0-K7Q1: the releases before this one write on this schema.
+func TestTheReleasesBeforeWriteOnThisSchema(t *testing.T) {
+	for migrations := 1; migrations <= 4; migrations++ {
 		f := newFixture(t, 2, 4, 4)
-		f.insertEarlier(own)
-		f.answersEarlier(own)
+		f.insertEarlier(migrations)
+		f.answersEarlier(migrations)
 	}
 }
 
@@ -2052,7 +2111,7 @@ func TestChangesAreWhole(t *testing.T) {
 	}
 }
 
-// R-HHRT-PI8U: a cancelled Hold gives up the database while Rand is still
+// R-XC4B-EWHY: a cancelled Hold gives up the database while Rand is still
 // being read for it, so the next Hold gets as far as wanting Rand too.
 func TestRandAfterACancelledHold(t *testing.T) {
 	f := newFixture(t)

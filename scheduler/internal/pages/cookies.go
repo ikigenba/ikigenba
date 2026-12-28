@@ -14,7 +14,7 @@ import (
 
 // The cookies, which only the details page is sent.
 const (
-	// holdCookie keeps the link of the hold a browser made.
+	// holdCookie keeps the correcting secret of the hold a browser made.
 	holdCookie = "hold"
 	// typedCookie keeps what a browser sent when the address had a hold.
 	typedCookie = "typed"

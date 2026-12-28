@@ -257,7 +257,7 @@ func TestRefusedSettingsStopBeforeAnything(t *testing.T) {
 	}
 }
 
-// R-E2SO-IMFZ
+// R-XWUL-X03R
 func TestManifest(t *testing.T) {
 	const manifest string = cli.Manifest
 	want := strings.Join([]string{
@@ -280,6 +280,7 @@ func TestManifest(t *testing.T) {
 		`SCHEDULER_REQUESTS_PER_HOUR = "5"`,
 		`SCHEDULER_MAX_HOLDS = "5"`,
 		`SCHEDULER_EMAILS_PER_DAY = "30"`,
+		`SCHEDULER_SITE_URL = "https://michaelgreenly.dev/schedule/"`,
 		``,
 		`[database]`,
 		`engine = "sqlite"`,
@@ -290,6 +291,10 @@ func TestManifest(t *testing.T) {
 		``,
 		`[home]`,
 		`group = "application"`,
+		``,
+		`[pages]`,
+		`origin = "https://michaelgreenly.dev"`,
+		`path = "/visitor/"`,
 		``,
 	}, "\n")
 	if manifest != want {

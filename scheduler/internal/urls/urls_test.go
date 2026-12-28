@@ -41,7 +41,7 @@ func request(host string, proto ...string) *http.Request {
 	return r
 }
 
-// R-C7Q7-H8NS
+// R-RBFY-71II
 func TestDeclarations(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
@@ -73,6 +73,11 @@ func TestDeclarations(t *testing.T) {
 	}
 	if !strings.HasPrefix(urls.Details("https://a.test", "b", "c", "d"), "https://a.test/") {
 		t.Fatal("details")
+	}
+	for _, address := range []string{urls.SiteEntry("https://a.test/", "b"), urls.SiteFailed("https://a.test/")} {
+		if !strings.HasPrefix(address, "https://a.test/") {
+			t.Fatal(address)
+		}
 	}
 }
 
@@ -191,6 +196,20 @@ func TestEntryAddress(t *testing.T) {
 	for _, tc := range []struct{ got, want string }{
 		{urls.Entry(base, "a&b c"), base + "/video-call.ics?k=a%26b+c"},
 		{urls.Entry("", "plain"), "/video-call.ics?k=plain"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%q, want %q", tc.got, tc.want)
+		}
+	}
+}
+
+// R-TCLX-5A06
+func TestSiteAddresses(t *testing.T) {
+	const site = "https://example.com/schedule/"
+	for _, tc := range []struct{ got, want string }{
+		{urls.SiteEntry(site, "plain"), site + "calendar/#k=plain"},
+		{urls.SiteEntry(site, "a&b c"), site + "calendar/#k=a%26b+c"},
+		{urls.SiteFailed(site), site + "calendar/#failed"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%q, want %q", tc.got, tc.want)

@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved FROM bookings "
+const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved FROM bookings "
+
+// byFix finds a booking by either of the secrets that correct it, given twice.
+const byFix = "WHERE fix = ? OR link = ?"
 
 // latestLast orders the bookings of one hour as they were made, as far as their
 // rows tell. Holds cut short by the start of their hour end together; the one
@@ -24,7 +27,7 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 	var b Booking
 	var start, ends int64
 	var moved sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Link, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved); err != nil {
+	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
@@ -86,18 +89,19 @@ func occupant(bookings []Booking) *Booking {
 
 func key(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
-// mint draws a booking's id and link. The lock is not left to the write
+// mint draws a booking's id, link and fix. The lock is not left to the write
 // transaction: a cancelled context can end one while its function still runs.
-func (s *Store) mint() (id, link string, err error) {
+func (s *Store) mint() (id, link, fix string, err error) {
 	s.rand.Lock()
 	defer s.rand.Unlock()
-	var b [32]byte
+	var b [48]byte
 	if _, err := io.ReadFull(s.cfg.Rand, b[:]); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	id = base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:16])
-	link = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[16:])
-	return strings.ToLower(id), strings.ToLower(link), nil
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding)
+	link, fix = secret.EncodeToString(b[16:32]), secret.EncodeToString(b[32:])
+	return strings.ToLower(id), strings.ToLower(link), strings.ToLower(fix), nil
 }
 
 // Hold holds an hour for a visitor, in place of the hold r.Fix names, or says
@@ -113,7 +117,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if full {
 			return ErrLimit
 		}
-		fix, err := one(ctx, tx, now, "WHERE link = ?", r.Fix)
+		fix, err := one(ctx, tx, now, byFix, r.Fix, r.Fix)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -138,13 +142,13 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if err := putAway(ctx, tx, now, fix.ID); err != nil {
 			return err
 		}
-		id, link, err := s.mint()
+		id, link, secret, err := s.mint()
 		if err != nil {
 			return err
 		}
-		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone)
-			VALUES (?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
-			id, link, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone); err != nil {
+		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, fix, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone)
+			VALUES (?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
+			id, link, secret, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone); err != nil {
 			return err
 		}
 		if err := s.emailStranger(ctx, tx, now, MailConfirm, id); err != nil {
@@ -209,15 +213,20 @@ func (s *Store) ByLink(ctx context.Context, link string) (Booking, error) {
 	return s.find(ctx, "WHERE link = ?", link)
 }
 
+// ByFix returns the booking a secret corrects: its fix, or its link.
+func (s *Store) ByFix(ctx context.Context, secret string) (Booking, error) {
+	return s.find(ctx, byFix, secret, secret)
+}
+
 // ByID returns the booking with that id.
 func (s *Store) ByID(ctx context.Context, id string) (Booking, error) {
 	return s.find(ctx, "WHERE id = ?", id)
 }
 
-func (s *Store) find(ctx context.Context, where, arg string) (Booking, error) {
+func (s *Store) find(ctx context.Context, where string, args ...any) (Booking, error) {
 	var b Booking
 	err := s.read(ctx, func(tx *sql.Tx, now int64) (err error) {
-		b, err = one(ctx, tx, now, where, arg)
+		b, err = one(ctx, tx, now, where, args...)
 		return err
 	})
 	if err != nil {
