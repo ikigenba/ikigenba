@@ -93,7 +93,7 @@ func TestUpDiscoversExtraCommandDirectories(t *testing.T) {
 }
 
 func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
-	// R-6H6P-CNLI R-C278-1YGT
+	// R-6H6P-CNLI R-XR5K-QE9R
 	for _, first := range []string{"dummy", "auth"} {
 		t.Run(first, func(t *testing.T) {
 			f := newUpFixture(t, "dummy", "auth", "worker")
@@ -114,7 +114,7 @@ func TestUpReportsFirstUnlistableCommandDirectory(t *testing.T) {
 }
 
 func TestUpRefusesDuplicateProgramNames(t *testing.T) {
-	// R-6IEL-QFC7 R-6EQW-L444 R-C278-1YGT R-YZSS-5WVT
+	// R-6IEL-QFC7 R-6EQW-L444 R-XR5K-QE9R R-YZSS-5WVT
 	for _, test := range []struct {
 		name            string
 		auth, dummy     []string

@@ -34,6 +34,8 @@ type appInfo struct {
 	Placement    string
 	Delegate     bool
 	HomeGroup    string
+	PagesOrigin  string
+	PagesPath    string
 }
 
 func appOSReason(err error) string {
@@ -194,7 +196,7 @@ func readManifest(worktree string, a *appInfo) error {
 	if _, ok := m["port"]; ok {
 		return manifestError(a.Name, "'port' is not allowed; the sandbox gives the app its socket")
 	}
-	types := []struct{ k, kind string }{{"app", "a string"}, {"description", "a string"}, {"default", "a boolean"}, {"mcp", "a boolean"}, {"guests", "a boolean"}, {"secrets", "an array of strings"}, {"env", "a table of strings"}, {"resources", "a table"}, {"home", "a table"}}
+	types := []struct{ k, kind string }{{"app", "a string"}, {"description", "a string"}, {"default", "a boolean"}, {"mcp", "a boolean"}, {"guests", "a boolean"}, {"secrets", "an array of strings"}, {"env", "a table of strings"}, {"resources", "a table"}, {"home", "a table"}, {"pages", "a table"}}
 	for _, item := range types {
 		v, ok := m[item.k]
 		if !ok {
@@ -224,7 +226,7 @@ func readManifest(worktree string, a *appInfo) error {
 					}
 				}
 			}
-		case "resources", "home":
+		case "resources", "home", "pages":
 			_, valid = v.(map[string]any)
 		}
 		if !valid {
@@ -289,6 +291,13 @@ func readManifest(worktree string, a *appInfo) error {
 			return manifestError(a.Name, reason)
 		}
 	}
+	if pages, ok := m["pages"].(map[string]any); ok {
+		if err := checkPages(a.Name, pages, a.Guests); err != nil {
+			return err
+		}
+		a.PagesOrigin, _ = pages["origin"].(string)
+		a.PagesPath, _ = pages["path"].(string)
+	}
 	a.Placement = "apps"
 	a.Delegate = false
 	if resources, ok := m["resources"].(map[string]any); ok {
@@ -313,6 +322,76 @@ func readManifest(worktree string, a *appInfo) error {
 		return manifestError(a.Name, "'mcp' is true but 'description' is empty; an MCP service must say what it offers")
 	}
 	return readAppIcon(worktree, a)
+}
+
+func checkPages(name string, pages map[string]any, guests bool) error {
+	origin, hasOrigin := pages["origin"]
+	if text, ok := origin.(string); hasOrigin && (!ok || !pageOrigin(text)) {
+		return manifestError(name, "'pages.origin' must be https:// and a lowercase host name, with no port, path, or wildcard")
+	}
+	path, hasPath := pages["path"]
+	if text, ok := path.(string); hasPath && (!ok || !pagesPath(text)) {
+		return manifestError(name, "'pages.path' must begin and end with /, with only letters, digits, - and _ between slashes, and not be / or be under /api/ or /mcp/")
+	}
+	if hasOrigin != hasPath {
+		return manifestError(name, "'pages' must have both origin and path")
+	}
+	var unknown []string
+	for key := range pages {
+		if key != "origin" && key != "path" {
+			unknown = append(unknown, key)
+		}
+	}
+	sort.Strings(unknown)
+	if len(unknown) > 0 {
+		return manifestError(name, fmt.Sprintf("'pages.%s' is not allowed; the pages keys are origin and path", appPrinted(unknown[0])))
+	}
+	if hasOrigin && !guests {
+		return manifestError(name, "'pages' needs 'guests' to be true")
+	}
+	return nil
+}
+
+func pageOrigin(origin string) bool {
+	host, ok := strings.CutPrefix(origin, "https://")
+	if !ok || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(label) {
+			if c != '-' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+func pagesPath(path string) bool {
+	inner, ok := strings.CutPrefix(path, "/")
+	if !ok {
+		return false
+	}
+	inner, ok = strings.CutSuffix(inner, "/")
+	if !ok {
+		return false
+	}
+	segments := strings.Split(inner, "/")
+	for _, segment := range segments {
+		if segment == "" {
+			return false
+		}
+		for _, c := range []byte(segment) {
+			if c != '-' && c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	return segments[0] != "api" && segments[0] != "mcp"
 }
 
 func checkHome(name string, home map[string]any) error {

@@ -152,7 +152,7 @@ func (f *appFixture) read(rel string) string {
 }
 func appManifest(app string) string { return "app = " + strconv.Quote(app) + "\n" }
 
-// R-AUCL-BZBE R-UE7I-W0Z0 R-UFFF-9SPP R-RKQQ-LM3W R-UP6M-BYN9 R-UNYP-Y6WK R-4TW1-D0GL R-VDKL-ZDH5
+// R-AUCL-BZBE R-UE7I-W0Z0 R-UFFF-9SPP R-RKQQ-LM3W R-UP6M-BYN9 R-UNYP-Y6WK R-XEYK-WOUT R-VDKL-ZDH5
 func TestAppsDiscovery(t *testing.T) {
 	f := newAppFixture(t)
 	for _, a := range []string{"dummy", "auth"} {
@@ -243,10 +243,10 @@ func TestAppNames(t *testing.T) {
 	}
 }
 
-// R-UXPX-0CU4 R-UYXT-E4KT R-V05P-RWBI R-4WBU-4JXZ R-V2LI-JFSW R-AY0A-HAJH
+// R-UXPX-0CU4 R-UYXT-E4KT R-V05P-RWBI R-XHED-O8C7 R-V2LI-JFSW R-AY0A-HAJH
 func TestManifestRefusals(t *testing.T) {
 	cases := []struct{ body, want string }{{"app = \"dummy\n", "line 1 (last key \"app\"): strings cannot contain newlines"}, {"port = 8080\napp = \"demo\"\n", "'port' is not allowed; the sandbox gives the app its socket"}, {"port = \"8080\"\n", "'port' is not allowed; the sandbox gives the app its socket"}, {"", "'app' is missing"}, {"app = \"demo\"\n", "app 'demo' does not match its directory 'dummy'"}, {"app = \"\"\n", "app '' does not match its directory 'dummy'"}, {"app = \"de\\nmo\"\n", "app 'de\\x0amo' does not match its directory 'dummy'"}}
-	for _, c := range []struct{ k, v, kind string }{{"app", "5", "a string"}, {"description", "5", "a string"}, {"default", "1", "a boolean"}, {"mcp", "\"yes\"", "a boolean"}, {"guests", "\"yes\"", "a boolean"}, {"secrets", "\"A\"", "an array of strings"}, {"secrets", "[1]", "an array of strings"}, {"env", "\"x\"", "a table of strings"}, {"env", "{X = 4}", "a table of strings"}, {"resources", "5", "a table"}, {"resources", "\"x\"", "a table"}, {"home", "\"core\"", "a table"}} {
+	for _, c := range []struct{ k, v, kind string }{{"app", "5", "a string"}, {"description", "5", "a string"}, {"default", "1", "a boolean"}, {"mcp", "\"yes\"", "a boolean"}, {"guests", "\"yes\"", "a boolean"}, {"secrets", "\"A\"", "an array of strings"}, {"secrets", "[1]", "an array of strings"}, {"env", "\"x\"", "a table of strings"}, {"env", "{X = 4}", "a table of strings"}, {"resources", "5", "a table"}, {"resources", "\"x\"", "a table"}, {"home", "\"core\"", "a table"}, {"pages", "\"x\"", "a table"}} {
 		body := appManifest("dummy")
 		if c.k == "app" {
 			body = ""
@@ -381,7 +381,7 @@ func appTOMLString(s string) string {
 	return q
 }
 
-// R-4V3X-QS7A R-VCCP-LLQG
+// R-XG6H-AGLI R-VCCP-LLQG
 func TestManifestPrecedence(t *testing.T) {
 	cases := []struct {
 		body, want string
@@ -400,6 +400,10 @@ func TestManifestPrecedence(t *testing.T) {
 		{"resources=1\n", "'resources' must be a table"},
 		{"app=\"dummy\"\nresources=5\nhome=\"core\"\n", "'resources' must be a table"},
 		{"app=\"demo\"\nhome=\"core\"\n", "'home' must be a table"},
+		{"app=\"dummy\"\nhome=\"core\"\npages=1\n", "'home' must be a table"},
+		{"app=\"demo\"\npages=1\n", "'pages' must be a table"},
+		{"app=\"dummy\"\n[env]\nIKIGENBA_X=\"x\"\n[pages]\norigin=\"*\"\n", "'IKIGENBA_X' is set by the sandbox"},
+		{"app=\"dummy\"\n[pages]\norigin=\"*\"\n[resources]\ncpu_weight=0\n", pagesOriginFault},
 		{"app=\"dummy\"\n[resources]\ncpu_weight=0\n[home]\ngroup=\"apps\"\n", "'resources.cpu_weight' must be a whole number from 1 to 10000"},
 		{"app=\"dummy\"\nmcp=true\n[home]\ngroup=\"apps\"\n", "'home.group' must be \"core\" or \"application\""},
 		{"app=\"dummy\"\nmcp=true\n[env]\nIKIGENBA_X=\"x\"\n[resources]\ncpu_weight=0\n", "'IKIGENBA_X' is set by the sandbox"},
@@ -439,13 +443,13 @@ func TestManifestPrecedence(t *testing.T) {
 	f.refuse("dummy: etc/manifest.toml: app 'demo' does not match its directory 'dummy'")
 }
 
-// R-4TW1-D0GL
+// R-XEYK-WOUT
 func TestManifestReadKeys(t *testing.T) {
 	f := newAppFixture(t)
 	f.manifest("dummy", appManifest("dummy"))
 	f.success()
 	beforeEnv, beforeServices := f.read("env/dummy.env"), f.read("services.json")
-	f.manifest("dummy", appManifest("dummy")+"description=\"\"\ndefault=false\nmcp=false\nguests=false\nsecrets=[]\nenv={}\nresources={}\nhome={}\n")
+	f.manifest("dummy", appManifest("dummy")+"description=\"\"\ndefault=false\nmcp=false\nguests=false\nsecrets=[]\nenv={}\nresources={}\nhome={}\npages={}\n")
 	f.success()
 	if f.read("env/dummy.env") != beforeEnv || f.read("services.json") != beforeServices {
 		t.Fatal("absent keys did not use empty defaults")
@@ -580,6 +584,137 @@ func TestResourcesDoNotChangeDeployment(t *testing.T) {
 	}
 }
 
+const (
+	pagesOriginFault = "'pages.origin' must be https:// and a lowercase host name, with no port, path, or wildcard"
+	pagesPathFault   = "'pages.path' must begin and end with /, with only letters, digits, - and _ between slashes, and not be / or be under /api/ or /mcp/"
+	pagesPairFault   = "'pages' must have both origin and path"
+	pagesGuestsFault = "'pages' needs 'guests' to be true"
+	pagesPair        = "origin = \"https://www.example.com\"\npath = \"/visitor/\"\n"
+)
+
+// R-Y3CK-K3OP R-Y709-PEWS
+func TestPagesPrecedence(t *testing.T) {
+	unknown := func(key string) string {
+		return "'pages." + key + "' is not allowed; the pages keys are origin and path"
+	}
+	for _, c := range []struct{ guests, entries, want string }{
+		{"guests = true\n", "origin = \"*\"\npath = \"/\"\n", pagesOriginFault},
+		{"guests = true\n", "path = \"/\"\n", pagesPathFault},
+		{"guests = true\n", "origin = \"https://www.example.com\"\nzz = 1\n", pagesPairFault},
+		{"guests = true\n", "path = \"/visitor/\"\nzz = 1\n", pagesPairFault},
+		{"guests = true\n", "origin = \"https://www.example.com\"\n", pagesPairFault},
+		{"guests = true\n", "path = \"/visitor/\"\n", pagesPairFault},
+		{"", "origin = \"https://www.example.com\"\n", pagesPairFault},
+		{"", "path = \"/visitor/\"\n", pagesPairFault},
+		{"", pagesPair + "zz = 1\naa = 1\n", unknown("aa")},
+		{"guests = true\n", "zz = 1\naa = 1\n", unknown("aa")},
+		{"", pagesPair, pagesGuestsFault},
+		{"guests = false\n", pagesPair, pagesGuestsFault},
+	} {
+		t.Run(c.guests+c.entries, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("dummy", appManifest("dummy")+c.guests+"[pages]\n"+c.entries)
+			f.refuse("dummy: etc/manifest.toml: " + c.want)
+		})
+	}
+	for _, guests := range []string{"", "guests = false\n", "guests = true\n"} {
+		f := newAppFixture(t)
+		f.manifest("dummy", appManifest("dummy")+guests+"[pages]\n")
+		f.success()
+	}
+}
+
+// R-Y4KG-XVFE
+func TestPagesOrigin(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	longest := strings.Repeat(label+".", 3) + strings.Repeat("a", 61)
+	for _, value := range []string{
+		`"http://example.com"`, `"https://example.com/"`, `"https://example.com:443"`, `"https://*.example.com"`,
+		`"https://Example.com"`, `"https://example.com https://example.org"`, `"https://1.2.3.4"`, `"https://-a.com"`,
+		`"https://a..com"`, `"https://"`, `"*"`, `""`, `["https://example.com"]`, `1`,
+		`"https://a-.com"`, `"https://.example.com"`, `"https://example.com."`, `"https://a_b.com"`, `"https://é.com"`,
+		`"https://example.com\n"`, `"https://443"`, `"HTTPS://example.com"`, `"example.com"`, `true`, `{}`,
+		strconv.Quote("https://" + label + "a.com"), strconv.Quote("https://" + longest + "a"),
+	} {
+		t.Run(value, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\npath = \"/visitor/\"\norigin = "+value+"\n")
+			f.refuse("dummy: etc/manifest.toml: " + pagesOriginFault)
+		})
+	}
+	for _, value := range []string{
+		"https://example.com", "https://www.example.com", "https://localhost", "https://1.example.4a", "https://a--b.com",
+		"https://" + label + ".com", "https://" + longest,
+	} {
+		f := newAppFixture(t)
+		f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\npath = \"/visitor/\"\norigin = "+strconv.Quote(value)+"\n")
+		f.success()
+	}
+}
+
+// R-Y5SD-BN63
+func TestPagesPath(t *testing.T) {
+	for _, value := range []string{
+		`"/"`, `"//"`, `"/visitor"`, `"visitor/"`, `"/visitor//x/"`, `"/visitor/../"`, `"/visitor/%2e/"`, `"/visitor/*/"`,
+		`"/visitor /"`, `"/api/"`, `"/api/visitor/"`, `"/mcp"`, `"/mcp/"`, `"/mcp/x/"`, `""`, `1`,
+		`"//visitor/"`, `"/visitor/\n"`, `"/é/"`, `true`, `["/visitor/"]`, `{}`,
+	} {
+		t.Run(value, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\norigin = \"https://www.example.com\"\npath = "+value+"\n")
+			f.refuse("dummy: etc/manifest.toml: " + pagesPathFault)
+		})
+	}
+	for _, value := range []string{"/visitor/", "/v1/open_calls/", "/apix/", "/x/api/", "/x/mcp/", "/API/", "/A-z_09/"} {
+		f := newAppFixture(t)
+		f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\norigin = \"https://www.example.com\"\npath = "+strconv.Quote(value)+"\n")
+		f.success()
+	}
+}
+
+// R-Y886-36NH
+func TestPagesUnknownKeys(t *testing.T) {
+	for _, c := range []struct{ entry, printed string }{
+		{"credentials = true", "credentials"}, {"port = 1", "port"}, {"Origin = \"https://www.example.com\"", "Origin"},
+		{"methods = []", "methods"}, {"headers = {}", "headers"}, {"\"bad\\nkey\\t\\u007f\" = \"x\"", `bad\x0akey\x09\x7f`},
+	} {
+		f := newAppFixture(t)
+		f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\n"+pagesPair+c.entry+"\n")
+		f.refuse("dummy: etc/manifest.toml: 'pages." + c.printed + "' is not allowed; the pages keys are origin and path")
+	}
+}
+
+// R-Y9G2-GYE6
+func TestPagesDoNotChangeDeployment(t *testing.T) {
+	f := newAppFixture(t)
+	f.manifest("auth", appManifest("auth"))
+	f.manifest("dummy", appManifest("dummy")+"guests = true\n")
+	f.success()
+	files := func() map[string]map[string]string {
+		data := upSnapshot(t, filepath.Join(f.state, "ikigenba/sandbox/wip"))
+		delete(data, "nginx/nginx.conf")
+		return map[string]map[string]string{
+			"data":     data,
+			"units":    upSnapshot(t, filepath.Join(f.config, "systemd/user")),
+			"registry": {"content": upRead(t, filepath.Join(f.state, "ikigenba/sandbox/registry.json"))},
+		}
+	}
+	code, beforeOut, stderr := f.run()
+	if code != 0 || stderr != "" {
+		t.Fatalf("baseline: %d %s", code, stderr)
+	}
+	beforeFiles := files()
+	beforeCommands := append([]seam.Cmd(nil), f.commands...)
+	f.manifest("dummy", appManifest("dummy")+"guests = true\n[pages]\n"+pagesPair)
+	code, afterOut, stderr := f.run()
+	if code != 0 || stderr != "" {
+		t.Fatalf("with pages: %d %s", code, stderr)
+	}
+	if beforeOut != afterOut || !reflect.DeepEqual(beforeCommands, f.commands) || !reflect.DeepEqual(beforeFiles, files()) {
+		t.Fatal("pages changed deployment output, commands, or files other than nginx configuration")
+	}
+}
+
 // R-GM3J-OAJX
 func TestGuestsDoNotChangeDeployment(t *testing.T) {
 	f := newAppFixture(t)
@@ -620,7 +755,7 @@ func TestGuestsDoNotChangeDeployment(t *testing.T) {
 	}
 }
 
-// R-4V3X-QS7A R-UGNB-NKGE R-O6IF-77MM R-O7QB-KZDB R-O8Y7-YR40 R-OA64-CIUP R-OBE0-QALE R-U4C7-PY0T
+// R-XG6H-AGLI R-UGNB-NKGE R-O6IF-77MM R-O7QB-KZDB R-O8Y7-YR40 R-OA64-CIUP R-OBE0-QALE R-U4C7-PY0T
 func TestAppIcons(t *testing.T) {
 	for _, emptyShare := range []bool{false, true} {
 		f := newAppFixture(t)

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -10,6 +11,12 @@ import (
 // protecting glob metacharacters survive parsing through their doubled form.
 func nginxWord(value string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
+}
+
+// hasPages reports whether an app grants another site's pages a path of its own.
+// The authenticator's server ignores the table.
+func hasPages(app appInfo) bool {
+	return app.Name != "auth" && app.PagesOrigin != "" && app.PagesPath != ""
 }
 
 func renderNginxConfig(data, worktree, name string, port, euid int, apps []appInfo) []byte {
@@ -53,6 +60,20 @@ func renderNginxConfig(data, worktree, name string, port, euid int, apps []appIn
 			directive("    ", nginxWord("~ true$"), nginxWord("Mcp-Session-Id, WWW-Authenticate"))
 		}
 		b.WriteString("  }\n")
+	}
+	if slices.ContainsFunc(apps, hasPages) {
+		fmt.Fprintf(&b, "  map %s $sandbox_pages_origin {\n", nginxWord("$sandbox_pages_allowed $http_origin"))
+		directive("    ", "default", nginxWord(""))
+		directive("    ", nginxWord(`~^(\S+) \1$`), "$http_origin")
+		b.WriteString("  }\n")
+		for _, header := range [][2]string{
+			{"methods", "GET, POST"}, {"headers", "Content-Type"}, {"max_age", "600"},
+		} {
+			fmt.Fprintf(&b, "  map %s $sandbox_pages_%s {\n", nginxWord("$request_method $sandbox_pages_origin"), header[0])
+			directive("    ", "default", nginxWord(""))
+			directive("    ", nginxWord("~^OPTIONS ."), nginxWord(header[1]))
+			b.WriteString("  }\n")
+		}
 	}
 	corsHeaders := func(indent string, preflight bool) {
 		for _, header := range [][2]string{
@@ -121,9 +142,40 @@ func renderNginxConfig(data, worktree, name string, port, euid int, apps []appIn
 		}
 		directive("    ", "server_name", names...)
 		corsHeaders("    ", true)
-		b.WriteString("    if ($request_method = OPTIONS) {\n      return 204;\n    }\n")
+		if hasPages(app) {
+			directive("    ", "set", "$sandbox_pages_allowed", app.PagesOrigin)
+			directive("    ", "set", "$sandbox_preflight", "$request_method$uri")
+			fmt.Fprintf(&b, "    if ($sandbox_preflight ~ ^OPTIONS(?!%s)/) {\n      return 204;\n    }\n", app.PagesPath)
+		} else {
+			b.WriteString("    if ($request_method = OPTIONS) {\n      return 204;\n    }\n")
+		}
 		escapedTree := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(worktree)
 		directive("    ", "include", nginxWord(filepath.Join(escapedTree, app.Name, "etc", "nginx.conf*")))
+		if hasPages(app) {
+			fmt.Fprintf(&b, "    location ~ ^%s {\n", app.PagesPath)
+			for _, header := range [][2]string{
+				{"Access-Control-Allow-Origin", "$sandbox_pages_origin"},
+				{"Access-Control-Allow-Methods", "$sandbox_pages_methods"},
+				{"Access-Control-Allow-Headers", "$sandbox_pages_headers"},
+				{"Access-Control-Max-Age", "$sandbox_pages_max_age"},
+				{"Vary", "Origin"},
+			} {
+				directive("      ", "add_header", header[0], header[1], "always")
+			}
+			b.WriteString("      if ($request_method = OPTIONS) {\n        return 204;\n      }\n")
+			directive("      ", "proxy_pass", "http://app_"+app.Name)
+			for _, header := range []string{
+				"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods",
+				"Access-Control-Allow-Headers", "Access-Control-Max-Age", "Access-Control-Expose-Headers",
+			} {
+				directive("      ", "proxy_hide_header", header)
+			}
+			forward(`""`, `""`)
+			directive("      ", "proxy_set_header", "Cookie", `""`)
+			directive("      ", "proxy_set_header", "Authorization", `""`)
+			directive("      ", "proxy_set_header", "Origin", "$http_origin")
+			b.WriteString("    }\n")
+		}
 		if !hasAuth || app.Name == "auth" {
 			b.WriteString("    location / {\n")
 			directive("      ", "proxy_pass", "http://app_"+app.Name)
