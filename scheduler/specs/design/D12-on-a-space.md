@@ -4,11 +4,11 @@ What scheduler brings to a space: its manifest, its nginx fragment, and what it 
 
 The manifest lets guests through (`guests = true`), so nginx passes a request without a credential to every path but `/mcp`, with no identity headers, and sets `X-Real-IP` to the client's address, as for campaigns. The fragment answers the bus's two paths 404 at the public name, as sessions' does.
 
-That is how a guest reaches the calendar file of `D09-pages`: its path needs nothing of its own here.
+That is how a guest reaches the calendar file (`D14-visitor-calls`) and the old addresses that forward to the owner's site (`D09-pages`): their paths need nothing of their own here.
 
 The table `[pages]` names the one other origin whose pages may call the scheduler, the owner's site, and the path they may call, `/visitor/` (`D14-visitor-calls`). opsctl and the sandbox make of it what nginx tells browsers: at that path it answers their preflight requests, grants that origin and no credentials, asks auth nothing, and passes the client's address as `X-Real-IP` and no identity. Everywhere else a browser keeps the site's pages out, the owner's screen and `/mcp` among them.
 
-nginx writes each request's address, its query included, in the host's access log. So the log holds the secrets in the addresses of the drawn pages that were opened, as it always has, and of the calls only that of the calendar file, whose secret a browser can send in no other way.
+nginx writes each request's address, its query included, in the host's access log. So the log holds the secrets in the scheduler's own old addresses, whenever a link from an earlier release is opened or a drawn page is used, and of the calls only that of the calendar file, whose secret a browser can send in no other way. The secret in a link sent now comes after a `#` and is in no log.
 
 The settings are in `[env]`, so changing one is a release; `AGENTS.md` says how, and what a change leaves behind. The Meet link and the Google key are in `secrets`, as `SCHEDULER_MEET_URL` and `SCHEDULER_GOOGLE_KEY`: opsctl delivers them on a space from the secrets the operator pushes, and the sandbox reads its own from the developer's secret store. They are there because the repository is public, the link lets anyone ask to join the owner's calls, and the key lets its holder act in Google as the owner. Neither value is ever written in this repository.
 

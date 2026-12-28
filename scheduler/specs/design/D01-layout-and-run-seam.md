@@ -1,6 +1,6 @@
 # D01-layout-and-run-seam
 
-scheduler lets someone who visits the owner's site schedule a video call with him: one Go binary behind the host's nginx that shows a visitor the hours the owner opened, holds the one they pick for two hours, schedules it once they confirm from an email, puts it on the owner's Google Calendar, emails the visitor the link, reminds them the day before, and lets either side cancel. The owner opens, closes, sees and cancels on one screen and through four MCP tools at `/mcp`. The bookings, opened hours and outgoing mail live in the app's own SQLite database, `state/scheduler.db` (`D04-store`). It reaches Google itself, the owner's Calendar and his Gmail, through a service account that acts as him (`D06-google`, `D07-calls`), and calls no sibling but telemetry. It emits nothing on the bus and accepts nothing from it.
+scheduler lets someone who visits the owner's site schedule a video call with him: one Go binary behind the host's nginx that gives the pages on that site the hours the owner opened, holds the one they pick for two hours, schedules it once they confirm from an email, puts it on the owner's Google Calendar, emails the visitor the link, reminds them the day before, and lets either side cancel. The owner opens, closes, sees and cancels on one screen and through four MCP tools at `/mcp`. The bookings, opened hours and outgoing mail live in the app's own SQLite database, `state/scheduler.db` (`D04-store`). It reaches Google itself, the owner's Calendar and his Gmail, through a service account that acts as him (`D06-google`, `D07-calls`), and calls no sibling but telemetry. It emits nothing on the bus and accepts nothing from it.
 
 This document is the ground the others stand on: the packages, the seam the process is run through, the settings, the addresses and the binary's wiring.
 
@@ -11,7 +11,7 @@ The module is `github.com/ikigenba/ikigenba/scheduler`, its `main` package at `c
 - the root package, named `scheduler`: what the module embeds, `Assets`, `Etc` and `Migrations`.
 - `internal/cli`: the run seam (this document), the commands (`D02-cli`), the serve path (`D03-serve`), `cli.Manifest` and `cli.NginxConf` (`D12-on-a-space`).
 - `internal/settings`: the settings, the owner and what a usable email address is (this document).
-- `internal/urls`: every address scheduler builds (this document).
+- `internal/urls`: every address scheduler builds, its own and those of the pages on the owner's site (this document).
 - `internal/server` and `internal/web`: a listener's life and the route table (`D03-serve`).
 - `internal/store`: the records (`D04-store`).
 - `internal/when`: hours, zones and how a moment is written, with no database and nothing of the app imported (`D05-when`).
@@ -20,8 +20,8 @@ The module is `github.com/ikigenba/ikigenba/scheduler`, its `main` package at `c
 - `internal/calls`: the engine: holding, confirming, cancelling, and the background pass (`D07-calls`).
 - `internal/mails`: the emails and the words of both calendars, the owner's and the visitor's own (`D08-mails`).
 - `internal/entry`: the call as an entry for the visitor's own calendar: two links and a file (`D08-mails`).
-- `internal/pages`: the visitor's and the owner's pages (`D09-pages`).
-- `internal/visitor`: the same for the pages of the owner's own site: the visitor's calls, in JSON (`D14-visitor-calls`).
+- `internal/pages`: the owner's screen, the forwards from the visitor's old addresses to the site, and the pages still drawn for a visitor who has an old one open (`D09-pages`).
+- `internal/visitor`: what the visitor's pages on the owner's own site ask, in JSON (`D14-visitor-calls`).
 - `internal/tools`: the MCP tools (`D10-tools`).
 - `internal/trail`: the telemetry trail (`D11-trail`).
 
@@ -38,7 +38,7 @@ A nil `HTTP` is the client of the stand-in Google when `IKIGENBA_SANDBOX` is set
 Everything the owner might change is a setting, read once at start from the environment. The Meet link and the Google key are secrets; the rest are in the manifest's `[env]`:
 
 - `SCHEDULER_OWNER_NAME`, `SCHEDULER_OWNER_EMAIL`, `SCHEDULER_OWNER_PHONE`: the owner as visitors see him. The email is also the one account that may use the owner's screen and the tools.
-- `SCHEDULER_SITE_URL`: the address on the owner's own site below which the visitor's pages are, `https://michaelgreenly.dev/schedule/`. Its origin is the only one whose pages may send a visitor's call (`D14-visitor-calls`).
+- `SCHEDULER_SITE_URL`: the address on the owner's own site below which the visitor's pages are, `https://michaelgreenly.dev/schedule/`. The visitor's emails link there and the scheduler's old addresses forward there. Its origin is the only one whose pages may send a visitor's call (`D14-visitor-calls`).
 - `SCHEDULER_MEET_URL`: his standing Meet link.
 - `SCHEDULER_HOURS`: the hours of a day he can open, `9-17`; `SCHEDULER_DAYS`, the days of the week, `monday-friday`; and `SCHEDULER_TIME_ZONE`, the zone they are in.
 - `SCHEDULER_NOTICE_HOURS`: how far ahead an hour must be for a visitor to book it, 48. 0 means any hour still to come.
@@ -58,7 +58,8 @@ All of them are required. `DRAIN_SECONDS`, the space's, is 5 when unset, as in e
 - **`time/tzdata` is imported by `cmd/scheduler`**, so every zone a browser reports loads whether or not the host keeps zone files. No test can see the difference on a machine that has them, so it is no requirement; `AGENTS.md` makes it a gate.
 - **No banner, tools page or about screen.** The pages wear the owner's site's look, and nothing was asked for that would need them.
 
-- **The visitor's pages are moving to the owner's own site.** The calls those pages make are here, and beside them, unchanged, the pages the scheduler draws, which the emails still link to. The emails link to the site only once its pages are live, in a release of its own, and the drawn pages go after that. Both use the one engine, so the rules are the same on either.
+- **The visitor's pages are on the owner's own site.** The emails link to them, and the scheduler's old addresses forward to them (`D09-pages`). What a page opened before that still needs is drawn here until such pages are gone, in a release of its own. Both use the one engine, so the rules are the same on either.
+- **The emails take the site's address from the setting alone.** They were built on scheduler's entry in the services file and waited when it was missing; no email has an address of the scheduler's any more.
 
 ## Left out on purpose
 
@@ -98,12 +99,11 @@ All of them are required. `DRAIN_SECONDS`, the space's, is 5 when unset, as in e
 - R-4OB1-6YVR: `settings.Read` MUST accept `SCHEDULER_GOOGLE_KEY` exactly when `google.ParseKey` (`D06-google`) accepts its value, `GoogleKey` being the key that returns (`WantKey`); so that a start with a key that is cut short is refused with `scheduler: SCHEDULER_GOOGLE_KEY is '[secret]', not ` and `WantKey`.
 - R-FRKY-77FF: The `internal/settings` package MUST export `func Dial(phone string) string`, returning the ASCII digits of `phone` in order, after a `+` when the first character of `phone` that is not white space is `+`; so that `+44 20 7946 0000` gives `+442079460000` and `218-555-0142` gives `2185550142`.
 - R-FSSU-KZ64: When `Args` is empty and `settings.Read(p.LookupEnv)` returns an error `err`, `Run` MUST write exactly `"scheduler: " + err.Error() + "\n"` to `Stderr` in one write and nothing to `Stdout`, and return `ExitUsage` (`D02-cli`), calling neither `Inherit` nor `Unsetenv` and creating nothing under `Dir`; so that a start with no `SCHEDULER_OWNER_EMAIL` is refused with `scheduler: SCHEDULER_OWNER_EMAIL is not set`.
-- R-RBFY-71II: The `internal/urls` package MUST export `func Auth(r *http.Request, servicesPath string) string`, `func SignIn(r *http.Request, servicesPath string) string`, `func SameOrigin(r *http.Request) bool`, `func Own(servicesPath string) string`, `func Calendar(base, zone string) string`, `func Details(base, hour, zone, fix string) string`, `func Confirm(base, link string) string`, `func Cancel(base, link string) string`, `func Entry(base, link string) string`, `func SiteEntry(site, link string) string`, `func SiteFailed(site string) string` and `const CrossOrigin string`, a non-empty copy constant holding no newline: the line a form posted from another origin is refused with.
+- R-30TP-DVWH: The `internal/urls` package MUST export `func Auth(r *http.Request, servicesPath string) string`, `func SignIn(r *http.Request, servicesPath string) string`, `func SameOrigin(r *http.Request) bool`, `func Calendar(base, zone string) string`, `func Details(base, hour, zone, fix string) string`, `func SiteCalendar(site, zone string) string`, `func SiteConfirm(site, link string) string`, `func SiteCancel(site, link string) string`, `func SiteEntry(site, link string) string`, `func SiteFailed(site string) string` and `const CrossOrigin string`, a non-empty copy constant holding no newline: the line a form posted from another origin is refused with.
 - R-FWGJ-QAE7: `urls.Auth(r, servicesPath)` MUST return the `URL` of the services file's entry `auth`, trailing `/` removed, when `services.Read(servicesPath)` succeeds and holds one with a non-empty `URL`; and otherwise `http` when the first `X-Forwarded-Proto` value is `http` in any case and `https` if not, then `://auth.`, then the request's `Host` without its port and without a leading `scheduler.` in any case; and `urls.SignIn` MUST return `urls.Auth`, then `/?return=`, then the `url.QueryEscape` of that same scheme, `://`, `r.Host` and `r.RequestURI`.
 - R-FXOG-424W: `urls.SameOrigin(r)` MUST be true exactly when the request carries one `Origin` value and it equals the scheme `urls.Auth` uses for `r`, `://` and `r.Host`, byte for byte; so that no `Origin`, `null` and a sibling's origin are each false.
-- R-4Y28-94TB: `urls.Own(servicesPath)` MUST return the `URL` of the services file's entry `scheduler`, trailing `/` removed, read at each call, and the empty string when the file cannot be read or has no such entry.
-- R-G048-VLMA: `urls.Calendar(base, zone)` MUST return `base + "/"` when `zone` is empty and `base + "/?zone=" + url.QueryEscape(zone)` otherwise; `urls.Details` MUST return `base + "/details?time=" + url.QueryEscape(hour) + "&zone=" + url.QueryEscape(zone)`, followed by `"&fix=" + url.QueryEscape(fix)` when `fix` is not empty; and `urls.Confirm` and `urls.Cancel` MUST return `base + "/confirm?k=" + url.QueryEscape(link)` and `base + "/cancel?k=" + url.QueryEscape(link)`.
-- R-C8Y3-V0EH: `urls.Entry(base, link)` MUST return `base + "/video-call.ics?k=" + url.QueryEscape(link)`.
+- R-321L-RNN6: `urls.Calendar(base, zone)` MUST return `base + "/"` when `zone` is empty and `base + "/?zone=" + url.QueryEscape(zone)` otherwise; and `urls.Details` MUST return `base + "/details?time=" + url.QueryEscape(hour) + "&zone=" + url.QueryEscape(zone)`, followed by `"&fix=" + url.QueryEscape(fix)` when `fix` is not empty.
+- R-339I-5FDV: `urls.SiteCalendar(site, zone)` MUST return `site` when `zone` is empty and `site + "?zone=" + url.QueryEscape(zone)` otherwise: the address of the site's calendar; and `urls.SiteConfirm(site, link)` and `urls.SiteCancel(site, link)` MUST return `site + "confirm/#k=" + url.QueryEscape(link)` and `site + "cancel/#k=" + url.QueryEscape(link)`: those of its pages for a link that confirms and one that cancels, the secret after the `#`.
 - R-TCLX-5A06: `urls.SiteEntry(site, link)` MUST return `site + "calendar/#k=" + url.QueryEscape(link)`: the address of the site's page for a call's calendar file, the secret after the `#`, which a browser sends to no server; and `urls.SiteFailed(site)` MUST return `site + "calendar/#failed"`: the same page told only that the scheduler could not answer.
 - R-G1C5-9DCZ: The `internal/pages` package MUST export `const ServiceName = "scheduler"`.
 - R-G2K1-N53O: scheduler's design defines the **display string** of a run of the `scheduler` binary as what `version.Read().String()`, `version` being appkit's package, returns in a process with that run's environment. The `scheduler` binary MUST behave as `cli.Run` does given the binary's arguments, environment, process id and output streams, `Version` the display string, `Rand` `crypto/rand.Reader`, an empty `Dir` and nil `Sink`, `After` and `HTTP`, and exit with what `Run` returns; and sent `SIGTERM` or `SIGINT` while serving it MUST stop as `Run` does when its context is cancelled with a cause whose text is that signal's name.
