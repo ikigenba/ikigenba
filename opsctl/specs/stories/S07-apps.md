@@ -183,6 +183,23 @@ it is `"application"`, and a `[home]` table with no `group` is accepted and
 means the same. Any other key in the table is refused. The group reaches the
 home page through the app's entry in the services file (`S09-services.md`).
 
+A manifest may also carry a `[pages]` table, which lets the pages of one site
+outside the suite call the app without a sign-in:
+
+```toml
+[pages]
+origin = "https://www.example.com"
+path = "/visitor/"
+```
+
+`origin` is that site's origin, `https://` and a lowercase host name with no
+port, path, or wildcard. `path` is the one path prefix the pages call: it begins
+and ends with `/`, holds only letters, digits, `-` and `_` between slashes, and is
+not `/` and not under `/api/` or `/mcp/`. The table holds both or neither, no
+other key, and only an app with `guests = true` may have it. What nginx does
+with it is in `S05-nginx.md`; it is not in the services file and no command
+shows it.
+
 A manifest that breaks one of these rules is refused wherever opsctl reads
 it, always in the same words: `activate` refuses the release that carries it
 before anything on the host is written (`S10-releases.md`), and `init` stops
@@ -200,8 +217,8 @@ The words follow `etc/manifest.toml: `, except the name's, which stand alone:
   `description` is accepted, and the app's entry carries the description
   `""`.
 - A `description` that is not a string, an `mcp` or a `guests` that is not a
-  Boolean (`guests = "yes"` or `guests = 1`, say), or a `resources` or a
-  `home` that is not a table, is refused the way any other key of the wrong type is:
+  Boolean (`guests = "yes"` or `guests = 1`, say), or a `resources`, a `home`
+  or a `pages` that is not a table, is refused the way any other key of the wrong type is:
   `<decoder complaint>`, the TOML decoder's own words for the key and the
   type it found, so it varies with the value.
 - A `[database]` with no `engine`, or one naming anything but `"sqlite"`
@@ -235,6 +252,18 @@ The words follow `etc/manifest.toml: `, except the name's, which stand alone:
   `"Core"`, `""`, or `1`): `'home.group' must be "core" or "application"`.
 - A key the `[home]` table does not know, `title` or `order` say:
   `'home.title' is not allowed; the only home key is group`.
+- An `origin` not in the form above (`"http://www.example.com"`,
+  `"https://www.example.com/"`, `"https://*.example.com"`): `'pages.origin' must
+  be https:// and a lowercase host name, with no port, path, or wildcard`.
+- A `path` not in the form above (`"/"`, `"/visitor"`, `"/api/visitor/"`):
+  `'pages.path' must begin and end with /, with only letters, digits, - and _
+  between slashes, and not be / or be under /api/ or /mcp/`.
+- A `[pages]` table with only one of the two: `'pages' must have both origin and
+  path`.
+- A key the `[pages]` table does not know, `credentials` say:
+  `'pages.credentials' is not allowed; the pages keys are origin and path`.
+- A `[pages]` table with both in a manifest without `guests = true`: `'pages'
+  needs 'guests' to be true`.
 - An `app` that is missing or empty, is not a DNS label, or is one of the
   reserved names above: `'<name>' is not a usable app name`, with no
   `etc/manifest.toml: ` before it.
@@ -245,7 +274,8 @@ then the comparison), `cpu_weight`, `delegate`, `oom_policy`, then unknown
 keys in byte order. The `[home]` table is judged after it, so a fault in
 `[resources]` is reported before any in `[home]`; when `[home]` holds more
 than one fault, only the first is reported, `group` before unknown keys in
-byte order. Any app may set `delegate` and `oom_policy`; opsctl keeps no list
+byte order. The `[pages]` table is judged before `[database]`, `[resources]`
+and `[home]`, its own faults in the order they are listed above. Any app may set `delegate` and `oom_policy`; opsctl keeps no list
 of which apps should.
 
 Whether `memory_max` fits the host is not a rule of the manifest's: `activate`
@@ -302,8 +332,8 @@ engine = "sqlite"
 path = "state/crm.db"
 ```
 
-The stories below use this manifest as it stands, with no `[resources]` and
-no `[home]`, unless one says otherwise.
+The stories below use this manifest as it stands, with no `[resources]`, no
+`[home]` and no `[pages]`, unless one says otherwise.
 
 A host may have no default app, in which case its own name answers 404 (see
 `S05-nginx.md`); it may never have two. The root domain's apex is a separate

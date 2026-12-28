@@ -154,7 +154,8 @@ block every app gets, a disabled app's block answers 503 as any other, and
 A page that `sites` publishes is served at `https://sites.<host.name>`, and
 its script calls other apps from the browser, carrying the suite's session
 cookie. So every block that serves an app grants cross-origin access to that
-one origin, the *allowed origin*, and to no other. It is derived from
+one origin, the *allowed origin*, and to no other but a page origin on its own
+path (below). It is derived from
 `host.name` alone, `https://sites.sbx.ikigenba.dev` on a host named
 `sbx.ikigenba.dev`, whether or not a `sites` app is routed; no configuration
 key changes it. nginx decides it, and an app never sees a preflight sent to
@@ -185,6 +186,24 @@ origin and passes any other `Origin` on unchanged, for the app to judge.
 to let any app on the space, `sites` included, sign its user out. The file
 declares what these headers and that `Origin` are built from once, after the log format, on every host, a bare one included, so the
 frame is the same whether or not any app is routed.
+
+An app that serves guests may also let the pages of one site outside the suite
+call it, by a `[pages]` table in its manifest (`S07-apps.md`) naming that site's
+`origin` and the one `path` prefix its pages call. On that app's own block a
+request whose path begins with the prefix is passed to the app with no
+subrequest to `auth`, and with no `X-User-Id`, `X-User-Email`, `Cookie` or
+`Authorization`, whatever the client sent; its `Origin` reaches the app
+unchanged. When that `Origin` is exactly the table's origin, every answer there,
+an error of nginx's own included, carries `Access-Control-Allow-Origin` naming
+it, and a preflight's `204` also carries `Access-Control-Allow-Methods: GET,
+POST`, `Access-Control-Allow-Headers: Content-Type` and
+`Access-Control-Max-Age: 600`. `Access-Control-Allow-Credentials` is never sent
+there, no other origin is granted anything there, the allowed origin included,
+and every answer carries `Vary: Origin`. nginx drops whatever `Access-Control-`
+headers of these kinds the app sends there itself. The app's other paths, the
+prefix without its last slash among them, and every other block are as they
+would be without the table. A disabled app's block keeps the grant and the
+preflight at the prefix. `auth`'s own block ignores the table.
 
 One host in the account also answers at the root domain's apex,
 `ikigenba.dev`. Which host that is, and which app answers there, is a
@@ -297,8 +316,11 @@ answered 401 too, with a Basic challenge so git asks for the token. An app
 whose manifest sets guests admits a request without a credential elsewhere,
 checked against auth's /check/open. Every app's block answers an OPTIONS
 request 204 itself, and grants cross-origin access with credentials to
-https://sites.<host.name> alone. Port 80 serves /.well-known/acme-challenge/
-from /var/www/acme and redirects everything else to https. Each custom domain
+https://sites.<host.name> alone. An app whose manifest has a [pages] table is
+different under the path it names: requests there are not checked against
+auth and reach the app with no identity and no cookie, and only the origin it
+names is granted access, without credentials. Port 80 serves
+/.well-known/acme-challenge/ from /var/www/acme and redirects everything else to https. Each custom domain
 'opsctl domain' holds answers under its own certificate: a primary name is
 proxied to sites with no sign-in, and a redirect name answers 301 to its
 primary.
@@ -1776,6 +1798,137 @@ Postconditions:
   `X-Original-URI` the subrequest to `/check` would, and no client
   `X-User-Id` or `X-User-Email`.
 
+## An operator reads the configuration of a host whose app is called by another site's pages
+
+`scheduler` serves guests, and the pages of `https://www.example.com` call it
+under `/visitor/`, so its manifest has a `[pages]` table. A routed `auth` is on
+the host. The file gains four maps after the 404 block, and `scheduler`'s block
+is the guests block with two differences: its `OPTIONS` test leaves the preflights
+under `/visitor/` alone, and a location for `/visitor/` follows the include.
+
+Command:
+
+```
+$ sudo opsctl nginx show
+```
+
+Output: the `host running an app that serves guests` story's file, with
+`scheduler` in place of `sites` everywhere but in the allowed origin,
+`server_name` holding `scheduler.sbx.ikigenba.dev` alone, and these three
+differences. After the 404 block and an empty line come
+
+```
+map "$ikigenba_pages_allowed $http_origin" $ikigenba_pages_origin {
+    default        "";
+    "~^(\S+) \1$" $http_origin;
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_methods {
+    default       "";
+    "~^OPTIONS ." "GET, POST";
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_headers {
+    default       "";
+    "~^OPTIONS ." "Content-Type";
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_max_age {
+    default       "";
+    "~^OPTIONS ." "600";
+}
+```
+
+and an empty line. In `scheduler`'s block, these lines stand in place of
+`    if ($request_method = OPTIONS) {`:
+
+```
+    set $ikigenba_pages_allowed https://www.example.com;
+    set $ikigenba_preflight     $request_method$uri;
+
+    if ($ikigenba_preflight ~ ^OPTIONS(?!/visitor/)/) {
+```
+
+And after its `include` line and an empty line comes
+
+```
+    location ~ ^/visitor/ {
+        add_header Access-Control-Allow-Origin  $ikigenba_pages_origin always;
+        add_header Access-Control-Allow-Methods $ikigenba_pages_methods always;
+        add_header Access-Control-Allow-Headers $ikigenba_pages_headers always;
+        add_header Access-Control-Max-Age       $ikigenba_pages_max_age always;
+        add_header Vary                         Origin always;
+
+        if ($request_method = OPTIONS) {
+            return 204;
+        }
+
+        proxy_pass        http://unix:/run/ikigenba/scheduler.sock:;
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+        proxy_hide_header Access-Control-Max-Age;
+        proxy_hide_header Access-Control-Expose-Headers;
+        proxy_set_header  Host              $host;
+        proxy_set_header  X-Real-IP         $remote_addr;
+        proxy_set_header  X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header  X-Forwarded-Proto $scheme;
+        proxy_set_header  X-Request-Id      $request_id;
+        proxy_set_header  Origin            $http_origin;
+        proxy_set_header  X-User-Id         "";
+        proxy_set_header  X-User-Email      "";
+        proxy_set_header  Cookie            "";
+        proxy_set_header  Authorization     "";
+    }
+```
+
+and an empty line.
+
+Exits 0. The text is on stdout; stderr is empty.
+
+Preconditions:
+
+- `host.name` is `sbx.ikigenba.dev` and `host.apex` is not set.
+- `/opt/ikigenba/current` names the release `c604e32`, whose apps are `auth`
+  and `scheduler`; neither manifest sets `default = true`.
+- `/opt/ikigenba/current/scheduler/etc/manifest.toml` names `app =
+  "scheduler"`, sets `guests = true`, and holds a `[pages]` table with
+  `origin = "https://www.example.com"` and `path = "/visitor/"`.
+
+Postconditions:
+
+- Nothing has changed. `show` writes no file and reloads nothing.
+- Had `crm` been in the release too, its block would be exactly as the `host
+  running apps behind the authenticator` story shows it.
+- Had two apps carried the table, the maps would still be there once, and each
+  block would name its own origin and path.
+- Had no routed `auth` been on the host, `scheduler`'s block would be the plain
+  block of the `host running apps` story with the same lines in the same places.
+- Had `scheduler` been disabled, its block would be the `503` block of the `app is
+  disabled` story with the same lines for the `OPTIONS` test and, in place of
+  `    return              503;`:
+
+  ```
+      if ($uri !~ ^/visitor/) {
+          return 503;
+      }
+
+      location ~ ^/visitor/ {
+          add_header Access-Control-Allow-Origin  $ikigenba_pages_origin always;
+          add_header Access-Control-Allow-Methods $ikigenba_pages_methods always;
+          add_header Access-Control-Allow-Headers $ikigenba_pages_headers always;
+          add_header Access-Control-Max-Age       $ikigenba_pages_max_age always;
+          add_header Vary                         Origin always;
+
+          if ($request_method = OPTIONS) {
+              return 204;
+          }
+
+          return 503;
+      }
+  ```
+
 ## An operator reads the configuration where auth is present but not routed
 
 An `auth` service keeps its state on the host, but the current release holds
@@ -2740,6 +2893,127 @@ Postconditions:
 - Nothing has changed. Nothing reached `/run/ikigenba/crm.sock`.
 - A preflight to `crm`'s names is answered exactly as in the `page on the
   sites origin preflights a call to a wired app` story.
+
+## Another site's page preflights a call to the app that names it
+
+The visitor's browser asks before it sends a JSON body from the site's page.
+nginx answers for the app, at the app's pages path only.
+
+Request:
+
+```
+$ curl -si -X OPTIONS -H 'Origin: https://www.example.com' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' https://scheduler.sbx.ikigenba.dev/visitor/hold
+```
+
+Response:
+
+```
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://www.example.com
+Access-Control-Allow-Methods: GET, POST
+Access-Control-Allow-Headers: Content-Type
+Access-Control-Max-Age: 600
+Vary: Origin
+```
+
+Status 204. There is no body, and no `Access-Control-Allow-Credentials` or
+`Access-Control-Expose-Headers` header.
+
+Preconditions:
+
+- The configuration of the `host whose app is called by another site's pages`
+  story has been applied.
+
+Postconditions:
+
+- Nothing has changed. No subrequest went to `auth` and nothing reached
+  `/run/ikigenba/scheduler.sock`; the answer is the same while `scheduler` is
+  stopped or disabled.
+- With any other `Origin`, `https://sites.sbx.ikigenba.dev`,
+  `http://www.example.com` and `https://WWW.example.com` included, or none, the
+  answer is `204` with `Vary: Origin` and no `Access-Control-` header.
+- The same preflight to any path outside `/visitor/`, `/visitor`, `/mcp` and
+  `/api/x` included, is answered `204` with `Vary: Origin` and no
+  `Access-Control-` header, and one from `https://sites.sbx.ikigenba.dev` there
+  is answered as on any app.
+
+## Another site's page calls the app that names it
+
+The page's script sends the call. Whoever the visitor is, and whatever the
+browser or a client adds, the app is told of nobody.
+
+Request:
+
+```
+$ curl -si -X POST -H 'Origin: https://www.example.com' -H 'Content-Type: application/json' -H 'X-User-Id: 1' -H 'Authorization: Bearer <token>' -b 'ikigenba_session=<session>' -d '<json>' https://scheduler.sbx.ikigenba.dev/visitor/hold
+```
+
+Response:
+
+```
+HTTP/1.1 <status>
+Access-Control-Allow-Origin: https://www.example.com
+Vary: Origin
+```
+
+Status is whatever `scheduler` answers, and the body is `scheduler`'s. There is no
+other `Access-Control-` header of the kinds nginx sets, and each one shown
+appears once, whatever `scheduler` sent; a `Vary` of `scheduler`'s own stands
+beside nginx's.
+
+Preconditions:
+
+- The configuration of the `host whose app is called by another site's pages`
+  story has been applied,
+  and `scheduler` is active.
+- `auth` would admit `<session>` and `<token>`; whether `auth` is active makes no
+  difference.
+
+Postconditions:
+
+- `scheduler` received `POST /visitor/hold` with the body, `Origin:
+  https://www.example.com`, the forwarded headers and nginx's `X-Request-Id`, and
+  with no `X-User-Id`, `X-User-Email`, `Cookie` or `Authorization`.
+- No subrequest went to `auth`.
+- A request there with any other `Origin`, or none, reaches `scheduler` the same
+  way, its `Origin` unchanged, and its answer carries `Vary: Origin` and no
+  `Access-Control-` header.
+- A call with that `Origin` outside `/visitor/`, to `/mcp` or `/api/x` say, is
+  answered as one from any other origin is, with no `Access-Control-` header.
+
+## Another site's page calls the app that names it while the app does not answer
+
+The refusal carries the grant, so the page's script can tell the app is
+unavailable and say so.
+
+Request:
+
+```
+$ curl -si -H 'Origin: https://www.example.com' https://scheduler.sbx.ikigenba.dev/visitor/times
+```
+
+Response:
+
+```
+HTTP/1.1 502 Bad Gateway
+Access-Control-Allow-Origin: https://www.example.com
+Vary: Origin
+```
+
+Status 502. The body is not fixed.
+
+Preconditions:
+
+- The configuration of the `host whose app is called by another site's pages`
+  story has been applied,
+  and nothing answers at `/run/ikigenba/scheduler.sock`.
+
+Postconditions:
+
+- Nothing has changed.
+- Every other status nginx gives there itself carries the same headers: the
+  `504` when `scheduler` takes too long, the `413` for a body over nginx's
+  limit, and the `503` once `scheduler` is disabled and the file applied again.
 
 ## A client asks auth's /check directly
 
