@@ -51,6 +51,7 @@ type manifestDecoder struct {
 	firstError        error
 	syntaxFault       bool
 	identityOnly      bool
+	databaseTypeError error
 	databasePathError error
 	resources         map[string]tomlValue
 	home              map[string]tomlValue
@@ -175,6 +176,9 @@ func (decoder *manifestDecoder) manifest() (Manifest, error) {
 		return Manifest{}, err
 	}
 	decoder.result.Pages = pages
+	if decoder.databaseTypeError != nil {
+		return Manifest{}, fmt.Errorf("invalid manifest: %w", decoder.databaseTypeError)
+	}
 	if decoder.result.Database != nil {
 		if decoder.result.Database.Engine != "sqlite" {
 			return Manifest{}, errors.New("'database.engine' must be \"sqlite\"")
@@ -237,6 +241,7 @@ func (decoder *manifestDecoder) decodeTable() error {
 	if err := decoder.finishLine(); err != nil {
 		return err
 	}
+	databaseArray := false
 	if len(keys) > 0 && !decoder.identityOnly {
 		if isRecognizedScalarRoot(keys[0]) {
 			return decoder.scalarRootTypeError(keys[0])
@@ -251,7 +256,8 @@ func (decoder *manifestDecoder) decodeTable() error {
 			}
 		case "database":
 			if arrayTable {
-				return decoder.errorf("database must be a table")
+				databaseArray = true
+				decoder.rememberDatabaseTypeError()
 			}
 		case "home":
 			if len(keys) == 1 && arrayTable {
@@ -277,12 +283,14 @@ func (decoder *manifestDecoder) decodeTable() error {
 		}
 	}
 	identity := keyIdentity(keys)
-	if kind, exists := decoder.tables[identity]; exists {
+	// An array table under database is already refused for its type, so a
+	// conflict with an earlier key adds nothing and must not outrank [pages].
+	if kind, exists := decoder.tables[identity]; exists && !databaseArray {
 		if arrayTable && kind != tomlArray || !arrayTable && kind != tomlImplicitTable {
 			return decoder.errorf("duplicate table %q", strings.Join(keys, "."))
 		}
 	}
-	if _, exists := decoder.seen[identity]; exists || decoder.pathHasValuePrefix(keys) {
+	if _, exists := decoder.seen[identity]; !databaseArray && (exists || decoder.pathHasValuePrefix(keys)) {
 		return decoder.errorf("table %q conflicts with a value", strings.Join(keys, "."))
 	}
 	for length := 1; length < len(keys); length++ {
@@ -364,6 +372,14 @@ func (decoder *manifestDecoder) decodeAssignment() error {
 func (decoder *manifestDecoder) rememberError(err error) {
 	if err != nil && decoder.firstError == nil {
 		decoder.firstError = err
+	}
+}
+
+// rememberDatabaseTypeError holds the error until [pages] has been judged,
+// because a [pages] fault wins over a [database] one.
+func (decoder *manifestDecoder) rememberDatabaseTypeError() {
+	if decoder.databaseTypeError == nil {
+		decoder.databaseTypeError = decoder.errorf("database must be a table")
 	}
 }
 
@@ -456,7 +472,8 @@ func (decoder *manifestDecoder) apply(path []string, value tomlValue) error {
 			}
 		case "database":
 			if value.kind != tomlTable {
-				return decoder.errorf("database must be a table")
+				decoder.rememberDatabaseTypeError()
+				return nil
 			}
 			decoder.result.Database = &Database{}
 			for key, item := range value.table {

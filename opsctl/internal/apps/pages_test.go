@@ -2,6 +2,7 @@ package apps_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ikigenba/ikigenba/opsctl/internal/apps"
@@ -208,6 +209,7 @@ func TestOtherErrorsPrecedePagesErrors(t *testing.T) {
 func TestPagesErrorsPrecedeLaterErrors(t *testing.T) {
 	for _, later := range []string{
 		"database = {engine = 'postgres', path = 'state/db'}", "database = {}",
+		"database = 1", "database = [{engine = 'sqlite', path = 'state/db'}]",
 		"database = {engine = 'sqlite', path = '../db'}", "database = {engine = 'sqlite', path = 3}",
 		"resources = {slice = 'edge'}", "resources = {memory_max = 'bad'}", "resources = {go_memory_limit = 'bad'}",
 		"resources = {go_memory_limit = '129M'}", "resources = {cpu_weight = 0}", "resources = {delegate = 1}",
@@ -220,6 +222,22 @@ func TestPagesErrorsPrecedeLaterErrors(t *testing.T) {
 		for _, pages := range pagesFaults {
 			assertHomeError(t, later+"\n"+pages.data, pages.want)
 			assertHomeError(t, pages.data+"\n"+later, pages.want)
+		}
+	}
+	const database = "[database]\nengine = 'sqlite'\npath = 'state/db'\n"
+	for _, later := range []string{
+		"[[database]]", "[[database]]\nengine = 'sqlite'\npath = 'state/db'", "[[database.path]]", "[[database.engine]]",
+		database + "[[database]]", database + "[[database.path]]", database + "[[database.engine]]",
+	} {
+		if _, err := apps.ParseManifest([]byte(later)); err == nil {
+			t.Fatalf("fault fixture %q accepted", later)
+		}
+		for _, pages := range pagesFaults {
+			// A key after a table header belongs to that table, so [pages] needs its own.
+			keys := strings.TrimSuffix(strings.TrimPrefix(pages.data, "pages = {"), "}")
+			table := "[pages]\n" + strings.ReplaceAll(keys, ", ", "\n")
+			assertHomeError(t, later+"\n"+table, pages.want)
+			assertHomeError(t, table+"\n"+later, pages.want)
 		}
 	}
 }
