@@ -1,6 +1,6 @@
-{{/* What a visitor sees when anything goes wrong on the scheduler's side,
-     wherever it happens: an error, or Google refusing the scheduler or not
-     answering it. It never says which.
+{{/* What the owner sees when his screen can't be shown, or what he pressed
+     can't be done, because the database fails. It never says why. Visitors
+     never get it: the owner's site has a page of its own that says the same.
      Data: .Owner and .Year (layout.html), and nothing else. */}}
 {{define "went-wrong"}}<!doctype html>
 <html lang="en">

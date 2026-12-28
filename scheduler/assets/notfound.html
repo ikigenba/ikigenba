@@ -1,7 +1,8 @@
-{{/* The not-found page, for an address that is no page and for a link whose
-     secret belongs to no call. The same for everybody, signed in or not.
+{{/* The not-found page, for an address that is no page. The same for
+     everybody, signed in or not. A link whose secret belongs to no call gets
+     the page of the owner's site that says the same.
      Data: .Owner and .Year (layout.html); and .CalendarURL (string, the
-     calendar). */}}
+     calendar on the owner's site). */}}
 {{define "notfound"}}<!doctype html>
 <html lang="en">
 <head>

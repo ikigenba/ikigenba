@@ -1,6 +1,6 @@
 /* The style of every page the scheduler serves. The tokens, buttons, header
    and footer are the owner's own site's, not the suite's theme, because
-   visitors come from that site and see these pages as part of it. */
+   people come from that site and see these pages as part of it. */
 
 /* Inter 4.1, wght 100..900, opsz 14..32. Licence: OFL.txt. */
 @font-face {
@@ -23,13 +23,11 @@
   --color-text-subtle:   #71717A;
   --color-border:        #E4E4E7;
   --color-border-strong: #D4D4D8;
-  --color-border-input:  #8A8F99;
   --color-accent:        #2563EB;
   --color-accent-weak:   #EFF4FE;
   --color-accent-fg:     #FFFFFF;
   --color-taken-bg:      #FDF3F3;
   --color-taken-border:  #F2D4D4;
-  --color-taken:         #8C4A4A;
   --color-held-bg:       #FFF8E6;
   --color-held-border:   #B7791F;
   --color-held:          #6B4305;
@@ -68,7 +66,7 @@ main { flex: 1; padding: var(--space-16) 0 var(--space-24); }
 
 a { color: var(--color-accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+a:focus-visible, button:focus-visible {
   outline: 2px solid var(--color-accent); outline-offset: 2px;
 }
 
@@ -96,8 +94,6 @@ h1 {
 }
 .btn:hover { text-decoration: none; }
 .btn:active { transform: translateY(1px); }
-.btn-primary { background: var(--color-accent); color: var(--color-accent-fg); }
-.btn-primary:hover { background: var(--accent-700); }
 .btn-secondary { background: var(--color-surface); color: var(--color-text); border-color: var(--color-border-strong); }
 .btn-secondary:hover { background: var(--color-surface-2); }
 .btn-small { height: 38px; padding: 0 var(--space-4); font-size: 14px; }
@@ -126,12 +122,11 @@ h1 {
 .footer-social a { color: var(--color-text-muted); display: inline-flex; padding: var(--space-2); }
 .footer-social a:hover { color: var(--color-accent); }
 
-/* ---- Words around the card or calendar ---------------------------------- */
+/* ---- The words on a page ------------------------------------------------ */
 .intro { max-width: var(--text-max-width); margin: var(--space-4) 0 var(--space-8); font-size: 1.125rem; color: var(--color-text-muted); }
 /* The one thing to do next, on a page that has nothing else. */
 .go { font-size: 1.375rem; font-weight: 600; text-decoration: underline; }
 .after { margin: var(--space-6) 0 0; font-size: 0.9375rem; color: var(--color-text-muted); overflow-wrap: anywhere; }
-.intro-wide { max-width: none; }
 .phone { white-space: nowrap; }
 
 /* Something the owner has to know first. */
@@ -143,72 +138,10 @@ h1 {
 .notice p { margin: 0; }
 
 /* ---- Calendar ----------------------------------------------------------- */
-.zone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-4); font-size: 0.9375rem; color: var(--color-text-muted); }
-.zone select {
-  flex: none; max-width: 100%; height: 44px; padding: 0 var(--space-3);
-  font: 600 16px var(--font-body); color: var(--color-text);
-  background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius);
-  cursor: pointer;
-}
-
 .calendar {
   background: var(--color-surface); border: 1px solid var(--color-border);
   border-radius: var(--radius-xl); box-shadow: var(--shadow-md); overflow: hidden;
 }
-/* One column a day, however many days the week shows. */
-.weekdays, .week { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
-.weekdays { background: var(--color-surface-2); font-size: 14px; font-weight: 600; }
-.weekdays span { padding: var(--space-3) var(--space-4); }
-.week { border-top: 1px solid var(--color-border); }
-.day { padding: var(--space-4); }
-.day + .day, .weekdays span + span { border-left: 1px solid var(--color-border); }
-.date { margin: 0 0 var(--space-3); font-size: 14px; font-weight: 500; color: var(--color-text-muted); }
-.weekday { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
-.slot {
-  display: flex; flex-direction: column; justify-content: center; min-height: 72px;
-  margin: 0; padding: var(--space-3); border: 1px solid; border-radius: var(--radius);
-  font-size: 15px; line-height: 1.4;
-}
-.slot + .slot { margin-top: var(--space-2); }
-.slot .state { font-size: 13px; }
-.slot-open {
-  background: var(--color-accent-weak); border-color: var(--color-accent); color: var(--accent-700);
-  transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
-}
-.slot-open .time { font-weight: 600; }
-.slot-open:hover { background: var(--color-accent); color: var(--color-accent-fg); text-decoration: none; }
-.slot-taken { background: var(--color-taken-bg); border-color: var(--color-taken-border); color: var(--color-taken); }
-
-/* ---- Card --------------------------------------------------------------- */
-.card {
-  max-width: var(--text-max-width); background: var(--color-surface); border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl); box-shadow: var(--shadow-md); overflow: hidden;
-}
-h1 + .card { margin-top: var(--space-8); }
-.card-body { padding: var(--space-6); border-top: 1px solid var(--color-border); }
-
-/* ---- The time of the call, then what to do about it --------------------- */
-.choice { margin-top: var(--space-8); }
-.choice p { margin: 0; }
-.choice .on { font-size: 1.75rem; font-weight: 600; line-height: 1.3; }
-.choice .at { margin-top: var(--space-1); font-size: 1.375rem; line-height: 1.4; }
-.choice + .after { margin-top: var(--space-16); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-8); }
-.actions form { display: contents; }
-
-/* ---- Form --------------------------------------------------------------- */
-.field { margin-bottom: var(--space-6); }
-.field label { display: block; margin-bottom: var(--space-2); font-size: 15px; font-weight: 600; }
-.field .optional { font-weight: 400; color: var(--color-text-subtle); }
-.field .error { margin: var(--space-2) 0 0; font-size: 15px; font-weight: 600; color: var(--color-error); }
-.field input, .field textarea {
-  display: block; width: 100%; height: 46px; padding: 0 var(--space-3);
-  font: 400 16px/1.5 var(--font-body); color: var(--color-text);
-  background: var(--color-surface); border: 1px solid var(--color-border-input); border-radius: var(--radius);
-}
-.field textarea { height: auto; padding: var(--space-3); resize: vertical; }
-.field [aria-invalid="true"] { border: 2px solid var(--color-error); }
 
 /* ---- Owner's screen ----------------------------------------------------- */
 .owner a:focus-visible, .owner button:focus-visible { outline-color: var(--color-text); }
@@ -272,32 +205,14 @@ h1 + .card { margin-top: var(--space-8); }
   .owner-week { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 }
 
-@media (max-width: 860px) {
-  .day { padding: var(--space-3) var(--space-2); }
-  .weekdays span { padding: var(--space-3) var(--space-2); }
-  .slot { padding: var(--space-2); font-size: 14px; }
-}
-
 @media (max-width: 640px) {
   main { padding: var(--space-8) 0 var(--space-16); }
   .nav-links { display: none; }
   .intro, .notice { margin-bottom: var(--space-6); }
   .after a { padding: 6px 0; }
-  h1 + .card { margin-top: var(--space-6); }
-  .card-body { padding: var(--space-4); }
-  .actions .btn, .field ~ .btn { width: 100%; }
-  .field { margin-bottom: var(--space-4); }
 
-  /* The calendar is a list of the days that have a time. */
-  .weekdays, .day-empty, .week:not(:has(.slot)), .calendar:not(:has(.slot, .hour-cell)) { display: none; }
-  .week { display: block; margin-top: -1px; }
-  .day { padding: var(--space-4); }
-  .day + .day { border-left: 0; }
-  .day:not(.day-empty) ~ .day { border-top: 1px solid var(--color-border); }
-  .date { margin-bottom: var(--space-2); font-size: 15px; font-weight: 600; color: var(--color-text); }
-  .weekday { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
-  .slot { flex-direction: row; align-items: center; justify-content: space-between; min-height: 48px; padding: var(--space-2) var(--space-3); font-size: 16px; }
-  .slot .state { font-size: 14px; }
+  /* A week with nothing in it to press isn't shown. */
+  .calendar:not(:has(.hour-cell)) { display: none; }
 
   .owner .wrap { padding: 0 var(--space-2); }
   .owner thead th, .owner thead td { padding: var(--space-2) var(--space-1); font-size: 13px; }

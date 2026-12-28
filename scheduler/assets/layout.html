@@ -1,33 +1,33 @@
 {{/* The parts the pages share. None is a page.
 
-     The pages look like the owner's own site, which visitors come from, not
-     like the rest of the suite: header, footer and tokens are that site's,
-     and the style is scheduler.css. The site's own address, links and place
-     are written here and nowhere else.
+     The pages look like the owner's own site, where the visitor's pages are,
+     not like the rest of the suite: header, footer and tokens are that
+     site's, and the style is scheduler.css. The site's own address, links and
+     place are written here and in owner.html's header.
 
-     Every page a visitor sees takes these two, besides its own data:
+     Every page but the owner's screen takes these two, besides its own data:
      .Owner, the owner as the settings give him, with .Name (string, his full
      name), .Email (string, his address), .Phone (string, his phone number as
      it is shown, "(218) 555-0100") and .PhoneDial (string, the same number
      as it is dialled, "+" and digits only, "+12185550100"); and .Year (int,
      the current year).
 
-     Several pages take a moment for a call, called a When below: .Date
+     The owner's screen and the emails take a moment for a call, a When: .Date
      (string, weekday, month and day, "Monday, January 4"), .Time (string,
      the hour's start and end, "10:00–11:00 AM", or "11:00 AM–12:00 PM" when
      the halves of the day differ), .Start (string, the start alone,
      "10:00 AM") and .Zone (string, the zone's name as a person says it,
-     "Central Time"). All four are in the zone the visitor chose or booked
-     in, or on the owner's pages and emails in the owner's.
+     "Central Time"). All four are in the zone the visitor booked in, or on
+     the owner's screen and in the emails to him in the owner's.
 
-     The owner's screen takes the end of a hold, called an Until below: .Time
+     The owner's screen takes the end of a hold too, an Until: .Time
      (string, "4:10 PM") and .Tomorrow (bool, true when the hold ends on the
      day after the one it is now in his zone, false when it ends today).
 
      head: the head's shared lines; no data. site-header: no data.
-     site-footer: the page's data. contact: a visitor page's last line, with
-     links to email and call the owner; .Owner. when: the date and the time; a
-     When. today: the word for the day a hold ends; an Until. */}}
+     site-footer: the page's data. contact: the last line of every page but the
+     owner's screen, with links to email and call the owner; .Owner. today: the
+     word for the day a hold ends; an Until. */}}
 {{define "head"}}<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/assets/scheduler.css">{{end}}
@@ -55,6 +55,4 @@
 </div>
 </footer>{{end}}
 {{define "contact"}}<p class="after"><a href="mailto:{{.Email}}">{{.Email}}</a> &nbsp;|&nbsp; <a class="phone" href="tel:{{.PhoneDial}}">{{.Phone}}</a></p>{{end}}
-{{define "when"}}<p class="on">{{.Date}}</p>
-<p class="at">{{.Time}} {{.Zone}}</p>{{end}}
 {{define "today"}}{{if .Tomorrow}}tomorrow{{else}}today{{end}}{{end}}
