@@ -1,33 +1,26 @@
-{{/* What the visitor sees once the time is held and the confirmation email
-     is on its way.
-     Data: .Owner and .Year (layout.html); .When (a When, layout.html);
-     .Until (an Until, layout.html); .Email (string, the address the email
-     went to); and .FixURL (string, the details page for the same time,
-     carrying this hold's secret, so that sending it again replaces the
-     hold). */}}
+{{/* What the visitor sees once the time is held and the first email
+     (email-confirm) is on its way, and when the address they gave already had
+     a time held, for which that email is sent again.
+     Data: .Owner and .Year (layout.html); .Email (string, the address as the
+     visitor typed it, which the email went to); and .FixURL (string, the
+     details page filled in with what this visitor typed. When this request
+     made the hold it carries the hold's secret, so that sending the form
+     again replaces the hold; when the hold was there before, it must carry
+     nothing of that hold). */}}
 {{define "check-email"}}<!doctype html>
 <html lang="en">
 <head>
 {{template "head"}}
-<title>Open your email to finish scheduling — {{.Owner.Name}}</title>
+<title>Follow the link in your email — {{.Owner.Name}}</title>
 </head>
 <body>
 {{template "site-header"}}
 <main>
 <div class="wrap">
-<h1>Open your email to finish scheduling</h1>
-<div class="intro">
-<p>I just sent an email to {{.Email}}. Open it, follow the link, and press the button on the page to confirm. Your video call isn't scheduled until you do.</p>
-</div>
-<div class="card">
-<div class="when">
-{{template "when" .When}}
-</div>
-<div class="card-body">
-<p>I'm holding this time for you until <strong>{{.Until.Time}} {{.Until.Zone}}</strong> {{template "today" .Until}}.</p>
-</div>
-</div>
-<p class="after">If you don't see the email in a few minutes, check your spam folder. If {{.Email}} isn't the right address, you can <a href="{{.FixURL}}">go back and fix it</a>. If it still hasn't come, call {{template "phone" .Owner}} and I'll help you.</p>
+<h1>Follow the link in your email</h1>
+<p class="intro">Your video call isn't scheduled until you confirm it.</p>
+<p class="after">The email was sent to {{.Email}}. If you don't see it, check your spam folder or <a href="{{.FixURL}}">fix your address</a>.</p>
+{{template "contact" .Owner}}
 </div>
 </main>
 {{template "site-footer" .}}

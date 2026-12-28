@@ -4,7 +4,7 @@
      Data: .Name (string, the visitor's full name); .Email (string); .Phone
      (string, as they typed it; empty when they gave none); .Note (string,
      empty when they gave none; it may hold line breaks); and .MeetURL
-     (string, as scheduled.html's).
+     (string, as email-scheduled.html's).
      Google reads a description as HTML and a title as plain text, so the
      description escapes each value and the title does not. */}}
 {{define "event-title"}}Video call with {{.Name}}{{end}}

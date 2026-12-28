@@ -18,7 +18,7 @@
      .Google (string, how Google is answering the scheduler, one of
      "unknown", before it has been asked; "working"; "refusing", which
      somebody has to look into; and "unavailable", which may pass by itself. In
-     every state but "working" visitors see no open time).
+     every state but "working" visitors can't schedule).
      .Weeks (a slice, in order), each with:
        .ID (string, the week's Monday, "2026-12-28");
        .Days (a slice, the days of the week he can open, in order, Monday to
@@ -68,10 +68,10 @@
 <main>
 <div class="wrap">
 {{if eq .Google "refusing"}}<div class="notice" role="alert">
-<p><strong>Google is refusing the scheduler.</strong> Visitors see that all of your times are taken until this is fixed. Ask your agent to look into it.</p>
+<p><strong>Google is refusing the scheduler.</strong> Visitors can't schedule until this is fixed. Ask your agent to look into it.</p>
 </div>
 {{else if eq .Google "unavailable"}}<div class="notice" role="alert">
-<p><strong>Google isn't answering the scheduler.</strong> Visitors see that all of your times are taken until it does.</p>
+<p><strong>Google isn't answering the scheduler.</strong> Visitors can't schedule until it does.</p>
 </div>
 {{end}}<h1>Video calls</h1>
 <p class="lede">Click an empty hour to open it, or an open hour to close it. Click a person's name to see their details. All times are in {{.Zone}}.</p>

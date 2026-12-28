@@ -1,27 +1,30 @@
-{{/* The email that asks the visitor to confirm, sent when their time is
-     held. Its link opens the confirm page, which has the button that
-     schedules the call; the link itself does nothing.
-     Data: .Owner (layout.html); .FirstName and .When (email-layout.html);
-     .Until (an Until, layout.html; .Tomorrow is not used, since the email may
-     be read later); and .ConfirmURL (string, the confirm page in full,
-     carrying the call's secret). */}}
+{{/* The first email, which asks the visitor to confirm, sent when their time
+     is held and again when the same address asks for another. Its link opens
+     the confirm page, which has the button that schedules the call; the link
+     itself does nothing. It leaves out the day and time of the call, because a
+     visitor who sees them thinks they are done.
+     Data: .Owner (layout.html); .ConfirmURL (string, the confirm page in
+     full, carrying the call's secret); and .Left (how long is left to confirm
+     when the email is sent), with .Hours (int, 0 to 2) and .Minutes (int, 0 to
+     59, the minutes beyond those hours). The full two hours, and a few minutes
+     less, are 2 and 0; less than a minute is 0 and 1.
+     email-confirm-left: the words for .Left; a .Left. email-confirm-minutes:
+     those for its minutes; the same. Both are in email-confirm.txt too. */}}
 {{define "email-confirm"}}<!doctype html>
 <html lang="en">
 <head>
 {{template "email-top"}}
-<title>Please confirm your video call on {{.When.Date}}</title>
+<title>Your video call isn't scheduled yet</title>
 </head>
 <body style="margin:0;padding:0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
-<tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
-<tr><td style="{{template "email-row"}}">I'm holding this time for your video call with me:</td></tr>
-{{template "email-when" .When}}
-<tr><td style="{{template "email-row"}}">There's one more step. Please press the button below, then confirm on the page that opens, and your video call will be scheduled.</td></tr>
-<tr><td style="padding:0 0 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#2563EB" style="border-radius:4px;"><a href="{{.ConfirmURL}}" style="{{template "email-button-link"}}">Continue to the last step</a></td></tr></table></td></tr>
-<tr><td style="{{template "email-row"}}">I'll hold this time for you until {{.Until.Time}} {{.Until.Zone}} on {{.Until.Date}}. After that, someone else can take it.</td></tr>
-<tr><td style="{{template "email-row"}}">If you have a question, reply to this email or call {{template "email-phone" .Owner}}.</td></tr>
-<tr><td style="{{template "email-row-small"}}">If you didn't ask for this, you can ignore this email and I won't schedule anything.</td></tr>
+<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} isn't scheduled yet</td></tr>
+<tr><td style="{{template "email-action"}}"><a href="{{.ConfirmURL}}" style="{{template "email-action-link"}}">Click here to review and confirm</a></td></tr>
+<tr><td style="{{template "email-row"}}">Please confirm within {{template "email-confirm-left" .Left}}, or you'll lose your time.</td></tr>
+{{template "email-contact" .Owner}}
 </table>
 </body>
 </html>
 {{end}}
+{{define "email-confirm-left"}}{{if ge .Hours 2}}two hours{{else if eq .Hours 1}}an hour{{if .Minutes}} and {{template "email-confirm-minutes" .}}{{end}}{{else}}{{template "email-confirm-minutes" .}}{{end}}{{end}}
+{{define "email-confirm-minutes"}}{{if le .Minutes 1}}one minute{{else}}{{.Minutes}} minutes{{end}}{{end}}

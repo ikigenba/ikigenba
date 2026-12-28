@@ -20,14 +20,13 @@
      "Central Time"). All four are in the zone the visitor chose or booked
      in, or on the owner's pages and emails in the owner's.
 
-     Several take the end of a hold, called an Until below: .Time (string,
-     "4:10 PM"), .Zone (string, as a When's), .Date (string, as a When's) and
-     .Tomorrow (bool, true when the hold ends on the day after the one it is
-     now in that zone, false when it ends today).
+     The owner's screen takes the end of a hold, called an Until below: .Time
+     (string, "4:10 PM") and .Tomorrow (bool, true when the hold ends on the
+     day after the one it is now in his zone, false when it ends today).
 
      head: the head's shared lines; no data. site-header: no data.
-     site-footer: the page's data. phone and mail: a link to call or email
-     the owner; .Owner. when: the head of a card, the date and the time; a
+     site-footer: the page's data. contact: a visitor page's last line, with
+     links to email and call the owner; .Owner. when: the date and the time; a
      When. today: the word for the day a hold ends; an Until. */}}
 {{define "head"}}<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -55,10 +54,7 @@
 </nav>
 </div>
 </footer>{{end}}
-{{define "phone"}}<a class="contact" href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}
-{{define "mail"}}<a class="contact" href="mailto:{{.Email}}">{{.Email}}</a>{{end}}
-{{define "when"}}<div>
-<p class="on">{{.Date}}</p>
-<p class="at">{{.Time}} {{.Zone}}</p>
-</div>{{end}}
+{{define "contact"}}<p class="after"><a href="mailto:{{.Email}}">{{.Email}}</a> &nbsp;|&nbsp; <a class="phone" href="tel:{{.PhoneDial}}">{{.Phone}}</a></p>{{end}}
+{{define "when"}}<p class="on">{{.Date}}</p>
+<p class="at">{{.Time}} {{.Zone}}</p>{{end}}
 {{define "today"}}{{if .Tomorrow}}tomorrow{{else}}today{{end}}{{end}}

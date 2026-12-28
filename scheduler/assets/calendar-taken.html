@@ -1,0 +1,26 @@
+{{/* The calendar as a visitor sees it when the time they picked is gone before
+     they have sent their details, for whatever reason, and another is open.
+     With none open they see calendar-full.
+     Data: the same as calendar's. */}}
+{{define "calendar-taken"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<script src="/assets/scheduler.js" defer></script>
+<title>Schedule a video call — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+<h1>Schedule a video call</h1>
+<p class="intro intro-wide" role="alert">That time is no longer available. Please pick another one.</p>
+{{template "zone" .}}
+{{template "weeks" .}}
+{{template "contact" .Owner}}
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

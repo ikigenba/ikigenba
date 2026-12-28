@@ -1,19 +1,15 @@
 {{/* The plain text and the subject of email-cancelled. Data:
      email-cancelled.html. */}}
-{{define "email-cancelled-subject"}}Your video call on {{.When.Date}} has been cancelled{{end}}
-{{define "email-cancelled"}}Hello {{.FirstName}},
-
-I'm sorry, but I've had to cancel our video call:
+{{define "email-cancelled-subject"}}Cancelled: your video call on {{.When.Date}}{{end}}
+{{define "email-cancelled"}}Your video call with {{.Owner.Name}} is cancelled
 
 {{.When.Date}}
 {{.When.Time}} {{.When.Zone}}
 
-If you added it to your calendar, please remove it there.
+Sorry about that.
 
-I'd still like to talk with you, so please pick another time that works for you.
-
-Pick another time:
+Click here to schedule another video call:
 {{.CalendarURL}}
 
-If you'd rather work out a time with me directly, reply to this email or call {{.Owner.Phone}}.
+{{.Owner.Email}} | {{.Owner.Phone}}
 {{end}}

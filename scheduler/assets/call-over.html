@@ -1,0 +1,22 @@
+{{/* What every link to a scheduled call opens once the call's hour has ended.
+     Data: .Owner and .Year (layout.html); and .CalendarURL (string, the
+     calendar in the visitor's zone). */}}
+{{define "call-over"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>This video call is over — {{.Owner.Name}}</title>
+</head>
+<body>
+{{template "site-header"}}
+<main>
+<div class="wrap">
+<h1>This video call is over</h1>
+<p class="intro"><a class="go" href="{{.CalendarURL}}">Click here to schedule another video call</a></p>
+{{template "contact" .Owner}}
+</div>
+</main>
+{{template "site-footer" .}}
+</body>
+</html>
+{{end}}

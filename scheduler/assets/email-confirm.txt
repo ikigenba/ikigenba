@@ -1,20 +1,13 @@
 {{/* The plain text and the subject of email-confirm. Data: email-confirm.html. */}}
-{{define "email-confirm-subject"}}Please confirm your video call on {{.When.Date}}{{end}}
-{{define "email-confirm"}}Hello {{.FirstName}},
+{{define "email-confirm-subject"}}Your video call isn't scheduled yet{{end}}
+{{define "email-confirm"}}Your video call with {{.Owner.Name}} isn't scheduled yet
 
-I'm holding this time for your video call with me:
-
-{{.When.Date}}
-{{.When.Time}} {{.When.Zone}}
-
-There's one more step. Please open the link below, then confirm on the page that opens, and your video call will be scheduled.
-
-Continue to the last step:
+Click here to review and confirm:
 {{.ConfirmURL}}
 
-I'll hold this time for you until {{.Until.Time}} {{.Until.Zone}} on {{.Until.Date}}. After that, someone else can take it.
+Please confirm within {{template "email-confirm-left" .Left}}, or you'll lose your time.
 
-If you have a question, reply to this email or call {{.Owner.Phone}}.
-
-If you didn't ask for this, you can ignore this email and I won't schedule anything.
+{{.Owner.Email}} | {{.Owner.Phone}}
 {{end}}
+{{define "email-confirm-left"}}{{if ge .Hours 2}}two hours{{else if eq .Hours 1}}an hour{{if .Minutes}} and {{template "email-confirm-minutes" .}}{{end}}{{else}}{{template "email-confirm-minutes" .}}{{end}}{{end}}
+{{define "email-confirm-minutes"}}{{if le .Minutes 1}}one minute{{else}}{{.Minutes}} minutes{{end}}{{end}}

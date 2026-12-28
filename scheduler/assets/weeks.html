@@ -1,10 +1,10 @@
-{{/* The two parts calendar and calendar-full share. Neither is a page. Both
-     take the calendar page's data.
+{{/* The parts calendar, calendar-taken and calendar-full share. None is a
+     page. All take the calendar page's data.
 
      zone: the time zone the times are shown in, and the way to change it.
      A plain form that posts one field, zone, an IANA name such as
      "America/Chicago", to .ZoneURL; the answer is the calendar in that zone,
-     with .ZoneChosen true. scheduler.js, which only these two pages load,
+     with .ZoneChosen true. scheduler.js, which only these pages load,
      posts the form when the visitor picks another zone, by keyboard only on
      Enter or on leaving the list, and then puts the focus back on the list;
      and once by itself when .ZoneChosen is false and the browser's own zone
@@ -19,6 +19,11 @@
      (string, as a person says it, "Central Time") and .Selected (bool, true
      on the one the page is shown in).
 
+     zone-own: the same form with no list and nothing to see, for
+     calendar-full, which offers no choice. scheduler.js posts it once, as it
+     does zone's, so that the times are in the browser's own zone. Data: as
+     zone's; of .Zones only the .ID of the one shown.
+
      weeks: the calendar. Data: .Weekdays (a slice of strings, the columns,
      "Monday" to "Friday"; a zone far from the owner's can put one of his
      times on a Saturday or Sunday, and then that day is a column too) and
@@ -30,11 +35,14 @@
      it in the zone shown; empty when the time is taken, for whatever
      reason, which the page never says). */}}
 {{define "zone"}}<form class="zone" id="zone-form" method="post" action="{{.ZoneURL}}"{{if not .ZoneChosen}} data-detect{{end}}>
-<label for="zone">Times are shown in your time zone:</label>
+<label for="zone">Time zone:</label>
 <select id="zone" name="zone" autocomplete="off">
 {{range .Zones}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>
 {{end}}</select>
 <noscript><button class="btn btn-secondary" type="submit">Change</button></noscript>
+</form>{{end}}
+{{define "zone-own"}}<form id="zone-form" method="post" action="{{.ZoneURL}}"{{if not .ZoneChosen}} data-detect{{end}} hidden>
+<input id="zone" name="zone" type="hidden" autocomplete="off" value="{{range .Zones}}{{if .Selected}}{{.ID}}{{end}}{{end}}">
 </form>{{end}}
 {{define "weeks"}}<div class="calendar">
 <div class="weekdays" aria-hidden="true">{{range .Weekdays}}<span>{{.}}</span>{{end}}</div>

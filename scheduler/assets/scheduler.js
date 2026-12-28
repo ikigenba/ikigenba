@@ -1,7 +1,9 @@
 // The time zone form on the calendar. The server draws every time; this only
 // posts the form, when the visitor picks another zone and once on the first
 // visit, when the browser's own zone is not the one the page is shown in, and
-// puts the focus back on the list a zone was picked from.
+// puts the focus back on the list a zone was picked from. The calendar with
+// every time taken has no list: there the form holds the zone in a hidden
+// field, and only the first visit's post happens.
 (function () {
   var form = document.getElementById('zone-form');
   if (!form) return;

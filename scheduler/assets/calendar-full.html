@@ -1,26 +1,24 @@
-{{/* The calendar when no time is open: every time is taken, the owner has
-     opened none, or Google is not answering the scheduler as it should, which the page
-     never says. Every slot is a taken one.
-     Data: the same as calendar's. .JustTaken is true when somebody else got
-     the last time while the visitor was asking for it. */}}
+{{/* The calendar when no time is open: every time is taken or the owner has
+     opened none. Every slot is a taken one. It offers no choice of zone; the
+     times are in the visitor's own, which the browser gives (zone-own in
+     weeks.html).
+     Data: the same as calendar's. */}}
 {{define "calendar-full"}}<!doctype html>
 <html lang="en">
 <head>
 {{template "head"}}
 <script src="/assets/scheduler.js" defer></script>
-<title>All of my times are taken right now — {{.Owner.Name}}</title>
+<title>Schedule a video call — {{.Owner.Name}}</title>
 </head>
 <body>
 {{template "site-header"}}
 <main>
 <div class="wrap">
-{{if .JustTaken}}<p class="notice" role="alert">Someone else just took that time. I'm sorry about that.</p>
-{{end}}<h1>All of my times are taken right now</h1>
-<div class="intro intro-wide">
-<p>I'd still like to talk with you. Email {{template "mail" .Owner}} or call {{template "phone" .Owner}} and we'll find a time together.</p>
-</div>
-{{template "zone" .}}
+<h1>Schedule a video call</h1>
+<p class="intro intro-wide">All times are taken. New times open next week. Call or email if you can't wait.</p>
+{{template "zone-own" .}}
 {{template "weeks" .}}
+{{template "contact" .Owner}}
 </div>
 </main>
 {{template "site-footer" .}}

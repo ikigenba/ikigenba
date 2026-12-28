@@ -7,24 +7,20 @@
 <html lang="en">
 <head>
 {{template "head"}}
-<title>Cancel your video call — {{.Owner.Name}}</title>
+<title>Cancel this video call? — {{.Owner.Name}}</title>
 </head>
 <body>
 {{template "site-header"}}
 <main>
 <div class="wrap">
-<h1>Cancel your video call</h1>
-<div class="card">
-<div class="when">
+<h1>Cancel this video call?</h1>
+<div class="choice">
 {{template "when" .When}}
-</div>
-<div class="card-body">
-<p>If you'd like a different time, cancel this one first. Then you can pick a new one.</p>
 <div class="actions">
-<form method="post" action="{{.CancelURL}}"><button class="btn btn-secondary" type="submit">Cancel the video call</button></form>
+<form method="post" action="{{.CancelURL}}"><button class="btn btn-primary" type="submit">Yes, cancel it</button></form>
 </div>
 </div>
-</div>
+{{template "contact" .Owner}}
 </div>
 </main>
 {{template "site-footer" .}}

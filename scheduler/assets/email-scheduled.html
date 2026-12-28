@@ -1,13 +1,16 @@
-{{/* The email a visitor gets as soon as they confirm. It carries no
-     attachment: a mail program could turn one into a question to accept. Its
-     calendar links add the call to the visitor's own calendar only if they
-     press one; the words of that entry are entry.txt's.
-     Data: .Owner (layout.html); .FirstName and .When (email-layout.html);
+{{/* The email a visitor gets as soon as they confirm, and again, the same,
+     when their address asks for another time. It carries no attachment: a mail
+     program could turn one into a question to accept. Its calendar links add
+     the call to the visitor's own calendar only if they press one; the words
+     of that entry are entry.txt's.
+     Data: .Owner (layout.html); .When (email-layout.html); .MeetURL (string,
+     the Google Meet link in full, "https://meet.google.com/abc-defg-hij");
+     .MeetText (string, the same as it is shown, without "https://");
      .GoogleURL and .OutlookURL (strings, the pages of Google Calendar and of
      Outlook that add the call, filled in); .AppleURL (string, the calendar
-     file the scheduler serves for the call, in full, "https://"); .MeetURL
-     and .MeetText (strings, as scheduled.html's); and .ManageURL (string, the
-     page that cancels the call, in full, carrying its secret). */}}
+     file the scheduler serves for the call, in full, "https://"); and
+     .ManageURL (string, the page that cancels the call, in full, carrying its
+     secret). */}}
 {{define "email-scheduled"}}<!doctype html>
 <html lang="en">
 <head>
@@ -16,15 +19,12 @@
 </head>
 <body style="margin:0;padding:0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
-<tr><td style="{{template "email-row"}}">Hello {{.FirstName}},</td></tr>
-<tr><td style="{{template "email-row"}}">Your video call with me is scheduled:</td></tr>
+<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} is scheduled</td></tr>
 {{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">When it's time, click here to join: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
 <tr><td style="{{template "email-row"}}">Add it to your calendar: <a href="{{.GoogleURL}}" style="{{template "email-link"}}">Google</a> &nbsp;|&nbsp; <a href="{{.OutlookURL}}" style="{{template "email-link"}}">Outlook</a> &nbsp;|&nbsp; <a href="{{.AppleURL}}" style="{{template "email-link"}}">Apple</a></td></tr>
-<tr><td style="{{template "email-row"}}">When it's time, open this link to join me on Google Meet: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
-<tr><td style="{{template "email-row"}}">You don't need a Google account. If it asks for your name, type it in and choose "Ask to join," and I'll let you in. On a phone, you may need to install the Google Meet app, so open the link a few minutes early.</td></tr>
-<tr><td style="{{template "email-row"}}">If you have trouble getting in, call {{template "email-phone" .Owner}} and I'll help you.</td></tr>
-<tr><td style="{{template "email-row"}}">I'll send you this link again the day before.</td></tr>
-<tr><td style="{{template "email-row"}}">If something comes up, you can <a href="{{.ManageURL}}" style="{{template "email-link"}}">cancel the video call</a>.</td></tr>
+<tr><td style="{{template "email-row-small"}}"><a href="{{.ManageURL}}" style="{{template "email-link"}}">Click here if you need to cancel</a></td></tr>
+{{template "email-contact" .Owner}}
 </table>
 </body>
 </html>
