@@ -41,17 +41,17 @@ func request(host string, proto ...string) *http.Request {
 	return r
 }
 
-// R-RBFY-71II
+// R-30TP-DVWH
 func TestDeclarations(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
 		t.Fatalf("%q", line)
 	}
 	onRequest := []func(*http.Request, string) string{urls.Auth, urls.SignIn}
-	onServices := []func(string) string{urls.Own}
-	onTwo := []func(string, string) string{urls.Calendar, urls.Confirm, urls.Cancel, urls.Entry}
+	onTwo := []func(string, string) string{urls.Calendar, urls.SiteCalendar, urls.SiteConfirm, urls.SiteCancel, urls.SiteEntry}
+	onOne := []func(string) string{urls.SiteFailed}
 
-	path := servicesFile(t, "auth https://auth.example.test", "scheduler https://scheduler.example.test")
+	path := servicesFile(t, "auth https://auth.example.test")
 	r := request("scheduler.example.test")
 	for _, f := range onRequest {
 		if !strings.HasPrefix(f(r, path), "https://auth.example.test") {
@@ -61,22 +61,19 @@ func TestDeclarations(t *testing.T) {
 	if urls.SameOrigin(r) {
 		t.Fatal("no origin")
 	}
-	for _, f := range onServices {
-		if f(path) == "" {
-			t.Fatal("empty address")
-		}
-	}
 	for _, f := range onTwo {
-		if !strings.HasPrefix(f("https://a.test", "b"), "https://a.test/") {
-			t.Fatal(f("https://a.test", "b"))
+		if !strings.HasPrefix(f("https://a.test/", "b"), "https://a.test/") {
+			t.Fatal(f("https://a.test/", "b"))
 		}
 	}
-	if !strings.HasPrefix(urls.Details("https://a.test", "b", "c", "d"), "https://a.test/") {
-		t.Fatal("details")
+	for _, f := range onOne {
+		if !strings.HasPrefix(f("https://a.test/"), "https://a.test/") {
+			t.Fatal(f("https://a.test/"))
+		}
 	}
-	for _, address := range []string{urls.SiteEntry("https://a.test/", "b"), urls.SiteFailed("https://a.test/")} {
-		if !strings.HasPrefix(address, "https://a.test/") {
-			t.Fatal(address)
+	for _, f := range []func(string, string, string, string) string{urls.Details} {
+		if !strings.HasPrefix(f("https://a.test", "b", "c", "d"), "https://a.test/") {
+			t.Fatal(f("https://a.test", "b", "c", "d"))
 		}
 	}
 }
@@ -153,26 +150,7 @@ func TestSameOrigin(t *testing.T) {
 	}
 }
 
-// R-4Y28-94TB
-func TestOwn(t *testing.T) {
-	path := servicesFile(t, "scheduler https://scheduler.example.test/")
-	if got := urls.Own(path); got != "https://scheduler.example.test" {
-		t.Fatal(got)
-	}
-	// The same path is read again at each call.
-	write(t, path, `{"services":[{"name":"scheduler","url":"https://moved.example.test","description":"","socket":"/unused","enabled":true,"mcp":true}]}`)
-	if got := urls.Own(path); got != "https://moved.example.test" {
-		t.Fatal(got)
-	}
-	write(t, path, `{bad`)
-	for _, p := range []string{path, "", filepath.Join(t.TempDir(), "missing"), servicesFile(t, "auth https://auth.example.test")} {
-		if urls.Own(p) != "" {
-			t.Fatalf("%q answers", p)
-		}
-	}
-}
-
-// R-G048-VLMA
+// R-321L-RNN6
 func TestPageAddresses(t *testing.T) {
 	const base = "https://scheduler.example.test"
 	for _, tc := range []struct{ got, want string }{
@@ -181,8 +159,6 @@ func TestPageAddresses(t *testing.T) {
 		{urls.Calendar("", "Etc/GMT+5"), "/?zone=Etc%2FGMT%2B5"},
 		{urls.Details(base, "2027-01-04T16:00:00Z", "America/Chicago", ""), base + "/details?time=2027-01-04T16%3A00%3A00Z&zone=America%2FChicago"},
 		{urls.Details("", "a&b", "c d", "e=f"), "/details?time=a%26b&zone=c+d&fix=e%3Df"},
-		{urls.Confirm(base, "a&b c"), base + "/confirm?k=a%26b+c"},
-		{urls.Cancel(base, "a&b c"), base + "/cancel?k=a%26b+c"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%q, want %q", tc.got, tc.want)
@@ -190,12 +166,17 @@ func TestPageAddresses(t *testing.T) {
 	}
 }
 
-// R-C8Y3-V0EH
-func TestEntryAddress(t *testing.T) {
-	const base = "https://scheduler.example.test"
+// R-339I-5FDV
+func TestSitePages(t *testing.T) {
+	const site = "https://example.com/schedule/"
 	for _, tc := range []struct{ got, want string }{
-		{urls.Entry(base, "a&b c"), base + "/video-call.ics?k=a%26b+c"},
-		{urls.Entry("", "plain"), "/video-call.ics?k=plain"},
+		{urls.SiteCalendar(site, ""), site},
+		{urls.SiteCalendar(site, "America/Chicago"), site + "?zone=America%2FChicago"},
+		{urls.SiteCalendar(site, "Etc/GMT+5"), site + "?zone=Etc%2FGMT%2B5"},
+		{urls.SiteConfirm(site, "plain"), site + "confirm/#k=plain"},
+		{urls.SiteConfirm(site, "a&b c"), site + "confirm/#k=a%26b+c"},
+		{urls.SiteCancel(site, "plain"), site + "cancel/#k=plain"},
+		{urls.SiteCancel(site, "a&b c"), site + "cancel/#k=a%26b+c"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%q, want %q", tc.got, tc.want)

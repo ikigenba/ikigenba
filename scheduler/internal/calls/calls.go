@@ -52,13 +52,12 @@ const slot = time.Hour
 
 // Config is what an engine works with.
 type Config struct {
-	Store        *store.Store
-	Google       *google.Client
-	Settings     settings.Settings
-	ServicesPath string
-	Telemetry    *telemetry.Writer
-	Now          func() time.Time
-	After        func(d time.Duration) <-chan time.Time
+	Store     *store.Store
+	Google    *google.Client
+	Settings  settings.Settings
+	Telemetry *telemetry.Writer
+	Now       func() time.Time
+	After     func(d time.Duration) <-chan time.Time
 }
 
 // Hour is an hour that is opened or occupied, and what it is to a visitor.

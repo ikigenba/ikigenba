@@ -42,6 +42,7 @@ import (
 const (
 	host     = "scheduler.example.test"
 	origin   = "https://" + host
+	siteURL  = "https://example.com/schedule/"
 	meetURL  = "https://meet.example.com/abc-defg-hij"
 	ownerZ   = "America/Chicago"
 	account  = "account@example.com"
@@ -106,7 +107,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 			DrainSeconds: 5, OwnerName: "Owen <Owner>", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: meetURL, OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: ownerZ,
 			GoogleAccount: account, NoticeHours: 48,
-			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
+			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000, SiteURL: siteURL,
 		},
 	}
 	for _, o := range options {
@@ -121,7 +122,6 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	f.services = filepath.Join(t.TempDir(), "services.json")
 	list, err := json.Marshal(map[string]any{"services": []map[string]any{
 		{"name": "auth", "url": "https://auth.example.test/", "description": "", "socket": "", "enabled": true, "mcp": false},
-		{"name": "scheduler", "url": origin, "description": "", "socket": "", "enabled": true, "mcp": true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
 			Account: account, Telemetry: writer, Now: f.now,
 		}),
-		Settings: f.settings, ServicesPath: f.services, Telemetry: writer, Now: f.now,
+		Settings: f.settings, Telemetry: writer, Now: f.now,
 		After: func(time.Duration) <-chan time.Time {
 			f.passed <- struct{}{}
 			return f.tick
@@ -369,6 +369,27 @@ func (f *fixture) wantRedirect(w *httptest.ResponseRecorder, status int, locatio
 	if w.Code != status || w.Header().Get("Location") != location {
 		f.t.Fatalf("answered %d to %q, want %d to %q", w.Code, w.Header().Get("Location"), status, location)
 	}
+}
+
+// wantForward fails unless w sends the browser on to an address and says nothing
+// else to it.
+func (f *fixture) wantForward(w *httptest.ResponseRecorder, status int, address string) {
+	f.t.Helper()
+	f.wantRedirect(w, status, address)
+	for key, value := range map[string]string{"Location": address, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"} {
+		if got := w.Header().Values(key); !slices.Equal(got, []string{value}) {
+			f.t.Errorf("%s %q, want %q", key, got, value)
+		}
+	}
+	if w.Body.Len() != 0 {
+		f.t.Errorf("the body is %q", w.Body)
+	}
+}
+
+// getTaken asks for the form for an hour nobody can have, which is answered with
+// the calendar in zone.
+func (f *fixture) getTaken(zone string) *httptest.ResponseRecorder {
+	return f.get("/details?time=0001-01-01T00:00:00Z&zone=" + url.QueryEscape(zone))
 }
 
 func (f *fixture) wantText(w *httptest.ResponseRecorder, status int, body string) {

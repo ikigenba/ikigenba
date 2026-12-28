@@ -104,7 +104,7 @@ func date(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7 R-WGWJ-OCG4
+// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7 R-3BSS-TTKQ
 func TestOwnerScreen(t *testing.T) {
 	now := at(ownerZ, 2026, time.December, 30, 12) // a Wednesday
 	f := newFixture(t, at(ownerZ, 2026, time.December, 21, 12))

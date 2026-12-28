@@ -1,17 +1,13 @@
 package pages
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
-	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
-	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
@@ -19,20 +15,24 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
+// getCalendar forwards to the site's calendar, in the zone asked for if any.
 func (h *handler) getCalendar(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("zone")
-	h.calendar(w, r, h.zone(name), "calendar", name != "", time.Time{})
+	zone := r.URL.Query().Get("zone")
+	if zone != "" {
+		zone = h.zone(zone).String()
+	}
+	forward(w, r, urls.SiteCalendar(h.cfg.Settings.SiteURL, zone))
+}
+
+// forwardLink forwards to the page of the site that address names for the
+// request's link. Whether the link names anything is for that page to say.
+func (h *handler) forwardLink(w http.ResponseWriter, r *http.Request, address func(site, link string) string) {
+	forward(w, r, address(h.cfg.Settings.SiteURL, r.URL.Query().Get("k")))
 }
 
 // taken answers the calendar to a visitor who cannot have the hour he asked
 // for, on which that hour is not bookable even if the engine does not know yet.
 func (h *handler) taken(w http.ResponseWriter, r *http.Request, v visit) {
-	h.calendar(w, r, v.zone, "calendar-taken", true, v.start)
-}
-
-// calendar answers the calendar in zone, by the page called name while an hour
-// other than gone is bookable.
-func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Location, name string, chosen bool, gone time.Time) {
 	if !h.cfg.Calls.Ready() {
 		h.wentWrong(w, r)
 		return
@@ -46,10 +46,10 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 	data := calendarPage{
 		site:       h.site(now),
 		ZoneURL:    urls.Calendar("", ""),
-		ZoneChosen: chosen,
-		Zones:      when.Choices(zone),
+		ZoneChosen: true,
+		Zones:      when.Choices(v.zone),
 	}
-	weekdays, weeks, bookable := visitor.Weeks(hours, now, zone, gone)
+	weekdays, weeks, bookable := visitor.Weeks(hours, now, v.zone, v.start)
 	data.Weekdays = weekdays
 	for _, week := range weeks {
 		var shown calendarWeek
@@ -58,7 +58,7 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 			for _, s := range day.Slots {
 				address := ""
 				if s.ID != "" {
-					address = urls.Details("", s.ID, zone.String(), "")
+					address = urls.Details("", s.ID, v.zone.String(), "")
 				}
 				d.Slots = append(d.Slots, slot{Time: s.Time, URL: address})
 			}
@@ -66,6 +66,7 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 		}
 		data.Weeks = append(data.Weeks, shown)
 	}
+	name := "calendar-taken"
 	if !bookable {
 		name = "calendar-full"
 	}
@@ -235,125 +236,47 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 	}
 }
 
-// statePage answers for a booking whose link leads to nothing more, and
-// reports false for a hold or a call still to come.
-func (h *handler) statePage(w http.ResponseWriter, r *http.Request, b store.Booking) bool {
-	now := h.cfg.Now()
-	name := ""
-	switch visitor.State(b, now) {
-	case visitor.StateExpired:
-		name = "expired"
-	case visitor.StateTimeTaken:
-		name = "time-taken"
-	case visitor.StateCancelled:
-		name = "cancelled"
-	case visitor.StateCallOver:
-		name = "call-over"
-	case visitor.StateUnderWay:
-		h.scheduled(w, r, b)
-		return true
-	default:
-		return false
-	}
-	h.page(w, r, http.StatusOK, name, linkPage{site: h.site(now), CalendarURL: urls.Calendar("", b.Zone)})
-	return true
-}
-
-func (h *handler) scheduled(w http.ResponseWriter, r *http.Request, b store.Booking) {
-	h.page(w, r, http.StatusOK, "scheduled", scheduledPage{site: h.site(h.cfg.Now()), When: when.At(b.Start, h.zone(b.Zone))})
-}
-
-// linkFailed answers an error met on the way to a link's booking.
-func (h *handler) linkFailed(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, store.ErrNotFound) {
-		h.notFound(w, r)
-		return
-	}
-	h.wentWrong(w, r)
-}
-
-func (h *handler) getConfirm(w http.ResponseWriter, r *http.Request) {
-	b, err := h.cfg.Calls.Find(r.Context(), r.URL.Query().Get("k"))
-	if err != nil {
-		h.linkFailed(w, r, err)
-		return
-	}
-	h.confirmed(w, r, b)
-}
-
-// confirmed answers what the confirm link of a booking shows.
-func (h *handler) confirmed(w http.ResponseWriter, r *http.Request, b store.Booking) {
-	if h.statePage(w, r, b) {
-		return
-	}
-	if b.State != store.Held {
-		h.scheduled(w, r, b)
-		return
-	}
-	h.page(w, r, http.StatusOK, "confirm", confirmPage{
-		site:       h.site(h.cfg.Now()),
-		When:       when.At(b.Start, h.zone(b.Zone)),
-		ConfirmURL: urls.Confirm("", b.Link),
-		CancelURL:  urls.Cancel("", b.Link),
-	})
-}
-
 func (h *handler) postConfirm(w http.ResponseWriter, r *http.Request) {
 	b, err := h.cfg.Calls.Confirm(r.Context(), r.URL.Query().Get("k"))
-	if err != nil {
-		h.linkFailed(w, r, err)
-		return
-	}
-	h.confirmed(w, r, b)
-}
-
-func (h *handler) getCancel(w http.ResponseWriter, r *http.Request) {
-	b, err := h.cfg.Calls.Find(r.Context(), r.URL.Query().Get("k"))
-	if err != nil {
-		h.linkFailed(w, r, err)
-		return
-	}
-	if h.statePage(w, r, b) {
-		return
-	}
-	h.page(w, r, http.StatusOK, "manage", managePage{
-		site:      h.site(h.cfg.Now()),
-		When:      when.At(b.Start, h.zone(b.Zone)),
-		CancelURL: urls.Cancel("", b.Link),
-	})
+	h.statePage(w, r, b, err)
 }
 
 func (h *handler) postCancel(w http.ResponseWriter, r *http.Request) {
 	b, err := h.cfg.Calls.CancelLink(r.Context(), r.URL.Query().Get("k"))
-	if err != nil && !errors.Is(err, store.ErrNotCancellable) {
-		h.linkFailed(w, r, err)
-		return
+	if errors.Is(err, store.ErrNotCancellable) {
+		err = nil // the page says why
 	}
-	// One that could not be cancelled has a state page of its own.
-	if !h.statePage(w, r, b) {
-		h.wentWrong(w, r)
-	}
+	h.statePage(w, r, b, err)
 }
 
-// getEntry answers a call that is not over as a file for the visitor's own
-// calendar. The browser names it by the address, so no header does.
-func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
-	b, err := h.cfg.Calls.Find(r.Context(), r.URL.Query().Get("k"))
+// statePage answers how a link's booking stands after a press of a button, or
+// the error met on the way to it.
+func (h *handler) statePage(w http.ResponseWriter, r *http.Request, b store.Booking, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		h.notFound(w, r)
+		return
+	}
 	if err != nil {
-		h.linkFailed(w, r, err)
+		h.wentWrong(w, r)
 		return
 	}
 	now := h.cfg.Now()
+	name := ""
 	switch visitor.State(b, now) {
 	case visitor.StateScheduled, visitor.StateUnderWay:
-	default:
-		h.confirmed(w, r, b)
+		h.page(w, r, http.StatusOK, "scheduled", scheduledPage{site: h.site(now), When: when.At(b.Start, h.zone(b.Zone))})
+		return
+	case visitor.StateCallOver:
+		name = "call-over"
+	case visitor.StateCancelled:
+		name = "cancelled"
+	case visitor.StateExpired:
+		name = "expired"
+	case visitor.StateTimeTaken:
+		name = "time-taken"
+	default: // still held, which neither button leaves it
+		h.wentWrong(w, r)
 		return
 	}
-	keepPrivate(w)
-	file := entry.File(mails.Entry(h.cfg.Settings, b), now)
-	begin(w, http.StatusOK, entryType, len(file))
-	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, bytes.NewReader(file))
-	}
+	h.page(w, r, http.StatusOK, name, linkPage{site: h.site(now), CalendarURL: urls.Calendar("", b.Zone)})
 }

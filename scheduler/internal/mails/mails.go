@@ -5,7 +5,6 @@ package mails
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	htmltemplate "html/template"
 	"io"
@@ -28,9 +27,6 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-// ErrNoAddress is returned for an email that needs scheduler's own address when it is not known.
-var ErrNoAddress = errors.New("scheduler's own address is not known")
-
 // boundary parts a message's two bodies. A quoted-printable body never holds
 // "=_", so no text can end its part early.
 const boundary = "=_ikigenba_scheduler"
@@ -41,13 +37,6 @@ var (
 	texts = template.Must(template.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.txt", "event.txt", "entry.txt"))
 	pages = htmltemplate.Must(htmltemplate.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.html"))
 )
-
-// Config is what an email needs besides its booking. Base is scheduler's own
-// public address, empty when it is not known.
-type Config struct {
-	Settings settings.Settings
-	Base     string
-}
 
 // zone returns the zone a booking was made in. The pages accept only zones
 // that load; UTC stands in for one that no longer does.
@@ -120,17 +109,14 @@ func words(name string, data map[string]any) string {
 }
 
 // Build writes one email as the message to send.
-func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, error) {
+func Build(s settings.Settings, kind string, b store.Booking, now time.Time) ([]byte, error) {
 	var toName, to string
 	var data map[string]any
 	switch kind {
 	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled:
-		if cfg.Base == "" {
-			return nil, ErrNoAddress
-		}
-		toName, to, data = b.Name, b.Email, visitorData(cfg, kind, b, now)
+		toName, to, data = b.Name, b.Email, visitorData(s, kind, b, now)
 	case store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled:
-		to, data = cfg.Settings.OwnerEmail, ownerData(cfg, kind, b)
+		to, data = s.OwnerEmail, ownerData(s, kind, b)
 	default:
 		return nil, fmt.Errorf("no email is called %q", kind)
 	}
@@ -150,7 +136,6 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 		return nil, err
 	}
 
-	s := cfg.Settings
 	var message bytes.Buffer
 	for _, field := range [][2]string{
 		{"From", address(s.OwnerName, s.GoogleAccount)},
@@ -181,33 +166,33 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 	return message.Bytes(), nil
 }
 
-func visitorData(cfg Config, kind string, b store.Booking, now time.Time) map[string]any {
-	data := map[string]any{"Owner": cfg.Settings.Owner()}
+func visitorData(s settings.Settings, kind string, b store.Booking, now time.Time) map[string]any {
+	data := map[string]any{"Owner": s.Owner()}
 	if kind != store.MailConfirm {
 		data["When"] = when.At(b.Start, zone(b))
 	}
 	switch kind {
 	case store.MailConfirm:
-		data["ConfirmURL"] = urls.Confirm(cfg.Base, b.Link)
+		data["ConfirmURL"] = urls.SiteConfirm(s.SiteURL, b.Link)
 		data["Left"] = when.LeftUntil(b.HoldEnds, now)
 	case store.MailScheduled, store.MailAlready, store.MailReminder:
-		data["ManageURL"] = urls.Cancel(cfg.Base, b.Link)
-		data["MeetURL"] = cfg.Settings.MeetURL
-		data["MeetText"] = strings.TrimPrefix(cfg.Settings.MeetURL, "https://")
+		data["ManageURL"] = urls.SiteCancel(s.SiteURL, b.Link)
+		data["MeetURL"] = s.MeetURL
+		data["MeetText"] = strings.TrimPrefix(s.MeetURL, "https://")
 	case store.MailCancelled:
-		data["CalendarURL"] = urls.Calendar(cfg.Base, b.Zone)
+		data["CalendarURL"] = urls.SiteCalendar(s.SiteURL, b.Zone)
 	}
 	if kind == store.MailScheduled || kind == store.MailAlready {
-		e := Entry(cfg.Settings, b)
+		e := Entry(s, b)
 		data["GoogleURL"] = entry.Google(e)
 		data["OutlookURL"] = entry.Outlook(e)
-		data["AppleURL"] = urls.Entry(cfg.Base, b.Link)
+		data["AppleURL"] = urls.SiteEntry(s.SiteURL, b.Link)
 	}
 	return data
 }
 
-func ownerData(cfg Config, kind string, b store.Booking) map[string]any {
-	l := cfg.Settings.Location()
+func ownerData(s settings.Settings, kind string, b store.Booking) map[string]any {
+	l := s.Location()
 	data := map[string]any{
 		"When":      when.At(b.Start, l),
 		"Name":      b.Name,

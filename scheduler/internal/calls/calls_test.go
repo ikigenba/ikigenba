@@ -34,17 +34,16 @@ func TestConstantsAndErrors(t *testing.T) {
 }
 
 func TestTypes(t *testing.T) {
-	// R-IQW3-V0OJ
+	// R-35PA-WYV9
 	w := newWorld(t)
 	// Assigning to these unnamed structs checks the exact fields and order.
 	var _ struct {
-		Store        *store.Store
-		Google       *google.Client
-		Settings     settings.Settings
-		ServicesPath string
-		Telemetry    *telemetry.Writer
-		Now          func() time.Time
-		After        func(d time.Duration) <-chan time.Time
+		Store     *store.Store
+		Google    *google.Client
+		Settings  settings.Settings
+		Telemetry *telemetry.Writer
+		Now       func() time.Time
+		After     func(d time.Duration) <-chan time.Time
 	} = w.cfg
 	b := &store.Booking{ID: "one"}
 	var hour struct {
@@ -429,7 +428,7 @@ func TestGoogle(t *testing.T) {
 		due(5)
 		answers(403, "")
 		w.wantDenied("before the email is put off", opSend, 403, "")
-		w.address("") // it cannot be built, so it waits for its next attempt
+		w.putOff()
 		w.google.forget()
 		w.pass()
 		wantEqual(t, "emails tried", len(w.google.log(opSend)), 0)
@@ -526,7 +525,7 @@ func TestTimesChangedAndAccountChanged(t *testing.T) {
 		w.held(thursday, "dana@example.com")
 		w.google.fail(opSend, 403)
 		w.start()
-		w.address("") // it cannot be built, so it waits for its next attempt
+		w.putOff()
 		w.pass()
 		w.wantRecorded("account.changed", refusing(opSend, 403), working)
 	})

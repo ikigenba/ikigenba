@@ -1,4 +1,5 @@
-// Package urls builds every address scheduler gives out.
+// Package urls builds every address scheduler gives out, its own and those of
+// the visitor's pages on the owner's site.
 package urls
 
 import (
@@ -23,8 +24,10 @@ func origin(r *http.Request) string { return scheme(r) + "://" + r.Host }
 
 // Auth returns the authentication service's base address.
 func Auth(r *http.Request, servicesPath string) string {
-	if u := entryURL(servicesPath, "auth"); u != "" {
-		return strings.TrimRight(u, "/")
+	if list, err := services.Read(servicesPath); err == nil {
+		if e, _ := list.Find("auth"); e.URL != "" {
+			return strings.TrimRight(e.URL, "/")
+		}
 	}
 	host := r.Host
 	if i := strings.LastIndexByte(host, ':'); i >= 0 && decimal(host[i+1:]) {
@@ -52,20 +55,6 @@ func SameOrigin(r *http.Request) bool {
 	return len(values) == 1 && values[0] == origin(r)
 }
 
-func entryURL(servicesPath, name string) string {
-	list, err := services.Read(servicesPath)
-	if err != nil {
-		return ""
-	}
-	e, _ := list.Find(name)
-	return e.URL
-}
-
-// Own returns scheduler's own public address, or empty when the host gives none.
-func Own(servicesPath string) string {
-	return strings.TrimRight(entryURL(servicesPath, "scheduler"), "/")
-}
-
 // Calendar returns the calendar's address, in zone when it is not empty.
 func Calendar(base, zone string) string {
 	if zone == "" {
@@ -84,17 +73,23 @@ func Details(base, hour, zone, fix string) string {
 	return u
 }
 
-// Confirm returns the address of a booking's confirm page.
-func Confirm(base, link string) string { return base + "/confirm?k=" + url.QueryEscape(link) }
+// SiteCalendar returns the address of the calendar on the owner's site, in zone
+// when it is not empty. site is the address below which the visitor's pages are.
+func SiteCalendar(site, zone string) string {
+	if zone == "" {
+		return site
+	}
+	return site + "?zone=" + url.QueryEscape(zone)
+}
 
-// Cancel returns the address of a booking's cancel page.
-func Cancel(base, link string) string { return base + "/cancel?k=" + url.QueryEscape(link) }
+// SiteConfirm returns the address of the site's page that confirms a booking.
+// The link comes after the #, which a browser sends to no server.
+func SiteConfirm(site, link string) string { return site + "confirm/#k=" + url.QueryEscape(link) }
 
-// Entry returns the address of the calendar file for a booking.
-func Entry(base, link string) string { return base + "/video-call.ics?k=" + url.QueryEscape(link) }
+// SiteCancel returns the address of the site's page that cancels a booking.
+func SiteCancel(site, link string) string { return site + "cancel/#k=" + url.QueryEscape(link) }
 
-// SiteEntry returns the address of the page for a booking's calendar file on the
-// owner's site. The link comes after the #, which a browser sends to no server.
+// SiteEntry returns the address of the site's page for a booking's calendar file.
 func SiteEntry(site, link string) string { return site + "calendar/#k=" + url.QueryEscape(link) }
 
 // SiteFailed returns the address of that page when scheduler could not answer.

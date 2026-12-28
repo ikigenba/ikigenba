@@ -11,7 +11,6 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
-	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -232,12 +231,6 @@ func (e *Engine) cancel(ctx context.Context, id, by string) (store.Booking, erro
 		e.recordCancelled(ctx, b, by)
 	}
 	return b, err
-}
-
-// mails is what an email is written with, the scheduler's own address read anew
-// each time.
-func (e *Engine) mails() mails.Config {
-	return mails.Config{Settings: e.cfg.Settings, Base: urls.Own(e.cfg.ServicesPath)}
 }
 
 func (e *Engine) record(ctx context.Context, name string, b store.Booking) {

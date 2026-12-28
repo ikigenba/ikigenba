@@ -25,7 +25,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-const base = "https://scheduler.example.test"
+const site = "https://example.com/schedule/"
 
 var (
 	now      = time.Date(2027, 1, 1, 15, 4, 5, 0, time.UTC)
@@ -34,12 +34,12 @@ var (
 	allMails = append(slices.Clone(visitor), owner...)
 )
 
-func config() mails.Config {
-	return mails.Config{Base: base, Settings: settings.Settings{
+func ownersSettings() settings.Settings {
+	return settings.Settings{
 		OwnerName: "Sam Öwner", OwnerEmail: "sam@example.com", OwnerPhone: "(218) 555-0100",
 		MeetURL: "https://meet.example.com/abc-defg-hij", TimeZone: "America/Chicago",
-		GoogleAccount: "account@example.com",
-	}}
+		GoogleAccount: "account@example.com", SiteURL: site,
+	}
 }
 
 // booking is one in another zone than the owner's, its text awkward in HTML
@@ -119,14 +119,14 @@ func read(t *testing.T, raw []byte) message {
 // lines sets line ends aside.
 func lines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
-func build(t *testing.T, cfg mails.Config, kind string, b store.Booking) []byte {
+func build(t *testing.T, s settings.Settings, kind string, b store.Booking) []byte {
 	t.Helper()
-	return buildAt(t, cfg, kind, b, now)
+	return buildAt(t, s, kind, b, now)
 }
 
-func buildAt(t *testing.T, cfg mails.Config, kind string, b store.Booking, at time.Time) []byte {
+func buildAt(t *testing.T, s settings.Settings, kind string, b store.Booking, at time.Time) []byte {
 	t.Helper()
-	raw, err := mails.Build(cfg, kind, b, at)
+	raw, err := mails.Build(s, kind, b, at)
 	if err != nil {
 		t.Fatalf("%s: %v", kind, err)
 	}
@@ -134,7 +134,7 @@ func buildAt(t *testing.T, cfg mails.Config, kind string, b store.Booking, at ti
 }
 
 // proves holds an email built at a moment to what its templates give for data.
-func proves(t *testing.T, cfg mails.Config, kind string, b store.Booking, at time.Time, data any) {
+func proves(t *testing.T, s settings.Settings, kind string, b store.Booking, at time.Time, data any) {
 	t.Helper()
 	pages, err := htmltemplate.ParseFS(scheduler.Assets(), "*.html")
 	if err != nil {
@@ -148,7 +148,7 @@ func proves(t *testing.T, cfg mails.Config, kind string, b store.Booking, at tim
 		{"text/plain; charset=utf-8", "quoted-printable", lines(execute(t, text, name, data))},
 		{"text/html; charset=utf-8", "quoted-printable", lines(execute(t, pages, name, data))},
 	}
-	got := read(t, buildAt(t, cfg, kind, b, at))
+	got := read(t, buildAt(t, s, kind, b, at))
 	if !slices.Equal(got.parts, want) {
 		t.Errorf("%s: parts\n%q\nwant\n%q", kind, got.parts, want)
 	}
@@ -179,32 +179,29 @@ func ownerWants(b store.Booking) ownerData {
 	}
 }
 
-// R-JGHZ-W794
+// R-3853-OICN
 func TestDeclarations(t *testing.T) {
-	var cfg struct {
-		Settings settings.Settings
-		Base     string
-	} = config()
-	if !mails.Wanted(store.MailConfirm, booking(), now) {
-		t.Fatal("not wanted")
+	for _, wanted := range []func(kind string, b store.Booking, now time.Time) bool{mails.Wanted} {
+		if !wanted(store.MailConfirm, booking(), now) {
+			t.Error("not wanted")
+		}
 	}
-	if raw, err := mails.Build(cfg, store.MailConfirm, booking(), now); err != nil || len(raw) == 0 {
-		t.Fatal(err)
-	}
-	if mails.ErrNoAddress == nil {
-		t.Fatal("nil error")
+	for _, write := range []func(s settings.Settings, kind string, b store.Booking, now time.Time) ([]byte, error){mails.Build} {
+		if raw, err := write(ownersSettings(), store.MailConfirm, booking(), now); err != nil || len(raw) == 0 {
+			t.Errorf("%d bytes, %v", len(raw), err)
+		}
 	}
 }
 
 // R-DD6S-HFVE
 func TestCalendarDeclarations(t *testing.T) {
 	for _, event := range []func(settings.Settings, store.Booking) (title, description string){mails.Event} {
-		if title, description := event(config().Settings, booking()); title == "" || description == "" {
+		if title, description := event(ownersSettings(), booking()); title == "" || description == "" {
 			t.Errorf("%q %q", title, description)
 		}
 	}
 	for _, own := range []func(settings.Settings, store.Booking) entry.Entry{mails.Entry} {
-		if own(config().Settings, booking()) == (entry.Entry{}) {
+		if own(ownersSettings(), booking()) == (entry.Entry{}) {
 			t.Error("an empty entry")
 		}
 	}
@@ -212,7 +209,7 @@ func TestCalendarDeclarations(t *testing.T) {
 
 // R-DEEO-V7M3
 func TestEvent(t *testing.T) {
-	s, set := config().Settings, texts(t)
+	s, set := ownersSettings(), texts(t)
 	for _, bare := range []bool{false, true} {
 		b := booking()
 		b.Name, b.Link = "<b>Dana</b>", "thelink"
@@ -238,7 +235,7 @@ func TestEvent(t *testing.T) {
 
 // R-WAT1-RHQN
 func TestEntry(t *testing.T) {
-	s, set, b := config().Settings, texts(t), booking()
+	s, set, b := ownersSettings(), texts(t), booking()
 	s.OwnerName = "Sam <Öwner> & Co"
 	data := struct {
 		Owner   settings.Owner
@@ -326,28 +323,14 @@ func TestWanted(t *testing.T) {
 	}
 }
 
-// R-DLQ3-5U29
-func TestVisitorEmailsNeedAnAddress(t *testing.T) {
-	cfg := config()
-	cfg.Base = ""
-	for _, kind := range visitor {
-		if raw, err := mails.Build(cfg, kind, booking(), now); !errors.Is(err, mails.ErrNoAddress) || raw != nil {
-			t.Errorf("%s: %v", kind, err)
-		}
-	}
-	for _, kind := range owner {
-		build(t, cfg, kind, booking())
-	}
-}
-
 // R-DMXZ-JLSY
 func TestHeaders(t *testing.T) {
 	b := booking()
 	for _, kind := range allMails {
 		for _, account := range []string{"account@example.com", "sam@example.com"} {
-			cfg := config()
-			cfg.Settings.GoogleAccount = account
-			raw := build(t, cfg, kind, b)
+			s := ownersSettings()
+			s.GoogleAccount = account
+			raw := build(t, s, kind, b)
 			if rest := strings.ReplaceAll(string(raw), "\r\n", ""); strings.ContainsAny(rest, "\r\n") {
 				t.Errorf("%s: a line does not end in CRLF", kind)
 			}
@@ -421,7 +404,7 @@ func TestVisitorIsAddressedByName(t *testing.T) {
 		b := booking()
 		b.Name = name
 		for _, kind := range visitor {
-			raw := build(t, config(), kind, b)
+			raw := build(t, ownersSettings(), kind, b)
 			for line := range strings.SplitSeq(string(raw), "\r\n") {
 				if len(line) > 998 {
 					t.Errorf("%s to %q: a line of %d bytes", kind, name, len(line))
@@ -450,9 +433,9 @@ func TestPartsAndSubject(t *testing.T) {
 		b := booking()
 		b.Name = name
 		for _, kind := range owner {
-			proves(t, config(), kind, b, now, ownerWants(b))
+			proves(t, ownersSettings(), kind, b, now, ownerWants(b))
 		}
-		for line := range strings.SplitSeq(string(build(t, config(), store.MailOwnerScheduled, b)), "\r\n") {
+		for line := range strings.SplitSeq(string(build(t, ownersSettings(), store.MailOwnerScheduled, b)), "\r\n") {
 			if len(line) > 998 {
 				t.Errorf("a line of %d bytes", len(line))
 			}
@@ -464,37 +447,37 @@ func TestPartsAndSubject(t *testing.T) {
 func TestScheduledEmailAgain(t *testing.T) {
 	b := booking()
 	b.State = store.Scheduled
-	first := read(t, build(t, config(), store.MailScheduled, b))
-	again := read(t, build(t, config(), store.MailAlready, b))
+	first := read(t, build(t, ownersSettings(), store.MailScheduled, b))
+	again := read(t, build(t, ownersSettings(), store.MailAlready, b))
 	if !reflect.DeepEqual(again, first) {
 		t.Errorf("%+v\nwant\n%+v", again, first)
 	}
 }
 
-// R-WEGQ-WSYQ R-WD8U-J181
+// R-3AKW-G1U1 R-WD8U-J181
 func TestVisitorData(t *testing.T) {
-	cfg, b := config(), booking()
+	s, b := ownersSettings(), booking()
 	common := visitorData{
 		Owner: settings.Owner{Name: "Sam Öwner", Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
 		When:  when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
 	}
 	reminder, cancelled := common, common
-	reminder.ManageURL = base + "/cancel?k=some%26link"
+	reminder.ManageURL = site + "cancel/#k=some%26link"
 	reminder.MeetURL = "https://meet.example.com/abc-defg-hij"
 	reminder.MeetText = "meet.example.com/abc-defg-hij"
 	scheduled := reminder
-	call := mails.Entry(cfg.Settings, b)
+	call := mails.Entry(s, b)
 	scheduled.GoogleURL, scheduled.OutlookURL = entry.Google(call), entry.Outlook(call)
-	scheduled.AppleURL = base + "/video-call.ics?k=some%26link"
-	cancelled.CalendarURL = base + "/?zone=America%2FPhoenix"
+	scheduled.AppleURL = site + "calendar/#k=some%26link"
+	cancelled.CalendarURL = site + "?zone=America%2FPhoenix"
 	for kind, data := range map[string]visitorData{
 		store.MailScheduled: scheduled, store.MailAlready: scheduled, store.MailReminder: reminder, store.MailCancelled: cancelled,
 	} {
-		proves(t, cfg, kind, b, now, data)
+		proves(t, s, kind, b, now, data)
 	}
 
 	// A confirmation says how long is left when it is written, however late.
-	confirm := visitorData{Owner: common.Owner, ConfirmURL: base + "/confirm?k=some%26link"}
+	confirm := visitorData{Owner: common.Owner, ConfirmURL: site + "confirm/#k=some%26link"}
 	for late, left := range map[time.Duration]when.Left{
 		0:                 {Hours: 2},
 		15 * time.Minute:  {Hours: 1, Minutes: 45},
@@ -503,7 +486,7 @@ func TestVisitorData(t *testing.T) {
 		119 * time.Minute: {Minutes: 1},
 	} {
 		confirm.Left = left
-		proves(t, cfg, store.MailConfirm, b, now.Add(late), confirm)
+		proves(t, s, store.MailConfirm, b, now.Add(late), confirm)
 	}
 }
 
@@ -517,21 +500,21 @@ func TestOwnerData(t *testing.T) {
 			data.Phone, data.PhoneDial, data.Note = "", "", ""
 		}
 		for _, kind := range owner {
-			proves(t, config(), kind, b, now, data)
+			proves(t, ownersSettings(), kind, b, now, data)
 		}
 	}
 }
 
 // R-JP1A-KLFZ
 func TestNoHeaderFromABooking(t *testing.T) {
-	plain := read(t, build(t, config(), store.MailOwnerScheduled, booking())).header
+	plain := read(t, build(t, ownersSettings(), store.MailOwnerScheduled, booking())).header
 	for _, s := range []string{"\r\n", "\n", "\r", "\x00", "\x1b", "\x7f", "\u0085", "\u2028", "\r\n\r\n"} {
 		b := booking()
 		b.Name = "Dana" + s + "Bcc: x@example.com"
 		b.Phone, b.Zone = "1"+s+"Bcc: x@example.com", "America/Phoenix"+s+"Bcc: x@example.com"
 		b.Email = "dana" + s + "Bcc:x@example.com"
 		for _, kind := range allMails {
-			m := read(t, build(t, config(), kind, b))
+			m := read(t, build(t, ownersSettings(), kind, b))
 			if len(m.header) != len(plain) || m.header.Get("Bcc") != "" {
 				t.Errorf("%s with %q: fields %v", kind, s, m.header)
 			}

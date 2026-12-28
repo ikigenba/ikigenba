@@ -89,7 +89,7 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	path, _ := p.LookupEnv(services.Variable)
 	st := store.New(d, store.Config{Now: p.Now, Rand: random, Notice: s.Notice(), RequestsPerHour: s.RequestsPerHour, MaxHolds: s.MaxHolds, EmailsPerDay: s.EmailsPerDay})
 	g := google.New(google.Config{HTTP: googleHTTP(p), Key: s.GoogleKey, Account: s.GoogleAccount, Telemetry: w, Now: p.Now})
-	engine := calls.New(calls.Config{Store: st, Google: g, Settings: s, ServicesPath: path, Telemetry: w, Now: p.Now, After: after})
+	engine := calls.New(calls.Config{Store: st, Google: g, Settings: s, Telemetry: w, Now: p.Now, After: after})
 	h := web.Handler(web.Config{
 		MCP:       p.MCP(w),
 		Pages:     pages.New(pages.Config{Calls: engine, Settings: s, ServicesPath: path, Now: p.Now}),

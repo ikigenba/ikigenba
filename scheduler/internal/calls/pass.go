@@ -287,7 +287,7 @@ func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err e
 		return false, nil
 	}
 
-	raw, err := mails.Build(e.mails(), m.Kind, b, now)
+	raw, err := mails.Build(e.cfg.Settings, m.Kind, b, now)
 	if err == nil {
 		if refusing, err = e.send(ctx, raw); refusing {
 			return true, nil

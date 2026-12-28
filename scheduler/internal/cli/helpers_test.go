@@ -713,6 +713,24 @@ func (r *rig) ask(t *testing.T, path, origin string, body map[string]string) map
 	return answer
 }
 
+// calendar returns the state of the calendar the site's page is given.
+func (r *rig) calendar(t *testing.T) string {
+	t.Helper()
+	_, body, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
+	var answer struct{ State string }
+	if err := json.Unmarshal([]byte(body), &answer); err != nil {
+		t.Fatalf("the calendar is answered %q, %v", body, err)
+	}
+	return answer.State
+}
+
+// file fetches the calendar file of a link and returns the answer's status.
+func (r *rig) file(t *testing.T, link string) int {
+	t.Helper()
+	status, _, _ := r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+link, nil, identity.Caller{})
+	return status
+}
+
 func (r *rig) call(t *testing.T, name string, args any) mcp.Result {
 	t.Helper()
 	b, err := json.Marshal(args)
@@ -810,8 +828,8 @@ func details(start time.Time) string {
 
 var linkPattern = regexp.MustCompile(`k=([a-z2-7]{26})`)
 
-// linkIn returns the link a sent message carries.
-func linkIn(t *testing.T, raw []byte) string {
+// partsOf returns the texts of a sent message, as a mail program reads them.
+func partsOf(t *testing.T, raw []byte) []string {
 	t.Helper()
 	message, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
@@ -821,19 +839,31 @@ func linkIn(t *testing.T, raw []byte) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	part, err := multipart.NewReader(message.Body, params["boundary"]).NextRawPart()
-	if err != nil {
-		t.Fatal(err)
+	var texts []string
+	for parts := multipart.NewReader(message.Body, params["boundary"]); ; {
+		part, err := parts.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			return texts
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := io.ReadAll(quotedprintable.NewReader(part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, string(text))
 	}
-	text, err := io.ReadAll(quotedprintable.NewReader(part))
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := linkPattern.FindSubmatch(text)
+}
+
+// linkIn returns the link a sent message carries.
+func linkIn(t *testing.T, raw []byte) string {
+	t.Helper()
+	found := linkPattern.FindStringSubmatch(strings.Join(partsOf(t, raw), "\n"))
 	if found == nil {
 		t.Fatal("the message carries no link")
 	}
-	return string(found[1])
+	return found[1]
 }
 
 func (r *rig) sentTo(t *testing.T, n int) [][]byte {

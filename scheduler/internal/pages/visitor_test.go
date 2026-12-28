@@ -17,8 +17,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
-	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
-	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -153,45 +151,53 @@ func TestLookingChangesNothing(t *testing.T) {
 	}
 }
 
-// R-WJCC-FVXI
+// R-SOR5-DSMS
 func TestStoreUnreachable(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
 	held := f.hold(at(ownerZ, 2027, time.January, 4, 10), "Dana Green", denver)
+	unwanted := f.hold(at(ownerZ, 2027, time.January, 7, 10), "Sam Reed", denver)
 	scheduled := f.schedule(at(ownerZ, 2027, time.January, 6, 10), "Kim Lee", denver)
 	hour := at(ownerZ, 2027, time.January, 5, 10)
 	f.open(hour)
 	const id = "2027-01-05T16:00:00Z"
 	f.db.SetFailing(true)
 	person := url.Values{"name": {"Sam"}, "email": {"sam@example.com"}}
-	for _, target := range []string{"/", "/details?time=" + id, "/details?time=" + id + "&fix=" + held.Link} {
-		f.want(f.get(target), "went-wrong", nil)
-		f.want(f.get(target, header("Cookie", "hold="+held.Link)), "went-wrong", nil)
-		if target != "/" {
-			f.want(f.post(target, person), "went-wrong", nil)
-			f.want(f.post(target, nil), "went-wrong", nil)
+	for _, target := range []string{"/details?time=" + id, "/details?time=" + id + "&fix=" + held.Fix, "/details?time=2026-12-28T16:00:00Z"} {
+		for _, cookie := range []edit{func(*http.Request) {}, header("Cookie", "hold="+held.Fix)} {
+			f.want(f.get(target, cookie), "went-wrong", nil)
+			f.want(f.post(target, person, cookie), "went-wrong", nil)
+			f.want(f.post(target, nil, cookie), "went-wrong", nil)
+			if w := f.do(http.MethodHead, target, "", cookie); w.Code != http.StatusServiceUnavailable {
+				t.Errorf("HEAD %s answered %d", target, w.Code)
+			}
 		}
 	}
-	for _, b := range []store.Booking{held, scheduled} {
-		f.want(f.get("/video-call.ics?k="+b.Link), "went-wrong", nil)
-		for _, path := range []string{"/confirm?k=", "/cancel?k="} {
-			f.want(f.get(path+b.Link), "went-wrong", nil)
-			f.want(f.post(path+b.Link, nil), "went-wrong", nil)
-		}
+	for _, b := range []store.Booking{held, unwanted, scheduled} {
+		f.want(f.post("/confirm?k="+b.Link, nil), "went-wrong", nil)
+		f.want(f.post("/cancel?k="+b.Link, nil), "went-wrong", nil)
 	}
 	f.want(f.get("/owner", asOwner), "went-wrong", nil)
 	f.want(f.post("/owner/times", url.Values{"open": {"2027-01-05T17:00:00Z"}}, asOwner), "went-wrong", nil)
 	f.want(f.post("/owner/times", url.Values{"close": {id}}, asOwner), "went-wrong", nil)
 	f.want(f.post("/owner/cancel?call="+scheduled.ID, nil, asOwner), "went-wrong", nil)
 
+	// Sent again, each does what it would have.
 	f.db.SetFailing(false)
-	f.want(f.get("/confirm?k="+held.Link), "confirm", confirmData(held, denver))
-	f.want(f.get("/cancel?k="+held.Link), "manage", manageData(held, denver))
-	f.want(f.get("/confirm?k="+scheduled.Link), "scheduled", scheduledData(scheduled, denver))
-	f.want(f.get("/cancel?k="+scheduled.Link), "manage", manageData(scheduled, denver))
+	f.want(f.post("/confirm?k="+held.Link, nil), "scheduled", scheduledData(held, denver))
+	f.want(f.post("/cancel?k="+unwanted.Link, nil), "cancelled", leadsTo(denver))
+	f.want(f.post("/cancel?k="+scheduled.Link, nil), "cancelled", leadsTo(denver))
+	for _, c := range []struct {
+		b     store.Booking
+		state string
+	}{{held, store.Scheduled}, {unwanted, store.Cancelled}, {scheduled, store.Cancelled}} {
+		if got := f.booking(c.b.ID).State; got != c.state {
+			t.Errorf("the booking of %s is %s", c.b.Name, got)
+		}
+	}
 }
 
-// R-WJCC-FVXI
+// R-SOR5-DSMS
 func TestEngineStopped(t *testing.T) {
 	f := newFixture(t, noon).start()
 	held := f.hold(at(ownerZ, 2027, time.January, 4, 10), "Dana Green", ownerZ)
@@ -206,74 +212,79 @@ func TestEngineStopped(t *testing.T) {
 	f.want(f.post("/cancel?k="+held.Link, nil), "went-wrong", nil)
 	f.want(f.post("/owner/times", url.Values{"close": {"2027-01-05T15:00:00Z"}}, asOwner), "went-wrong", nil)
 	f.want(f.post("/owner/cancel?call="+held.ID, nil, asOwner), "went-wrong", nil)
-	f.want(f.get("/confirm?k="+held.Link), "confirm", confirmData(held, ownerZ))
-	f.want(f.get("/cancel?k="+held.Link), "manage", manageData(held, ownerZ))
+	if got := f.booking(held.ID); got != held {
+		t.Errorf("the hold went from %+v to %+v", held, got)
+	}
 }
 
-// R-JYSH-MRDJ R-WZ71-EWKJ
-func TestCalendarOrFull(t *testing.T) {
+// R-3HWA-QOA7 R-K2G6-S2LM R-JYSH-MRDJ
+func TestTakenAnswer(t *testing.T) {
+	const denver, tokyo = "America/Denver", "Asia/Tokyo"
 	f := newFixture(t, noon)
 	hour := at(ownerZ, 2027, time.January, 4, 9)
 	f.open(hour)
-	week := [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}}
-	shown := func(zone string, s ...data) data {
-		date := hour.In(zoneOf(zone)).Format("January 2")
-		return calendar(zone, workdays, week, slots{date: s})
+	shown := func(zone string, s data) data {
+		return calendar(zone, workdays, [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}},
+			slots{hour.In(zoneOf(zone)).Format("January 2"): {s}})
 	}
 
-	f.want(f.get("/"), "went-wrong", nil) // no pass has ended
-	f.want(f.get("/?zone=Asia/Tokyo"), "went-wrong", nil)
+	// An hour never opened is refused as taken, whether or not a pass has ended.
+	const never = "/details?time=2027-01-05T15:00:00Z"
+	f.want(f.get(never), "went-wrong", nil)
+	f.want(f.post(never, typedForm("Dana")), "went-wrong", nil)
 	f.start()
-	f.want(f.get("/"), "calendar", shown(ownerZ, free(hour, ownerZ)).with("ZoneChosen", false))
-	f.want(f.get("/?zone="), "calendar", shown(ownerZ, free(hour, ownerZ)).with("ZoneChosen", false))
-	f.want(f.get("/?zone=Asia/Tokyo"), "calendar", shown("Asia/Tokyo", free(hour, "Asia/Tokyo")))
-	f.want(f.get("/?zone=America/Chicago"), "calendar", shown(ownerZ, free(hour, ownerZ)))
-	for _, unknown := range []string{"Nowhere/At_All", "Local", "../etc"} {
-		f.want(f.get("/?zone="+url.QueryEscape(unknown)), "calendar", shown(ownerZ, free(hour, ownerZ)))
+	f.want(f.get(never), "calendar-taken", shown(ownerZ, free(hour, ownerZ)))
+	f.want(f.post(never, typedForm("Dana")), "calendar-taken", shown(ownerZ, free(hour, ownerZ)))
+	for zone, want := range map[string]string{denver: denver, tokyo: tokyo, "": ownerZ, "Nowhere/At_All": ownerZ, "Local": ownerZ, "../etc": ownerZ} {
+		target := never + "&zone=" + url.QueryEscape(zone)
+		f.want(f.get(target), "calendar-taken", shown(want, free(hour, want)))
+		// Here a form field named zone is nothing.
+		form := typedForm("Dana")
+		form.Set("zone", "Europe/Paris")
+		f.want(f.post(target, form), "calendar-taken", shown(want, free(hour, want)))
 	}
 
 	f.google.fail(http.StatusInternalServerError)
 	f.pass()
-	f.want(f.get("/"), "went-wrong", nil)
+	f.want(f.get(never), "went-wrong", nil)
+	f.want(f.post(never, typedForm("Dana")), "went-wrong", nil)
 	f.google.fail(0)
 	f.pass()
-	f.want(f.get("/"), "calendar", shown(ownerZ, free(hour, ownerZ)).with("ZoneChosen", false))
+	f.want(f.get(never), "calendar-taken", shown(ownerZ, free(hour, ownerZ)))
 	f.hold(hour, "Dana Green", ownerZ)
-	f.want(f.get("/"), "calendar-full", shown(ownerZ, taken(hour, ownerZ)).with("ZoneChosen", false))
+	f.want(f.get(never), "calendar-full", shown(ownerZ, taken(hour, ownerZ)))
+	f.want(f.get(never+"&zone="+tokyo), "calendar-full", shown(tokyo, taken(hour, tokyo)))
 	f.setClock(hour)
 	f.pass()
-	f.want(f.get("/"), "calendar-full", calendar(ownerZ, workdays, nil, nil).with("ZoneChosen", false))
+	f.want(f.get(never), "calendar-full", calendar(ownerZ, workdays, nil, nil))
 }
 
-// R-WGWJ-OCG4
+// R-3BSS-TTKQ
 func TestYearIsTheOwners(t *testing.T) {
 	f := newFixture(t, time.Date(2027, time.January, 1, 3, 0, 0, 0, time.UTC))
 	f.want(f.get("/nope"), "notfound", data{"CalendarURL": "/", "Year": 2026})
 	f.setClock(time.Date(2027, time.January, 1, 7, 0, 0, 0, time.UTC))
 	f.want(f.get("/nope"), "notfound", data{"CalendarURL": "/", "Year": 2027})
-	f.want(f.get("/"), "went-wrong", data{"Year": 2027})
+	f.want(f.getTaken(ownerZ), "went-wrong", data{"Year": 2027})
 }
 
-// R-WGWJ-OCG4
+// R-3BSS-TTKQ
 func TestEveryPage(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon, limits(1000, 2))
-	f.want(f.get("/"), "went-wrong", nil)
+	f.want(f.getTaken(denver), "went-wrong", nil)
 	f.start()
-	f.want(f.get("/"), "calendar-full", calendar(ownerZ, workdays, nil, nil).with("ZoneChosen", false))
+	f.want(f.getTaken(denver), "calendar-full", calendar(denver, workdays, nil, nil))
 	first, second := at(ownerZ, 2027, time.January, 4, 9), at(ownerZ, 2027, time.January, 5, 9)
 	f.open(first, second)
 	week := [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}}
 	open := slots{"January 4": {free(first, denver)}, "January 5": {free(second, denver)}}
-	f.want(f.get("/?zone=America/Denver"), "calendar", calendar(denver, workdays, week, open))
 	f.want(f.get("/details?time=2027-01-06T15:00:00Z&zone=America/Denver"), "calendar-taken", calendar(denver, workdays, week, open))
 	const target = "/details?time=2027-01-04T15%3A00%3A00Z&zone=America%2FDenver"
 	f.want(f.get(target), "details", detailsData(first, denver, ""))
 	w := f.post(target, typedForm("Dana"))
 	dana := *f.records()[0].Booking
 	f.want(w, "check-email", data{"Email": "dana@example.com", "FixURL": target + "&fix=" + dana.Fix})
-	f.want(f.get("/confirm?k="+dana.Link), "confirm", confirmData(dana, denver))
-	f.want(f.get("/cancel?k="+dana.Link), "manage", manageData(dana, denver))
 
 	sam := f.hold(at(ownerZ, 2027, time.January, 6, 9), "Sam Reed", denver)
 	f.want(f.post("/details?time=2027-01-05T15:00:00Z", typedForm("Kim")), "too-many", nil)
@@ -287,30 +298,119 @@ func TestEveryPage(t *testing.T) {
 	f.want(f.get("/owner", as("another", "another@example.com")), "not-owner", data{"Email": "another@example.com", "CalendarURL": "/"})
 	f.want(f.get("/nope"), "notfound", data{"CalendarURL": "/"})
 	f.setClock(first.Add(time.Hour))
-	f.want(f.get("/confirm?k="+late.Link), "expired", leadsTo(denver))
-	f.want(f.get("/confirm?k="+dana.Link), "call-over", leadsTo(denver))
-	// The owner's page, the eighteenth, is TestOwnerScreen's.
+	f.want(f.post("/confirm?k="+late.Link, nil), "expired", leadsTo(denver))
+	f.want(f.post("/confirm?k="+dana.Link, nil), "call-over", leadsTo(denver))
+	// The owner's page, the fifteenth, is TestOwnerScreen's.
 }
 
-// R-K18A-EAUX R-JYSH-MRDJ
-func TestPostedZone(t *testing.T) {
-	f := newFixture(t, noon).start()
-	for posted, location := range map[string]string{
-		"America/New_York":               "/?zone=America%2FNew_York",
-		"America/Argentina/Buenos_Aires": "/?zone=America%2FArgentina%2FBuenos_Aires",
-		"UTC":                            "/?zone=UTC",
-		"Nowhere/At_All":                 "/?zone=America%2FChicago",
-		"Local":                          "/?zone=America%2FChicago",
-		"":                               "/?zone=America%2FChicago",
-	} {
-		f.wantRedirect(f.post("/", url.Values{"zone": {posted}}), http.StatusSeeOther, location)
-		zone, err := url.QueryUnescape(strings.TrimPrefix(location, "/?zone="))
-		if err != nil {
-			t.Fatal(err)
+// inEveryWeather runs check before a pass has ended, once one has, while Google
+// fails and while the store does.
+func (f *fixture) inEveryWeather(check func()) {
+	f.t.Helper()
+	ready := func(want bool) {
+		f.t.Helper()
+		if f.engine.Ready() != want {
+			f.t.Fatalf("the engine is ready: %v", !want)
 		}
-		f.want(f.get(location), "calendar-full", calendar(zone, workdays, nil, nil))
 	}
-	f.wantRedirect(f.post("/", nil), http.StatusSeeOther, "/?zone=America%2FChicago")
+	ready(false)
+	check()
+	f.start()
+	ready(true)
+	check()
+	f.db.SetFailing(true)
+	check()
+	f.db.SetFailing(false)
+	f.google.fail(http.StatusInternalServerError)
+	f.pass()
+	ready(false)
+	check()
+	f.db.SetFailing(true)
+	check()
+	f.db.SetFailing(false)
+}
+
+// R-3J47-4G0W R-3D0P-7LBF R-JYSH-MRDJ
+func TestPostedZone(t *testing.T) {
+	f := newFixture(t, noon)
+	const owners = siteURL + "?zone=America%2FChicago"
+	f.inEveryWeather(func() {
+		for posted, address := range map[string]string{
+			"America/New_York":               siteURL + "?zone=America%2FNew_York",
+			"America/Argentina/Buenos_Aires": siteURL + "?zone=America%2FArgentina%2FBuenos_Aires",
+			"UTC":                            siteURL + "?zone=UTC",
+			"Nowhere/At_All":                 owners,
+			"Local":                          owners,
+			"":                               owners,
+		} {
+			f.wantForward(f.post("/", url.Values{"zone": {posted}}), http.StatusSeeOther, address)
+			f.wantForward(f.post("/?zone=Asia/Tokyo", url.Values{"zone": {posted}}), http.StatusSeeOther, address)
+		}
+		f.wantForward(f.post("/", nil), http.StatusSeeOther, owners)
+		f.wantForward(f.post("/?zone=Asia/Tokyo", nil), http.StatusSeeOther, owners)
+	})
+}
+
+// R-3E8L-LD24 R-3D0P-7LBF R-JYSH-MRDJ
+func TestCalendarForwards(t *testing.T) {
+	f := newFixture(t, noon)
+	const owners = siteURL + "?zone=America%2FChicago"
+	f.inEveryWeather(func() {
+		for target, address := range map[string]string{
+			"/": siteURL, "/?zone=": siteURL, "/?other=UTC": siteURL,
+			"/?zone=America/New_York":   siteURL + "?zone=America%2FNew_York",
+			"/?zone=America%2FNew_York": siteURL + "?zone=America%2FNew_York",
+			"/?zone=UTC":                siteURL + "?zone=UTC",
+			"/?zone=America/Chicago":    owners,
+			"/?zone=Nowhere/At_All":     owners,
+			"/?zone=Local":              owners,
+			"/?zone=../etc":             owners,
+		} {
+			f.wantForward(f.get(target), http.StatusFound, address)
+		}
+	})
+}
+
+// R-3FGH-Z4ST R-3D0P-7LBF
+func TestLinksForward(t *testing.T) {
+	f := newFixture(t, noon.AddDate(0, 0, -14))
+	over := f.schedule(at(ownerZ, 2026, time.December, 21, 9), "Pat Past", ownerZ)
+	expired := f.hold(at(ownerZ, 2027, time.January, 4, 9), "Lee Late", ownerZ)
+	f.setClock(noon)
+	held := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Dana Green", "Asia/Tokyo")
+	scheduled := f.schedule(at(ownerZ, 2027, time.January, 6, 9), "Sam Reed", ownerZ)
+	cancelled := f.schedule(at(ownerZ, 2027, time.January, 7, 9), "Kim Lee", ownerZ)
+	if _, err := f.store.Cancel(context.Background(), cancelled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	gone := f.hold(at(ownerZ, 2027, time.January, 8, 9), "Ada Moss", ownerZ)
+	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	addresses := map[string]string{"/confirm": siteURL + "confirm/#k=", "/cancel": siteURL + "cancel/#k=", "/video-call.ics": siteURL + "calendar/#k="}
+	f.inEveryWeather(func() {
+		for path, page := range addresses {
+			for _, k := range []string{
+				held.Link, scheduled.Link, over.Link, expired.Link, cancelled.Link, gone.Link,
+				strings.Repeat("a", 26), "a b&c=d#e/é",
+			} {
+				w := f.get(path + "?k=" + url.QueryEscape(k))
+				f.wantForward(w, http.StatusFound, page+url.QueryEscape(k))
+				// The secret is in nothing the site, or anybody on the way, is told.
+				before, _, _ := strings.Cut(w.Header().Get("Location"), "#")
+				w.Header().Set("Location", before)
+				var told strings.Builder
+				if err := w.Header().Write(&told); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(told.String(), k) || strings.Contains(told.String(), url.QueryEscape(k)) {
+					t.Errorf("%s tells the secret: %q", path, told.String())
+				}
+			}
+			f.wantForward(f.get(path), http.StatusFound, page)
+			f.wantForward(f.get(path+"?k="), http.StatusFound, page)
+		}
+	})
 }
 
 // R-K2G6-S2LM
@@ -340,13 +440,13 @@ func TestWeeks(t *testing.T) {
 		{"January 4", "January 5", "January 6", "January 7", "January 8"},
 		{"January 11", "January 12", "January 13", "January 14", "January 15"},
 	}
-	f.want(f.get("/?zone=America/Chicago"), "calendar", calendar(ownerZ, workdays, weeks, slots{
+	f.want(f.getTaken(ownerZ), "calendar-taken", calendar(ownerZ, workdays, weeks, slots{
 		"December 30": {taken(soon, ownerZ), free(late, ownerZ)},
 		"December 31": {taken(held, ownerZ), taken(scheduled, ownerZ), taken(blocked, ownerZ)},
 		"January 11":  {free(far, ownerZ)},
 	}))
 	const tokyo = "Asia/Tokyo"
-	f.want(f.get("/?zone=Asia/Tokyo"), "calendar", calendar(tokyo, workdays, weeks, slots{
+	f.want(f.getTaken(tokyo), "calendar-taken", calendar(tokyo, workdays, weeks, slots{
 		"December 31": {taken(soon, tokyo), free(late, tokyo)},
 		"January 1":   {taken(held, tokyo), taken(scheduled, tokyo), taken(blocked, tokyo)},
 		"January 12":  {free(far, tokyo)},
@@ -360,20 +460,20 @@ func TestWeekendColumns(t *testing.T) {
 
 	early := at(ownerZ, 2027, time.January, 4, 0)
 	f.open(early)
-	f.want(f.get("/?zone=Pacific/Honolulu"), "calendar", calendar(honolulu, append(slices.Clone(workdays), "Sunday"),
+	f.want(f.getTaken(honolulu), "calendar-taken", calendar(honolulu, append(slices.Clone(workdays), "Sunday"),
 		[][]string{{"December 28", "December 29", "December 30", "December 31", "January 1", "January 3"}},
 		slots{"January 3": {free(early, honolulu)}}))
 	f.close(early)
 
 	friday := at(ownerZ, 2027, time.January, 8, 9)
 	f.open(friday)
-	f.want(f.get("/?zone=Asia/Tokyo"), "calendar", calendar(tokyo, append(slices.Clone(workdays), "Saturday"),
+	f.want(f.getTaken(tokyo), "calendar-taken", calendar(tokyo, append(slices.Clone(workdays), "Saturday"),
 		[][]string{{"January 4", "January 5", "January 6", "January 7", "January 8", "January 9"}},
 		slots{"January 9": {free(friday, tokyo)}}))
 
 	sunday := at(tokyo, 2027, time.January, 17, 8)
 	f.open(sunday)
-	f.want(f.get("/?zone=Asia/Tokyo"), "calendar", calendar(tokyo, append(slices.Clone(workdays), "Saturday", "Sunday"),
+	f.want(f.getTaken(tokyo), "calendar-taken", calendar(tokyo, append(slices.Clone(workdays), "Saturday", "Sunday"),
 		[][]string{
 			{"January 4", "January 5", "January 6", "January 7", "January 8", "January 9", "January 10"},
 			{"January 11", "January 12", "January 13", "January 14", "January 15", "January 16", "January 17"},
@@ -386,7 +486,7 @@ func TestWeeksAcrossDaylightSaving(t *testing.T) {
 	f := newFixture(t, at(ownerZ, 2026, time.October, 26, 9)).start()
 	before, after := at(ownerZ, 2026, time.October, 30, 10), at(ownerZ, 2026, time.November, 9, 10)
 	f.open(before, after)
-	f.want(f.get("/?zone=America/Chicago"), "calendar", calendar(ownerZ, workdays, [][]string{
+	f.want(f.getTaken(ownerZ), "calendar-taken", calendar(ownerZ, workdays, [][]string{
 		{"October 26", "October 27", "October 28", "October 29", "October 30"},
 		{"November 2", "November 3", "November 4", "November 5", "November 6"},
 		{"November 9", "November 10", "November 11", "November 12", "November 13"},
@@ -395,7 +495,7 @@ func TestWeeksAcrossDaylightSaving(t *testing.T) {
 	g := newFixture(t, at(ownerZ, 2027, time.March, 8, 9)).start()
 	before, after = at(ownerZ, 2027, time.March, 12, 10), at(ownerZ, 2027, time.March, 22, 10)
 	g.open(before, after)
-	g.want(g.get("/?zone=America/Chicago"), "calendar", calendar(ownerZ, workdays, [][]string{
+	g.want(g.getTaken(ownerZ), "calendar-taken", calendar(ownerZ, workdays, [][]string{
 		{"March 8", "March 9", "March 10", "March 11", "March 12"},
 		{"March 15", "March 16", "March 17", "March 18", "March 19"},
 		{"March 22", "March 23", "March 24", "March 25", "March 26"},
@@ -421,23 +521,15 @@ func typedForm(name string) url.Values {
 // leadsTo is the data of a page with the calendar in a zone and nothing more.
 func leadsTo(zone string) data { return data{"CalendarURL": "/?zone=" + url.QueryEscape(zone)} }
 
-func confirmData(b store.Booking, zone string) data {
-	return data{"When": when.At(b.Start, zoneOf(zone)), "ConfirmURL": "/confirm?k=" + b.Link, "CancelURL": "/cancel?k=" + b.Link}
-}
-
 func scheduledData(b store.Booking, zone string) data {
 	return data{"When": when.At(b.Start, zoneOf(zone))}
-}
-
-func manageData(b store.Booking, zone string) data {
-	return data{"When": when.At(b.Start, zoneOf(zone)), "CancelURL": "/cancel?k=" + b.Link}
 }
 
 func (d data) of(name, email, phone, note string) data {
 	return d.with("Name", name).with("Email", email).with("Phone", phone).with("Note", note)
 }
 
-// R-XN3E-UU67 R-XOBB-8LWW R-WZ71-EWKJ R-JYSH-MRDJ
+// R-XN3E-UU67 R-XOBB-8LWW R-3HWA-QOA7 R-JYSH-MRDJ
 func TestGetDetails(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon)
@@ -625,7 +717,7 @@ func TestPostDetailsWithProblems(t *testing.T) {
 	f.want(f.post(target, nil), "went-wrong", nil)
 }
 
-// R-XQR4-05EA R-WZ71-EWKJ
+// R-XQR4-05EA R-3HWA-QOA7
 func TestPostDetailsAnswers(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon, limits(1000, 3)).start()
@@ -831,7 +923,7 @@ func TestCookies(t *testing.T) {
 	// No other answer sets one.
 	answers := map[string]*httptest.ResponseRecorder{
 		"the held form": f.get(target, browser(w)), "the typed form": f.get(second, browser(met)), "a correction's form": f.get(target + "&fix=" + b.Fix),
-		"the confirm page": f.get("/confirm?k=" + b.Link), "the cancel page": f.get("/cancel?k=" + b.Link),
+		"the confirm link": f.get("/confirm?k=" + b.Link), "the cancel link": f.get("/cancel?k=" + b.Link),
 		"a form with problems": f.post(second, nil), "a taken hour": f.post(target, typedForm("Kim")),
 		"too many": f.post(second, typedForm("Kim")), "a call already": f.post(second, typedForm("Sam")), "no hour": f.post("/details", typedForm("Kim")),
 	}
@@ -1014,7 +1106,7 @@ func TestBackToOnesOwnHold(t *testing.T) {
 		slots{"January 4": {taken(start, denver)}, "January 5": {free(other, denver)}, "January 6": {free(sam.Start, denver)}}))
 }
 
-// R-WT3J-I1V2
+// R-3KC3-I7RL R-3LJZ-VZIA R-3MRW-9R8Z
 func TestStatePages(t *testing.T) {
 	const denver, tokyo = "America/Denver", "Asia/Tokyo"
 	f := newFixture(t, noon).start()
@@ -1035,7 +1127,6 @@ func TestStatePages(t *testing.T) {
 	both := func(link, page string, d data) {
 		t.Helper()
 		for _, path := range []string{"/confirm", "/cancel"} {
-			f.want(f.get(path+link), page, d)
 			f.want(f.post(path+link, nil), page, d)
 		}
 	}
@@ -1065,17 +1156,16 @@ func TestStatePages(t *testing.T) {
 	}
 }
 
-// R-WUBF-VTLR R-WVJC-9LCG
+// R-3LJZ-VZIA R-3KC3-I7RL R-SOR5-DSMS
 func TestConfirm(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
 	b := f.hold(at(ownerZ, 2027, time.January, 4, 9), "Dana Green", denver)
 	target := "/confirm?k=" + b.Link
-	f.want(f.get(target), "confirm", confirmData(b, denver))
+	f.wantNotFound(f.post("/confirm", url.Values{"k": {b.Link}}))
 
 	f.google.fail(http.StatusInternalServerError)
 	f.want(f.post(target, nil), "went-wrong", nil)
-	f.want(f.get(target), "confirm", confirmData(b, denver))
 	if got := f.booking(b.ID); got.State != store.Held || !got.HoldEnds.Equal(b.HoldEnds) || got.Link != b.Link {
 		t.Errorf("the hold went from %+v to %+v", b, got)
 	}
@@ -1083,17 +1173,17 @@ func TestConfirm(t *testing.T) {
 	for range 2 {
 		f.want(f.post(target, nil), "scheduled", scheduledData(b, denver))
 	}
-	f.want(f.get(target), "scheduled", scheduledData(b, denver))
 	if !f.google.has(b.ID) || f.booking(b.ID).State != store.Scheduled {
 		t.Error("the call is not on the calendar")
 	}
+	f.google.fail(http.StatusInternalServerError)
+	f.want(f.post(target, nil), "scheduled", scheduledData(b, denver))
+	f.google.fail(0)
 
 	blocked := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
 	f.google.add("dentist", blocked.Start, blocked.Start.Add(time.Hour))
 	for range 2 {
 		f.want(f.post("/confirm?k="+blocked.Link, nil), "time-taken", leadsTo(denver))
-		f.want(f.get("/confirm?k="+blocked.Link), "time-taken", leadsTo(denver))
-		f.want(f.get("/cancel?k="+blocked.Link), "time-taken", leadsTo(denver))
 	}
 
 	// One that ends while Google is asked is answered as it is by then.
@@ -1105,7 +1195,7 @@ func TestConfirm(t *testing.T) {
 	f.want(f.post("/confirm?k="+late.Link, nil), "expired", leadsTo(denver))
 }
 
-// R-WWR8-ND35
+// R-3MRW-9R8Z R-3KC3-I7RL
 func TestCancel(t *testing.T) {
 	const denver = "America/Denver"
 	for _, answering := range []bool{true, false} {
@@ -1116,28 +1206,32 @@ func TestCancel(t *testing.T) {
 			f.google.fail(http.StatusInternalServerError)
 			f.pass()
 		}
+		f.wantNotFound(f.post("/cancel", url.Values{"k": {held.Link}}))
 		for _, b := range []store.Booking{held, scheduled} {
 			target := "/cancel?k=" + b.Link
-			f.want(f.get(target), "manage", manageData(b, denver))
 			if got := f.booking(b.ID).State; got != b.State {
-				t.Errorf("opening the link made it %s", got)
+				t.Errorf("before the press it is %s", got)
 			}
-			f.want(f.post(target, nil), "cancelled", leadsTo(denver))
-			if got := f.booking(b.ID).State; got != store.Cancelled {
-				t.Errorf("it is %s", got)
+			for range 2 {
+				f.want(f.post(target, nil), "cancelled", leadsTo(denver))
+				if got := f.booking(b.ID).State; got != store.Cancelled {
+					t.Errorf("it is %s", got)
+				}
 			}
-			f.want(f.get(target), "cancelled", leadsTo(denver))
-			f.want(f.post(target, nil), "cancelled", leadsTo(denver))
+		}
+		// The held time is free at once: another visitor can hold it.
+		if _, err := f.store.Hold(context.Background(), store.Request{Start: held.Start, Name: "Kim", Email: "kim@example.com", Zone: denver}); err != nil {
+			t.Errorf("the time is not free: %v", err)
 		}
 		f.google.fail(0)
 		f.pass()
-		f.want(f.get("/?zone=America/Denver"), "calendar", calendar(denver, workdays,
+		f.want(f.getTaken(denver), "calendar-taken", calendar(denver, workdays,
 			[][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}},
-			slots{"January 4": {free(held.Start, denver)}, "January 5": {free(scheduled.Start, denver)}}))
+			slots{"January 4": {taken(held.Start, denver)}, "January 5": {free(scheduled.Start, denver)}}))
 	}
 }
 
-// R-WWR8-ND35
+// R-3MRW-9R8Z
 func TestCancelOfAStartedCall(t *testing.T) {
 	const denver = "America/Denver"
 	f := newFixture(t, noon).start()
@@ -1149,46 +1243,6 @@ func TestCancelOfAStartedCall(t *testing.T) {
 	f.want(f.post(target, nil), "call-over", leadsTo(denver))
 	if got := f.booking(b.ID); got != b {
 		t.Errorf("the call went from %+v to %+v", b, got)
-	}
-}
-
-// R-WXZ5-14TU
-func TestCalendarFile(t *testing.T) {
-	const denver, path = "America/Denver", "/video-call.ics?k="
-	f := newFixture(t, noon).start()
-	scheduled := f.schedule(at(ownerZ, 2027, time.January, 4, 9), "Dana Green", denver)
-	held := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
-	cancelled := f.schedule(at(ownerZ, 2027, time.January, 6, 9), "Kim Lee", denver)
-	if _, err := f.store.Cancel(context.Background(), cancelled.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	gone := f.hold(at(ownerZ, 2027, time.January, 7, 9), "Pat Park", denver)
-	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.want(f.get(path+held.Link), "confirm", confirmData(held, denver))
-	for _, now := range []time.Time{noon, scheduled.Start.Add(-time.Second), scheduled.Start, scheduled.Start.Add(time.Hour - time.Second)} {
-		f.setClock(now)
-		w := f.get(path + scheduled.Link)
-		if want := entry.File(mails.Entry(f.settings, scheduled), now); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
-			t.Errorf("answered %d %q, want %q", w.Code, w.Body, want)
-		}
-		for key, value := range map[string]string{"Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin"} {
-			if got := w.Header().Values(key); !slices.Equal(got, []string{value}) {
-				t.Errorf("%s %q, want %q", key, got, value)
-			}
-		}
-		if got := w.Header().Values("Content-Disposition"); len(got) != 0 {
-			t.Errorf("Content-Disposition %q", got)
-		}
-	}
-	f.setClock(scheduled.Start.Add(time.Hour))
-	f.want(f.get(path+scheduled.Link), "call-over", leadsTo(denver))
-	f.want(f.get(path+held.Link), "expired", leadsTo(denver))
-	f.want(f.get(path+cancelled.Link), "cancelled", leadsTo(denver))
-	f.want(f.get(path+gone.Link), "time-taken", leadsTo(denver))
-	for _, link := range []string{scheduled.ID, strings.Repeat("a", 26), ""} {
-		f.wantNotFound(f.get(path + link))
 	}
 }
 
@@ -1215,9 +1269,9 @@ func TestBodies(t *testing.T) {
 		t.Errorf("the records changed: %+v", list)
 	}
 
-	f.wantRedirect(f.do(http.MethodPost, "/", filler("zone=UTC", 65536)), http.StatusSeeOther, "/?zone=UTC")
+	f.wantForward(f.do(http.MethodPost, "/", filler("zone=UTC", 65536)), http.StatusSeeOther, siteURL+"?zone=UTC")
 	multipart := "--x\r\nContent-Disposition: form-data; name=\"zone\"\r\n\r\nUTC\r\n--x--\r\n"
-	f.wantRedirect(f.do(http.MethodPost, "/", multipart, header("Content-Type", "multipart/form-data; boundary=x")), http.StatusSeeOther, "/?zone=UTC")
+	f.wantRedirect(f.do(http.MethodPost, "/", multipart, header("Content-Type", "multipart/form-data; boundary=x")), http.StatusSeeOther, siteURL+"?zone=UTC")
 	f.do(http.MethodPost, details, filler(person, 65536))
 	if b := f.records()[0].Booking; b == nil || b.Name != "Kim" {
 		t.Errorf("a body of 65536 bytes made %+v", b)

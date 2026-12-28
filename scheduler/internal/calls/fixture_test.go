@@ -41,7 +41,6 @@ import (
 const (
 	account  = "account@example.com"
 	token    = "made-up-access-token-of-some-length"
-	ownBase  = "https://scheduler.example.com"
 	patience = 20 * time.Second
 	notice   = 48 * time.Hour
 )
@@ -508,7 +507,6 @@ type world struct {
 	store    *store.Store
 	google   *fakeGoogle
 	settings settings.Settings
-	services string
 	writer   *telemetry.Writer
 	capture  *telemetry.Capture
 	cfg      calls.Config
@@ -534,7 +532,7 @@ func newWorldWith(t *testing.T, noticeHours int) *world {
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
 			GoogleAccount: account, NoticeHours: noticeHours,
-			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20,
+			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20, SiteURL: "https://example.com/schedule/",
 		},
 	}
 	dir, err := os.MkdirTemp("", "sc")
@@ -553,8 +551,6 @@ func newWorldWith(t *testing.T, noticeHours int) *world {
 	t.Cleanup(func() { _ = w.db.Close() })
 	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, Notice: w.settings.Notice(), RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
 
-	w.services = filepath.Join(dir, "services.json")
-	w.address(ownBase)
 	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w.capture, Stderr: io.Discard, Now: w.clock.Now})
 	t.Cleanup(func() { w.writer.Shutdown(context.Background(), "test over") })
 
@@ -564,7 +560,7 @@ func newWorldWith(t *testing.T, noticeHours int) *world {
 			HTTP: &http.Client{Transport: w.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
 			Account: account, Telemetry: w.writer, Now: w.clock.Now,
 		}),
-		Settings: w.settings, ServicesPath: w.services, Telemetry: w.writer, Now: w.clock.Now,
+		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now,
 		After: func(d time.Duration) <-chan time.Time {
 			w.ended <- d
 			return w.tick
@@ -586,19 +582,6 @@ func over() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
-}
-
-// address writes the services file with that address as the scheduler's own.
-func (w *world) address(base string) {
-	w.t.Helper()
-	entry := func(name, url string) map[string]any {
-		return map[string]any{"name": name, "url": url, "description": "", "socket": "", "enabled": true, "mcp": false}
-	}
-	raw, err := json.Marshal(map[string]any{"services": []any{
-		entry("auth", "https://auth.example.com"), entry("scheduler", base),
-	}})
-	w.must(err)
-	w.must(os.WriteFile(w.services, raw, 0o600))
 }
 
 func (w *world) must(err error) {
@@ -796,9 +779,19 @@ func (w *world) finished(result string) []string {
 // built is an email as mails.Build writes it now.
 func (w *world) built(kind string, b store.Booking) string {
 	w.t.Helper()
-	raw, err := mails.Build(mails.Config{Settings: w.settings, Base: ownBase}, kind, b, w.clock.Now())
+	raw, err := mails.Build(w.settings, kind, b, w.clock.Now())
 	w.must(err)
 	return string(raw)
+}
+
+// putOff has the email due now wait for its next attempt, none of the engine's
+// doing.
+func (w *world) putOff() {
+	w.t.Helper()
+	m, due, err := w.store.NextMail(w.t.Context())
+	w.must(err)
+	wantEqual(w.t, "an email is due", due, true)
+	w.must(w.store.MailFailed(w.t.Context(), m.ID, false))
 }
 
 func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {

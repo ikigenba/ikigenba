@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -38,6 +39,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
+	visitorcalls "github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -110,8 +112,8 @@ func TestRunLifecycle(t *testing.T) {
 		t.Fatalf("server %v", info)
 	}
 	r.passed(t, 1)
-	if status, _, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusOK {
-		t.Fatalf("calendar %d", status)
+	if state := r.calendar(t); state != visitorcalls.StateCalendarFull {
+		t.Fatalf("calendar %q", state)
 	}
 	if code := r.stop(t); code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
@@ -178,8 +180,8 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	r.open(t, "1999-01-14", "1999-01-14", 10, 11)
 	later := start.AddDate(0, 0, 7)
 	bookable := func(start time.Time) bool {
-		_, body, _ := r.do(t, http.MethodGet, "/?zone=America%2FChicago", nil, identity.Caller{})
-		return strings.Contains(body, url.QueryEscape(when.ID(start)))
+		_, body, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
+		return strings.Contains(body, when.ID(start))
 	}
 	if !bookable(start) || !bookable(later) {
 		t.Fatal("an hour 49 hours away is not bookable")
@@ -609,7 +611,7 @@ func TestRunDatabaseOpenFailure(t *testing.T) {
 	}
 }
 
-// R-VRAN-N5VJ
+// R-LNLP-6UZF
 func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	r := newRig(t)
 	queued := make(chan string, 1)
@@ -633,21 +635,15 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	}
 	r.ready(t)
 	r.passed(t, 1)
-	if status, _, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusOK {
-		t.Fatal(status)
+	if state := r.calendar(t); state != visitorcalls.StateCalendarFull {
+		t.Fatalf("calendar %q", state)
 	}
 	r.stop(t)
 	assertNoNotification(t, r.notify)
 }
 
-// wentWrong is the page a run answers when anything fails on its side.
-func wentWrong(t *testing.T) string {
-	t.Helper()
-	return plainPage(t, "went-wrong")
-}
-
-// plainPage is a page of a run's that shows nothing but the owner.
-func plainPage(t *testing.T, name string) string {
+// tooManyPage is the page a run answers a visitor at a limit.
+func tooManyPage(t *testing.T) string {
 	t.Helper()
 	set, err := template.ParseFS(scheduler.Assets(), "*.html")
 	if err != nil {
@@ -656,13 +652,13 @@ func plainPage(t *testing.T, name string) string {
 	env := settingsEnv()
 	s := settings.Settings{OwnerName: env["SCHEDULER_OWNER_NAME"], OwnerEmail: env["SCHEDULER_OWNER_EMAIL"], OwnerPhone: env["SCHEDULER_OWNER_PHONE"]}
 	var page strings.Builder
-	if err := set.ExecuteTemplate(&page, name, map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
+	if err := set.ExecuteTemplate(&page, "too-many", map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
 		t.Fatal(err)
 	}
 	return page.String()
 }
 
-// R-VRAN-N5VJ
+// R-LNLP-6UZF
 func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 	// While Google is silent the first pass has not ended, whatever else is
 	// missing.
@@ -690,8 +686,8 @@ func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 			} else {
 				r.launch()
 			}
-			if status, body, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusServiceUnavailable || body != wentWrong(t) {
-				t.Fatalf("answered %d, %q", status, body)
+			if state := r.calendar(t); state != visitorcalls.StateWentWrong {
+				t.Fatalf("calendar %q", state)
 			}
 			r.stop(t)
 			assertNoNotification(t, r.notify)
@@ -1069,6 +1065,79 @@ func TestRunServesItsPagesWithItsServicesFile(t *testing.T) {
 	}
 }
 
+var webAddress = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+// R-R0HK-IVMQ
+func TestRunLeadsVisitorsToTheSite(t *testing.T) {
+	const (
+		origin = "https://robin.example.net"
+		site   = origin + "/calls/"
+	)
+	for name, change := range map[string]func(t *testing.T, r *rig){
+		"its own entry": func(*testing.T, *rig) {},
+		"an entry with no address": func(t *testing.T, r *rig) {
+			r.env[services.Variable] = servicesFile(t, entry("scheduler", "", ""))
+		},
+		"no entry":             func(t *testing.T, r *rig) { r.env[services.Variable] = servicesFile(t) },
+		"no services file":     func(t *testing.T, r *rig) { r.env[services.Variable] = filepath.Join(t.TempDir(), "absent") },
+		"no services variable": func(_ *testing.T, r *rig) { delete(r.env, services.Variable) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.env["SCHEDULER_SITE_URL"] = site
+			change(t, r)
+			r.start(t)
+			r.passed(t, 1)
+			r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+			hold := func(start time.Time) {
+				t.Helper()
+				r.ask(t, "/visitor/hold", origin, map[string]string{"time": when.ID(start), "name": visitor.name, "email": visitor.email})
+			}
+			hold(callStart)
+			r.ask(t, "/visitor/confirm", origin, map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])})
+			r.sentTo(t, 3)
+			hold(callStart.Add(time.Hour)) // so the scheduled email goes again
+			r.sentTo(t, 4)
+			r.clock(callStart.Add(-calls.RemindBefore))
+			r.pass(t)
+			r.sentTo(t, 5)
+			r.call(t, "cancel_call", map[string]string{"call": r.times(t)[when.ID(callStart)].Call.ID})
+			emails := r.sentTo(t, 7)
+			r.stop(t)
+
+			kinds := []string{}
+			for i, finished := range r.sink.named("mail.finished") {
+				kind := fmt.Sprint(finished.Attrs["kind"])
+				if strings.HasPrefix(kind, "owner-") {
+					continue
+				}
+				kinds = append(kinds, kind)
+				for _, text := range partsOf(t, emails[i]) {
+					if strings.Contains(text, ownBase) {
+						t.Errorf("%s holds the scheduler's own address", kind)
+					}
+					pages := 0
+					for _, address := range webAddress.FindAllString(text, -1) {
+						switch {
+						case strings.HasPrefix(address, site):
+							pages++
+						case address == meetURL, strings.HasPrefix(address, "https://calendar.google.com/"), strings.HasPrefix(address, "https://outlook.office.com/"):
+						default:
+							t.Errorf("%s leads to %s", kind, address)
+						}
+					}
+					if pages == 0 {
+						t.Errorf("%s leads to no page of the site", kind)
+					}
+				}
+			}
+			if want := []string{store.MailConfirm, store.MailScheduled, store.MailAlready, store.MailReminder, store.MailCancelled}; !slices.Equal(kinds, want) {
+				t.Errorf("the visitor was sent %v; want %v", kinds, want)
+			}
+		})
+	}
+}
+
 // R-GVTM-TMWC
 func TestRunListenerFailure(t *testing.T) {
 	r := newRig(t)
@@ -1177,10 +1246,10 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 
 // asker is one of the two ways a visitor has to the scheduler. hold asks for an
 // hour, correcting the hold of fix unless that is empty, and returns the secret
-// the answer gives to correct the new one; look and file only ask.
+// the answer gives to correct the new one; look only asks.
 type asker struct {
-	hold                        func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string
-	look, confirm, file, cancel func(t *testing.T, r *rig, link string)
+	hold                  func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string
+	look, confirm, cancel func(t *testing.T, r *rig, link string)
 }
 
 func throughThePages() asker {
@@ -1201,8 +1270,7 @@ func throughThePages() asker {
 			}
 			return ""
 		},
-		look: send(http.MethodGet, "/confirm"), confirm: send(http.MethodPost, "/confirm"),
-		file: send(http.MethodGet, "/video-call.ics"), cancel: send(http.MethodPost, "/cancel"),
+		look: send(http.MethodGet, "/confirm"), confirm: send(http.MethodPost, "/confirm"), cancel: send(http.MethodPost, "/cancel"),
 	}
 }
 
@@ -1225,10 +1293,6 @@ func throughTheCalls() asker {
 			return given
 		},
 		look: send("/visitor/booking"), confirm: send("/visitor/confirm"), cancel: send("/visitor/cancel"),
-		file: func(t *testing.T, r *rig, link string) {
-			t.Helper()
-			r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+link, nil, identity.Caller{})
-		},
 	}
 }
 
@@ -1271,8 +1335,11 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 			if r.google.held() != 1 {
 				t.Fatal("the call is not on the calendar")
 			}
-			for _, secret := range []string{link, dead, fix} {
-				way.file(t, r, secret)
+			if status := r.file(t, link); status != http.StatusOK {
+				t.Fatalf("the calendar file answers %d", status)
+			}
+			for _, secret := range []string{dead, fix} {
+				r.file(t, secret)
 			}
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.clock(callStart.Add(-calls.RemindBefore))
@@ -1329,7 +1396,7 @@ func TestRunServesTheVisitorsCalls(t *testing.T) {
 	r.holds(t, callStart, store.Scheduled)
 
 	form := url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}}
-	if status, body, _ := r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), form, identity.Caller{}); status != http.StatusOK || body != plainPage(t, "too-many") {
+	if status, body, _ := r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), form, identity.Caller{}); status != http.StatusOK || body != tooManyPage(t) {
 		t.Fatalf("the page's request is answered %d, %q", status, body)
 	}
 }
@@ -1423,7 +1490,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			site := throughTheCalls()
 			site.hold(t, r, callStart.Add(2*time.Hour), another, held.Fix)
 			site.confirm(t, r, held.Link)
-			site.file(t, r, held.Link)
+			r.file(t, held.Link)
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.pass(t)
 			site.cancel(t, r, held.Link)

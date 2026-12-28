@@ -1,4 +1,5 @@
-// Package pages answers the visitor's pages and the owner's screen.
+// Package pages answers the owner's screen, forwards the visitor's old addresses
+// to the owner's site, and draws what a page opened before still needs.
 package pages
 
 import (
@@ -32,7 +33,6 @@ const maxBody = 65536
 const (
 	htmlType  = "text/html; charset=utf-8"
 	plainType = "text/plain; charset=utf-8"
-	entryType = "text/calendar; charset=utf-8"
 )
 
 // Config supplies what the pages show and act through.
@@ -117,11 +117,11 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 		case "/details":
 			h.getDetails(w, r)
 		case "/confirm":
-			h.getConfirm(w, r)
+			h.forwardLink(w, r, urls.SiteConfirm)
 		case "/cancel":
-			h.getCancel(w, r)
+			h.forwardLink(w, r, urls.SiteCancel)
 		case "/video-call.ics":
-			h.getEntry(w, r)
+			h.forwardLink(w, r, urls.SiteEntry)
 		case ownerPath:
 			h.getOwner(w, r)
 		default:
@@ -131,7 +131,7 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 	case http.MethodPost:
 		switch r.URL.Path {
 		case "/":
-			redirect(w, http.StatusSeeOther, urls.Calendar("", h.zone(form.Get("zone")).String()))
+			forward(w, r, urls.SiteCalendar(h.cfg.Settings.SiteURL, h.zone(form.Get("zone")).String()))
 		case "/details":
 			h.postDetails(w, r, form)
 		case "/confirm":
@@ -200,14 +200,10 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, name 
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	keepPrivate(w)
-	write(w, r, status, htmlType, body.Bytes())
-}
-
-// keepPrivate has nothing store an answer and no other site learn its address.
-func keepPrivate(w http.ResponseWriter) {
+	// Nothing stores a page, and no other site learns its address.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
+	write(w, r, status, htmlType, body.Bytes())
 }
 
 func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
@@ -220,22 +216,30 @@ func (h *handler) wentWrong(w http.ResponseWriter, r *http.Request) {
 }
 
 func write(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {
-	begin(w, status, contentType, len(body))
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
 }
 
-// begin sends all of an answer that comes before its body.
-func begin(w http.ResponseWriter, status int, contentType string, length int) {
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(length))
-	w.WriteHeader(status)
-}
-
 func redirect(w http.ResponseWriter, status int, location string) {
 	w.Header().Set("Location", location)
 	w.WriteHeader(status)
+}
+
+// forward sends a visitor on to the owner's site. Nothing keeps the answer, so
+// that the release running decides each time, and the site is not told the
+// address it came from, which may hold a secret.
+func forward(w http.ResponseWriter, r *http.Request, address string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	status := http.StatusFound
+	if r.Method == http.MethodPost {
+		status = http.StatusSeeOther
+	}
+	redirect(w, status, address)
 }
 
 // civil is the calendar date of t in zone, as midnight UTC. Dates are counted

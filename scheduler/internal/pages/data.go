@@ -58,21 +58,9 @@ type checkEmailPage struct {
 	Email, FixURL string
 }
 
-type confirmPage struct {
-	site
-	When                  when.Moment
-	ConfirmURL, CancelURL string
-}
-
 type scheduledPage struct {
 	site
 	When when.Moment
-}
-
-type managePage struct {
-	site
-	When      when.Moment
-	CancelURL string
 }
 
 type ownerPage struct {

@@ -13,7 +13,6 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
-	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
 
@@ -694,7 +693,7 @@ func TestReminders(t *testing.T) {
 			w.scheduled(thursday, "dana@example.com")
 			w.drain()
 			w.clock.set(c.now)
-			w.address("") // so that a reminder queued cannot be sent
+			w.google.fail(opSend, 500) // so that a reminder queued stays
 			w.start()
 			// One queued and then dropped as unwanted would count here too.
 			wantEqual(t, "reminders", reminders(w), len(c.want))
@@ -757,51 +756,44 @@ func TestReminders(t *testing.T) {
 }
 
 func TestMail(t *testing.T) {
-	// R-DBYW-3O4P
+	// R-LMDS-T38Q
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	t.Run("in turn", func(t *testing.T) {
 		w := newWorld(t)
-		w.held(hour(0), "a@example.com")
-		w.scheduled(hour(1), "b@example.com") // its confirmation is not wanted any more
-		w.held(hour(2), "c@example.com")
+		a := w.held(hour(0), "a@example.com")
+		b := w.scheduled(hour(1), "b@example.com") // its confirmation is not wanted any more
+		c := w.held(hour(2), "c@example.com")
 		w.start()
-		wantEqual(t, "sent", w.google.recipients(t), []string{"a@example.com", "b@example.com", w.settings.OwnerEmail, "c@example.com"})
+		wantEqual(t, "sent", w.google.messages(), []string{
+			w.built(store.MailConfirm, a), w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b), w.built(store.MailConfirm, c),
+		})
 		w.clock.advance(time.Hour)
 		wantEqual(t, "left", w.drain(), []string{})
 	})
-	t.Run("a failure", func(t *testing.T) {
-		w := newWorld(t)
-		w.held(hour(0), "a@example.com")
-		w.held(hour(1), "b@example.com")
-		tried := 0
-		w.google.on(opSend, func(context.Context, request) verdict {
-			if tried++; tried == 1 {
-				return verdict{status: 400}
-			}
-			return verdict{}
+	for name, failure := range map[string]verdict{"refused for what it is": {status: 400}, "failed": {status: 503}, "with no answer": {lost: true}} {
+		t.Run("one "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.held(hour(0), "a@example.com")
+			w.held(hour(1), "b@example.com")
+			tried := 0
+			w.google.on(opSend, func(context.Context, request) verdict {
+				if tried++; tried == 1 {
+					return failure
+				}
+				return verdict{}
+			})
+			w.start()
+			wantEqual(t, "sent", w.finished("sent"), []string{store.MailConfirm})
+			wantEqual(t, "tried", tried, 2)
+			w.pass()
+			wantEqual(t, "tried at once", tried, 2)
+			w.clock.advance(2 * time.Minute)
+			w.pass()
+			wantEqual(t, "tried", tried, 3)
+			sent := w.google.recipients(t)
+			wantEqual(t, "the last two sent", sent[len(sent)-2:], []string{"b@example.com", "a@example.com"})
 		})
-		w.start()
-		wantEqual(t, "sent", w.google.recipients(t), []string{"b@example.com"})
-		w.pass()
-		wantEqual(t, "tries at once", len(w.google.log(opSend)), 2)
-		w.clock.advance(2 * time.Minute)
-		w.pass()
-		wantEqual(t, "sent", w.google.recipients(t), []string{"b@example.com", "a@example.com"})
-	})
-	t.Run("one that cannot be built", func(t *testing.T) {
-		w := newWorld(t)
-		w.held(hour(0), "a@example.com")
-		call := w.scheduled(hour(1), "b@example.com")
-		w.address("")
-		w.start()
-		wantEqual(t, "refused", w.booking(call.ID).NotSent, false)
-		// A visitor's emails need the scheduler's address and an owner's not.
-		wantEqual(t, "sent", w.google.recipients(t), []string{w.settings.OwnerEmail})
-		w.address(ownBase)
-		w.clock.advance(2 * time.Minute)
-		w.pass()
-		wantEqual(t, "sent", w.google.recipients(t), []string{w.settings.OwnerEmail, "a@example.com", "b@example.com"})
-	})
+	}
 	t.Run("which of them Gmail refused", func(t *testing.T) {
 		for status, refused := range map[int]bool{400: true, 503: false, 403: false} {
 			w := newWorld(t)
@@ -906,7 +898,7 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailWhileGmailRefuses(t *testing.T) {
-	// R-DBYW-3O4P R-X2UQ-K7SM
+	// R-LMDS-T38Q R-X2UQ-K7SM
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	// next is the email due now, none of the clock's doing.
 	next := func(w *world) store.Mail {
@@ -963,19 +955,20 @@ func TestMailWhileGmailRefuses(t *testing.T) {
 		wantEqual(t, "tried", tried, 2)
 		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "failed", int64(1)})
 	})
-	t.Run("the rest go on", func(t *testing.T) {
+	t.Run("one not wanted is dropped all the same", func(t *testing.T) {
 		w := newWorld(t)
 		w.held(hour(0), "a@example.com")
 		w.google.fail(opSend, 403)
 		w.start()
 		w.scheduled(hour(1), "b@example.com")
-		// The first and the third cannot be built, the second is not wanted,
-		// the fourth is the owner's, which needs no address.
-		w.address("")
+		w.clock.advance(store.HoldFor)
 		w.pass()
-		wantEqual(t, "finished", results(w), []any{"failed", int64(1), "dropped", int64(0), "failed", int64(1)})
-		w.wantDenied("with the owner's email waiting", opSend, 403, "")
-		wantEqual(t, "the email due", next(w).Kind, store.MailOwnerScheduled)
+		// Neither confirmation is wanted any more, and the scheduled email is
+		// refused, so the owner's is not tried.
+		wantEqual(t, "finished", results(w), []any{"dropped", int64(0), "dropped", int64(0)})
+		w.wantDenied("with emails waiting", opSend, 403, "")
+		wantEqual(t, "tried", len(w.google.log(opSend)), 2)
+		wantEqual(t, "left", w.drain(), []string{store.MailScheduled, store.MailOwnerScheduled})
 	})
 }
 
@@ -1029,28 +1022,6 @@ func TestRefusalUndoesNothing(t *testing.T) {
 			wantEqual(t, "the call", w.booking(call.ID), call)
 		})
 	}
-}
-
-func TestMailAddress(t *testing.T) {
-	// R-DLQ3-5U29: what the engine gives Build as Base.
-	w := newWorld(t)
-	built := func(base, kind string, b store.Booking) string {
-		t.Helper()
-		raw, err := mails.Build(mails.Config{Settings: w.settings, Base: base}, kind, b, w.clock.Now())
-		w.must(err)
-		return string(raw)
-	}
-	hold := w.held(thursday, "a@example.com")
-	w.address(ownBase + "/") // the file's spelling; urls.Own's has no slash
-	w.start()
-	wantEqual(t, "a confirmation", w.google.messages(), []string{built(ownBase, store.MailConfirm, hold)})
-
-	// The file is read for each email, so a changed address is the next one's.
-	const moved = "https://moved.example.com"
-	w.address(moved)
-	hold = w.held(thursday.Add(time.Hour), "b@example.com")
-	w.pass()
-	wantEqual(t, "after a move", w.google.messages()[1:], []string{built(moved, store.MailConfirm, hold)})
 }
 
 func TestErrandsFollowACall(t *testing.T) {
@@ -1147,10 +1118,8 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 	}
 	w.google.fail(opSend, 500)
 	w.start()
-	w.address("")
 	w.clock.advance(2 * time.Minute)
 	w.pass()
-	w.address(ownBase)
 	w.google.on(opSend, nil)
 	w.clock.advance(4 * time.Minute)
 	w.pass()
