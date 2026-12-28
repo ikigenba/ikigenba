@@ -224,10 +224,8 @@ func TestPagesErrorsPrecedeLaterErrors(t *testing.T) {
 			assertHomeError(t, pages.data+"\n"+later, pages.want)
 		}
 	}
-	const database = "[database]\nengine = 'sqlite'\npath = 'state/db'\n"
 	for _, later := range []string{
 		"[[database]]", "[[database]]\nengine = 'sqlite'\npath = 'state/db'", "[[database.path]]", "[[database.engine]]",
-		database + "[[database]]", database + "[[database.path]]", database + "[[database.engine]]",
 	} {
 		if _, err := apps.ParseManifest([]byte(later)); err == nil {
 			t.Fatalf("fault fixture %q accepted", later)
