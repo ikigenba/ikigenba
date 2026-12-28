@@ -22,7 +22,7 @@ func guestsServiceBlock(name string, defaultService bool, hostName, apexName str
 	return strict[:browserStart] + browser
 }
 
-// R-UO9S-RW3U R-90HY-FFQX R-ULU0-0CMG R-UT5E-AZ2M
+// R-QCIK-K4QK R-Q8UV-ETIH R-ULU0-0CMG R-Q1JH-472B
 func TestRenderGuestsExactShapeAndBlockSelection(t *testing.T) {
 	for _, authState := range []string{"absent", "unrouted", "enabled", "disabled"} {
 		for _, guests := range []string{"", "guests = false\n", "guests = true\n"} {
@@ -71,7 +71,7 @@ func TestRenderGuestsExactShapeAndBlockSelection(t *testing.T) {
 	}
 }
 
-// R-UY0Z-U21E R-UQPL-JFL8 R-URXH-X7BX R-INKL-I1NN R-EO54-BQ44
+// R-QG69-PFYN R-QDQG-XWH9 R-Q0BK-QFBM R-QEYD-BO7Y R-EO54-BQ44
 func TestRenderGuestsIdentityAndRequestDirectives(t *testing.T) {
 	root := t.TempDir()
 	writeManifest(t, root, "auth", "app = 'auth'\n")

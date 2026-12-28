@@ -54,8 +54,11 @@ answered 401 too, with a Basic challenge so git asks for the token. An app
 whose manifest sets guests admits a request without a credential elsewhere,
 checked against auth's /check/open. Every app's block answers an OPTIONS
 request 204 itself, and grants cross-origin access with credentials to
-https://sites.<host.name> alone. Port 80 serves /.well-known/acme-challenge/
-from /var/www/acme and redirects everything else to https. Each custom domain
+https://sites.<host.name> alone. An app whose manifest has a [pages] table is
+different under the path it names: requests there are not checked against
+auth and reach the app with no identity and no cookie, and only the origin it
+names is granted access, without credentials. Port 80 serves
+/.well-known/acme-challenge/ from /var/www/acme and redirects everything else to https. Each custom domain
 'opsctl domain' holds answers under its own certificate: a primary name is
 proxied to sites with no sign-in, and a redirect name answers 301 to its
 primary.
@@ -166,7 +169,7 @@ server {
 `
 
 func TestNginxHelpIsExactAndInert(t *testing.T) {
-	// R-8WU9-A4IU
+	// R-HNNS-JNQ6
 	for _, uid := range []int{0, 1000} {
 		for _, option := range []string{"-h", "--help"} {
 			called := false

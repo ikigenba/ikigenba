@@ -19,7 +19,7 @@ import (
 )
 
 // R-97TC-Q273 R-9919-3TXS R-9A95-HLOH R-9BH1-VDF6 R-9COY-955V R-5JD4-BTQO
-// R-8Y25-NW9J R-8ZA2-1O08 R-90HY-FFQX R-91PU-T7HM R-945N-KQZ0 R-95DJ-YIPP R-96LG-CAGE
+// R-8Y25-NW9J R-8ZA2-1O08 R-91PU-T7HM
 func TestCustomDomainsExactBlocksLeaveFrameAndServicesUnchanged(t *testing.T) {
 	for _, state := range []string{"absent", "data-only", "unrouted", "active", "disabled"} {
 		for _, authenticated := range []bool{false, true} {

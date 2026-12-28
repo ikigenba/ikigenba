@@ -41,6 +41,58 @@ const defaultServers = "server {\n" +
 	"    ssl_reject_handshake on;\n" +
 	"}\n\n"
 
+const pagesMaps = `
+map "$ikigenba_pages_allowed $http_origin" $ikigenba_pages_origin {
+    default        "";
+    "~^(\S+) \1$" $http_origin;
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_methods {
+    default       "";
+    "~^OPTIONS ." "GET, POST";
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_headers {
+    default       "";
+    "~^OPTIONS ." "Content-Type";
+}
+
+map "$request_method $ikigenba_pages_origin" $ikigenba_pages_max_age {
+    default       "";
+    "~^OPTIONS ." "600";
+}
+`
+
+const pagesHeaders = `        add_header Access-Control-Allow-Origin  $ikigenba_pages_origin always;
+        add_header Access-Control-Allow-Methods $ikigenba_pages_methods always;
+        add_header Access-Control-Allow-Headers $ikigenba_pages_headers always;
+        add_header Access-Control-Max-Age       $ikigenba_pages_max_age always;
+        add_header Vary                         Origin always;
+
+        if ($request_method = OPTIONS) {
+            return 204;
+        }
+
+`
+
+const pagesProxyDirectives = `        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+        proxy_hide_header Access-Control-Max-Age;
+        proxy_hide_header Access-Control-Expose-Headers;
+        proxy_set_header  Host              $host;
+        proxy_set_header  X-Real-IP         $remote_addr;
+        proxy_set_header  X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header  X-Forwarded-Proto $scheme;
+        proxy_set_header  X-Request-Id      $request_id;
+        proxy_set_header  Origin            $http_origin;
+        proxy_set_header  X-User-Id         "";
+        proxy_set_header  X-User-Email      "";
+        proxy_set_header  Cookie            "";
+        proxy_set_header  Authorization     "";
+`
+
 const configurationPath = "etc/nginx/conf.d/ikigenba.conf"
 
 const authenticatorServiceName = "auth"
@@ -70,6 +122,7 @@ func Render(ctx context.Context, env host.Env, hostName, apexApp string) ([]byte
 		}
 		disabled[service.Name] = isDisabled
 	}
+	writePagesMaps(&output, routed)
 	writeServiceBlocks(&output, hostName, apexApp, apexName, routed, disabled)
 	writeDomainBlocks(&output, domains, isRouted("sites", routed), disabled["sites"])
 	return []byte(output.String()), nil
@@ -358,24 +411,85 @@ func writeHeaderBlock(output *strings.Builder, hostName, apexApp, apexName, defa
 func writeServiceBlocks(output *strings.Builder, hostName, apexApp, apexName string, routed []apps.Service, disabled map[string]bool) {
 	authenticated := isRouted(authenticatorServiceName, routed)
 	for _, service := range routed {
+		pages := servicePages(service)
 		writeServerPreamble(output, service, hostName, apexApp, apexName)
 		writeCORSHeaders(output, "    add_header          ", true)
-		output.WriteString("\n    if ($request_method = OPTIONS) {\n        return 204;\n    }\n")
+		writePreflight(output, pages)
 		switch {
 		case disabled[service.Name]:
-			output.WriteString("\n    return              503;\n")
+			writeUnavailable(output, pages)
 		case !authenticated:
 			writeInclude(output, service.Dir)
+			writePagesProxy(output, service.Name, pages)
 			writeUpstreamLocation(output, service.Name)
 		case service.Name == authenticatorServiceName:
 			writeInclude(output, service.Dir)
 			writeUnwiredLocations(output, service.Name)
 		default:
 			writeInclude(output, service.Dir)
+			writePagesProxy(output, service.Name, pages)
 			writeWiredLocations(output, service.Name, hostName, service.Manifest.Guests)
 		}
 		output.WriteString("}\n")
 	}
+}
+
+// servicePages returns the pages grant a service's block carries, or nil. The
+// authenticator's own table is ignored.
+func servicePages(service apps.Service) *apps.Pages {
+	if service.Name == authenticatorServiceName {
+		return nil
+	}
+	return service.Manifest.Pages
+}
+
+func writePagesMaps(output *strings.Builder, routed []apps.Service) {
+	for _, service := range routed {
+		if servicePages(service) != nil {
+			output.WriteString(pagesMaps)
+			return
+		}
+	}
+}
+
+// writePreflight answers the block's OPTIONS requests, leaving those under a
+// pages path to its pages location.
+func writePreflight(output *strings.Builder, pages *apps.Pages) {
+	output.WriteByte('\n')
+	if pages == nil {
+		output.WriteString("    if ($request_method = OPTIONS) {\n")
+	} else {
+		output.WriteString("    set $ikigenba_pages_allowed " + pages.Origin + ";\n")
+		output.WriteString("    set $ikigenba_preflight     $request_method$uri;\n\n")
+		output.WriteString("    if ($ikigenba_preflight ~ ^OPTIONS(?!" + pages.Path + ")/) {\n")
+	}
+	output.WriteString("        return 204;\n    }\n")
+}
+
+func writeUnavailable(output *strings.Builder, pages *apps.Pages) {
+	output.WriteByte('\n')
+	if pages == nil {
+		output.WriteString("    return              503;\n")
+		return
+	}
+	output.WriteString("    if ($uri !~ ^" + pages.Path + ") {\n        return 503;\n    }\n\n")
+	writePagesLocationHead(output, pages)
+	output.WriteString("        return 503;\n    }\n")
+}
+
+func writePagesProxy(output *strings.Builder, name string, pages *apps.Pages) {
+	if pages == nil {
+		return
+	}
+	writePagesLocationHead(output, pages)
+	output.WriteString("        proxy_pass        http://unix:/run/ikigenba/" + name + ".sock:;\n")
+	output.WriteString(pagesProxyDirectives)
+	output.WriteString("    }\n\n")
+}
+
+func writePagesLocationHead(output *strings.Builder, pages *apps.Pages) {
+	output.WriteString("    location ~ ^" + pages.Path + " {\n")
+	output.WriteString(pagesHeaders)
 }
 
 func writeServerPreamble(output *strings.Builder, service apps.Service, hostName, apexApp, apexName string) {

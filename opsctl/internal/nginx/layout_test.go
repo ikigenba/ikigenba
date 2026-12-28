@@ -11,7 +11,7 @@ import (
 	"github.com/ikigenba/ikigenba/opsctl/internal/nginx"
 )
 
-// R-V1OO-ZD9H R-UKM3-MKVR
+// R-V1OO-ZD9H R-QA2R-SL96
 func TestReleasedRenderingUsesPackageDirAndIgnoresOldInstalls(t *testing.T) {
 	root := t.TempDir()
 	const sha = "c604e32a4b1f9d07e5c38a26b1d4f0e97a3c5b18"

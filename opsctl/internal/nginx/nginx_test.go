@@ -117,8 +117,8 @@ func TestRenderAppendsUnroutedApexTo404WithRoutedDefault(t *testing.T) {
 
 // R-8Y25-NW9J
 // R-8ZA2-1O08
-// R-90HY-FFQX
-// R-UKM3-MKVR
+// R-Q8UV-ETIH
+// R-QA2R-SL96
 func TestRenderRoutesServicesInDiscoveryOrderWithoutSideEffects(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -158,8 +158,8 @@ func TestRenderRoutesServicesInDiscoveryOrderWithoutSideEffects(t *testing.T) {
 	}
 }
 
-// R-90HY-FFQX
-// R-UKM3-MKVR
+// R-Q8UV-ETIH
+// R-QA2R-SL96
 func TestRenderKeepsPlainBlocksWhenAuthIsNotRouted(t *testing.T) {
 	t.Parallel()
 	hostName := "space.example.test"
@@ -235,7 +235,7 @@ func TestRenderKeepsPlainBlocksWhenAuthIsNotRouted(t *testing.T) {
 	}
 }
 
-// R-90HY-FFQX
+// R-Q8UV-ETIH
 // R-ULU0-0CMG
 // R-UN1W-E4D5
 func TestRenderUsesUnwiredAuthenticatorAndWiredServices(t *testing.T) {
@@ -344,7 +344,7 @@ func TestRenderNamesAuthenticatorHostAndCheckEndpoint(t *testing.T) {
 	}
 }
 
-// R-UQPL-JFL8
+// R-QDQG-XWH9
 func TestRenderWiredBlockSubrequestsAndBlanksClientIdentity(t *testing.T) {
 	got := renderAuthenticatedServices(t, "space.example.test", "web", false)
 	for _, name := range []string{"beta", "notes", "web"} {
@@ -382,7 +382,7 @@ func TestRenderWiredBlockSubrequestsAndBlanksClientIdentity(t *testing.T) {
 	}
 }
 
-// R-URXH-X7BX
+// R-Q0BK-QFBM
 func TestRenderOriginalRequestHeadersOnlyInAuthenticatorSubrequest(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -443,11 +443,11 @@ func locationFor(t *testing.T, block, location string) string {
 	if start < 0 {
 		t.Fatalf("missing location %s: %s", location, block)
 	}
-	end := strings.Index(block[start:], "    }\n")
+	end := strings.Index(block[start:], "\n    }\n")
 	if end < 0 {
 		t.Fatalf("unclosed location %s", location)
 	}
-	return block[start : start+end+6]
+	return block[start : start+end+7]
 }
 
 func renderAuthenticatedServices(t *testing.T, hostName, apexApp string, authDefault bool) string {
@@ -1469,7 +1469,7 @@ func snapshotTree(t *testing.T, root string) map[string]treeEntry {
 	return snapshot
 }
 
-// R-UWT3-GAAP R-90HY-FFQX R-8Y25-NW9J
+// R-PZ3O-CNKX R-Q8UV-ETIH R-8Y25-NW9J
 func TestRenderDisabledBlocksKeepNamesAndAuthWiring(t *testing.T) {
 	root := t.TempDir()
 	writeManifest(t, root, "auth", "app = \"auth\"\n")
@@ -1531,7 +1531,7 @@ func TestRenderAndUpdatePropagateDisabledQueryFailure(t *testing.T) {
 	assertPublishedConfiguration(t, filepath.Dir(destination), []byte("previous"), 0o600)
 }
 
-// R-INKL-I1NN
+// R-QEYD-BO7Y
 func TestRenderSetsRequestIDAndLogsEveryAnsweringServer(t *testing.T) {
 	for _, authenticated := range []bool{false, true} {
 		root := t.TempDir()
@@ -1658,7 +1658,7 @@ func TestUpdateRejectsInvalidApexBeforeHostWork(t *testing.T) {
 	}
 }
 
-// R-UT5E-AZ2M
+// R-Q1JH-472B
 func TestRenderMCPAndGitReservationsIgnoreManifestMCP(t *testing.T) {
 	for _, guests := range []bool{false, true} {
 		for _, manifestMCP := range []string{"", "mcp = false\n", "mcp = true\ndescription = \"Offers app tools\"\n"} {
@@ -1706,7 +1706,7 @@ func TestRenderMCPAndGitReservationsIgnoreManifestMCP(t *testing.T) {
 	}
 }
 
-// R-ISG7-14MF
+// R-QHE6-37PC
 func TestRenderMCPStatusMappingAndPathBoundaries(t *testing.T) {
 	got := renderAuthenticatedServices(t, "space.example.test", "web", false)
 	for _, name := range []string{"beta", "notes", "web"} {
@@ -1728,7 +1728,7 @@ func TestRenderMCPStatusMappingAndPathBoundaries(t *testing.T) {
 	}
 }
 
-// R-WF4G-HRWJ R-WGCC-VJN8 R-ISG7-14MF
+// R-WF4G-HRWJ R-WGCC-VJN8 R-QHE6-37PC
 func TestRenderMCPChallengesAndStatusMapping(t *testing.T) {
 	for _, hostName := range []string{"space.example.test", "other.example.test"} {
 		for _, guests := range []bool{false, true} {
@@ -1774,7 +1774,7 @@ func TestRenderMCPChallengesAndStatusMapping(t *testing.T) {
 	}
 }
 
-// R-IUVZ-SO3T
+// R-HW73-81X1
 func TestRenderGitLocationBoundariesAndCredentialRelay(t *testing.T) {
 	got := renderAuthenticatedServices(t, "space.example.test", "web", false)
 	for _, name := range []string{"beta", "notes", "web"} {

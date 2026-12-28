@@ -10,7 +10,7 @@ import (
 	"github.com/ikigenba/ikigenba/opsctl/internal/nginx"
 )
 
-// R-ITO3-EWD4 R-IW3W-6FUI R-IUVZ-SO3T
+// R-QIM2-GZG1 R-IW3W-6FUI R-HW73-81X1
 func TestRenderAPIReservationsAndChallengeInBothWiredForms(t *testing.T) {
 	for _, guests := range []string{"false", "true"} {
 		root := t.TempDir()
@@ -55,7 +55,7 @@ func TestRenderAPIReservationsAndChallengeInBothWiredForms(t *testing.T) {
 	}
 }
 
-// R-UUDA-OQTB R-95DJ-YIPP
+// R-PXVR-YVU8 R-Q3Z9-VQJP
 func TestRenderCORSAtEveryServiceBlockAndChallenge(t *testing.T) {
 	for _, authenticated := range []bool{false, true} {
 		root := t.TempDir()
@@ -110,7 +110,7 @@ func TestRenderCORSAtEveryServiceBlockAndChallenge(t *testing.T) {
 	}
 }
 
-// R-91PU-T7HM R-945N-KQZ0
+// R-91PU-T7HM R-Q2RD-HYT0
 func TestRenderCORSMapsGrantOnlySitesOriginAndSelectMethodHeaders(t *testing.T) {
 	for _, hostName := range []string{"sbx.ikigenba.dev", "other-2.example.test"} {
 		for _, sitesState := range []string{"absent", "unrouted", "enabled", "disabled"} {
@@ -177,6 +177,8 @@ func TestRenderCORSMapsGrantOnlySitesOriginAndSelectMethodHeaders(t *testing.T) 
 	}
 }
 
+var mapEntry = regexp.MustCompile(`^\s*("[^"]*"|default)\s+("[^"]*"|\$[a-z_]+);$`)
+
 // mappedValue reads the rendered map grammar, choosing literal entries before
 // case-sensitive regex entries and resolving values from the supplied request.
 func mappedValue(t *testing.T, config, variable, input string, values map[string]string) string {
@@ -190,7 +192,6 @@ func mappedValue(t *testing.T, config, variable, input string, values map[string
 	if !found {
 		t.Fatalf("unclosed map %s", variable)
 	}
-	entry := regexp.MustCompile(`^\s*("[^"]*"|default)\s+("[^"]*"|\$[a-z_]+);$`)
 	fallback := ""
 	type regexEntry struct{ pattern, value string }
 	var regexes []regexEntry
@@ -201,7 +202,7 @@ func mappedValue(t *testing.T, config, variable, input string, values map[string
 		return strings.Trim(value, `"`)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		parts := entry.FindStringSubmatch(line)
+		parts := mapEntry.FindStringSubmatch(line)
 		if len(parts) != 3 {
 			t.Fatalf("invalid map entry %q", line)
 		}
@@ -217,6 +218,15 @@ func mappedValue(t *testing.T, config, variable, input string, values map[string
 		}
 	}
 	for _, item := range regexes {
+		// Go's regexp has no back-reference; this one pattern means one word, a
+		// space, and the same word again.
+		if item.pattern == `^(\S+) \1$` {
+			first, second, spaced := strings.Cut(input, " ")
+			if spaced && first != "" && first == second {
+				return item.value
+			}
+			continue
+		}
 		matcher, err := regexp.Compile(item.pattern)
 		if err != nil {
 			t.Fatal(err)
@@ -228,7 +238,7 @@ func mappedValue(t *testing.T, config, variable, input string, values map[string
 	return fallback
 }
 
-// R-96LG-CAGE
+// R-QJTY-UR6Q
 func TestRenderUpstreamOriginInEveryGeneratedProxyLocation(t *testing.T) {
 	const hostName = "space.example.test"
 	allowed := "https://sites." + hostName
