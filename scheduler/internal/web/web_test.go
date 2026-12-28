@@ -29,6 +29,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
+	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 )
 
@@ -71,7 +72,7 @@ type fixture struct {
 	passed  chan struct{} // receives once for each pass that ended
 }
 
-// newFixture builds a Config whose Pages are scheduler's own.
+// newFixture builds a Config whose Pages and Visitor are scheduler's own.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	t.Setenv(services.Variable, "")
@@ -80,7 +81,7 @@ func newFixture(t *testing.T) *fixture {
 		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
 		FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
 		GoogleAccount: "account@example.com", NoticeHours: 48,
-		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
+		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100, SiteURL: "https://example.com/schedule/",
 	}
 	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: now, Stderr: io.Discard})
 	if err != nil {
@@ -117,6 +118,7 @@ func newFixture(t *testing.T) *fixture {
 	f.cfg = web.Config{
 		MCP:      mcp.NewServer(mcp.ServerConfig{Name: "scheduler", Version: "test", Telemetry: w}),
 		Pages:    pages.New(pages.Config{Calls: engine, Settings: s, Now: now}),
+		Visitor:  visitor.New(visitor.Config{Calls: engine, Settings: s, Now: now}),
 		Calls:    engine,
 		Settings: s, Telemetry: w, Now: now,
 	}
@@ -154,21 +156,21 @@ func same(t *testing.T, what string, got, want *httptest.ResponseRecorder) {
 	}
 }
 
-// R-GIEQ-M5QP
+// R-X60T-I1SH
 func TestConfigShape(_ *testing.T) {
 	_ = web.Config(struct {
-		MCP       *mcp.Server
-		Pages     http.Handler
-		Calls     *calls.Engine
-		Settings  settings.Settings
-		Telemetry *telemetry.Writer
-		Now       func() time.Time
+		MCP            *mcp.Server
+		Pages, Visitor http.Handler
+		Calls          *calls.Engine
+		Settings       settings.Settings
+		Telemetry      *telemetry.Writer
+		Now            func() time.Time
 	}{})
 	func(func(web.Config) http.Handler) {}(web.Handler)
 }
 
-// R-GIEQ-M5QP R-GJMM-ZXHE
-func TestEveryPathButMCPIsPages(t *testing.T) {
+// R-X60T-I1SH R-X78P-VTJ6
+func TestEveryOtherPathIsPages(t *testing.T) {
 	f := newFixture(t)
 	type seen struct {
 		path   string
@@ -192,7 +194,7 @@ func TestEveryPathButMCPIsPages(t *testing.T) {
 		{person("", "owner@example.com"), identity.Caller{RequestID: "made-up-request"}},
 		{person("user-owner", "owner@example.com"), identity.Caller{UserID: "user-owner", Email: "owner@example.com", RequestID: "made-up-request"}},
 	}
-	for _, path := range []string{"/", "/owner", "/mcp/", "/mcp/x", "/MCP", "//mcp", "/x/../mcp", "/events", "/declarations", "/_appkit/theme.css", "/confirm?k=x"} {
+	for _, path := range []string{"/", "/owner", "/mcp/", "/mcp/x", "/MCP", "//mcp", "/x/../mcp", "/events", "/declarations", "/_appkit/theme.css", "/confirm?k=x", "/visitor", "/visitors/x", "/Visitor/calendar", "/x/visitor/calendar", "//visitor/calendar"} {
 		for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
 			for _, x := range callers {
 				got = nil
@@ -213,7 +215,36 @@ func TestEveryPathButMCPIsPages(t *testing.T) {
 	}
 }
 
-// R-GJMM-ZXHE
+// R-X60T-I1SH R-X78P-VTJ6
+func TestVisitorsCalls(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.Pages = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("pages were asked for %s", r.URL) })
+	var got []string
+	f.cfg.Visitor = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		got = append(got, r.Method+" "+r.URL.String()+" "+string(body))
+		w.Header().Set("X-Visitor", "fixture")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = io.WriteString(w, "made-up answer")
+	})
+	h := web.Handler(f.cfg)
+	for _, path := range []string{"/visitor/", "/visitor/calendar?zone=UTC", "/visitor/hold", "/visitor/nothing/here", "/visitor//", "/visitor/../owner", "/visitor/mcp"} {
+		for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
+			for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com")} {
+				got = nil
+				same(t, method+" "+path, do(h, method, path, "made-up body", header), do(f.cfg.Visitor, method, path, "made-up body", header))
+				if len(got) != 2 || got[0] != got[1] {
+					t.Fatalf("%s %s reached the calls as %q", method, path, got)
+				}
+			}
+		}
+	}
+}
+
+// R-X78P-VTJ6
 func TestMCP(t *testing.T) {
 	f := newFixture(t)
 	h := web.Handler(f.cfg)
@@ -274,7 +305,7 @@ func TestNoCookiesButOfDetails(t *testing.T) {
 	if !f.cfg.Calls.Ready() {
 		t.Fatalf("Google is %q", f.cfg.Calls.Google().State)
 	}
-	paths := []string{"/", "/?zone=Asia/Tokyo", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"}
+	paths := []string{"/", "/?zone=Asia/Tokyo", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp", "/visitor/calendar", "/visitor/hold", "/visitor/video-call.ics?k=x"}
 	var held store.Booking
 	for n, email := range []string{"a@example.com", "b@example.com", "c@example.com"} {
 		var err error

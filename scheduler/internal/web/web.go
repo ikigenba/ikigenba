@@ -3,6 +3,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
@@ -13,14 +14,15 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 )
 
-// Config supplies what the routes share. Pages answers every path but /mcp.
+// Config supplies what the routes share. Visitor answers every path that begins
+// /visitor/, and Pages every other but /mcp.
 type Config struct {
-	MCP       *mcp.Server
-	Pages     http.Handler
-	Calls     *calls.Engine
-	Settings  settings.Settings
-	Telemetry *telemetry.Writer
-	Now       func() time.Time
+	MCP            *mcp.Server
+	Pages, Visitor http.Handler
+	Calls          *calls.Engine
+	Settings       settings.Settings
+	Telemetry      *telemetry.Writer
+	Now            func() time.Time
 }
 
 // Handler registers the tools once and dispatches by path alone, without
@@ -30,10 +32,13 @@ func Handler(cfg Config) http.Handler {
 	mcpHandler := identity.Require(cfg.MCP)
 	pagesHandler := identity.Optional(cfg.Pages)
 	return telemetry.Middleware(cfg.Telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/mcp" {
+		switch {
+		case r.URL.Path == "/mcp":
 			mcpHandler.ServeHTTP(w, r)
-			return
+		case strings.HasPrefix(r.URL.Path, "/visitor/"):
+			cfg.Visitor.ServeHTTP(w, r)
+		default:
+			pagesHandler.ServeHTTP(w, r)
 		}
-		pagesHandler.ServeHTTP(w, r)
 	}))
 }

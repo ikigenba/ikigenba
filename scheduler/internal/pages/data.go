@@ -2,6 +2,7 @@ package pages
 
 import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
+	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -45,12 +46,9 @@ type slot struct{ Time, URL string }
 type detailsPage struct {
 	site
 	SubmitURL string
-	fields
+	visitor.Fields
 	problems
 }
-
-// fields is what the details form holds.
-type fields struct{ Name, Email, Phone, Note string }
 
 // problems is why the details form is shown again.
 type problems struct{ NameMissing, EmailInvalid bool }

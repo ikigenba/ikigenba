@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
+	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -31,6 +32,12 @@ const (
 	typedMark = "\x00"
 )
 
+// The most characters of a clean name and a clean phone number.
+const (
+	maxName  = 100
+	maxPhone = 40
+)
+
 // detailsCookie lasts the whole seconds of life; one with none is removed.
 func detailsCookie(name, value string, life time.Duration) *http.Cookie {
 	seconds := int(life / time.Second)
@@ -50,7 +57,7 @@ func detailsCookie(name, value string, life time.Duration) *http.Cookie {
 
 // packTyped spells an hour and the clean fields sent for it as a cookie's
 // value, the end of the note left out when they are too long.
-func packTyped(start time.Time, f fields) string {
+func packTyped(start time.Time, f visitor.Fields) string {
 	room := maxTyped - len(f.Name) - len(f.Email) - len(f.Phone)
 	for i, c := range f.Note {
 		if i+utf8.RuneLen(c) > room {
@@ -63,7 +70,7 @@ func packTyped(start time.Time, f fields) string {
 
 // readTyped returns what the request's cookie holds for the hour, and nil when
 // it holds nothing packTyped could have written for it: anybody can make one up.
-func readTyped(r *http.Request, start time.Time) *fields {
+func readTyped(r *http.Request, start time.Time) *visitor.Fields {
 	c, err := r.Cookie(typedCookie)
 	if err != nil {
 		return nil
@@ -76,11 +83,8 @@ func readTyped(r *http.Request, start time.Time) *fields {
 	if len(parts) != 5 || parts[0] != when.ID(start) {
 		return nil
 	}
-	f := fields{Name: parts[1], Email: parts[2], Phone: parts[3], Note: parts[4]}
-	// A note cut short may end in white space, which a clean one does not.
-	const end = "."
-	if f.Name == "" || !isLine(f.Name, maxName) || !settings.ValidEmail(f.Email) || !isLine(f.Phone, maxPhone) ||
-		f.Note != cut(f.Note, maxNote) || f.Note+end != cleanNote(f.Note+end) ||
+	f := visitor.Fields{Name: parts[1], Email: parts[2], Phone: parts[3], Note: parts[4]}
+	if f.Name == "" || !isLine(f.Name, maxName) || !settings.ValidEmail(f.Email) || !isLine(f.Phone, maxPhone) || !isNote(f.Note) ||
 		len(f.Name)+len(f.Email)+len(f.Phone)+len(f.Note) > maxTyped {
 		return nil
 	}
@@ -90,5 +94,14 @@ func readTyped(r *http.Request, start time.Time) *fields {
 // isLine says whether text could be a clean one-line field of so many
 // characters.
 func isLine(text string, characters int) bool {
-	return utf8.ValidString(text) && !strings.ContainsFunc(text, unicode.IsControl) && text == cut(text, characters)
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, unicode.IsControl) && utf8.RuneCountInString(text) <= characters
+}
+
+// isNote says whether text could be a clean note, or the start of one. That may
+// end in white space, which a clean one does not, so it is cleaned with more
+// after it, which is cut off again when the text is as long as a note can be.
+func isNote(text string) bool {
+	const end = "."
+	clean := visitor.Clean(visitor.Fields{Note: text + end}).Note
+	return clean == text+end || clean == text
 }

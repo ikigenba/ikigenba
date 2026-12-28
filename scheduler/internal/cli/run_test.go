@@ -643,6 +643,12 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 // wentWrong is the page a run answers when anything fails on its side.
 func wentWrong(t *testing.T) string {
 	t.Helper()
+	return plainPage(t, "went-wrong")
+}
+
+// plainPage is a page of a run's that shows nothing but the owner.
+func plainPage(t *testing.T, name string) string {
+	t.Helper()
 	set, err := template.ParseFS(scheduler.Assets(), "*.html")
 	if err != nil {
 		t.Fatal(err)
@@ -650,7 +656,7 @@ func wentWrong(t *testing.T) string {
 	env := settingsEnv()
 	s := settings.Settings{OwnerName: env["SCHEDULER_OWNER_NAME"], OwnerEmail: env["SCHEDULER_OWNER_EMAIL"], OwnerPhone: env["SCHEDULER_OWNER_PHONE"]}
 	var page strings.Builder
-	if err := set.ExecuteTemplate(&page, "went-wrong", map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
+	if err := set.ExecuteTemplate(&page, name, map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
 		t.Fatal(err)
 	}
 	return page.String()
@@ -1148,7 +1154,7 @@ func secrets(r *rig) []string {
 }
 
 // assertNothingShown looks for everything private in the events and on Stderr.
-func assertNothingShown(t *testing.T, r *rig, links ...string) {
+func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 	t.Helper()
 	shown := r.errout.String()
 	for _, e := range r.sink.Events() {
@@ -1158,7 +1164,7 @@ func assertNothingShown(t *testing.T, r *rig, links ...string) {
 		t.Fatal("no statement was signed")
 	}
 	shown = strings.ToLower(shown)
-	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij"}, links...)
+	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij"}, minted...)
 	private = append(private, secrets(r)...)
 	for _, text := range private {
 		for _, spelled := range []string{text, url.QueryEscape(text)} {
@@ -1169,57 +1175,166 @@ func assertNothingShown(t *testing.T, r *rig, links ...string) {
 	}
 }
 
-// R-64QP-N3RM R-62AW-VKA8 R-52XT-S7S3
+// asker is one of the two ways a visitor has to the scheduler. hold asks for an
+// hour, correcting the hold of fix unless that is empty, and returns the secret
+// the answer gives to correct the new one; look and file only ask.
+type asker struct {
+	hold                        func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string
+	look, confirm, file, cancel func(t *testing.T, r *rig, link string)
+}
+
+func throughThePages() asker {
+	send := func(method, path string) func(*testing.T, *rig, string) {
+		return func(t *testing.T, r *rig, link string) {
+			t.Helper()
+			r.do(t, method, path+"?k="+link, url.Values{}, identity.Caller{})
+		}
+	}
+	return asker{
+		hold: func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string {
+			t.Helper()
+			_, _, header := r.do(t, http.MethodPost, details(start)+"&fix="+fix, form, identity.Caller{})
+			for _, c := range (&http.Response{Header: header}).Cookies() {
+				if c.Name == "hold" {
+					return c.Value
+				}
+			}
+			return ""
+		},
+		look: send(http.MethodGet, "/confirm"), confirm: send(http.MethodPost, "/confirm"),
+		file: send(http.MethodGet, "/video-call.ics"), cancel: send(http.MethodPost, "/cancel"),
+	}
+}
+
+func throughTheCalls() asker {
+	send := func(path string) func(*testing.T, *rig, string) {
+		return func(t *testing.T, r *rig, link string) {
+			t.Helper()
+			r.ask(t, path, siteOrigin, map[string]string{"secret": link})
+		}
+	}
+	return asker{
+		hold: func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string {
+			t.Helper()
+			body := map[string]string{"time": when.ID(start), "zone": "America/Chicago", "fix": fix}
+			r.ask(t, "/visitor/details", siteOrigin, body)
+			for name := range form {
+				body[name] = form.Get(name)
+			}
+			given, _ := r.ask(t, "/visitor/hold", siteOrigin, body)["fix"].(string)
+			return given
+		},
+		look: send("/visitor/booking"), confirm: send("/visitor/confirm"), cancel: send("/visitor/cancel"),
+		file: func(t *testing.T, r *rig, link string) {
+			t.Helper()
+			r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+link, nil, identity.Caller{})
+		},
+	}
+}
+
+// R-XVMP-J8D2 R-62AW-VKA8 R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
+	for name, way := range map[string]asker{"through the pages": throughThePages(), "through the calls": throughTheCalls()} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.start(t)
+			r.passed(t, 1)
+			r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+			mistyped := visitorForm()
+			mistyped.Set("email", "wrong."+visitor.email)
+			first := way.hold(t, r, callStart, mistyped, "")
+			r.holds(t, callStart, store.Held)
+			dead := linkIn(t, r.sentTo(t, 1)[0])
+			fix := way.hold(t, r, callStart, visitorForm(), first)
+			r.holds(t, callStart, store.Held)
+			link := linkIn(t, r.sentTo(t, 2)[1])
+			if first == "" || fix == "" || first == fix || link == dead {
+				t.Fatal("the hold was not corrected")
+			}
+			// The address asks for another hour while it has a hold, and again
+			// while it has a call.
+			again := func(fix string) {
+				t.Helper()
+				way.hold(t, r, callStart.Add(time.Hour), visitorForm(), fix)
+				r.holds(t, callStart.Add(time.Hour), "")
+			}
+			again("")
+			r.sentTo(t, 3)
+			for _, secret := range []string{link, dead, fix} {
+				way.look(t, r, secret)
+			}
+			way.confirm(t, r, link)
+			r.holds(t, callStart, store.Scheduled)
+			r.sentTo(t, 5)
+			again(fix)
+			r.sentTo(t, 6)
+			if r.google.held() != 1 {
+				t.Fatal("the call is not on the calendar")
+			}
+			for _, secret := range []string{link, dead, fix} {
+				way.file(t, r, secret)
+			}
+			r.do(t, http.MethodGet, "/owner", nil, owner)
+			r.clock(callStart.Add(-calls.RemindBefore))
+			r.pass(t)
+			r.sentTo(t, 7)
+			way.cancel(t, r, link)
+			r.holds(t, callStart, "")
+			r.sentTo(t, 8)
+			r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
+			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
+				t.Fatalf("Run = %d, %q", code, r.errout.String())
+			}
+			for name, n := range map[string]int{"booking.held": 2, "booking.scheduled": 1, "booking.cancelled": 2, "mail.finished": 8} {
+				if got := len(r.sink.named(name)); got != n {
+					t.Fatalf("%d %s events; want %d", got, name, n)
+				}
+			}
+			for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
+				if len(r.sink.named(name)) == 0 {
+					t.Fatalf("no %s event", name)
+				}
+			}
+			assertNothingShown(t, r, link, dead, first, fix)
+		})
+	}
+}
+
+// R-YQ47-3HWF
+func TestRunServesTheVisitorsCalls(t *testing.T) {
+	const site = "https://robin.example.net"
 	r := newRig(t)
+	r.env["SCHEDULER_SITE_URL"], r.env["SCHEDULER_REQUESTS_PER_HOUR"] = site+"/calls/", "1"
 	r.start(t)
 	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
-	r.hold(t, callStart, visitorForm())
-	link := linkIn(t, r.sentTo(t, 1)[0])
-	// The address asks for another hour while it has a hold, and again while
-	// it has a call.
-	again := func() {
+	want := func(answer map[string]any, state string) {
 		t.Helper()
-		r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), visitorForm(), identity.Caller{})
-		r.holds(t, callStart.Add(time.Hour), "")
+		if answer["state"] != state {
+			t.Fatalf("answered %v, want %s", answer, state)
+		}
 	}
-	again()
-	r.sentTo(t, 2)
-	r.do(t, http.MethodGet, "/confirm?k="+link, nil, identity.Caller{})
-	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
-	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 4)
-	again()
-	r.sentTo(t, 5)
-	if r.google.held() != 1 {
-		t.Fatal("the call is not on the calendar")
+	body := map[string]string{"time": when.ID(callStart)}
+	for name, values := range visitorForm() {
+		body[name] = values[0]
 	}
-	r.do(t, http.MethodGet, "/owner", nil, owner)
-	r.clock(callStart.Add(-calls.RemindBefore))
-	r.pass(t)
-	r.sentTo(t, 6)
-	r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
+	want(r.ask(t, "/visitor/hold", siteOrigin, body), "refused")
 	r.holds(t, callStart, "")
-	r.sentTo(t, 7)
-	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
-	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
-		t.Fatalf("Run = %d, %q", code, r.errout.String())
+	want(r.ask(t, "/visitor/hold", site, body), "check-email")
+	r.holds(t, callStart, store.Held)
+	mine := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
+	want(r.ask(t, "/visitor/confirm", siteOrigin, mine), "refused")
+	r.holds(t, callStart, store.Held)
+	want(r.ask(t, "/visitor/confirm", site, mine), "scheduled")
+	r.holds(t, callStart, store.Scheduled)
+
+	form := url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}}
+	if status, body, _ := r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), form, identity.Caller{}); status != http.StatusOK || body != plainPage(t, "too-many") {
+		t.Fatalf("the page's request is answered %d, %q", status, body)
 	}
-	for name, n := range map[string]int{"booking.held": 1, "booking.scheduled": 1, "booking.cancelled": 1, "mail.finished": 7} {
-		if got := len(r.sink.named(name)); got != n {
-			t.Fatalf("%d %s events; want %d", got, name, n)
-		}
-	}
-	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
-		if len(r.sink.named(name)) == 0 {
-			t.Fatalf("no %s event", name)
-		}
-	}
-	assertNothingShown(t, r, link)
 }
 
-// R-64QP-N3RM R-52XT-S7S3
+// R-XVMP-J8D2 R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -1305,8 +1420,13 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), another, identity.Caller{})
 			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), visitorForm(), identity.Caller{})
 			r.do(t, http.MethodPost, "/confirm?k="+held.Link, url.Values{}, identity.Caller{})
+			site := throughTheCalls()
+			site.hold(t, r, callStart.Add(2*time.Hour), another, held.Fix)
+			site.confirm(t, r, held.Link)
+			site.file(t, r, held.Link)
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.pass(t)
+			site.cancel(t, r, held.Link)
 			r.do(t, http.MethodPost, "/cancel?k="+held.Link, url.Values{}, identity.Caller{})
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
@@ -1318,7 +1438,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			if asked := slices.Sorted(maps.Keys(operations)); !slices.Equal(asked, tc.asked) {
 				t.Fatalf("Google was asked for %v; want %v", asked, tc.asked)
 			}
-			assertNothingShown(t, r, held.Link, gone.Link)
+			assertNothingShown(t, r, held.Link, held.Fix, gone.Link, gone.Fix)
 		})
 	}
 }

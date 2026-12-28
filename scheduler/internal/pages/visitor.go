@@ -7,10 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
@@ -18,6 +15,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -51,46 +49,22 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 		ZoneChosen: chosen,
 		Zones:      when.Choices(zone),
 	}
-	slots := make(map[time.Time][]slot)
-	var first, last time.Time
-	var bookable, saturday, sunday bool
-	for _, hour := range hours {
-		if !hour.Opened || !hour.Start.After(now) {
-			continue
-		}
-		s := slot{Time: when.At(hour.Start, zone).Time}
-		if hour.State == calls.Open && !hour.Start.Equal(gone) {
-			s.URL = urls.Details("", when.ID(hour.Start), zone.String(), "")
-			bookable = true
-		}
-		date := civil(hour.Start, zone)
-		if len(slots) == 0 {
-			first = date
-		}
-		last = date
-		slots[date] = append(slots[date], s)
-		saturday = saturday || date.Weekday() == time.Saturday
-		sunday = sunday || date.Weekday() == time.Sunday
-	}
-	columns := []int{0, 1, 2, 3, 4} // days after Monday
-	if saturday {
-		columns = append(columns, 5)
-	}
-	if sunday {
-		columns = append(columns, 6)
-	}
-	for _, column := range columns {
-		data.Weekdays = append(data.Weekdays, time.Weekday((column+1)%7).String())
-	}
-	if len(slots) > 0 {
-		for start := monday(first); !start.After(last); start = start.AddDate(0, 0, 7) {
-			var week calendarWeek
-			for _, column := range columns {
-				date := start.AddDate(0, 0, column)
-				week.Days = append(week.Days, calendarDay{Weekday: date.Weekday().String(), Date: date.Format("January 2"), Slots: slots[date]})
+	weekdays, weeks, bookable := visitor.Weeks(hours, now, zone, gone)
+	data.Weekdays = weekdays
+	for _, week := range weeks {
+		var shown calendarWeek
+		for _, day := range week.Days {
+			d := calendarDay{Weekday: day.Weekday, Date: day.Date}
+			for _, s := range day.Slots {
+				address := ""
+				if s.ID != "" {
+					address = urls.Details("", s.ID, zone.String(), "")
+				}
+				d.Slots = append(d.Slots, slot{Time: s.Time, URL: address})
 			}
-			data.Weeks = append(data.Weeks, week)
+			shown.Days = append(shown.Days, d)
 		}
+		data.Weeks = append(data.Weeks, shown)
 	}
 	if !bookable {
 		name = "calendar-full"
@@ -102,8 +76,8 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 type visit struct {
 	start time.Time
 	zone  *time.Location
-	fix   *store.Booking // the hold a new one replaces
-	typed *fields        // what this browser sent for the hour before
+	fix   *store.Booking  // the hold a new one replaces
+	typed *visitor.Fields // what this browser sent for the hour before
 }
 
 // readVisit reports false once it has answered the request itself.
@@ -160,19 +134,19 @@ func (h *handler) getDetails(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var f fields
+	var f visitor.Fields
 	switch {
 	case v.typed != nil:
 		f = *v.typed
 	case v.fix != nil:
-		f = fields{Name: v.fix.Name, Email: v.fix.Email, Phone: v.fix.Phone, Note: v.fix.Note}
+		f = visitor.Fields{Name: v.fix.Name, Email: v.fix.Email, Phone: v.fix.Phone, Note: v.fix.Note}
 	}
 	h.offer(w, r, v, f, problems{})
 }
 
 // offer answers the form for an hour the visitor can have or has typed for,
 // and the calendar for any other.
-func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f fields, p problems) {
+func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f visitor.Fields, p problems) {
 	if !h.cfg.Calls.Ready() {
 		h.wentWrong(w, r)
 		return
@@ -191,7 +165,7 @@ func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f field
 	h.page(w, r, http.StatusOK, "details", detailsPage{
 		site:      h.site(h.cfg.Now()),
 		SubmitURL: urls.Details("", when.ID(v.start), v.zone.String(), v.secret()),
-		fields:    f,
+		Fields:    f,
 		problems:  p,
 	})
 }
@@ -211,24 +185,12 @@ func (h *handler) open(r *http.Request, start time.Time) (bool, error) {
 	}), nil
 }
 
-// The characters the form holds its fields to.
-const (
-	maxName  = 100
-	maxPhone = 40
-	maxNote  = 2000
-)
-
 func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.Values) {
 	v, ok := h.readVisit(w, r)
 	if !ok {
 		return
 	}
-	f := fields{
-		Name:  cut(cleanLine(form.Get("name")), maxName),
-		Email: cleanLine(form.Get("email")),
-		Phone: cut(cleanLine(form.Get("phone")), maxPhone),
-		Note:  cut(cleanNote(form.Get("note")), maxNote),
-	}
+	f := visitor.Clean(visitor.Fields{Name: form.Get("name"), Email: form.Get("email"), Phone: form.Get("phone"), Note: form.Get("note")})
 	p := problems{NameMissing: f.Name == "", EmailInvalid: !settings.ValidEmail(f.Email)}
 	if p.NameMissing || p.EmailInvalid {
 		h.offer(w, r, v, f, p)
@@ -273,28 +235,25 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 	}
 }
 
-// callLasts is how long after its start a call is over.
-const callLasts = time.Hour
-
 // statePage answers for a booking whose link leads to nothing more, and
 // reports false for a hold or a call still to come.
 func (h *handler) statePage(w http.ResponseWriter, r *http.Request, b store.Booking) bool {
 	now := h.cfg.Now()
 	name := ""
-	switch {
-	case b.State == store.Expired:
+	switch visitor.State(b, now) {
+	case visitor.StateExpired:
 		name = "expired"
-	case b.State == store.Cancelled && b.Taken:
+	case visitor.StateTimeTaken:
 		name = "time-taken"
-	case b.State == store.Cancelled:
+	case visitor.StateCancelled:
 		name = "cancelled"
-	case b.State != store.Scheduled || b.Start.After(now):
-		return false
-	case now.Before(b.Start.Add(callLasts)):
+	case visitor.StateCallOver:
+		name = "call-over"
+	case visitor.StateUnderWay:
 		h.scheduled(w, r, b)
 		return true
 	default:
-		name = "call-over"
+		return false
 	}
 	h.page(w, r, http.StatusOK, name, linkPage{site: h.site(now), CalendarURL: urls.Calendar("", b.Zone)})
 	return true
@@ -385,7 +344,9 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.cfg.Now()
-	if b.State != store.Scheduled || !now.Before(b.Start.Add(callLasts)) {
+	switch visitor.State(b, now) {
+	case visitor.StateScheduled, visitor.StateUnderWay:
+	default:
 		h.confirmed(w, r, b)
 		return
 	}
@@ -395,59 +356,4 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, bytes.NewReader(file))
 	}
-}
-
-// cleanLine is a one-line field's text: white space collapsed, then what
-// cannot be printed removed, then the ends trimmed.
-func cleanLine(text string) string {
-	var b strings.Builder
-	space := false
-	for i, c := range text {
-		if unicode.IsSpace(c) {
-			if !space {
-				b.WriteByte(' ')
-			}
-			space = true
-			continue
-		}
-		space = false
-		if printable(text[i:], c) {
-			b.WriteRune(c)
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// cleanNote is the note's text, its line breaks and spacing kept.
-func cleanNote(text string) string {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	var b strings.Builder
-	for i, c := range text {
-		if unicode.IsSpace(c) || printable(text[i:], c) {
-			b.WriteRune(c)
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// printable is false for a control character and for c standing in for a byte
-// at the head of rest that is not UTF-8.
-func printable(rest string, c rune) bool {
-	if c == utf8.RuneError {
-		_, size := utf8.DecodeRuneInString(rest)
-		return size > 1
-	}
-	return !unicode.IsControl(c)
-}
-
-func cut(text string, characters int) string {
-	n := 0
-	for i := range text {
-		if n == characters {
-			return text[:i]
-		}
-		n++
-	}
-	return text
 }

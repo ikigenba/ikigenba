@@ -47,6 +47,7 @@ import (
 )
 
 const (
+	siteOrigin    = "https://example.com" // of SCHEDULER_SITE_URL
 	meetURL       = "https://meet.example.com/abc-defg-hij"
 	ownerEmail    = "owner@example.test"
 	account       = "account@example.test"
@@ -683,6 +684,33 @@ func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int,
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), resp.Header, err
+}
+
+// ask sends one of the calls a page of the owner's site makes, from a page of
+// origin, and returns the members of its answer.
+func (r *rig) ask(t *testing.T, path, origin string, body map[string]string) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+r.ln.Addr().String()+path, bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("X-Real-IP", r.address)
+	resp, err := r.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var answer map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatalf("%s: %d, %v", path, resp.StatusCode, err)
+	}
+	return answer
 }
 
 func (r *rig) call(t *testing.T, name string, args any) mcp.Result {

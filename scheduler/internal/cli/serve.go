@@ -22,6 +22,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/standin"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 )
 
@@ -92,6 +93,7 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	h := web.Handler(web.Config{
 		MCP:       p.MCP(w),
 		Pages:     pages.New(pages.Config{Calls: engine, Settings: s, ServicesPath: path, Now: p.Now}),
+		Visitor:   visitor.New(visitor.Config{Calls: engine, Settings: s, Now: p.Now}),
 		Calls:     engine,
 		Settings:  s,
 		Telemetry: w,
