@@ -6,11 +6,11 @@ It is unlike the other apps in three ways. Its visitors are strangers with no cr
 
 It calls no sibling but telemetry, and outside the suite only Google: the owner's Calendar and Gmail's send, both as his account, through a service account that acts for him (see Google access). It keeps its records in its own SQLite database, `state/scheduler.db` resolved against the working directory and opened through appkit's `db` package; it is the only writer of it. It emits nothing on the bus and accepts nothing from it.
 
-**The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the eight emails design names and no other. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
+**The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the seven emails design names and no other: to the visitor, the one that asks them to confirm, the scheduled one, the reminder and the one for a call the owner cancelled; and to the owner, his notices of a call scheduled, moved and cancelled. The first two go again to an address that asks for another time. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
 
 **The Meet link never appears in this repository**, which is public: the link lets anyone ask to join the owner's calls. It is the secret `SCHEDULER_MEET_URL`; design, tests and fixtures use a made-up one, `https://meet.example.com/abc-defg-hij`.
 
-This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql` and `0003_own_email.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
+This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql`, `0003_own_email.sql` and `0004_time_taken.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
 ## Assets
 
@@ -89,22 +89,26 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 ## Live tests
 
-There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns. The scheduler got its service account after the checks of 2026-12-26, and with it mail from the owner's own account; a result that this puts in doubt is marked to be repeated.
+There are none. Google's paths, parameters, statuses and scopes are the ones its published documentation and discovery documents state, and the unit tests stand in for it with a fake. What only real accounts can show is checked by hand on a space, with addresses the owner controls, before visitors are sent to scheduler and again after a change to what it concerns. The scheduler got its service account after the checks of 2026-12-26, and with it mail from the owner's own account; a result that this puts in doubt is marked to be repeated. The checks of 2026-12-27 were made on release-124, whose pages and emails had other words; a result given here still holds, and what the new pages and emails need is marked to be checked again.
 
-- Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The pages and the reminder promise this, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
-- The scheduled email arrives as soon as a call is confirmed, in the inbox of an address outside the owner's domain, and in Gmail it shows no Yes, No or Maybe. Google sends the visitor nothing. To be tested.
-- Each calendar link in it adds the right hour, for a visitor in a zone other than Central too, and none asks the visitor to accept: Google's, Outlook's with a personal and with a work account, and the Apple file on an iPhone and on a Mac. To be tested.
+- Someone signed out of Google opens the Meet link on a phone and on a computer, asks to join and is let in. The emails tell visitors to do just that, so visitors are not sent to scheduler while it fails. On 2026-12-26 it worked from a private window on a computer; a phone is not tested.
+- The first email arrives in the inbox of an address outside the owner's domain, says two hours, and its link opens the page with the Confirm button and schedules nothing by itself. To be checked again with the new words.
+- The scheduled email arrives as soon as a call is confirmed, in the inbox of an address outside the owner's domain, and in Gmail it shows no Yes, No or Maybe. To be checked again with the new words. Google sends the visitor nothing, at booking or at cancelling: passed on 2026-12-27.
+- Each calendar link in it adds the right hour, for a visitor in a zone other than Central too, and none asks the visitor to accept: Google's, Outlook's with a personal and with a work account, and the Apple file on an iPhone and on a Mac. On 2026-12-27 the Google and Outlook links and the Apple file, decoded, held the right hour; opening them in the real calendars is not recorded as checked. The entry has new words, to be seen there too.
 - An event the owner moves in Google Calendar brings him one email within two minutes, and the visitor nothing; moved back and away again, it brings another. To be tested.
-- Every email comes from the owner's account, and a reply to it goes to the owner alone. To be tested.
+- Every email comes from the owner's account, and a reply to it goes to the owner alone. On 2026-12-27 the scheduled email came from his account with a `Reply-To` of him alone; the others are to be tested.
 - The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the domain they come from. The owner's notices, which he now sends to himself, show up in his inbox. On 2026-12-27 SPF, DKIM and DMARC passed at an address outside the domain. The inbox is to be repeated: on 2026-12-26 it passed, but from another account and only to an address of the same domain.
-- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. To be repeated: all seen on 2026-12-26, before the service account.
+- An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. Passed on 2026-12-27. The email that tells the visitor is to be seen again with its new words.
 - `scheduler.js` shows the visitor's own zone and the zone list works by mouse, touch and keyboard, in a browser. Checked on 2026-12-26 in headless Chrome and Firefox; Safari and touch are not tested.
 - The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. Not tested live, by the owner's choice on 2026-12-26 not to wait for either; the unit tests cover both.
-- A call is requested, confirmed and put on the calendar with no guests, its event showing the visitor's details, the longest note among them, all through the service account. To be tested.
+- A call is requested, confirmed and put on the calendar with no guests, its event showing the visitor's details, the longest note among them, all through the service account. That the event has no guests passed on 2026-12-27; the longest note is to be tested.
 - A call scheduled before the scheduler sent its own scheduled email has the visitor as a guest; cancelling one still works, and Google tells the guest. To be tested while one is left.
-- The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event were, on 2026-12-26, and are to be repeated.
+- The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event passed on 2026-12-27. The page the visitor's link opens is to be checked again, and so is Cancel on the confirm page, which now gives the time up at once.
+- An address that has a hold and asks for another time gets the first email again, one that has a call the scheduled email again, and neither the page nor its "fix your address" gives access to the first booking. To be tested.
+- Each link of an old email shows how the booking stands: confirmed, cancelled, expired, under way and over. To be tested; the unit tests cover all of them.
+- Every page and email a visitor sees, on a phone and on a computer. To be checked with the new words.
 
-An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work; only its wording differs, such as "press the button" where there is a link.
+An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work.
 
 Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
 
@@ -173,6 +177,8 @@ scheduler ships in the suite release: `devctl build <sha|tag>` builds it with ev
 
 **Before going back to release-123 or earlier**, let the waiting emails go out. Those releases do not know the visitor's "scheduled" email or the owner's moved one and drop any still waiting, so a visitor whose call was confirmed while Gmail refused would get no link, and nothing would show it.
 
+**Going back to release-124** needs nothing first. It runs on the database as it is and sends every email still waiting, with its own words; a scheduled email waiting to be sent again goes out as its email for an address that already has a time. The links in emails already sent keep working, but show that release's pages: a time that was taken before it was confirmed reads as cancelled, and a call that has started as not found.
+
 Before the first deploy the Google side is set up (see Google access). DKIM signing is on for the domain of the owner's account, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam. Then the owner opens his first hours; nothing is open until he does.
 
 Visitors are given `michaelgreenly.dev/schedule`, a page of the owner's site, in its own repository, that sends them on to `https://scheduler.us.ikigenba.dev/`. It is published only once the live checks above pass on `us`, those marked not tested aside.
@@ -233,7 +239,7 @@ What makes it work, all outside this repository:
 
 ### When Google refuses
 
-Visitors see every time taken, the owner's screen says Google is refusing the scheduler, and `list_times` gives the state and Google's reason in `google`. No call is cancelled, and emails wait. Once the cause is gone, the next pass, within two minutes, carries on by itself; nothing is restarted. What can stop it, none of which comes with time alone:
+Visitors see the page that says something went wrong, in place of the calendar and the form and when they send their details or confirm; opening an email's link and cancelling still work. The owner's screen says Google is refusing the scheduler, and `list_times` gives the state and Google's reason in `google`. No call is cancelled, and emails wait. Once the cause is gone, the next pass, within two minutes, carries on by itself; nothing is restarted. What can stop it, none of which comes with time alone:
 
 - The key, the service account or the project was deleted or disabled, or Google disabled the key because it found it published. Usually `invalid_grant` or `disabled_client`.
 - The delegation was removed, or lacks one of the two permissions. Usually `unauthorized_client` or `access_denied`.
@@ -258,14 +264,14 @@ The new key works before the old one goes, so nothing stops meanwhile.
 
 ### Shutting it off
 
-If the key leaks, delete it from the service account first and replace it after. No new token can then be had with it, but one already given may last up to an hour. To shut off all of the scheduler's access, delete its line under Manage Domain Wide Delegation, or disable the service account; Google does not say whether either ends a token already given. The scheduler keeps running and shows every time taken.
+If the key leaks, delete it from the service account first and replace it after. No new token can then be had with it, but one already given may last up to an hour. To shut off all of the scheduler's access, delete its line under Manage Domain Wide Delegation, or disable the service account; Google does not say whether either ends a token already given. The scheduler keeps running, and visitors see that something went wrong.
 
 ## Changing a setting
 
 `D01-layout-and-run-seam` lists the settings. All but the Meet link and the Google key are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy; the key's steps are under Google access. What a change leaves behind:
 
 - **The Google account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar. The new account must belong to the same Workspace domain, or the delegation has to be made in its own, and a new domain needs DKIM.
-- **The Meet link**: scheduled emails already sent, the entries visitors added to their own calendars and the owner's events keep the old link; the pages, the reminders and the file of a calendar link opened later show the new one.
+- **The Meet link**: scheduled emails already sent, the entries visitors added to their own calendars and the owner's events keep the old link; the reminders, a scheduled email sent again and the file of a calendar link opened later show the new one.
 - **The hours, the days or the zone** (`SCHEDULER_HOURS`, `SCHEDULER_DAYS`, `SCHEDULER_TIME_ZONE`): hours already open stay open to visitors, but one outside the new hours or days is neither on the owner's screen nor in reach of `close_times`, so close those first. A call there is still in `list_times`.
 - **The notice** (`SCHEDULER_NOTICE_HOURS`): holds and calls stay as they are; from the restart on, an open hour can be booked down to the new notice. 0 lets a visitor book any hour still to come, and a call for the same day gets no reminder.
 
