@@ -122,7 +122,11 @@ func TestAskingChangesNothing(t *testing.T) {
 	f.open(january(8))
 	f.start() // whose errands send every email there is
 
-	contacts, records := f.google.count(), f.records()
+	// The records leave out the bookings that occupy no hour.
+	bookings := func() []store.Booking {
+		return []store.Booking{f.booking(expired.ID), f.booking(held.ID), f.booking(scheduled.ID), f.booking(gone.ID)}
+	}
+	contacts, records, before := f.google.count(), f.records(), bookings()
 	for range 3 {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			f.do(method, calendarPath, "")
@@ -148,6 +152,9 @@ func TestAskingChangesNothing(t *testing.T) {
 	}
 	if after := f.records(); !reflect.DeepEqual(records, after) {
 		t.Errorf("the records changed from %v to %v", records, after)
+	}
+	if after := bookings(); !slices.Equal(before, after) {
+		t.Errorf("the bookings changed from %+v to %+v", before, after)
 	}
 	f.want(f.post(bookingPath, secret(held.Link)), visitor.StateHeld, stands(held))
 	// Nothing counted: the one request and the one email left are there.

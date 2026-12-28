@@ -162,6 +162,10 @@ func TestWeeks(t *testing.T) {
 		{"none", nil, chicago, time.Time{}, workdays, nil, nil, false},
 		{"none to come", mixed[:2], chicago, time.Time{}, workdays, nil, nil, false},
 		{"none opened", []calls.Hour{closed}, chicago, time.Time{}, workdays, nil, nil, false},
+		{"a weekend not opened", append(open(day(1, 4, 9)), calls.Hour{Start: day(1, 9, 9), State: calls.Held}, calls.Hour{Start: day(1, 10, 9), State: calls.Scheduled}),
+			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot("9:00–10:00 AM", "2027-01-04T15:00:00Z")}}, true},
+		{"a weekend that has passed", open(noon.AddDate(0, 0, -2), noon.AddDate(0, 0, -1), day(1, 4, 9)),
+			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot("9:00–10:00 AM", "2027-01-04T15:00:00Z")}}, true},
 		{"every state", mixed, chicago, time.Time{}, workdays, [][]string{first, second, third}, columns{
 			"January 4":  {slot("9:00–10:00 AM", ""), slot("11:00 AM–12:00 PM", "2027-01-04T17:00:00Z")},
 			"January 5":  {slot("9:00–10:00 AM", ""), slot("10:00–11:00 AM", "")},
@@ -379,6 +383,10 @@ func TestOriginsAndBodies(t *testing.T) {
 		form("", "", "", "", "").with("name_missing", true).with("email_invalid", true))
 	f.want(f.post(bookingPath, data{"secret": b.Link, "time": 5, "zone": data{}}), visitor.StateHeld, stands(b))
 
+	// A name in another case is still the member's.
+	f.want(f.post(bookingPath, data{"SECRET": b.Link}), visitor.StateHeld, stands(b))
+	f.want(f.post(detailsPath, data{"Time": when.ID(b.Start), "FIX": b.Fix}), visitor.StateDetails, formOf(b))
+
 	// The Content-Type says nothing, and a body may be as long as MaxBody.
 	for _, sent := range [][]string{nil, {"text/plain"}, {"application/x-www-form-urlencoded"}, {"nonsense;"}} {
 		f.want(f.post(bookingPath, mine, header("Content-Type", sent...)), visitor.StateHeld, stands(b))
@@ -426,16 +434,21 @@ func TestABodyIsReadToItsBound(t *testing.T) {
 	}
 }
 
+// spent is the bytes allocated while a call runs.
+func spent(call func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	call()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
 // allocated is the bytes a call allocates, at best of a few times, since what
 // else runs beside it may allocate too.
 func allocated(call func()) uint64 {
 	least := ^uint64(0)
 	for range 5 {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		call()
-		runtime.ReadMemStats(&after)
-		least = min(least, after.TotalAlloc-before.TotalAlloc)
+		least = min(least, spent(call))
 	}
 	return least
 }
@@ -482,6 +495,25 @@ func TestNothingOfThePastIsHeld(t *testing.T) {
 		}
 		cost("a booking", func() *httptest.ResponseRecorder { return f.post(bookingPath, secret(b.Link)) }, visitor.StateHeld, stands(b))
 		found["the file"] = allocated(func() { f.wantRedirect(f.get(filePath+"?k="+b.Link), siteURL+"calendar/#k="+b.Link) })
+
+		// These change something, so each round makes a call and cancels it.
+		f.open(january(6))
+		change := func(name, path string, body data) *httptest.ResponseRecorder {
+			f.pass() // so that no errand of the round before runs beside it
+			var w *httptest.ResponseRecorder
+			cost := spent(func() { w = f.post(path, body) })
+			if least, ok := found[name]; !ok || cost < least {
+				found[name] = cost
+			}
+			return w
+		}
+		for range 5 {
+			w := change("a hold that succeeds", holdPath, person(january(6), "Sam"))
+			sam := f.on(january(6))
+			f.want(w, visitor.StateCheckEmail, data{"email": sam.Email, "fix": sam.Fix})
+			f.want(change("a confirmation", confirmPath, secret(sam.Link)), visitor.StateScheduled, stands(sam))
+			f.want(change("a cancellation", cancelPath, secret(sam.Link)), visitor.StateCancelled, ended(sam))
+		}
 		return found
 	}
 	without, with := costs(0), costs(past)
