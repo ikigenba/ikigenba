@@ -2,13 +2,16 @@ package web_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,16 +50,25 @@ func (c *counting) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type noGoogle struct{}
+// fakeGoogle gives a token and keeps an empty calendar that takes every event.
+type fakeGoogle struct{}
 
-func (noGoogle) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("no answer from the fake")
+func (fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		defer func() { _ = r.Body.Close() }()
+	}
+	body := `{"items":[]}`
+	if r.URL.String() == google.AccessURL {
+		body = `{"access_token":"made-up-access-token-of-some-length","expires_in":3600}`
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 }
 
 type fixture struct {
 	cfg     web.Config
 	store   *store.Store
 	capture *telemetry.Capture
+	passed  chan struct{} // receives once for each pass that ended
 }
 
 // newFixture builds a Config whose Pages are scheduler's own.
@@ -74,16 +86,24 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{capture: &telemetry.Capture{}}
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{capture: &telemetry.Capture{}, passed: make(chan struct{}, 8)}
 	w := telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: f.capture, Stderr: io.Discard, Now: now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
 	f.store = store.New(d, store.Config{Now: now, Rand: &counting{}, Notice: s.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	engine := calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
-			HTTP: &http.Client{Transport: noGoogle{}}, Account: s.GoogleAccount, Telemetry: w, Now: now,
+			HTTP: &http.Client{Transport: fakeGoogle{}}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private},
+			Account: s.GoogleAccount, Telemetry: w, Now: now,
 		}),
 		Settings: s, Telemetry: w, Now: now,
-		After: func(time.Duration) <-chan time.Time { return nil },
+		After: func(time.Duration) <-chan time.Time {
+			f.passed <- struct{}{}
+			return nil
+		},
 	})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -108,7 +128,7 @@ func do(h http.Handler, method, path, body string, header http.Header) *httptest
 	r.Header = header.Clone()
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.Header.Set("X-Request-Id", "made-up-request")
-	if body != "" {
+	if body != "" && r.Header.Get("Content-Type") == "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
 	w := httptest.NewRecorder()
@@ -237,18 +257,81 @@ func TestMCP(t *testing.T) {
 	}
 }
 
-// R-QAMI-AY3U
-func TestNoCookies(t *testing.T) {
+// R-VQ2R-9E4U
+func TestNoCookiesButOfDetails(t *testing.T) {
 	f := newFixture(t)
 	h := web.Handler(f.cfg)
+	hour := func(n int) time.Time { return time.Date(2027, 1, 11, 15+n, 0, 0, 0, time.UTC) }
+	if _, err := f.store.Open(t.Context(), []time.Time{hour(0), hour(1), hour(2), hour(3), hour(4)}); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Calls.Start(context.Background())
+	select {
+	case <-f.passed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first pass did not end")
+	}
+	if !f.cfg.Calls.Ready() {
+		t.Fatalf("Google is %q", f.cfg.Calls.Google().State)
+	}
+	paths := []string{"/", "/?zone=Asia/Tokyo", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"}
+	var held store.Booking
+	for n, email := range []string{"a@example.com", "b@example.com", "c@example.com"} {
+		var err error
+		held, err = f.store.Hold(t.Context(), store.Request{Start: hour(n), Name: "Dana Reed", Email: email, Zone: "America/Chicago"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// One is confirmed, one cancelled, and the last stays held.
+		switch n {
+		case 0:
+			paths = append(paths, "/confirm?k="+held.Link, "/video-call.ics?k="+held.Link, "/cancel?k="+held.Link)
+		case 1:
+			paths = append(paths, "/cancel?k="+held.Link, "/confirm?k="+held.Link)
+		}
+	}
+	details := []string{"/details?time=2027-01-11T15:00:00Z", "/details?time=2027-01-11T18:00:00Z", "/details?time=2027-01-11T18:00:00Z&fix=" + held.Link, "/details?time=x"}
 	for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-other", "other@example.com")} {
-		header.Set("Cookie", "made-up=value")
+		header.Set("Cookie", "made-up=value; hold="+held.Link)
 		for _, method := range []string{"GET", "HEAD", "POST"} {
-			for _, path := range []string{"/", "/?zone=Asia/Tokyo", "/details?time=2027-01-11T15:00:00Z", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp"} {
+			asked := paths
+			if method != "POST" {
+				asked = slices.Concat(paths, details)
+			}
+			for _, path := range asked {
 				if got := do(h, method, path, "", header).Header().Values("Set-Cookie"); len(got) != 0 {
 					t.Fatalf("%s %s set %q", method, path, got)
 				}
 			}
 		}
 	}
+
+	post := func(what, id string, form url.Values, want ...string) {
+		t.Helper()
+		header := person("", "")
+		header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := do(h, "POST", "/details?time="+id, form.Encode(), header)
+		var names []string
+		for _, c := range w.Result().Cookies() {
+			names = append(names, c.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, want) || len(w.Header().Values("Set-Cookie")) != len(want) {
+			t.Fatalf("%s: answer %d set %q, want cookies %q", what, w.Code, w.Header().Values("Set-Cookie"), want)
+		}
+	}
+	form := func(email string) url.Values { return url.Values{"name": {"Dana Reed"}, "email": {email}} }
+	free, other := hour(3).Format(time.RFC3339), hour(4).Format(time.RFC3339)
+	post("an unreadable time", "x", form("d@example.com"))
+	post("an empty form", free, url.Values{})
+	post("an address with a hold", free, form("c@example.com"), "typed")
+	post("a hold", free, form("d@example.com"), "hold", "typed")
+	hours, err := f.store.Hours(t.Context(), hour(3))
+	if err != nil || len(hours) == 0 || hours[0].Booking == nil {
+		t.Fatalf("hours %v, %v; want one held", hours, err)
+	}
+	if _, err := f.store.Schedule(t.Context(), hours[0].Booking.ID); err != nil {
+		t.Fatal(err)
+	}
+	post("an address with a call", other, form("d@example.com"))
 }

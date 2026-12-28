@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -120,26 +121,34 @@ func lines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
 func build(t *testing.T, cfg mails.Config, kind string, b store.Booking) []byte {
 	t.Helper()
-	raw, err := mails.Build(cfg, kind, b, now)
+	return buildAt(t, cfg, kind, b, now)
+}
+
+func buildAt(t *testing.T, cfg mails.Config, kind string, b store.Booking, at time.Time) []byte {
+	t.Helper()
+	raw, err := mails.Build(cfg, kind, b, at)
 	if err != nil {
 		t.Fatalf("%s: %v", kind, err)
 	}
 	return raw
 }
 
-// proves holds an email to what its templates give for data.
-func proves(t *testing.T, cfg mails.Config, kind string, b store.Booking, data any) {
+// proves holds an email built at a moment to what its templates give for data.
+func proves(t *testing.T, cfg mails.Config, kind string, b store.Booking, at time.Time, data any) {
 	t.Helper()
 	pages, err := htmltemplate.ParseFS(scheduler.Assets(), "*.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text, name := texts(t), "email-"+kind
+	if kind == store.MailAlready {
+		name = "email-scheduled"
+	}
 	want := []part{
 		{"text/plain; charset=utf-8", "quoted-printable", lines(execute(t, text, name, data))},
 		{"text/html; charset=utf-8", "quoted-printable", lines(execute(t, pages, name, data))},
 	}
-	got := read(t, build(t, cfg, kind, b))
+	got := read(t, buildAt(t, cfg, kind, b, at))
 	if !slices.Equal(got.parts, want) {
 		t.Errorf("%s: parts\n%q\nwant\n%q", kind, got.parts, want)
 	}
@@ -150,9 +159,8 @@ func proves(t *testing.T, cfg mails.Config, kind string, b store.Booking, data a
 
 type visitorData struct {
 	Owner                                                 settings.Owner
-	FirstName                                             string
 	When                                                  when.Moment
-	Until                                                 when.Until
+	Left                                                  when.Left
 	ConfirmURL, ManageURL, MeetURL, MeetText, CalendarURL string
 	GoogleURL, OutlookURL, AppleURL                       string
 }
@@ -228,17 +236,15 @@ func TestEvent(t *testing.T) {
 	}
 }
 
-// R-DJAA-EAKV
+// R-WAT1-RHQN
 func TestEntry(t *testing.T) {
 	s, set, b := config().Settings, texts(t), booking()
 	s.OwnerName = "Sam <Öwner> & Co"
 	data := struct {
 		Owner   settings.Owner
-		When    when.Moment
 		MeetURL string
 	}{
 		Owner:   settings.Owner{Name: s.OwnerName, Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
-		When:    when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
 		MeetURL: s.MeetURL,
 	}
 	got := mails.Entry(s, b)
@@ -257,11 +263,11 @@ func TestEntry(t *testing.T) {
 	}
 }
 
-// R-DKI6-S2BK
+// R-WC0Y-59HC
 func TestWanted(t *testing.T) {
 	wanted := map[string][]string{
 		store.MailConfirm:        {store.Held},
-		store.MailAlready:        {store.Held, store.Scheduled},
+		store.MailAlready:        {store.Scheduled},
 		store.MailScheduled:      {store.Scheduled},
 		store.MailReminder:       {store.Scheduled},
 		store.MailOwnerScheduled: {store.Scheduled, store.Cancelled},
@@ -433,7 +439,7 @@ func TestVisitorIsAddressedByName(t *testing.T) {
 	}
 }
 
-// R-JLDL-FA7W
+// R-WD8U-J181
 func TestPartsAndSubject(t *testing.T) {
 	// The owner's emails put the visitor's whole name in the subject and the
 	// note in both parts, so they carry whatever a visitor can type.
@@ -444,7 +450,7 @@ func TestPartsAndSubject(t *testing.T) {
 		b := booking()
 		b.Name = name
 		for _, kind := range owner {
-			proves(t, config(), kind, b, ownerWants(b))
+			proves(t, config(), kind, b, now, ownerWants(b))
 		}
 		for line := range strings.SplitSeq(string(build(t, config(), store.MailOwnerScheduled, b)), "\r\n") {
 			if len(line) > 998 {
@@ -454,19 +460,26 @@ func TestPartsAndSubject(t *testing.T) {
 	}
 }
 
-// R-DO5V-XDJN R-JLDL-FA7W
+// R-WD8U-J181
+func TestScheduledEmailAgain(t *testing.T) {
+	b := booking()
+	b.State = store.Scheduled
+	first := read(t, build(t, config(), store.MailScheduled, b))
+	again := read(t, build(t, config(), store.MailAlready, b))
+	if !reflect.DeepEqual(again, first) {
+		t.Errorf("%+v\nwant\n%+v", again, first)
+	}
+}
+
+// R-WEGQ-WSYQ R-WD8U-J181
 func TestVisitorData(t *testing.T) {
 	cfg, b := config(), booking()
 	common := visitorData{
-		Owner:     settings.Owner{Name: "Sam Öwner", Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
-		FirstName: "Zoë",
-		When:      when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
+		Owner: settings.Owner{Name: "Sam Öwner", Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
+		When:  when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
 	}
-	confirm, already, reminder, cancelled := common, common, common, common
-	confirm.Until = when.Until{Time: "10:04 AM", Zone: "Phoenix" + when.CityTime, Date: "Friday, January 1"}
-	confirm.ConfirmURL = base + "/confirm?k=some%26link"
-	already.ManageURL = base + "/cancel?k=some%26link"
-	reminder.ManageURL = already.ManageURL
+	reminder, cancelled := common, common
+	reminder.ManageURL = base + "/cancel?k=some%26link"
 	reminder.MeetURL = "https://meet.example.com/abc-defg-hij"
 	reminder.MeetText = "meet.example.com/abc-defg-hij"
 	scheduled := reminder
@@ -475,9 +488,22 @@ func TestVisitorData(t *testing.T) {
 	scheduled.AppleURL = base + "/video-call.ics?k=some%26link"
 	cancelled.CalendarURL = base + "/?zone=America%2FPhoenix"
 	for kind, data := range map[string]visitorData{
-		store.MailConfirm: confirm, store.MailAlready: already, store.MailScheduled: scheduled, store.MailReminder: reminder, store.MailCancelled: cancelled,
+		store.MailScheduled: scheduled, store.MailAlready: scheduled, store.MailReminder: reminder, store.MailCancelled: cancelled,
 	} {
-		proves(t, cfg, kind, b, data)
+		proves(t, cfg, kind, b, now, data)
+	}
+
+	// A confirmation says how long is left when it is written, however late.
+	confirm := visitorData{Owner: common.Owner, ConfirmURL: base + "/confirm?k=some%26link"}
+	for late, left := range map[time.Duration]when.Left{
+		0:                 {Hours: 2},
+		15 * time.Minute:  {Hours: 1, Minutes: 45},
+		time.Hour:         {Hours: 1},
+		80 * time.Minute:  {Minutes: 40},
+		119 * time.Minute: {Minutes: 1},
+	} {
+		confirm.Left = left
+		proves(t, cfg, store.MailConfirm, b, now.Add(late), confirm)
 	}
 }
 
@@ -491,7 +517,7 @@ func TestOwnerData(t *testing.T) {
 			data.Phone, data.PhoneDial, data.Note = "", "", ""
 		}
 		for _, kind := range owner {
-			proves(t, config(), kind, b, data)
+			proves(t, config(), kind, b, now, data)
 		}
 	}
 }

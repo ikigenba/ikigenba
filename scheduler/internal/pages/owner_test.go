@@ -104,7 +104,7 @@ func date(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7
+// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7 R-WGWJ-OCG4
 func TestOwnerScreen(t *testing.T) {
 	now := at(ownerZ, 2026, time.December, 30, 12) // a Wednesday
 	f := newFixture(t, at(ownerZ, 2026, time.December, 21, 12))
@@ -170,7 +170,7 @@ func TestOwnerScreen(t *testing.T) {
 		}
 	}
 	f.want(f.get("/owner?call="+held.ID, asOwner), "owner", show(held.ID,
-		details(held, "Dana", data{"Time": "2:00 PM", "Zone": when.CentralTime, "Date": "Wednesday, December 30", "Tomorrow": false}, "")))
+		details(held, "Dana", data{"Time": "2:00 PM", "Tomorrow": false}, "")))
 	f.want(f.get("/owner?call="+scheduled.ID, asOwner), "owner", show(scheduled.ID, details(scheduled, "Sam", nil, "/owner/cancel?call="+scheduled.ID)))
 	f.want(f.get("/owner?call="+passed.ID, asOwner), "owner", show(passed.ID, details(passed, "Pat", nil, "")))
 
@@ -222,7 +222,7 @@ func TestOwnerScreenOfTheDaysHeCanOpen(t *testing.T) {
 				details = data{
 					"Name": held.Name, "FirstName": "Dana", "When": when.At(held.Start, zoneOf(ownerZ)), "Email": held.Email,
 					"Phone": held.Phone, "PhoneDial": "+442079460000", "Note": held.Note, "NotSent": false, "CancelURL": "",
-					"Until": data{"Time": "2:00 PM", "Zone": when.CentralTime, "Date": "Saturday, January 9", "Tomorrow": false},
+					"Until": data{"Time": "2:00 PM", "Tomorrow": false},
 				}
 			}
 			var weeks []ownerWeek

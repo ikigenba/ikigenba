@@ -23,16 +23,26 @@ import (
 
 func (h *handler) getCalendar(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("zone")
-	h.calendar(w, r, h.zone(name), h.cfg.Calls.Ready(), name != "", false)
+	h.calendar(w, r, h.zone(name), "calendar", name != "", time.Time{})
 }
 
-// calendar answers the calendar in zone, on which nothing is bookable unless
-// ready is true.
-func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Location, ready, chosen, justTaken bool) {
+// taken answers the calendar to a visitor who cannot have the hour he asked
+// for, on which that hour is not bookable even if the engine does not know yet.
+func (h *handler) taken(w http.ResponseWriter, r *http.Request, v visit) {
+	h.calendar(w, r, v.zone, "calendar-taken", true, v.start)
+}
+
+// calendar answers the calendar in zone, by the page called name while an hour
+// other than gone is bookable.
+func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Location, name string, chosen bool, gone time.Time) {
+	if !h.cfg.Calls.Ready() {
+		h.wentWrong(w, r)
+		return
+	}
 	now := h.cfg.Now()
 	hours, err := h.cfg.Calls.Hours(r.Context(), now)
 	if err != nil {
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 		return
 	}
 	data := calendarPage{
@@ -40,7 +50,6 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 		ZoneURL:    urls.Calendar("", ""),
 		ZoneChosen: chosen,
 		Zones:      when.Choices(zone),
-		JustTaken:  justTaken,
 	}
 	slots := make(map[time.Time][]slot)
 	var first, last time.Time
@@ -50,7 +59,7 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 			continue
 		}
 		s := slot{Time: when.At(hour.Start, zone).Time}
-		if ready && hour.State == calls.Open {
+		if hour.State == calls.Open && !hour.Start.Equal(gone) {
 			s.URL = urls.Details("", when.ID(hour.Start), zone.String(), "")
 			bookable = true
 		}
@@ -83,21 +92,18 @@ func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Lo
 			data.Weeks = append(data.Weeks, week)
 		}
 	}
-	name := "calendar-full"
-	if bookable {
-		name = "calendar"
+	if !bookable {
+		name = "calendar-full"
 	}
 	h.page(w, r, http.StatusOK, name, data)
 }
 
-// holdCookie keeps the link of the hold a browser made, for the details page.
-const holdCookie = "hold"
-
-// visit is what the address of the details page asks for.
+// visit is what a request for the details page asks for.
 type visit struct {
 	start time.Time
 	zone  *time.Location
 	fix   *store.Booking // the hold a new one replaces
+	typed *fields        // what this browser sent for the hour before
 }
 
 // readVisit reports false once it has answered the request itself.
@@ -108,7 +114,7 @@ func (h *handler) readVisit(w http.ResponseWriter, r *http.Request) (visit, bool
 		h.notFound(w, r)
 		return visit{}, false
 	}
-	v := visit{start: start, zone: h.zone(query.Get("zone"))}
+	v := visit{start: start, zone: h.zone(query.Get("zone")), typed: readTyped(r, start)}
 	var err error
 	if v.fix, err = h.held(r, query.Get("fix")); err == nil && v.fix == nil {
 		if c, none := r.Cookie(holdCookie); none == nil {
@@ -119,7 +125,7 @@ func (h *handler) readVisit(w http.ResponseWriter, r *http.Request) (visit, bool
 		}
 	}
 	if err != nil {
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 		return visit{}, false
 	}
 	return v, true
@@ -153,29 +159,39 @@ func (h *handler) getDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var f fields
-	if v.fix != nil {
+	switch {
+	case v.typed != nil:
+		f = *v.typed
+	case v.fix != nil:
 		f = fields{Name: v.fix.Name, Email: v.fix.Email, Phone: v.fix.Phone, Note: v.fix.Note}
 	}
 	h.offer(w, r, v, f, problems{})
 }
 
-// offer answers the form for an hour the visitor can have, and the calendar
-// for one he cannot.
+// offer answers the form for an hour the visitor can have or has typed for,
+// and the calendar for any other.
 func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f fields, p problems) {
-	ready := h.cfg.Calls.Ready()
-	available := v.fix != nil && v.fix.Start.Equal(v.start)
-	if !available && ready {
-		var err error
-		if available, err = h.open(r, v.start); err != nil {
-			h.fail(w, r, err)
+	if !h.cfg.Calls.Ready() {
+		h.wentWrong(w, r)
+		return
+	}
+	if v.typed == nil && (v.fix == nil || !v.fix.Start.Equal(v.start)) {
+		bookable, err := h.open(r, v.start)
+		if err != nil {
+			h.wentWrong(w, r)
+			return
+		}
+		if !bookable {
+			h.taken(w, r, v)
 			return
 		}
 	}
-	if !available {
-		h.calendar(w, r, v.zone, ready, true, ready)
-		return
-	}
-	h.details(w, r, v, f, p)
+	h.page(w, r, http.StatusOK, "details", detailsPage{
+		site:      h.site(h.cfg.Now()),
+		SubmitURL: urls.Details("", when.ID(v.start), v.zone.String(), v.link()),
+		fields:    f,
+		problems:  p,
+	})
 }
 
 // open says whether a visitor can book the hour, Google allowing. An hour that
@@ -193,17 +209,12 @@ func (h *handler) open(r *http.Request, start time.Time) (bool, error) {
 	}), nil
 }
 
-func (h *handler) details(w http.ResponseWriter, r *http.Request, v visit, f fields, p problems) {
-	zone := v.zone.String()
-	h.page(w, r, http.StatusOK, "details", detailsPage{
-		site:        h.site(h.cfg.Now()),
-		When:        when.At(v.start, v.zone),
-		CalendarURL: urls.Calendar("", zone),
-		SubmitURL:   urls.Details("", when.ID(v.start), zone, v.link()),
-		fields:      f,
-		problems:    p,
-	})
-}
+// The characters the form holds its fields to.
+const (
+	maxName  = 100
+	maxPhone = 40
+	maxNote  = 2000
+)
 
 func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.Values) {
 	v, ok := h.readVisit(w, r)
@@ -211,10 +222,10 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 		return
 	}
 	f := fields{
-		Name:  cut(cleanLine(form.Get("name")), 100),
+		Name:  cut(cleanLine(form.Get("name")), maxName),
 		Email: cleanLine(form.Get("email")),
-		Phone: cut(cleanLine(form.Get("phone")), 40),
-		Note:  cut(cleanNote(form.Get("note")), 2000),
+		Phone: cut(cleanLine(form.Get("phone")), maxPhone),
+		Note:  cut(cleanNote(form.Get("note")), maxNote),
 	}
 	p := problems{NameMissing: f.Name == "", EmailInvalid: !settings.ValidEmail(f.Email)}
 	if p.NameMissing || p.EmailInvalid {
@@ -232,53 +243,63 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request, form url.V
 	})
 	switch {
 	case err == nil:
-		now, zone := h.cfg.Now(), h.zone(b.Zone)
-		http.SetCookie(w, &http.Cookie{
-			Name:     holdCookie,
-			Value:    b.Link,
-			Path:     "/details",
-			MaxAge:   int(b.HoldEnds.Sub(now) / time.Second),
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteLaxMode,
-		})
+		now := h.cfg.Now()
+		http.SetCookie(w, detailsCookie(holdCookie, b.Link, b.HoldEnds.Sub(now)))
+		http.SetCookie(w, detailsCookie(typedCookie, "", 0))
 		h.page(w, r, http.StatusOK, "check-email", checkEmailPage{
 			site:   h.site(now),
-			When:   when.At(b.Start, zone),
-			Until:  when.Ends(b.HoldEnds, now, zone),
 			Email:  b.Email,
 			FixURL: urls.Details("", when.ID(b.Start), b.Zone, b.Link),
 		})
-	case errors.Is(err, store.ErrLimit):
-		h.details(w, r, v, f, problems{OverLimit: true})
-	case errors.Is(err, store.ErrTaken):
-		h.calendar(w, r, v.zone, h.cfg.Calls.Ready(), true, true)
+	case errors.Is(err, store.ErrHeld):
+		// All of this is the request's own: whoever sent it may not be the one
+		// who has the hold.
+		http.SetCookie(w, detailsCookie(typedCookie, packTyped(v.start, f), typedFor))
+		h.page(w, r, http.StatusOK, "check-email", checkEmailPage{
+			site:   h.site(h.cfg.Now()),
+			Email:  f.Email,
+			FixURL: urls.Details("", when.ID(v.start), v.zone.String(), v.link()),
+		})
 	case errors.Is(err, store.ErrAlready):
 		h.page(w, r, http.StatusOK, "already-booked", h.site(h.cfg.Now()))
-	case errors.Is(err, calls.ErrUnavailable):
-		// Nothing is offered here even if Google has answered since.
-		h.calendar(w, r, v.zone, false, true, false)
+	case errors.Is(err, store.ErrLimit):
+		h.page(w, r, http.StatusOK, "too-many", h.site(h.cfg.Now()))
+	case errors.Is(err, store.ErrTaken):
+		h.taken(w, r, v)
 	default:
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 	}
 }
+
+// callLasts is how long after its start a call is over.
+const callLasts = time.Hour
 
 // statePage answers for a booking whose link leads to nothing more, and
 // reports false for a hold or a call still to come.
 func (h *handler) statePage(w http.ResponseWriter, r *http.Request, b store.Booking) bool {
 	now := h.cfg.Now()
-	data := linkPage{site: h.site(now), CalendarURL: urls.Calendar("", b.Zone)}
+	name := ""
 	switch {
 	case b.State == store.Expired:
-		h.page(w, r, http.StatusOK, "expired", data)
+		name = "expired"
+	case b.State == store.Cancelled && b.Taken:
+		name = "time-taken"
 	case b.State == store.Cancelled:
-		h.page(w, r, http.StatusOK, "cancelled", cancelledPage{linkPage: data, WasScheduled: b.WasScheduled})
-	case b.State == store.Scheduled && !b.Start.After(now):
-		h.notFound(w, r)
-	default:
+		name = "cancelled"
+	case b.State != store.Scheduled || b.Start.After(now):
 		return false
+	case now.Before(b.Start.Add(callLasts)):
+		h.scheduled(w, r, b)
+		return true
+	default:
+		name = "call-over"
 	}
+	h.page(w, r, http.StatusOK, name, linkPage{site: h.site(now), CalendarURL: urls.Calendar("", b.Zone)})
 	return true
+}
+
+func (h *handler) scheduled(w http.ResponseWriter, r *http.Request, b store.Booking) {
+	h.page(w, r, http.StatusOK, "scheduled", scheduledPage{site: h.site(h.cfg.Now()), When: when.At(b.Start, h.zone(b.Zone))})
 }
 
 // linkFailed answers an error met on the way to a link's booking.
@@ -287,7 +308,7 @@ func (h *handler) linkFailed(w http.ResponseWriter, r *http.Request, err error) 
 		h.notFound(w, r)
 		return
 	}
-	h.fail(w, r, err)
+	h.wentWrong(w, r)
 }
 
 func (h *handler) getConfirm(w http.ResponseWriter, r *http.Request) {
@@ -304,45 +325,25 @@ func (h *handler) confirmed(w http.ResponseWriter, r *http.Request, b store.Book
 	if h.statePage(w, r, b) {
 		return
 	}
-	if b.State == store.Held {
-		h.confirm(w, r, b, false, false)
+	if b.State != store.Held {
+		h.scheduled(w, r, b)
 		return
 	}
-	h.page(w, r, http.StatusOK, "scheduled", scheduledPage{
-		site:      h.site(h.cfg.Now()),
-		When:      when.At(b.Start, h.zone(b.Zone)),
-		MeetURL:   h.cfg.Settings.MeetURL,
-		MeetText:  strings.TrimPrefix(h.cfg.Settings.MeetURL, "https://"),
-		ManageURL: urls.Cancel("", b.Link),
-	})
-}
-
-func (h *handler) confirm(w http.ResponseWriter, r *http.Request, b store.Booking, failed, unavailable bool) {
-	now, zone := h.cfg.Now(), h.zone(b.Zone)
 	h.page(w, r, http.StatusOK, "confirm", confirmPage{
-		site:        h.site(now),
-		When:        when.At(b.Start, zone),
-		Until:       when.Ends(b.HoldEnds, now, zone),
-		ConfirmURL:  urls.Confirm("", b.Link),
-		CancelURL:   urls.Cancel("", b.Link),
-		CalendarURL: urls.Calendar("", b.Zone),
-		Failed:      failed,
-		Unavailable: unavailable,
+		site:       h.site(h.cfg.Now()),
+		When:       when.At(b.Start, h.zone(b.Zone)),
+		ConfirmURL: urls.Confirm("", b.Link),
+		CancelURL:  urls.Cancel("", b.Link),
 	})
 }
 
 func (h *handler) postConfirm(w http.ResponseWriter, r *http.Request) {
 	b, err := h.cfg.Calls.Confirm(r.Context(), r.URL.Query().Get("k"))
-	switch {
-	case err == nil:
-		h.confirmed(w, r, b)
-	case errors.Is(err, calls.ErrUnavailable):
-		h.confirm(w, r, b, true, false)
-	case errors.Is(err, calls.ErrBlocked):
-		h.confirm(w, r, b, false, true)
-	default:
+	if err != nil {
 		h.linkFailed(w, r, err)
+		return
 	}
+	h.confirmed(w, r, b)
 }
 
 func (h *handler) getCancel(w http.ResponseWriter, r *http.Request) {
@@ -369,11 +370,11 @@ func (h *handler) postCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	// One that could not be cancelled has a state page of its own.
 	if !h.statePage(w, r, b) {
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 	}
 }
 
-// getEntry answers a call still to come as a file for the visitor's own
+// getEntry answers a call that is not over as a file for the visitor's own
 // calendar. The browser names it by the address, so no header does.
 func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 	b, err := h.cfg.Calls.Find(r.Context(), r.URL.Query().Get("k"))
@@ -382,8 +383,8 @@ func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.cfg.Now()
-	if b.State != store.Scheduled || !b.Start.After(now) {
-		h.notFound(w, r)
+	if b.State != store.Scheduled || !now.Before(b.Start.Add(callLasts)) {
+		h.confirmed(w, r, b)
 		return
 	}
 	keepPrivate(w)

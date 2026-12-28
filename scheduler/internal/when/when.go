@@ -52,9 +52,12 @@ type Moment struct{ Date, Time, Start, Zone string }
 
 // Until is the end of a hold as a person reads it.
 type Until struct {
-	Time, Zone, Date string
-	Tomorrow         bool
+	Time     string
+	Tomorrow bool
 }
+
+// Left is how long is left to confirm: Hours, and the Minutes beyond them.
+type Left struct{ Hours, Minutes int }
 
 // Choice is one zone a visitor can choose.
 type Choice struct {
@@ -132,13 +135,18 @@ func At(start time.Time, l *time.Location) Moment {
 
 // Ends describes the moment a hold ends in l, as seen at now.
 func Ends(end, now time.Time, l *time.Location) Until {
-	at := end.In(l)
-	return Until{
-		Time:     at.Format(clockLayout),
-		Zone:     Name(l),
-		Date:     at.Format(dateLayout),
-		Tomorrow: Tomorrow(end, now, l),
+	return Until{Time: end.In(l).Format(clockLayout), Tomorrow: Tomorrow(end, now, l)}
+}
+
+// LeftUntil describes how long is left at now until end. A few minutes short
+// of two hours still reads as two hours, and the last minute as one.
+func LeftUntil(end, now time.Time) Left {
+	left := end.Sub(now)
+	if left >= 110*time.Minute {
+		return Left{Hours: 2}
 	}
+	minutes := max(int(left/time.Minute), 1)
+	return Left{Hours: minutes / 60, Minutes: minutes % 60}
 }
 
 // Tomorrow reports whether t falls on the day after now's in l.

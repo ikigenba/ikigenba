@@ -13,15 +13,10 @@ type site struct {
 	Year  int
 }
 
-// linkPage is the data of expired and notfound.
+// linkPage is the data of a page that leads to nothing but the calendar.
 type linkPage struct {
 	site
 	CalendarURL string
-}
-
-type cancelledPage struct {
-	linkPage
-	WasScheduled bool
 }
 
 type notOwnerPage struct {
@@ -36,7 +31,6 @@ type calendarPage struct {
 	Zones      []when.Choice
 	Weekdays   []string
 	Weeks      []calendarWeek
-	JustTaken  bool
 }
 
 type calendarWeek struct{ Days []calendarDay }
@@ -50,8 +44,7 @@ type slot struct{ Time, URL string }
 
 type detailsPage struct {
 	site
-	When                   when.Moment
-	CalendarURL, SubmitURL string
+	SubmitURL string
 	fields
 	problems
 }
@@ -60,27 +53,22 @@ type detailsPage struct {
 type fields struct{ Name, Email, Phone, Note string }
 
 // problems is why the details form is shown again.
-type problems struct{ NameMissing, EmailInvalid, OverLimit bool }
+type problems struct{ NameMissing, EmailInvalid bool }
 
 type checkEmailPage struct {
 	site
-	When          when.Moment
-	Until         when.Until
 	Email, FixURL string
 }
 
 type confirmPage struct {
 	site
-	When                               when.Moment
-	Until                              when.Until
-	ConfirmURL, CancelURL, CalendarURL string
-	Failed, Unavailable                bool
+	When                  when.Moment
+	ConfirmURL, CancelURL string
 }
 
 type scheduledPage struct {
 	site
-	When                         when.Moment
-	MeetURL, MeetText, ManageURL string
+	When when.Moment
 }
 
 type managePage struct {

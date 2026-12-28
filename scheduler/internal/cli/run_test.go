@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io/fs"
 	"maps"
 	"net"
@@ -33,6 +34,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
+	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
@@ -107,6 +109,7 @@ func TestRunLifecycle(t *testing.T) {
 	if info := wire.Meta["io.modelcontextprotocol/serverInfo"]; info["name"] != "the-server-made" || info["version"] != "of-this-test" {
 		t.Fatalf("server %v", info)
 	}
+	r.passed(t, 1)
 	if status, _, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusOK {
 		t.Fatalf("calendar %d", status)
 	}
@@ -606,7 +609,7 @@ func TestRunDatabaseOpenFailure(t *testing.T) {
 	}
 }
 
-// R-4ZA4-MWK0
+// R-VRAN-N5VJ
 func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	r := newRig(t)
 	queued := make(chan string, 1)
@@ -629,6 +632,7 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 		t.Fatal("nothing was accepted")
 	}
 	r.ready(t)
+	r.passed(t, 1)
 	if status, _, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusOK {
 		t.Fatal(status)
 	}
@@ -636,8 +640,26 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	assertNoNotification(t, r.notify)
 }
 
-// R-4ZA4-MWK0
+// wentWrong is the page a run answers when anything fails on its side.
+func wentWrong(t *testing.T) string {
+	t.Helper()
+	set, err := template.ParseFS(scheduler.Assets(), "*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := settingsEnv()
+	s := settings.Settings{OwnerName: env["SCHEDULER_OWNER_NAME"], OwnerEmail: env["SCHEDULER_OWNER_EMAIL"], OwnerPhone: env["SCHEDULER_OWNER_PHONE"]}
+	var page strings.Builder
+	if err := set.ExecuteTemplate(&page, "went-wrong", map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
+		t.Fatal(err)
+	}
+	return page.String()
+}
+
+// R-VRAN-N5VJ
 func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
+	// While Google is silent the first pass has not ended, whatever else is
+	// missing.
 	silent := func(req *http.Request, _ []byte) (*http.Response, error) {
 		<-req.Context().Done()
 		return nil, req.Context().Err()
@@ -650,19 +672,20 @@ func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 		{"no services variable", func(_ *testing.T, r *rig) { delete(r.env, services.Variable) }},
 		{"no services file", func(t *testing.T, r *rig) { r.env[services.Variable] = filepath.Join(t.TempDir(), "absent") }},
 		{"no entry", func(t *testing.T, r *rig) { r.env[services.Variable] = servicesFile(t) }},
-		{"a silent Google", func(_ *testing.T, r *rig) { r.google.set(silent) }},
+		{"a silent Google", func(*testing.T, *rig) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			r.env["DRAIN_SECONDS"] = "1"
+			r.google.set(silent)
 			tc.change(t, r)
 			if _, notifies := r.env["NOTIFY_SOCKET"]; notifies {
 				r.start(t)
 			} else {
 				r.launch()
 			}
-			if status, _, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusOK {
-				t.Fatalf("calendar %d", status)
+			if status, body, _ := r.do(t, http.MethodGet, "/", nil, identity.Caller{}); status != http.StatusServiceUnavailable || body != wentWrong(t) {
+				t.Fatalf("answered %d, %q", status, body)
 			}
 			r.stop(t)
 			assertNoNotification(t, r.notify)
@@ -1151,28 +1174,39 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
 	r.passed(t, 1)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
 	r.hold(t, callStart, visitorForm())
 	link := linkIn(t, r.sentTo(t, 1)[0])
+	// The address asks for another hour while it has a hold, and again while
+	// it has a call.
+	again := func() {
+		t.Helper()
+		r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), visitorForm(), identity.Caller{})
+		r.holds(t, callStart.Add(time.Hour), "")
+	}
+	again()
+	r.sentTo(t, 2)
 	r.do(t, http.MethodGet, "/confirm?k="+link, nil, identity.Caller{})
 	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 3)
+	r.sentTo(t, 4)
+	again()
+	r.sentTo(t, 5)
 	if r.google.held() != 1 {
 		t.Fatal("the call is not on the calendar")
 	}
 	r.do(t, http.MethodGet, "/owner", nil, owner)
 	r.clock(callStart.Add(-calls.RemindBefore))
 	r.pass(t)
-	r.sentTo(t, 4)
+	r.sentTo(t, 6)
 	r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
 	r.holds(t, callStart, "")
-	r.sentTo(t, 5)
+	r.sentTo(t, 7)
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
-	for name, n := range map[string]int{"booking.held": 1, "booking.scheduled": 1, "booking.cancelled": 1, "mail.finished": 5} {
+	for name, n := range map[string]int{"booking.held": 1, "booking.scheduled": 1, "booking.cancelled": 1, "mail.finished": 7} {
 		if got := len(r.sink.named(name)); got != n {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}
@@ -1269,6 +1303,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			another := visitorForm()
 			another.Set("email", "third."+visitor.email)
 			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), another, identity.Caller{})
+			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), visitorForm(), identity.Caller{})
 			r.do(t, http.MethodPost, "/confirm?k="+held.Link, url.Values{}, identity.Caller{})
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.pass(t)

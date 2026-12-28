@@ -90,8 +90,8 @@ func days(first, last time.Weekday) option {
 	return func(s *settings.Settings) { s.FirstDay, s.LastDay = first, last }
 }
 func inZone(name string) option { return func(s *settings.Settings) { s.TimeZone = name } }
-func limits(requests, holds, emails int) option {
-	return func(s *settings.Settings) { s.RequestsPerHour, s.MaxHolds, s.EmailsPerDay = requests, holds, emails }
+func limits(requests, holds int) option {
+	return func(s *settings.Settings) { s.RequestsPerHour, s.MaxHolds = requests, holds }
 }
 
 // newFixture builds the pages over a real engine and store and a fake Google.
@@ -333,7 +333,7 @@ func (f *fixture) want(w *httptest.ResponseRecorder, name string, d data) {
 	if err := f.set.ExecuteTemplate(&body, name, d); err != nil {
 		f.t.Fatal(err)
 	}
-	status := map[string]int{"notfound": 404, "not-owner": 403}[name]
+	status := map[string]int{"notfound": 404, "not-owner": 403, "went-wrong": 503}[name]
 	if status == 0 {
 		status = 200
 	}
@@ -392,7 +392,7 @@ func calendar(zone string, columns []string, weeks [][]string, s slots) data {
 		}
 		rows = append(rows, data{"Days": days})
 	}
-	return data{"ZoneURL": "/", "ZoneChosen": true, "Zones": when.Choices(zoneOf(zone)), "Weekdays": columns, "Weeks": rows, "JustTaken": false}
+	return data{"ZoneURL": "/", "ZoneChosen": true, "Zones": when.Choices(zoneOf(zone)), "Weekdays": columns, "Weeks": rows}
 }
 
 func (d data) with(key string, value any) data {

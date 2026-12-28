@@ -43,13 +43,9 @@ const (
 	GoogleUnavailable = "unavailable"
 )
 
-var (
-	// ErrBlocked refuses to confirm a hold whose hour the calendar has taken.
-	ErrBlocked = errors.New("calls: the hour is taken on the calendar")
-	// ErrUnavailable says that Google could not be asked, or that the engine
-	// has stopped.
-	ErrUnavailable = errors.New("calls: unavailable")
-)
+// ErrUnavailable says that Google could not be asked, or that the engine has
+// stopped.
+var ErrUnavailable = errors.New("calls: unavailable")
 
 // slot is how long a call lasts.
 const slot = time.Hour

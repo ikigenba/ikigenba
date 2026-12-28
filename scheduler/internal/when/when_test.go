@@ -23,7 +23,7 @@ func utc(m time.Month, d, h, minute int) time.Time {
 	return time.Date(2027, m, d, h, minute, 0, 0, time.UTC)
 }
 
-// R-CSGH-ZC9L
+// R-W4PJ-UN16
 func TestTypesAndWords(t *testing.T) {
 	const ahead int = when.AheadDays
 	if ahead != 21 {
@@ -32,9 +32,10 @@ func TestTypesAndWords(t *testing.T) {
 	// Assigning to an unnamed struct holds the fields to these names, types and order.
 	var moment struct{ Date, Time, Start, Zone string } = when.Moment{}
 	var until struct {
-		Time, Zone, Date string
-		Tomorrow         bool
+		Time     string
+		Tomorrow bool
 	} = when.Until{}
+	var left struct{ Hours, Minutes int } = when.Left{}
 	var choice struct {
 		ID, Name string
 		Selected bool
@@ -44,7 +45,7 @@ func TestTypesAndWords(t *testing.T) {
 		First, Last time.Weekday
 		Zone        *time.Location
 	} = when.Grid{}
-	if moment.Date != "" || until.Tomorrow || choice.Selected || grid.Zone != nil {
+	if moment.Date != "" || until.Tomorrow || left.Hours != 0 || choice.Selected || grid.Zone != nil {
 		t.Fatal("zero values")
 	}
 	const words = when.EasternTime + when.CentralTime + when.MountainTime + when.PacificTime + when.CityTime
@@ -157,7 +158,7 @@ func TestAt(t *testing.T) {
 	}
 }
 
-// R-I1A7-TU3Y
+// R-W5XG-8ERV
 func TestEnds(t *testing.T) {
 	end := utc(1, 5, 6, 30)
 	for _, tc := range []struct {
@@ -165,12 +166,39 @@ func TestEnds(t *testing.T) {
 		now  time.Time
 		want when.Until
 	}{
-		{"America/Chicago", utc(1, 5, 4, 30), when.Until{Time: "12:30 AM", Zone: when.CentralTime, Date: "Tuesday, January 5", Tomorrow: true}},
-		{"America/Chicago", utc(1, 5, 6, 0), when.Until{Time: "12:30 AM", Zone: when.CentralTime, Date: "Tuesday, January 5"}},
-		{"America/Phoenix", utc(1, 5, 4, 30), when.Until{Time: "11:30 PM", Zone: "Phoenix" + when.CityTime, Date: "Monday, January 4"}},
+		{"America/Chicago", utc(1, 5, 4, 30), when.Until{Time: "12:30 AM", Tomorrow: true}},
+		{"America/Chicago", utc(1, 5, 6, 0), when.Until{Time: "12:30 AM"}},
+		{"America/Phoenix", utc(1, 5, 4, 30), when.Until{Time: "11:30 PM"}},
+		{"America/Chicago", utc(1, 4, 5, 0), when.Until{Time: "12:30 AM"}},  // January 3 there, two days before
+		{"America/Chicago", utc(1, 6, 12, 0), when.Until{Time: "12:30 AM"}}, // January 6 there, the day after
 	} {
 		if got := when.Ends(end, tc.now, zone(t, tc.zone)); got != tc.want {
 			t.Errorf("%s at %v: %+v, want %+v", tc.zone, tc.now, got, tc.want)
+		}
+	}
+}
+
+// R-W75C-M6IK
+func TestLeftUntil(t *testing.T) {
+	now := utc(1, 4, 16, 0)
+	for left, want := range map[time.Duration]when.Left{
+		3 * time.Hour:                   {Hours: 2},
+		2 * time.Hour:                   {Hours: 2},
+		110 * time.Minute:               {Hours: 2},
+		110*time.Minute - 1:             {Hours: 1, Minutes: 49},
+		110*time.Minute - time.Second:   {Hours: 1, Minutes: 49},
+		61 * time.Minute:                {Hours: 1, Minutes: 1},
+		60 * time.Minute:                {Hours: 1},
+		60*time.Minute - time.Second:    {Minutes: 59},
+		40*time.Minute + 59*time.Second: {Minutes: 40},
+		2 * time.Minute:                 {Minutes: 2},
+		time.Minute:                     {Minutes: 1},
+		30 * time.Second:                {Minutes: 1},
+		0:                               {Minutes: 1},
+		-3 * time.Hour:                  {Minutes: 1},
+	} {
+		if got := when.LeftUntil(now.Add(left), now); got != want {
+			t.Errorf("%v: %+v, want %+v", left, got, want)
 		}
 	}
 }

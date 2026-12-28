@@ -49,7 +49,8 @@ var (
 	ErrUnreachable    = errors.New("database unreachable")
 	ErrLimit          = errors.New("limit reached")
 	ErrTaken          = errors.New("hour not available")
-	ErrAlready        = errors.New("address already has a booking")
+	ErrAlready        = errors.New("address already has a call")
+	ErrHeld           = errors.New("address already has a hold")
 	ErrNotFound       = errors.New("booking not found")
 	ErrNotCancellable = errors.New("booking cannot be cancelled")
 )
@@ -74,16 +75,16 @@ type Store struct {
 func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 
 // Booking is one person's hold on one hour; its State is its state now.
-// WasScheduled tells a call, cancelled or not, from a hold, NotSent that Gmail
-// refused the email with the call's link, and Moved where the call's event
-// starts when that is not Start.
+// Taken tells a hold whose time the calendar took before it was confirmed,
+// NotSent that Gmail refused the email with the call's link, and Moved where the
+// call's event starts when that is not Start.
 type Booking struct {
 	ID, Link                       string
 	Start                          time.Time
 	State                          string
 	HoldEnds                       time.Time
 	Name, Email, Phone, Note, Zone string
-	Event, WasScheduled, NotSent   bool
+	Event, Taken, NotSent          bool
 	Moved                          time.Time
 }
 

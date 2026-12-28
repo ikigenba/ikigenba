@@ -70,7 +70,7 @@ func (h *handler) getOwner(w http.ResponseWriter, r *http.Request) {
 		// From the day before, so that no change of the clocks hides an hour.
 		hours, err := h.cfg.Calls.Hours(r.Context(), noon(mondays[0].AddDate(0, 0, -1), h.owner))
 		if err != nil {
-			h.fail(w, r, err)
+			h.wentWrong(w, r)
 			return
 		}
 		known := make(map[int64]calls.Hour, len(hours))
@@ -166,7 +166,7 @@ func (h *handler) postTimes(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 	if _, err := change(r.Context(), []time.Time{start}); err != nil {
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 		return
 	}
 	redirect(w, http.StatusSeeOther, h.weekURL(start))
@@ -180,7 +180,7 @@ func (h *handler) postCancelCall(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		redirect(w, http.StatusSeeOther, ownerPath)
 	default:
-		h.fail(w, r, err)
+		h.wentWrong(w, r)
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
-	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
@@ -215,13 +214,9 @@ func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
 	h.page(w, r, http.StatusNotFound, "notfound", linkPage{site: h.site(h.cfg.Now()), CalendarURL: urls.Calendar("", "")})
 }
 
-// fail answers an error no page explains.
-func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, store.ErrUnreachable) {
-		write(w, r, http.StatusServiceUnavailable, plainType, []byte(store.Unreachable+"\n"))
-		return
-	}
-	w.WriteHeader(http.StatusInternalServerError)
+// wentWrong answers whatever fails on this side, and never says what did.
+func (h *handler) wentWrong(w http.ResponseWriter, r *http.Request) {
+	h.page(w, r, http.StatusServiceUnavailable, "went-wrong", h.site(h.cfg.Now()))
 }
 
 func write(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {

@@ -10,28 +10,27 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, start, state, hold_ends, name, email, phone, note, zone, event, was_scheduled, not_sent, moved FROM bookings "
+const selectBooking = "SELECT id, link, start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved FROM bookings "
 
 // latestLast orders the bookings of one hour as they were made, as far as their
 // rows tell. Holds cut short by the start of their hour end together; the one
-// replaced is then the one cancelled without having been a call. When the later
-// one was given up as well, nothing tells them apart and the id decides, which
-// says nothing of their age.
-const latestLast = "hold_ends, state, was_scheduled, id"
+// replaced is then the one cancelled that was no call and whose time was not
+// taken. When the later one was given up as well, nothing tells them apart and
+// the id decides, which says nothing of their age.
+const latestLast = "hold_ends, state, was_scheduled, taken, id"
 
 // scanBooking reads one row of selectBooking, its state judged at now.
 func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
 	var b Booking
 	var start, ends int64
 	var moved sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Link, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.WasScheduled, &b.NotSent, &moved); err != nil {
+	if err := row.Scan(&b.ID, &b.Link, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
 	if b.State == Held && ends <= now {
 		b.State = Expired
 	}
-	b.WasScheduled = b.State == Scheduled || b.State == Cancelled && b.WasScheduled
 	b.NotSent = b.State == Scheduled && b.NotSent
 	if moved.Valid {
 		b.Moved = instant(moved.Int64)
@@ -105,7 +104,7 @@ func (s *Store) mint() (id, link string, err error) {
 // why not.
 func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 	var held Booking
-	already := false
+	var refusal error
 	err := s.write(ctx, func(tx *sql.Tx, now int64) error {
 		full, err := s.emailsFull(ctx, tx, now)
 		if err != nil {
@@ -126,8 +125,12 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 			return err
 		}
 		if theirs.ID != fix.ID && stands(theirs, now) {
-			already = true
-			return s.emailStranger(ctx, tx, now, MailAlready, theirs.ID)
+			kind := MailAlready
+			refusal = ErrAlready
+			if theirs.State == Held {
+				kind, refusal = MailConfirm, ErrHeld
+			}
+			return s.emailStranger(ctx, tx, now, kind, theirs.ID)
 		}
 		if err := s.available(ctx, tx, now, r.Start.UnixMilli(), fix.ID); err != nil {
 			return err
@@ -153,10 +156,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 	if err != nil {
 		return Booking{}, err
 	}
-	if already {
-		return Booking{}, ErrAlready
-	}
-	return held, nil
+	return held, refusal
 }
 
 // available says whether an hour can be held, leaving out the hold replaced.
@@ -197,7 +197,9 @@ func putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) error {
 	return cancel(ctx, tx, fix)
 }
 
-// cancel records with the cancellation whether it was a call that ended.
+// cancel ends a booking. Nothing here reads was_scheduled but the order of the
+// bookings of one hour; it is written for release-124, whose pages tell a
+// cancelled call from a hold given up, should a host go back to it.
 func cancel(ctx context.Context, tx *sql.Tx, id string) error {
 	return exec(ctx, tx, "UPDATE bookings SET was_scheduled = (state = 'scheduled'), state = 'cancelled', live = 0 WHERE id = ?", id)
 }
@@ -263,7 +265,7 @@ func (s *Store) Schedule(ctx context.Context, id string) (Booking, error) {
 		if b.State != Held {
 			return nil
 		}
-		b.State, b.WasScheduled = Scheduled, true
+		b.State = Scheduled
 		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled' WHERE id = ?", id); err != nil {
 			return err
 		}
@@ -303,6 +305,21 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 		err = ErrNotCancellable
 	}
 	return b, err
+}
+
+// MarkTaken ends a booking still held because the calendar took its time, and
+// tells nobody.
+func (s *Store) MarkTaken(ctx context.Context, id string) (Booking, error) {
+	return s.change(ctx, id, func(tx *sql.Tx, _ int64, b *Booking) error {
+		if b.State != Held {
+			return nil
+		}
+		b.State, b.Taken = Cancelled, true
+		if err := cancel(ctx, tx, id); err != nil {
+			return err
+		}
+		return exec(ctx, tx, "UPDATE bookings SET taken = 1 WHERE id = ?", id)
+	})
 }
 
 // Marked returns the bookings to come, and the holds that ended, that Google may

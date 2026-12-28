@@ -66,9 +66,7 @@ func Wanted(kind string, b store.Booking, now time.Time) bool {
 	switch kind {
 	case store.MailConfirm:
 		return b.State == store.Held
-	case store.MailAlready:
-		return b.State == store.Held || b.State == store.Scheduled
-	case store.MailScheduled:
+	case store.MailScheduled, store.MailAlready:
 		return b.State == store.Scheduled
 	case store.MailReminder:
 		return b.State == store.Scheduled && when.Tomorrow(b.Start, now, zone(b))
@@ -99,7 +97,6 @@ func Event(s settings.Settings, b store.Booking) (title, description string) {
 func Entry(s settings.Settings, b store.Booking) entry.Entry {
 	data := map[string]any{
 		"Owner":   s.Owner(),
-		"When":    when.At(b.Start, zone(b)),
 		"MeetURL": s.MeetURL,
 	}
 	return entry.Entry{
@@ -139,6 +136,9 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 	}
 
 	name := "email-" + kind
+	if kind == store.MailAlready {
+		name = "email-" + store.MailScheduled
+	}
 	var subject, text, page bytes.Buffer
 	if err := texts.ExecuteTemplate(&subject, name+"-subject", data); err != nil {
 		return nil, err
@@ -182,30 +182,22 @@ func Build(cfg Config, kind string, b store.Booking, now time.Time) ([]byte, err
 }
 
 func visitorData(cfg Config, kind string, b store.Booking, now time.Time) map[string]any {
-	first := ""
-	if words := strings.Fields(b.Name); len(words) > 0 {
-		first = words[0]
-	}
-	l := zone(b)
-	data := map[string]any{
-		"Owner":     cfg.Settings.Owner(),
-		"FirstName": first,
-		"When":      when.At(b.Start, l),
+	data := map[string]any{"Owner": cfg.Settings.Owner()}
+	if kind != store.MailConfirm {
+		data["When"] = when.At(b.Start, zone(b))
 	}
 	switch kind {
 	case store.MailConfirm:
-		data["Until"] = when.Ends(b.HoldEnds, now, l)
 		data["ConfirmURL"] = urls.Confirm(cfg.Base, b.Link)
-	case store.MailAlready:
-		data["ManageURL"] = urls.Cancel(cfg.Base, b.Link)
-	case store.MailScheduled, store.MailReminder:
+		data["Left"] = when.LeftUntil(b.HoldEnds, now)
+	case store.MailScheduled, store.MailAlready, store.MailReminder:
 		data["ManageURL"] = urls.Cancel(cfg.Base, b.Link)
 		data["MeetURL"] = cfg.Settings.MeetURL
 		data["MeetText"] = strings.TrimPrefix(cfg.Settings.MeetURL, "https://")
 	case store.MailCancelled:
 		data["CalendarURL"] = urls.Calendar(cfg.Base, b.Zone)
 	}
-	if kind == store.MailScheduled {
+	if kind == store.MailScheduled || kind == store.MailAlready {
 		e := Entry(cfg.Settings, b)
 		data["GoogleURL"] = entry.Google(e)
 		data["OutlookURL"] = entry.Outlook(e)

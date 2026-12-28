@@ -19,7 +19,7 @@ import (
 )
 
 func TestConstantsAndErrors(t *testing.T) {
-	// R-5L8B-IRWI
+	// R-W8D8-ZY99
 	const (
 		every, fresh, remind                    time.Duration = calls.Every, calls.Fresh, calls.RemindBefore
 		open, soon, held, scheduled, blocked    string        = calls.Open, calls.Soon, calls.Held, calls.Scheduled, calls.Blocked
@@ -28,8 +28,8 @@ func TestConstantsAndErrors(t *testing.T) {
 	wantEqual(t, "durations", []time.Duration{every, fresh, remind}, []time.Duration{2 * time.Minute, 10 * time.Minute, 24 * time.Hour})
 	wantEqual(t, "states", []string{open, soon, held, scheduled, blocked}, []string{"open", "soon", "held", "scheduled", "blocked"})
 	wantEqual(t, "states of Google", []string{unknown, working, refusing, unavailable}, []string{"unknown", "working", "refusing", "unavailable"})
-	if calls.ErrBlocked == nil || calls.ErrUnavailable == nil || errors.Is(calls.ErrBlocked, calls.ErrUnavailable) || errors.Is(calls.ErrUnavailable, calls.ErrBlocked) {
-		t.Errorf("errors %v and %v, want two distinct ones", calls.ErrBlocked, calls.ErrUnavailable)
+	if calls.ErrUnavailable == nil {
+		t.Error("ErrUnavailable is nil")
 	}
 }
 
@@ -158,7 +158,7 @@ func TestStoreErrorsAreReturned(t *testing.T) {
 		_, err = e.CancelCall(ctx, b.ID)
 		wantErr(t, err, store.ErrNotCancellable)
 		_, err = e.Request(ctx, "192.0.2.1", ask(thursday.Add(time.Hour), "Dana@example.com"))
-		wantErr(t, err, store.ErrAlready)
+		wantErr(t, err, store.ErrHeld)
 		_, err = e.Request(ctx, "192.0.2.1", ask(thursday, "eve@example.com"))
 		wantErr(t, err, store.ErrTaken)
 	})

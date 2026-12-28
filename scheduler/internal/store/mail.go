@@ -97,7 +97,8 @@ func (s *Store) NextMail(ctx context.Context) (Mail, bool, error) {
 
 // MailDone removes an email that was sent or is no longer wanted. One that was
 // sent and carries the call's link ends the booking's mark that it was not
-// sent, and a reminder then takes the place of the scheduled email refused.
+// sent. The scheduled email sent again takes the place of a first one still
+// queued, and a reminder that of one Gmail refused.
 func (s *Store) MailDone(ctx context.Context, id int64, sent bool) error {
 	return s.write(ctx, func(tx *sql.Tx, _ int64) error {
 		kind, booking, err := mailOf(ctx, tx, id)
@@ -107,11 +108,11 @@ func (s *Store) MailDone(ctx context.Context, id int64, sent bool) error {
 		if err := exec(ctx, tx, "DELETE FROM mails WHERE id = ?", id); err != nil {
 			return err
 		}
-		if !sent || kind != MailScheduled && kind != MailReminder {
+		if !sent || kind != MailScheduled && kind != MailAlready && kind != MailReminder {
 			return nil
 		}
-		if kind == MailReminder {
-			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = (SELECT id FROM bookings WHERE id = ? AND not_sent = 1)", MailScheduled, booking); err != nil {
+		if kind != MailScheduled {
+			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = (SELECT id FROM bookings WHERE id = ? AND (not_sent = 1 OR ?))", MailScheduled, booking, kind == MailAlready); err != nil {
 				return err
 			}
 		}

@@ -56,7 +56,7 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 	}
 
 	held, err := e.hold(ctx, r)
-	if err == nil || errors.Is(err, store.ErrAlready) {
+	if err == nil || errors.Is(err, store.ErrHeld) || errors.Is(err, store.ErrAlready) {
 		e.prompt()
 	}
 	return held, err
@@ -127,7 +127,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		return b, unavailable(err)
 	}
 	if conflicts(b.Start, without(l.busy, b.ID)) {
-		return e.giveUp(ctx, b)
+		return e.giveUp(ctx, b.ID)
 	}
 
 	// The mark comes before the event, so that whatever happens in between
@@ -174,17 +174,17 @@ func (e *Engine) schedule(ctx context.Context, id string) (store.Booking, error)
 	return b, err
 }
 
-// giveUp cancels a hold whose hour the calendar has taken. One that ended by
-// itself meanwhile is given up already.
-func (e *Engine) giveUp(ctx context.Context, b store.Booking) (store.Booking, error) {
-	given, err := e.cancel(ctx, b.ID, byConflict)
-	switch {
-	case err == nil:
+// giveUp ends a hold whose hour the calendar has taken and records it, unless
+// it has ended by itself. Only Confirm gives up, one at a time.
+func (e *Engine) giveUp(ctx context.Context, id string) (store.Booking, error) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	b, err := e.cfg.Store.MarkTaken(ctx, id)
+	if err == nil && b.Taken {
+		e.recordCancelled(ctx, b, byConflict)
 		e.prompt()
-	case !errors.Is(err, store.ErrNotCancellable):
-		return b, err
 	}
-	return given, ErrBlocked
+	return b, err
 }
 
 // CancelLink cancels the booking with that link as its visitor.

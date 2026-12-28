@@ -198,10 +198,15 @@ func TestRequest(t *testing.T) {
 		w.held(thursday, "dana@example.com")
 		w.open(thursday.Add(time.Hour))
 		// The hour is taken as well: Hold tells the visitor the first.
-		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
-		wantErr(t, err, store.ErrAlready)
+		got, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		wantErr(t, err, store.ErrHeld)
+		wantEqual(t, "booking", got, store.Booking{})
 		_, err = w.engine.Request(t.Context(), client, ask(thursday, "eve@example.com"))
 		wantErr(t, err, store.ErrTaken)
+		w.scheduled(thursday.Add(2*time.Hour), "finn@example.com")
+		got, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), "finn@example.com"))
+		wantErr(t, err, store.ErrAlready)
+		wantEqual(t, "booking", got, store.Booking{})
 	})
 	t.Run("two at once", func(t *testing.T) {
 		w := newWorld(t)
@@ -242,7 +247,7 @@ func together(n int, call func(i int) error) []error {
 }
 
 func TestConfirm(t *testing.T) {
-	// R-LX63-KIK4
+	// R-W9L5-DPZY
 	confirm := func(w *world, b store.Booking) (store.Booking, error) { return w.engine.Confirm(w.t.Context(), b.Link) }
 	t.Run("not held", func(t *testing.T) {
 		w := newWorld(t)
@@ -252,13 +257,19 @@ func TestConfirm(t *testing.T) {
 		cancelled := w.scheduled(thursday.Add(time.Hour), "b@example.com")
 		_, err = w.store.Cancel(t.Context(), cancelled.ID, false)
 		w.must(err)
-		ended := w.held(thursday.Add(2*time.Hour), "c@example.com")
+		taken := w.held(thursday.Add(2*time.Hour), "c@example.com")
+		_, err = w.store.MarkTaken(t.Context(), taken.ID)
+		w.must(err)
+		ended := w.held(thursday.Add(3*time.Hour), "d@example.com")
 		w.clock.advance(store.HoldFor)
-		for want, b := range map[string]store.Booking{store.Scheduled: call, store.Cancelled: cancelled, store.Expired: ended} {
-			got, err := confirm(w, b)
+		for _, c := range []struct {
+			b     store.Booking
+			state string
+		}{{call, store.Scheduled}, {cancelled, store.Cancelled}, {taken, store.Cancelled}, {ended, store.Expired}} {
+			got, err := confirm(w, c.b)
 			w.must(err)
-			wantEqual(t, "booking", got, w.booking(b.ID))
-			wantEqual(t, "state", got.State, want)
+			wantEqual(t, "booking", got, w.booking(c.b.ID))
+			wantEqual(t, "state and taken", []any{got.State, got.Taken}, []any{c.state, c.b.ID == taken.ID})
 		}
 		wantEqual(t, "contacts", len(w.google.log()), 0)
 	})
@@ -281,9 +292,9 @@ func TestConfirm(t *testing.T) {
 		w.open(thursday.Add(time.Hour))
 		w.google.put("theirs", thursday, thursday.Add(time.Hour))
 		got, err := confirm(w, b)
-		wantErr(t, err, calls.ErrBlocked)
+		w.must(err)
 		wantEqual(t, "booking", got, w.booking(b.ID))
-		wantEqual(t, "state", got.State, store.Cancelled)
+		wantEqual(t, "state and taken", []any{got.State, got.Taken}, []any{store.Cancelled, true})
 		wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
 		_, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), "dana@example.com"))
 		w.must(err)
@@ -297,8 +308,10 @@ func TestConfirm(t *testing.T) {
 			return verdict{}
 		})
 		got, err := confirm(w, b)
-		wantErr(t, err, calls.ErrBlocked)
-		wantEqual(t, "state", got.State, store.Expired)
+		w.must(err)
+		wantEqual(t, "booking", got, w.booking(b.ID))
+		wantEqual(t, "state and taken", []any{got.State, got.Taken}, []any{store.Expired, false})
+		wantEqual(t, "inserts", len(w.google.log(opInsert)), 0)
 	})
 	t.Run("Google failing", func(t *testing.T) {
 		w := newWorld(t)
@@ -630,11 +643,13 @@ func TestBookingEvents(t *testing.T) {
 	wrong := book(0, "a@exmple.com", "")
 	first := book(1, "a@example.com", wrong.Link) // a correction
 	_, err := w.engine.Request(ctx, client, ask(hour(5), "a@example.com"))
-	wantErr(t, err, store.ErrAlready)
+	wantErr(t, err, store.ErrHeld)
 	_, err = w.engine.Request(ctx, client, ask(hour(1), "b@example.com"))
 	wantErr(t, err, store.ErrTaken)
 	confirm(first)
 	confirm(first)
+	_, err = w.engine.Request(ctx, client, ask(hour(5), "a@example.com"))
+	wantErr(t, err, store.ErrAlready)
 	_, err = w.engine.CancelLink(ctx, first.Link)
 	w.must(err)
 	_, err = w.engine.CancelLink(ctx, first.Link)
@@ -649,8 +664,8 @@ func TestBookingEvents(t *testing.T) {
 
 	third := book(3, "c@example.com", "")
 	w.google.put("theirs", hour(3), hour(4))
-	_, err = w.engine.Confirm(ctx, third.Link)
-	wantErr(t, err, calls.ErrBlocked)
+	confirm(third)
+	confirm(third)
 
 	fourth := book(4, "d@example.com", "")
 	confirm(fourth)
@@ -770,6 +785,56 @@ func TestBookingEvents(t *testing.T) {
 		_, err := w.engine.Confirm(t.Context(), b.Link)
 		w.must(err)
 		w.wantRecorded("booking.scheduled")
+	})
+	t.Run("cancelled while its conflict is read", func(t *testing.T) {
+		// R-W9L5-DPZY
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.put("theirs", thursday, hour(1))
+		gate := w.google.hold(t, opList)
+		var got store.Booking
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			got, err = w.engine.Confirm(t.Context(), b.Link)
+			done <- err
+		}()
+		gate.wait(t)
+		_, err := w.engine.CancelLink(t.Context(), b.Link)
+		w.must(err)
+		gate.release()
+		w.must(receive(t, done, "Confirm"))
+		wantEqual(t, "booking", got, w.booking(b.ID))
+		wantEqual(t, "state and taken", []any{got.State, got.Taken}, []any{store.Cancelled, false})
+		w.wantRecorded("booking.cancelled", by(b, at0, "visitor"))
+	})
+	t.Run("a conflict that several presses at once meet", func(t *testing.T) {
+		// R-W9L5-DPZY
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.put("theirs", thursday, hour(1))
+		for _, err := range together(8, func(int) error {
+			got, err := w.engine.Confirm(t.Context(), b.Link)
+			if err == nil && (got.State != store.Cancelled || !got.Taken) {
+				err = errors.New(got.State + ", not taken")
+			}
+			return err
+		}) {
+			w.must(err)
+		}
+		w.wantRecorded("booking.cancelled", by(b, at0, "conflict"))
+	})
+	t.Run("a hold that ends before its conflict is found", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.put("theirs", thursday, hour(1))
+		w.google.on(opList, func(context.Context, request) verdict {
+			w.clock.advance(store.HoldFor)
+			return verdict{}
+		})
+		_, err := w.engine.Confirm(t.Context(), b.Link)
+		w.must(err)
+		w.wantRecorded("booking.cancelled")
 	})
 	t.Run("a correction of an ended hold", func(t *testing.T) {
 		w := newWorld(t)

@@ -595,7 +595,7 @@ func TestDeletedEvents(t *testing.T) {
 }
 
 func TestMovesAndMail(t *testing.T) {
-	// R-EDRR-YK48 R-ECJV-KSDJ
+	// R-EDRR-YK48 R-X2UQ-K7SM
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	about := func(w *world, b store.Booking, moved time.Time) string {
 		w.t.Helper()
@@ -906,7 +906,7 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailWhileGmailRefuses(t *testing.T) {
-	// R-DBYW-3O4P R-ECJV-KSDJ
+	// R-DBYW-3O4P R-X2UQ-K7SM
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	// next is the email due now, none of the clock's doing.
 	next := func(w *world) store.Mail {
@@ -1062,22 +1062,25 @@ func TestErrandsFollowACall(t *testing.T) {
 		w.must(err)
 		w.google.awaitSent(t, 1) // the confirmation
 		_, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), "dana@example.com"))
-		wantErr(t, err, store.ErrAlready)
-		w.google.awaitSent(t, 2) // that there is a hold already
+		wantErr(t, err, store.ErrHeld)
+		w.google.awaitSent(t, 2) // the confirmation again
 		_, err = w.engine.Confirm(t.Context(), b.Link)
 		w.must(err)
 		w.google.awaitSent(t, 4) // the visitor's and the owner's
+		_, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), "dana@example.com"))
+		wantErr(t, err, store.ErrAlready)
+		w.google.awaitSent(t, 5) // the visitor's again
 		_, err = w.engine.CancelLink(t.Context(), b.Link)
 		w.must(err)
 		w.google.await(t, opDelete, 1)
-		w.google.awaitSent(t, 5) // the owner's again
+		w.google.awaitSent(t, 6) // the owner's again
 		call := w.scheduled(thursday.Add(2*time.Hour), "eve@example.com")
 		_, err = w.engine.CancelCall(t.Context(), call.ID)
 		w.must(err)
 		w.google.await(t, opDelete, 2)
-		w.google.awaitSent(t, 8)
-		wantEqual(t, "recipients", w.google.recipients(t)[:5],
-			[]string{"dana@example.com", "dana@example.com", "dana@example.com", w.settings.OwnerEmail, w.settings.OwnerEmail})
+		w.google.awaitSent(t, 9)
+		wantEqual(t, "recipients", w.google.recipients(t)[:6],
+			[]string{"dana@example.com", "dana@example.com", "dana@example.com", w.settings.OwnerEmail, "dana@example.com", w.settings.OwnerEmail})
 	})
 	t.Run("cancelled while an email is sent", func(t *testing.T) {
 		w := newWorld(t)
@@ -1100,8 +1103,9 @@ func TestErrandsFollowACall(t *testing.T) {
 		_, err := w.engine.Confirm(t.Context(), b.Link)
 		wantErr(t, err, calls.ErrUnavailable)
 		w.google.put("theirs", thursday, thursday.Add(time.Hour))
-		_, err = w.engine.Confirm(t.Context(), b.Link)
-		wantErr(t, err, calls.ErrBlocked)
+		b, err = w.engine.Confirm(t.Context(), b.Link)
+		w.must(err)
+		wantEqual(t, "taken", b.Taken, true)
 		w.google.await(t, opDelete, 1)
 	})
 	t.Run("while others run", func(t *testing.T) {
@@ -1135,7 +1139,7 @@ func TestErrandsFollowACall(t *testing.T) {
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-ECJV-KSDJ
+	// R-X2UQ-K7SM
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -1183,6 +1187,27 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w.wantRecorded("mail.finished", of("confirm", "dropped", 0), of("scheduled", "failed", 1), of("owner-scheduled", "failed", 1),
 			of("reminder", "sent", 1), of("owner-scheduled", "sent", 2))
 	})
+
+	for name, status := range map[string]int{"failed": 500, "refused": 400} {
+		t.Run("a "+name+" scheduled email that one sent again replaces", func(t *testing.T) {
+			w := newWorld(t)
+			b := w.scheduled(thursday, "a@example.com")
+			w.open(thursday.Add(time.Hour))
+			w.google.fail(opSend, status)
+			w.start()
+			w.google.on(opSend, nil)
+			_, err := w.store.Hold(t.Context(), ask(thursday.Add(time.Hour), "a@example.com"))
+			wantErr(t, err, store.ErrAlready)
+			w.pass()
+			w.clock.advance(time.Hour) // what still waited would be due
+			w.pass()
+			of := func(kind, result string, attempts int64) telemetry.Attrs {
+				return telemetry.Attrs{"booking": b.ID, "kind": kind, "result": result, "attempts": attempts}
+			}
+			w.wantRecorded("mail.finished", of("confirm", "dropped", 0), of("scheduled", "failed", 1), of("owner-scheduled", "failed", 1),
+				of("already-booked", "sent", 1), of("owner-scheduled", "sent", 2))
+		})
+	}
 
 	steps := func(w *world) []string {
 		steps := []string{}
