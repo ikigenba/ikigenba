@@ -34,4 +34,14 @@ Bytes are bounded the same way. A file, an archive, an upload, a download, a dat
 
 **Precedent.** `candidates`: its ingest, derive, judge and gone-marking each work in pages of `passes.BatchSize` rows, one query and one write transaction per page. For bytes, `opsctl`: D01's `host.Exec` hands a process's output to a writer as it is produced and its `aws.PutObject` uploads a body of unknown length part by part; D12, D13 and D14 stream backups, snapshots and restores through tar and zstd, staging on disk what a restore must see whole before it swaps it in, each bound a requirement measured with fakes at each end.
 
+## Calls from another site
+
+**Rule.** A page of a site outside the suite calls an app only when the app's manifest says so, for one origin and one path prefix, and always as nobody. The manifest sets `guests = true` and holds a `[pages]` table with `origin`, exactly `https://<host>`, and `path`, a prefix that begins and ends with `/` and is outside `/api/` and `/mcp/`. The app sets no CORS header and answers no preflight: nginx does both. Everything the app serves under the prefix is public, so it trusts nothing about who is calling.
+
+**Wire shape.** A request under the prefix reaches the app with no `X-User-Id`, `X-User-Email`, `Cookie` or `Authorization`, and with its `Origin` as sent. The page may send `GET` and `POST` with a `Content-Type`, without credentials, and may read any answer, nginx's own errors included.
+
+**Shared code.** None in appkit. Contract: opsctl D08 for the table and D06 for nginx; sandbox D05 and D06 do the same for a sandbox.
+
+**Precedent.** `scheduler`, whose visitors' pages are on the owner's site.
+
 Later entries, each its own discussion and not written yet: retention by count and age; per-owner against space-wide lists; refusal words.
