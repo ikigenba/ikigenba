@@ -754,7 +754,7 @@ Postconditions:
 
 ## A developer brings up an app whose manifest gives a key the wrong type
 
-A key sandbox reads that holds a value of the wrong type is refused in sandbox's own words, which say what the key must be: `app` and `description` a string, `default`, `mcp` and `guests` a boolean, `secrets` an array of strings, `env` a table of strings, `resources` a table, `home` a table.
+A key sandbox reads that holds a value of the wrong type is refused in sandbox's own words, which say what the key must be: `app` and `description` a string, `default`, `mcp` and `guests` a boolean, `secrets` an array of strings, `env` a table of strings, `resources` a table, `home` a table, `pages` a table.
 
 Command:
 
@@ -1066,6 +1066,183 @@ Preconditions:
 
 - The current directory is `/home/me/src/ikigenba/wip`.
 - `dummy/etc/manifest.toml` holds the manifest above plus a top-level `home = "core"`.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app that another site's pages call
+
+An app that serves guests may let the pages of one site outside the suite call it without a sign-in. Its manifest says so in a `[pages]` table: `origin`, the site's origin, `https://` and a lowercase host name with no port, path or wildcard, and `path`, the one path prefix the pages call, which begins and ends with `/`, holds only letters, digits, `-` and `_` between slashes, and is not `/` and not under `/api/` or `/mcp/`. The table holds both or neither, and an empty table means none. The origin is used as written, not turned into a sandbox origin. What nginx then does is in `S4-routing.md`; the table changes nothing `up` prints and nothing in the services file.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+auth   http://auth.wip.localhost:7400
+dummy  http://dummy.wip.localhost:7400
+```
+
+Exits 0. The text is on stdout; stderr is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a top-level `guests = true` and:
+
+  ```toml
+  [pages]
+  origin = "https://www.example.com"
+  path = "/visitor/"
+  ```
+
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- `wip` is up with `auth` and `dummy`, both services active.
+- The services file is what it is for this checkout without the table.
+
+## A developer brings up an app whose pages origin is not a site's origin
+
+The platform refuses an `origin` that is anything but `https://` and a lowercase host name, and the sandbox refuses it in the same words. A fault in `[pages]` is reported before one in `[resources]` or `[home]`, and `origin` before `path`.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: dummy: etc/manifest.toml: 'pages.origin' must be https:// and a lowercase host name, with no port, path, or wildcard
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a top-level `guests = true` and a `[pages]` table with `path = "/visitor/"` and `origin = "http://www.example.com"`, or `"https://www.example.com/"`, or `"https://www.example.com:443"`, or `"https://*.example.com"`, or `"*"`, or `1`.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app whose pages path is not one it may name
+
+`/api/` and `/mcp/` always require a sign-in, so no pages path may lie under them.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: dummy: etc/manifest.toml: 'pages.path' must begin and end with /, with only letters, digits, - and _ between slashes, and not be / or be under /api/ or /mcp/
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a top-level `guests = true` and a `[pages]` table with `origin = "https://www.example.com"` and `path = "/"`, or `"/visitor"`, or `"/api/visitor/"`, or `"/mcp/"`, or `"/visitor/../"`, or `1`.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app whose pages table holds only one key
+
+`origin` and `path` say nothing without each other.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: dummy: etc/manifest.toml: 'pages' must have both origin and path
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a top-level `guests = true` and a `[pages]` table with `origin = "https://www.example.com"` alone, or `path = "/visitor/"` alone.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app whose pages table names a key it does not know
+
+Any key but `origin` and `path` is refused, whatever its value; of several, the first in byte order is the one reported.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: dummy: etc/manifest.toml: 'pages.credentials' is not allowed; the pages keys are origin and path
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a top-level `guests = true` and a `[pages]` table with `origin = "https://www.example.com"`, `path = "/visitor/"` and `credentials = true`.
+- `wip` is up from an earlier `up`, or is not yet known.
+
+Postconditions:
+
+- Nothing has changed: no app was built, no file, unit or registry entry was written, nothing was started or restarted. If `wip` was up, it still runs its previous build; if it was not yet known, it still is not.
+
+## A developer brings up an app with pages that does not serve guests
+
+A call under the pages path carries no identity, so only an app that serves guests may have the table.
+
+Command:
+
+```
+$ sandbox up
+```
+
+Output:
+
+```
+sandbox: dummy: etc/manifest.toml: 'pages' needs 'guests' to be true
+```
+
+Exits 2. The line is on stderr; stdout is empty.
+
+Preconditions:
+
+- The current directory is `/home/me/src/ikigenba/wip`.
+- `dummy/etc/manifest.toml` holds the manifest above plus a `[pages]` table with `origin = "https://www.example.com"` and `path = "/visitor/"`, and no `guests`, or `guests = false`.
 - `wip` is up from an earlier `up`, or is not yet known.
 
 Postconditions:

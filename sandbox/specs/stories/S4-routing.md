@@ -1,6 +1,6 @@
 # Stories — routing
 
-Every request to a sandbox arrives at its own nginx, `sandbox-wip-nginx.service`, a user unit run as the developer that `up` starts and configures, listening on `127.0.0.1:7400` in plain HTTP and proxying to each app's socket. It routes as the platform's nginx does on a host, except that it drops client-supplied identity headers on every host, so an app behaves the same in the sandbox as deployed: by host name, one name per app, with `auth`, when the checkout holds it, standing between every other app and the outside. Browsers and curl resolve every name under `localhost` to the loopback address, so the names below need no DNS. The stories share one setting unless they say otherwise: the sandbox `wip` is up on port `7400` from the worktree `/home/me/src/ikigenba/wip`, its apps are `auth` and `dummy`, neither is the default app, and neither manifest sets `guests = true`. When `auth` is present, every request for an app other than `auth`, except an `OPTIONS` request, is first put to auth's `/check` as an internal subrequest carrying the request's `Cookie` and `Authorization` headers and no body, and naming the request it decides in three headers of nginx's own making, never the client's: `X-Original-Method`, its method; `X-Original-Host`, its host name, lowercased and without the port; and `X-Original-URI`, its path and query exactly as the client sent them. What `/check` (or, on the general paths of an app that welcomes guests, `/check/open`) answers decides the request. On every such app's server, whatever its manifest's `mcp` holds, a 401 from `/check` under `/mcp` draws a bearer challenge in place of the sign-in redirect and a 403 from `/check` there draws an `invalid_token` bearer challenge in its place, each naming the MCP gateway's protected-resource metadata at the sandbox's own `mcp` name, as on a host; a 401 from `/check` under `/api`, the path reserved across the suite for programs calling an app, draws a bearer challenge naming no metadata in place of the sign-in redirect, and a 403 there reaches the client unchanged; and a 401 on a path of git's smart HTTP protocol, one ending `/info/refs`, `/git-upload-pack`, or `/git-receive-pack`, draws a Basic challenge in its place. On the server of an app whose manifest sets `guests = true`, every other path puts the same subrequest to auth's `/check/open` instead, which answers as `/check` does except that where `/check` would answer 401 it answers 200 with no `X-User-Id` and no `X-User-Email`, so no 401 arises there and no browser is sent to sign in; `/mcp`, `/api`, every path under either, and git's three paths keep `/check` and their challenges. In a sandbox without `auth`, `/api` is passed to the app as `/mcp` is. Every request nginx passes to an app carries `Host` as the client sent it, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto: http`, and an `X-Request-Id` nginx made for that request, never the client's own; the `X-User-Id` and `X-User-Email` an app receives are only ever the ones auth gave, never the client's. nginx drops a client's own `X-User-Id` and `X-User-Email` on every host it serves, auth's own name included, and in a sandbox without `auth` as well, where an app is given no user at all. Each app's server also carries the app's own nginx configuration, when the app ships one, as a host's does. nginx also answers for cross-origin calls, the same way on every name that serves an app: each app's own name, auth's included, the sandbox's bare name when an app is the default, and in a sandbox without `auth` as well; the bare name when no app is the default, bare `localhost:7400` and a host the sandbox does not serve serve no app, so they carry no `Access-Control-` header and no `Vary: Origin`, and an `OPTIONS` request there is answered as any other request is. It answers every `OPTIONS` request there `204` itself, before any `/check` subrequest, so no app ever receives one. The one origin it allows is the one the sandbox serves `sites` at, `http://sites.<sandbox>.localhost:<port>`, here `http://sites.wip.localhost:7400`, whether or not the checkout holds `sites`. When a request's `Origin` is exactly that origin, the response carries `Access-Control-Allow-Origin` naming it, never `*`, and `Access-Control-Allow-Credentials: true`; an answer to `OPTIONS` adds `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID` and `Access-Control-Max-Age: 600`, and every other response adds `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate`. They are on every response from such a name, whoever made it: the app's own, nginx's challenges, the sign-in redirect, and a 403 from auth passed through. Any other `Origin`, or none, draws no `Access-Control-` header at all. Every response from such a name carries `Vary: Origin`. An app refuses a call whose `Origin` names another host, so when nginx passes a request on to an app other than `auth`, or to auth's `/check` on its behalf, it leaves out an `Origin` that is exactly that origin and passes any other `Origin` on unchanged, for the app to judge. auth's own server passes even that origin on, because auth checks it to let any app in the sandbox, `sites` included, sign its user out.
+Every request to a sandbox arrives at its own nginx, `sandbox-wip-nginx.service`, a user unit run as the developer that `up` starts and configures, listening on `127.0.0.1:7400` in plain HTTP and proxying to each app's socket. It routes as the platform's nginx does on a host, except that it drops client-supplied identity headers on every host, so an app behaves the same in the sandbox as deployed: by host name, one name per app, with `auth`, when the checkout holds it, standing between every other app and the outside. Browsers and curl resolve every name under `localhost` to the loopback address, so the names below need no DNS. The stories share one setting unless they say otherwise: the sandbox `wip` is up on port `7400` from the worktree `/home/me/src/ikigenba/wip`, its apps are `auth` and `dummy`, neither is the default app, and neither manifest sets `guests = true`. When `auth` is present, every request for an app other than `auth`, except an `OPTIONS` request, is first put to auth's `/check` as an internal subrequest carrying the request's `Cookie` and `Authorization` headers and no body, and naming the request it decides in three headers of nginx's own making, never the client's: `X-Original-Method`, its method; `X-Original-Host`, its host name, lowercased and without the port; and `X-Original-URI`, its path and query exactly as the client sent them. What `/check` (or, on the general paths of an app that welcomes guests, `/check/open`) answers decides the request. On every such app's server, whatever its manifest's `mcp` holds, a 401 from `/check` under `/mcp` draws a bearer challenge in place of the sign-in redirect and a 403 from `/check` there draws an `invalid_token` bearer challenge in its place, each naming the MCP gateway's protected-resource metadata at the sandbox's own `mcp` name, as on a host; a 401 from `/check` under `/api`, the path reserved across the suite for programs calling an app, draws a bearer challenge naming no metadata in place of the sign-in redirect, and a 403 there reaches the client unchanged; and a 401 on a path of git's smart HTTP protocol, one ending `/info/refs`, `/git-upload-pack`, or `/git-receive-pack`, draws a Basic challenge in its place. On the server of an app whose manifest sets `guests = true`, every other path puts the same subrequest to auth's `/check/open` instead, which answers as `/check` does except that where `/check` would answer 401 it answers 200 with no `X-User-Id` and no `X-User-Email`, so no 401 arises there and no browser is sent to sign in; `/mcp`, `/api`, every path under either, and git's three paths keep `/check` and their challenges. In a sandbox without `auth`, `/api` is passed to the app as `/mcp` is. Every request nginx passes to an app carries `Host` as the client sent it, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto: http`, and an `X-Request-Id` nginx made for that request, never the client's own; the `X-User-Id` and `X-User-Email` an app receives are only ever the ones auth gave, never the client's. nginx drops a client's own `X-User-Id` and `X-User-Email` on every host it serves, auth's own name included, and in a sandbox without `auth` as well, where an app is given no user at all. Each app's server also carries the app's own nginx configuration, when the app ships one, as a host's does. nginx also answers for cross-origin calls, the same way on every name that serves an app: each app's own name, auth's included, the sandbox's bare name when an app is the default, and in a sandbox without `auth` as well; the bare name when no app is the default, bare `localhost:7400` and a host the sandbox does not serve serve no app, so they carry no `Access-Control-` header and no `Vary: Origin`, and an `OPTIONS` request there is answered as any other request is. It answers every `OPTIONS` request there `204` itself, before any `/check` subrequest, so no app ever receives one. The one origin it allows is the one the sandbox serves `sites` at, `http://sites.<sandbox>.localhost:<port>`, here `http://sites.wip.localhost:7400`, whether or not the checkout holds `sites`. When a request's `Origin` is exactly that origin, the response carries `Access-Control-Allow-Origin` naming it, never `*`, and `Access-Control-Allow-Credentials: true`; an answer to `OPTIONS` adds `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID` and `Access-Control-Max-Age: 600`, and every other response adds `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate`. They are on every response from such a name, whoever made it: the app's own, nginx's challenges, the sign-in redirect, and a 403 from auth passed through. Any other `Origin`, or none, draws no `Access-Control-` header at all. Every response from such a name carries `Vary: Origin`. An app refuses a call whose `Origin` names another host, so when nginx passes a request on to an app other than `auth`, or to auth's `/check` on its behalf, it leaves out an `Origin` that is exactly that origin and passes any other `Origin` on unchanged, for the app to judge. auth's own server passes even that origin on, because auth checks it to let any app in the sandbox, `sites` included, sign its user out. An app whose manifest sets `guests = true` may also hold a `[pages]` table naming the origin of a site outside the suite, taken as written, and one path prefix its pages call. On that app's server a request under the prefix goes straight to the app, with no `/check` subrequest and with no `X-User-Id`, `X-User-Email`, `Cookie` or `Authorization` whatever the client sent, its `Origin` unchanged; when that `Origin` is exactly the table's, every answer there, nginx's own errors included, carries `Access-Control-Allow-Origin` naming it, never `Access-Control-Allow-Credentials`, and an answer to `OPTIONS` allows `GET, POST` and `Content-Type`; any other `Origin`, the sites origin included, draws no `Access-Control-` header there; every answer there carries `Vary: Origin`, and `Access-Control-` headers of these kinds the app sends itself are dropped. The app's other paths and every other server are as they would be without the table, and auth's own server ignores one.
 
 ## A browser reaches an app at its own name
 
@@ -1162,6 +1162,72 @@ Postconditions:
 
 - Nothing has changed.
 - dummy received `POST /mcp` with the request's body, as it does from the sites origin, but with the request's `Origin` header unchanged, or none for the third request, for dummy to judge.
+
+## Another site's page asks before calling the app that names it
+
+The visitor's browser asks before it sends a JSON body from a page of `https://www.example.com`, the site dummy's manifest names. nginx answers for dummy, under dummy's pages path only.
+
+Request:
+
+```
+$ curl -si -X OPTIONS -H 'Origin: https://www.example.com' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' http://dummy.wip.localhost:7400/visitor/hold
+```
+
+Response:
+
+```
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://www.example.com
+Access-Control-Allow-Methods: GET, POST
+Access-Control-Allow-Headers: Content-Type
+Access-Control-Max-Age: 600
+Vary: Origin
+```
+
+Status 204. The body is empty. The response carries no other header whose name begins `Access-Control-`.
+
+Preconditions:
+
+- dummy's manifest sets `guests = true` and holds `[pages]` with `origin = "https://www.example.com"` and `path = "/visitor/"`, and `wip` is up from an `up` run with it so.
+
+Postconditions:
+
+- Nothing has changed. No `/check` or `/check/open` subrequest was made, and nothing reached dummy's socket.
+- With any other `Origin`, `http://sites.wip.localhost:7400`, `http://www.example.com` and `https://WWW.example.com` included, or none, the answer is `204` with `Vary: Origin` and no header whose name begins `Access-Control-`.
+- The same request to a path outside `/visitor/`, `/visitor`, `/mcp` and `/api/widgets` included, is answered `204` with `Vary: Origin` and no header whose name begins `Access-Control-`, and one from the sites origin there is answered as on any app.
+- In a sandbox without `auth` the answers are the same.
+
+## Another site's page calls the app that names it
+
+Whoever the visitor is, and whatever the browser or a client adds, dummy is told of nobody.
+
+Request:
+
+```
+$ curl -si -H 'Origin: https://www.example.com' -H 'X-User-Id: 1' -H 'Cookie: ikigenba_session=<session>' -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d '{}' http://dummy.wip.localhost:7400/visitor/hold
+```
+
+Response:
+
+```
+HTTP/1.1 <status>
+Access-Control-Allow-Origin: https://www.example.com
+Vary: Origin
+```
+
+Status is whatever dummy answers, and the body is dummy's own. Each header shown appears once, but for a `Vary` of dummy's own, which stands beside nginx's; no other `Access-Control-` header nginx sets anywhere is there, even when dummy sent one.
+
+Preconditions:
+
+- dummy's manifest sets `guests = true` and holds `[pages]` with `origin = "https://www.example.com"` and `path = "/visitor/"`, and `wip` is up from an `up` run with it so; both services are active.
+- auth's `/check` would admit that cookie or token.
+
+Postconditions:
+
+- dummy received `POST /visitor/hold` with the request's body and `Origin: https://www.example.com`, and with no `X-User-Id`, `X-User-Email`, `Cookie` or `Authorization`. No `/check` or `/check/open` subrequest was made.
+- A request there with any other `Origin`, or none, reaches dummy the same way with its `Origin` unchanged, and its answer carries `Vary: Origin` and no `Access-Control-` header.
+- With `sandbox-wip-dummy.socket` stopped, the answer is nginx's `502` with the same two headers.
+- In a sandbox without `auth` the call is passed and answered the same way.
 
 ## A browser reaches an app in a sandbox without auth
 
