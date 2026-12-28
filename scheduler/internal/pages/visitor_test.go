@@ -1177,8 +1177,13 @@ func TestConfirm(t *testing.T) {
 		t.Error("the call is not on the calendar")
 	}
 	f.google.fail(http.StatusInternalServerError)
+	f.pass() // so that the engine knows it
+	if f.engine.Ready() {
+		t.Fatal("the engine is ready while Google fails")
+	}
 	f.want(f.post(target, nil), "scheduled", scheduledData(b, denver))
 	f.google.fail(0)
+	f.pass()
 
 	blocked := f.hold(at(ownerZ, 2027, time.January, 5, 9), "Sam Reed", denver)
 	f.google.add("dentist", blocked.Start, blocked.Start.Add(time.Hour))

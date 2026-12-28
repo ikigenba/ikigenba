@@ -773,7 +773,7 @@ func TestMail(t *testing.T) {
 	for name, failure := range map[string]verdict{"refused for what it is": {status: 400}, "failed": {status: 503}, "with no answer": {lost: true}} {
 		t.Run("one "+name, func(t *testing.T) {
 			w := newWorld(t)
-			w.held(hour(0), "a@example.com")
+			a := w.held(hour(0), "a@example.com")
 			w.held(hour(1), "b@example.com")
 			tried := 0
 			w.google.on(opSend, func(context.Context, request) verdict {
@@ -787,11 +787,14 @@ func TestMail(t *testing.T) {
 			wantEqual(t, "tried", tried, 2)
 			w.pass()
 			wantEqual(t, "tried at once", tried, 2)
-			w.clock.advance(2 * time.Minute)
+			w.clock.advance(time.Hour) // so that the email must say less than two hours
 			w.pass()
 			wantEqual(t, "tried", tried, 3)
 			sent := w.google.recipients(t)
 			wantEqual(t, "the last two sent", sent[len(sent)-2:], []string{"b@example.com", "a@example.com"})
+			// R-3AKW-G1U1: it says how long is left now, not when the hold was made.
+			messages := w.google.messages()
+			wantEqual(t, "the email sent again", messages[len(messages)-1], w.built(store.MailConfirm, a))
 		})
 	}
 	t.Run("which of them Gmail refused", func(t *testing.T) {
