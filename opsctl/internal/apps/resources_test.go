@@ -23,7 +23,7 @@ func TestResourcesFields(t *testing.T) {
 	}
 }
 
-// R-U9LY-YPA6
+// R-I12O-R4VT
 func TestParseManifestPartialResourcesHaveDefaults(t *testing.T) {
 	defaults := apps.Resources{Slice: "apps", MemoryMax: 134217728, GoMemoryLimit: 100663296, CPUWeight: 100}
 	for _, test := range []struct {

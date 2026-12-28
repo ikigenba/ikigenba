@@ -7,7 +7,7 @@ import (
 	"github.com/ikigenba/ikigenba/opsctl/internal/apps"
 )
 
-// R-U9LY-YPA6 R-UATV-CH0V
+// R-I12O-R4VT R-I2AL-4WMI
 func TestManifestGuestsIsOptionalBoolean(t *testing.T) {
 	for _, test := range []struct {
 		data string

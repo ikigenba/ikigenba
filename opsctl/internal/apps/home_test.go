@@ -18,7 +18,7 @@ func TestHomeFields(t *testing.T) {
 	}
 }
 
-// R-U9LY-YPA6 R-UC1R-Q8RK
+// R-I12O-R4VT R-UC1R-Q8RK
 func TestParseManifestHomeDefaultsAndGroups(t *testing.T) {
 	for _, data := range []string{"", "[home]", "home = {}"} {
 		manifest, err := apps.ParseManifest([]byte(data))

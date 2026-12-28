@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ikigenba/ikigenba/opsctl/internal/domain"
 )
 
 type tomlKind uint8
@@ -52,6 +54,7 @@ type manifestDecoder struct {
 	databasePathError error
 	resources         map[string]tomlValue
 	home              map[string]tomlValue
+	pages             map[string]tomlValue
 }
 
 const portError = "'port' is not allowed; the host gives the app its socket"
@@ -167,6 +170,11 @@ func (decoder *manifestDecoder) manifest() (Manifest, error) {
 			return Manifest{}, errors.New("'description' must be one line of text")
 		}
 	}
+	pages, err := parsePages(decoder.pages, decoder.result.Guests)
+	if err != nil {
+		return Manifest{}, err
+	}
+	decoder.result.Pages = pages
 	if decoder.result.Database != nil {
 		if decoder.result.Database.Engine != "sqlite" {
 			return Manifest{}, errors.New("'database.engine' must be \"sqlite\"")
@@ -251,6 +259,13 @@ func (decoder *manifestDecoder) decodeTable() error {
 			}
 			if len(keys) > 1 {
 				decoder.setHome(keys[1], tomlValue{kind: tomlTable})
+			}
+		case "pages":
+			if len(keys) == 1 && arrayTable {
+				return decoder.errorf("pages must be a table")
+			}
+			if len(keys) > 1 {
+				decoder.setPages(keys[1], tomlValue{kind: tomlTable})
 			}
 		case "resources":
 			if len(keys) == 1 && arrayTable {
@@ -360,6 +375,13 @@ func (decoder *manifestDecoder) apply(path []string, value tomlValue) error {
 		decoder.setHome(path[1], value)
 		return nil
 	}
+	if len(path) > 1 && path[0] == "pages" {
+		if len(path) > 2 {
+			value = tomlValue{kind: tomlTable}
+		}
+		decoder.setPages(path[1], value)
+		return nil
+	}
 	if len(path) > 1 && path[0] == "resources" {
 		if len(path) > 2 {
 			value = tomlValue{kind: tomlTable}
@@ -449,6 +471,13 @@ func (decoder *manifestDecoder) apply(path []string, value tomlValue) error {
 			for key, item := range value.table {
 				decoder.setHome(key, item)
 			}
+		case "pages":
+			if value.kind != tomlTable {
+				return decoder.errorf("pages must be a table")
+			}
+			for key, item := range value.table {
+				decoder.setPages(key, item)
+			}
 		case "resources":
 			if value.kind != tomlTable {
 				return decoder.errorf("resources must be a table")
@@ -494,6 +523,56 @@ func (decoder *manifestDecoder) setHome(key string, value tomlValue) {
 		decoder.home = make(map[string]tomlValue)
 	}
 	decoder.home[key] = value
+}
+
+func (decoder *manifestDecoder) setPages(key string, value tomlValue) {
+	if decoder.pages == nil {
+		decoder.pages = make(map[string]tomlValue)
+	}
+	decoder.pages[key] = value
+}
+
+var pagesPathPattern = regexp.MustCompile(`^/(?:[A-Za-z0-9_-]+/)+$`)
+
+func parsePages(values map[string]tomlValue, guests bool) (*Pages, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	origin, hasOrigin := values["origin"]
+	if hasOrigin && !validPagesOrigin(origin) {
+		return nil, errors.New("'pages.origin' must be https:// and a lowercase host name, with no port, path, or wildcard")
+	}
+	path, hasPath := values["path"]
+	if hasPath && !validPagesPath(path) {
+		return nil, errors.New("'pages.path' must begin and end with /, with only letters, digits, - and _ between slashes, and not be / or be under /api/ or /mcp/")
+	}
+	if hasOrigin != hasPath {
+		return nil, errors.New("'pages' must have both origin and path")
+	}
+	var unknown []string
+	for key := range values {
+		if key != "origin" && key != "path" {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, fmt.Errorf("'pages.%s' is not allowed; the pages keys are origin and path", unknown[0])
+	}
+	if !guests {
+		return nil, errors.New("'pages' needs 'guests' to be true")
+	}
+	return &Pages{Origin: origin.text, Path: path.text}, nil
+}
+
+func validPagesOrigin(value tomlValue) bool {
+	name, secure := strings.CutPrefix(value.text, "https://")
+	return value.kind == tomlString && secure && domain.ValidName(name)
+}
+
+func validPagesPath(value tomlValue) bool {
+	return value.kind == tomlString && pagesPathPattern.MatchString(value.text) &&
+		!strings.HasPrefix(value.text, "/api/") && !strings.HasPrefix(value.text, "/mcp/")
 }
 
 func parseHome(values map[string]tomlValue) (Home, error) {

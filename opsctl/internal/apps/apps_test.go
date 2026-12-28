@@ -35,9 +35,10 @@ func TestDatabaseFields(t *testing.T) {
 	}
 }
 
-// R-U8E2-KXJH
+// R-HZUS-DD54
 func TestManifestFields(t *testing.T) {
 	database := &apps.Database{Engine: "sqlite", Path: "state/app.db"}
+	pages := &apps.Pages{Origin: "https://example.com", Path: "/visitor/"}
 	manifest := apps.Manifest{
 		App:         "notes",
 		Description: "Offers notes tools",
@@ -49,6 +50,7 @@ func TestManifestFields(t *testing.T) {
 		Database:    database,
 		Resources:   apps.Resources{Slice: "core", CPUWeight: 100, MemoryMax: 1048576, GoMemoryLimit: 786432},
 		Home:        apps.Home{Group: "core"},
+		Pages:       pages,
 	}
 	var (
 		app         string
@@ -61,12 +63,14 @@ func TestManifestFields(t *testing.T) {
 		db          *apps.Database
 		resources   apps.Resources
 		home        apps.Home
+		grant       *apps.Pages
 	)
 	app, description, mcp, isDefault, secrets, env, db = manifest.App, manifest.Description, manifest.MCP, manifest.Default, manifest.Secrets, manifest.Env, manifest.Database
 	guests = manifest.Guests
 	home = manifest.Home
+	grant = manifest.Pages
 	resources = manifest.Resources
-	if home.Group != "core" || app != "notes" || description != "Offers notes tools" || !mcp || !guests || !isDefault || len(secrets) != 1 || secrets[0] != "TOKEN" || env["MODE"] != "production" || db != database || resources != (apps.Resources{Slice: "core", CPUWeight: 100, MemoryMax: 1048576, GoMemoryLimit: 786432}) {
+	if grant != pages || home.Group != "core" || app != "notes" || description != "Offers notes tools" || !mcp || !guests || !isDefault || len(secrets) != 1 || secrets[0] != "TOKEN" || env["MODE"] != "production" || db != database || resources != (apps.Resources{Slice: "core", CPUWeight: 100, MemoryMax: 1048576, GoMemoryLimit: 786432}) {
 		t.Fatalf("Manifest = %#v", manifest)
 	}
 }
@@ -234,7 +238,7 @@ func TestParseManifestRejectsMalformedTOMLWithoutPartialResult(t *testing.T) {
 	}
 }
 
-// R-U9LY-YPA6 R-UATV-CH0V R-XSFU-AXFW
+// R-I12O-R4VT R-I2AL-4WMI R-XSFU-AXFW
 func TestParseManifestMapsFieldsAndSuppliesEmptyCollections(t *testing.T) {
 	data := []byte(`app = "crm"
 description = "  Offers CRM tools  "
@@ -260,6 +264,10 @@ oom_policy = "continue"
 
 [home]
 group = "core"
+
+[pages]
+origin = "https://example.com"
+path = "/visitor/"
 `)
 	manifest, err := apps.ParseManifest(data)
 	if err != nil {
@@ -275,6 +283,7 @@ group = "core"
 		Env:         map[string]string{"OUTBOX_RETENTION_DAYS": "7"},
 		Resources:   apps.Resources{Slice: "core", CPUWeight: 100, MemoryMax: 536870912, GoMemoryLimit: 268435456, Delegate: true, OOMPolicy: "continue"},
 		Home:        apps.Home{Group: "core"},
+		Pages:       &apps.Pages{Origin: "https://example.com", Path: "/visitor/"},
 		Database: &apps.Database{
 			Engine: "sqlite",
 			Path:   "state/crm.db",
@@ -288,7 +297,7 @@ group = "core"
 	if err != nil {
 		t.Fatalf("ParseManifest(empty) returned error: %v", err)
 	}
-	if minimal.Home.Group != "application" || minimal.App != "" || minimal.Description != "" || minimal.MCP || minimal.Guests || minimal.Default || minimal.Database != nil || minimal.Resources != (apps.Resources{Slice: "apps", MemoryMax: 134217728, GoMemoryLimit: 100663296, CPUWeight: 100}) {
+	if minimal.Pages != nil || minimal.Home.Group != "application" || minimal.App != "" || minimal.Description != "" || minimal.MCP || minimal.Guests || minimal.Default || minimal.Database != nil || minimal.Resources != (apps.Resources{Slice: "apps", MemoryMax: 134217728, GoMemoryLimit: 100663296, CPUWeight: 100}) {
 		t.Fatalf("ParseManifest(empty) did not retain scalar zero values: %#v", minimal)
 	}
 	if minimal.Secrets == nil || len(minimal.Secrets) != 0 || minimal.Env == nil || len(minimal.Env) != 0 {
@@ -307,6 +316,7 @@ database.path = """
 state/crm.db"""
 resources = { cpu_weight = 100, memory_max = "512M", slice = "core", go_memory_limit = "256M", delegate = true, oom_policy = "continue" }
 home = { group = "core" }
+pages = { origin = "https://example.com", path = "/visitor/" }
 `)
 	decoded, err := apps.ParseManifest(equivalent)
 	if err != nil {
@@ -431,7 +441,7 @@ home = { group = "core" }
 	}
 }
 
-// R-UATV-CH0V R-U9LY-YPA6 R-XSFU-AXFW R-T3KI-BFH2
+// R-I2AL-4WMI R-I12O-R4VT R-XSFU-AXFW R-T3KI-BFH2
 func TestParseManifestValidatesRecognizedFieldsAndIgnoresOthers(t *testing.T) {
 	valid := []byte(`title = """unrelated
 title"""
@@ -459,6 +469,9 @@ default = "yes"
 secrets = [1]
 env = { MODE = 2 }
 database = { engine = "postgres", path = "/tmp/wrong" }
+resources = 3
+home = 3
+pages = { origin = "*" }
 [env]
 MODE = "production"
 `)
@@ -466,7 +479,7 @@ MODE = "production"
 	if err != nil {
 		t.Fatalf("ParseManifest rejected capability-only manifest: %v", err)
 	}
-	if manifest.App != "" || manifest.Description != "" || manifest.MCP || manifest.Guests || manifest.Default || len(manifest.Secrets) != 0 || manifest.Database != nil || !reflect.DeepEqual(manifest.Env, map[string]string{"MODE": "production"}) {
+	if manifest.App != "" || manifest.Description != "" || manifest.MCP || manifest.Guests || manifest.Default || len(manifest.Secrets) != 0 || manifest.Database != nil || manifest.Pages != nil || !reflect.DeepEqual(manifest.Env, map[string]string{"MODE": "production"}) {
 		t.Fatalf("unexpected model from unrelated fields: %#v", manifest)
 	}
 	quotedDot, err := apps.ParseManifest([]byte("[env]\n\"foo.bar\" = \"x\""))
@@ -485,7 +498,7 @@ MODE = "production"
 			}
 		}
 	}
-	for _, data := range []string{"[[env]]", "[[database]]", "[[resources]]", "[[home]]"} {
+	for _, data := range []string{"[[env]]", "[[database]]", "[[resources]]", "[[home]]", "[[pages]]"} {
 		manifest, err := apps.ParseManifest([]byte(data))
 		if err == nil {
 			t.Errorf("ParseManifest(%q) accepted recognized table root as an array table", data)
@@ -505,6 +518,11 @@ MODE = "production"
 	}{
 		{name: "home type", data: "home = 3"},
 		{name: "home array", data: "home = []"},
+		{name: "pages type", data: "pages = 3"},
+		{name: "pages string", data: "pages = \"https://example.com\""},
+		{name: "pages Boolean", data: "pages = true"},
+		{name: "pages array", data: "pages = []"},
+		{name: "pages array of tables", data: "pages = [{ origin = \"https://example.com\", path = \"/visitor/\" }]"},
 		{name: "resources type", data: "resources = 3"},
 		{name: "resources array", data: "resources = []"},
 		{name: "description type", data: "description = 3"},

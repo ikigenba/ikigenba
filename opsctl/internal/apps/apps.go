@@ -49,6 +49,13 @@ type Home struct {
 	Group string
 }
 
+// Pages names the outside origin whose pages may call the app, and the path
+// prefix they may call.
+type Pages struct {
+	Origin string
+	Path   string
+}
+
 // Manifest describes the capabilities declared by an installed app.
 type Manifest struct {
 	App         string
@@ -61,6 +68,7 @@ type Manifest struct {
 	Database    *Database
 	Resources   Resources
 	Home        Home
+	Pages       *Pages
 }
 
 // Timeouts are the space-wide drain and systemd stop periods in seconds.
