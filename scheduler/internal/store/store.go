@@ -75,8 +75,8 @@ type Store struct {
 func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 
 // Booking is one person's hold on one hour; its State is its state now. Link is
-// the secret its emails carry, Fix the one its browser is given to correct it,
-// empty when a release that had none stored the booking.
+// the secret its emails carry, Fix the one its browser is given to correct it
+// and nothing else, empty when a release that had none stored the booking.
 // Taken tells a hold whose time the calendar took before it was confirmed,
 // NotSent that Gmail refused the email with the call's link, and Moved where the
 // call's event starts when that is not Start.
@@ -90,17 +90,7 @@ type Booking struct {
 	Moved                          time.Time
 }
 
-// Correcting returns the secret that corrects a hold and does nothing else, or
-// the link for a booking stored without one.
-func (b Booking) Correcting() string {
-	if b.Fix == "" {
-		return b.Link
-	}
-	return b.Fix
-}
-
-// Request asks to hold an hour; Fix is the correcting secret, or the link, of
-// the hold it corrects.
+// Request asks to hold an hour; Fix is that of the hold it corrects.
 type Request struct {
 	Start                               time.Time
 	Name, Email, Phone, Note, Zone, Fix string

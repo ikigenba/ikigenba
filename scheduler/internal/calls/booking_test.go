@@ -384,24 +384,16 @@ func TestConfirm(t *testing.T) {
 }
 
 func TestCorrection(t *testing.T) {
-	// R-XLVI-H2FI
+	// R-7K9S-EC6Z
 	later := thursday.Add(time.Hour)
-	for name, c := range map[string]struct {
-		secret func(store.Booking) string
-		start  time.Time
-	}{
-		"by its fix":                  {func(b store.Booking) string { return b.Fix }, thursday},
-		"by its link":                 {func(b store.Booking) string { return b.Link }, thursday},
-		"by its fix to another hour":  {func(b store.Booking) string { return b.Fix }, later},
-		"by its link to another hour": {func(b store.Booking) string { return b.Link }, later},
-	} {
+	for name, start := range map[string]time.Time{"at its hour": thursday, "to another hour": later} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			w.open(thursday, later)
 			wrong, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@exmple.com"))
 			w.must(err)
-			r := ask(c.start, "dana@example.com")
-			r.Fix = c.secret(wrong)
+			r := ask(start, "dana@example.com")
+			r.Fix = wrong.Fix
 			right, err := w.engine.Request(t.Context(), client, r)
 			w.must(err)
 			wantEqual(t, "the first hold", w.booking(wrong.ID).State, store.Cancelled)
@@ -425,6 +417,48 @@ func TestCorrection(t *testing.T) {
 	}
 }
 
+func TestALinkCorrectsNothing(t *testing.T) {
+	// R-7K9S-EC6Z
+	later := thursday.Add(time.Hour)
+	for name, c := range map[string]struct {
+		start time.Time
+		email string
+		want  error
+	}{
+		"another address and hour":     {later, "eve@example.com", nil},
+		"another address, its hour":    {thursday, "eve@example.com", store.ErrTaken},
+		"its address, another hour":    {later, "dana@example.com", store.ErrHeld},
+		"its address and hour as well": {thursday, "dana@example.com", store.ErrHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Two worlds alike, so that what both return is the same whole.
+			request := func(fix func(store.Booking) string) (store.Booking, []string) {
+				w := newWorld(t)
+				first := w.held(thursday, "dana@example.com")
+				w.open(later)
+				w.drain()
+				r := ask(c.start, c.email)
+				r.Fix = fix(first)
+				got, err := w.engine.Request(t.Context(), client, r)
+				if !errors.Is(err, c.want) {
+					t.Fatalf("error %v, want %v", err, c.want)
+				}
+				w.start() // whose errands send what is queued
+				wantEqual(t, "the first hold", w.booking(first.ID), first)
+				if c.want == nil {
+					wantEqual(t, "the new hold", w.booking(got.ID).State, store.Held)
+				}
+				w.wantRecorded("booking.cancelled")
+				return got, w.finished("sent")
+			}
+			got, sent := request(func(b store.Booking) string { return b.Link })
+			want, wantSent := request(func(store.Booking) string { return "" })
+			wantEqual(t, "returned", got, want)
+			wantEqual(t, "emails", sent, wantSent)
+		})
+	}
+}
+
 func TestSecrets(t *testing.T) {
 	// R-XJFP-PIY4
 	w := newWorld(t)
@@ -440,11 +474,11 @@ func TestSecrets(t *testing.T) {
 		got, err := w.engine.Find(t.Context(), b.Link)
 		w.must(err)
 		wantEqual(t, "by its link", got, b)
-		for _, secret := range []string{b.Fix, b.Link} {
-			got, err = w.engine.FindFix(t.Context(), secret)
-			w.must(err)
-			wantEqual(t, "to be corrected", got, b)
-		}
+		got, err = w.engine.FindFix(t.Context(), b.Fix)
+		w.must(err)
+		wantEqual(t, "to be corrected", got, b)
+		_, err = w.engine.FindFix(t.Context(), b.Link)
+		wantErr(t, err, store.ErrNotFound)
 		_, err = w.engine.Find(t.Context(), b.Fix)
 		wantErr(t, err, store.ErrNotFound)
 		_, err = w.engine.Confirm(t.Context(), b.Fix)
@@ -721,7 +755,7 @@ func TestBookingEvents(t *testing.T) {
 	const at0, at1, at2, at3, at4 = "2027-01-07T16:00:00Z", "2027-01-07T17:00:00Z", "2027-01-07T18:00:00Z", "2027-01-07T19:00:00Z", "2027-01-07T20:00:00Z"
 
 	wrong := book(0, "a@exmple.com", "")
-	first := book(1, "a@example.com", wrong.Link) // a correction
+	first := book(1, "a@example.com", wrong.Fix) // a correction
 	_, err := w.engine.Request(ctx, client, ask(hour(5), "a@example.com"))
 	wantErr(t, err, store.ErrHeld)
 	_, err = w.engine.Request(ctx, client, ask(hour(1), "b@example.com"))
@@ -735,7 +769,7 @@ func TestBookingEvents(t *testing.T) {
 	_, err = w.engine.CancelLink(ctx, first.Link)
 	wantErr(t, err, store.ErrNotCancellable)
 
-	second := book(2, "b@example.com", first.Link) // names no hold
+	second := book(2, "b@example.com", first.Fix) // names no hold that stands
 	confirm(second)
 	_, err = w.engine.CancelCall(ctx, second.ID)
 	w.must(err)
@@ -789,7 +823,7 @@ func TestBookingEvents(t *testing.T) {
 				return err
 			}
 			r := ask(hour(2), "eve2@example.com")
-			r.Fix = hold.Link
+			r.Fix = hold.Fix
 			_, err := w.engine.Request(t.Context(), client, r)
 			return err
 		})
@@ -830,7 +864,7 @@ func TestBookingEvents(t *testing.T) {
 			list := w.google.hold(t, opList)
 			go func() {
 				r := ask(hour(1), "dana2@example.com")
-				r.Fix = b.Link
+				r.Fix = b.Fix
 				_, err := w.engine.Request(t.Context(), client, r)
 				corrected <- err
 			}()
@@ -922,7 +956,7 @@ func TestBookingEvents(t *testing.T) {
 		w.open(hour(1))
 		w.clock.advance(store.HoldFor)
 		r := ask(hour(1), "dana@example.com")
-		r.Fix = b.Link
+		r.Fix = b.Fix
 		_, err := w.engine.Request(t.Context(), client, r)
 		w.must(err)
 		w.wantRecorded("booking.cancelled")
@@ -937,7 +971,7 @@ func TestBookingEvents(t *testing.T) {
 		corrected := make(chan error, 1)
 		go func() {
 			r := ask(near, "dana@example.com")
-			r.Fix = b.Link
+			r.Fix = b.Fix
 			_, err := w.engine.Request(t.Context(), client, r)
 			corrected <- err
 		}()
@@ -970,7 +1004,7 @@ func TestBookingEvents(t *testing.T) {
 			near := w.clock.Now().Truncate(time.Hour).Add(time.Hour)
 			w.open(near)
 			r := ask(near, "dana@example.com")
-			r.Fix = b.Link
+			r.Fix = b.Fix
 			held, err := w.engine.Request(t.Context(), client, r)
 			w.must(err)
 			w.wantRecorded("booking.held", attrs(held, near.Format(time.RFC3339)))

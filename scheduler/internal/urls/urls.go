@@ -1,5 +1,5 @@
-// Package urls builds every address scheduler gives out, its own and those of
-// the visitor's pages on the owner's site.
+// Package urls builds the addresses scheduler sends people to, for signing in
+// and on the owner's site, and tells whether a form came from its own page.
 package urls
 
 import (
@@ -55,24 +55,6 @@ func SameOrigin(r *http.Request) bool {
 	return len(values) == 1 && values[0] == origin(r)
 }
 
-// Calendar returns the calendar's address, in zone when it is not empty.
-func Calendar(base, zone string) string {
-	if zone == "" {
-		return base + "/"
-	}
-	return base + "/?zone=" + url.QueryEscape(zone)
-}
-
-// Details returns the address of the form for one hour; fix is the correcting
-// secret of the hold it replaces, or empty.
-func Details(base, hour, zone, fix string) string {
-	u := base + "/details?time=" + url.QueryEscape(hour) + "&zone=" + url.QueryEscape(zone)
-	if fix != "" {
-		u += "&fix=" + url.QueryEscape(fix)
-	}
-	return u
-}
-
 // SiteCalendar returns the address of the calendar on the owner's site, in zone
 // when it is not empty. site is the address below which the visitor's pages are.
 func SiteCalendar(site, zone string) string {
@@ -82,8 +64,19 @@ func SiteCalendar(site, zone string) string {
 	return site + "?zone=" + url.QueryEscape(zone)
 }
 
-// SiteConfirm returns the address of the site's page that confirms a booking.
-// The link comes after the #, which a browser sends to no server.
+// SiteDetails returns the address of the site's form for one hour; fix is the
+// correcting secret of the hold it corrects, or empty. Both come after the #,
+// which a browser sends to no server.
+func SiteDetails(site, hour, zone, fix string) string {
+	u := SiteCalendar(site, zone) + "#time=" + url.QueryEscape(hour)
+	if fix != "" {
+		u += "&fix=" + url.QueryEscape(fix)
+	}
+	return u
+}
+
+// SiteConfirm returns the address of the site's page that confirms a booking,
+// the link after the # too.
 func SiteConfirm(site, link string) string { return site + "confirm/#k=" + url.QueryEscape(link) }
 
 // SiteCancel returns the address of the site's page that cancels a booking.

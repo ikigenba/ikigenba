@@ -219,7 +219,7 @@ func (v visit) secret() string {
 	if v.fix == nil {
 		return ""
 	}
-	return v.fix.Correcting()
+	return v.fix.Fix
 }
 
 type detailsAnswer struct {
@@ -406,11 +406,16 @@ func (h *handler) booking(w http.ResponseWriter, r *http.Request, b store.Bookin
 // getEntry answers a call that is not over as a file for the visitor's own
 // calendar, and sends the browser to a page of the site otherwise. That page
 // sends it back here for a call it finds scheduled, so after a failure it is
-// not told the link.
+// not told the link; nor is it of one that can be none, which may be too long
+// for an answer's header.
 func (h *handler) getEntry(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	link := r.URL.Query().Get("k")
+	if !store.IsSecret(link) {
+		redirect(w, urls.SiteEntry(h.cfg.Settings.SiteURL, ""))
+		return
+	}
 	b, err := h.cfg.Calls.Find(r.Context(), link)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		redirect(w, urls.SiteFailed(h.cfg.Settings.SiteURL))

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -43,6 +44,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
+	visitorcalls "github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -670,6 +672,9 @@ func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int,
 	req.Host = "scheduler.example.test"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("X-Real-IP", r.address)
+	if method == http.MethodPost {
+		req.Header.Set("Origin", ownBase)
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -690,27 +695,48 @@ func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int,
 // origin, and returns the members of its answer.
 func (r *rig) ask(t *testing.T, path, origin string, body map[string]string) map[string]any {
 	t.Helper()
-	b, err := json.Marshal(body)
+	answer, err := r.tryAsk(path, origin, body, identity.Caller{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return answer
+}
+
+// tryAsk is ask for a goroutine, which may not end the test, and for a caller
+// who is signed in.
+func (r *rig) tryAsk(path, origin string, body map[string]string, c identity.Caller) (map[string]any, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequest(http.MethodPost, "http://"+r.ln.Addr().String()+path, bytes.NewReader(b))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", origin)
 	req.Header.Set("X-Real-IP", r.address)
+	if c.UserID != "" {
+		req.Header.Set("X-User-Id", c.UserID)
+		req.Header.Set("X-User-Email", c.Email)
+	}
 	resp, err := r.http.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var answer map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		t.Fatalf("%s: %d, %v", path, resp.StatusCode, err)
+		return nil, fmt.Errorf("%s: %d, %w", path, resp.StatusCode, err)
 	}
-	return answer
+	return answer, nil
+}
+
+// press asks for what a button on the page of an emailed link does, or only how
+// its booking stands, by the call at path.
+func (r *rig) press(t *testing.T, path, link string) {
+	t.Helper()
+	r.ask(t, path, siteOrigin, map[string]string{"secret": link})
 }
 
 // calendar returns the state of the calendar the site's page is given.
@@ -790,12 +816,18 @@ func (r *rig) open(t *testing.T, from, to string, start, end int) {
 	}
 }
 
-// hold sends the details form for an hour and proves the hold was made, so
-// that one that was not names its cause.
-func (r *rig) hold(t *testing.T, start time.Time, form url.Values) {
+// request asks for an hour with what a person typed, and returns the answer.
+func (r *rig) request(t *testing.T, start time.Time, person map[string]string) map[string]any {
 	t.Helper()
-	if status, _, _ := r.do(t, http.MethodPost, details(start), form, identity.Caller{}); status != http.StatusOK {
-		t.Fatalf("the request for %s answers %d", when.ID(start), status)
+	return r.ask(t, "/visitor/hold", siteOrigin, details(start, person))
+}
+
+// hold asks for an hour and proves the hold was made, so that one that was not
+// names its cause.
+func (r *rig) hold(t *testing.T, start time.Time, person map[string]string) {
+	t.Helper()
+	if answer := r.request(t, start, person); answer["state"] != visitorcalls.StateCheckEmail {
+		t.Fatalf("the request for %s is answered %v", when.ID(start), answer)
 	}
 	r.holds(t, start, store.Held)
 }
@@ -822,8 +854,11 @@ func (r *rig) trail() string {
 	return strings.Join(lines, "\n")
 }
 
-func details(start time.Time) string {
-	return "/details?" + url.Values{"time": {when.ID(start)}, "zone": {"America/Chicago"}}.Encode()
+// details is what the site's form sends of a person for an hour.
+func details(start time.Time, person map[string]string) map[string]string {
+	body := maps.Clone(person)
+	body["time"], body["zone"] = when.ID(start), "America/Chicago"
+	return body
 }
 
 var linkPattern = regexp.MustCompile(`k=([a-z2-7]{26})`)

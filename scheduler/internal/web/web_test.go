@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +66,7 @@ func (fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type fixture struct {
 	cfg     web.Config
+	db      *db.DB
 	store   *store.Store
 	capture *telemetry.Capture
 	passed  chan struct{} // receives once for each pass that ended
@@ -91,7 +91,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{capture: &telemetry.Capture{}, passed: make(chan struct{}, 8)}
+	f := &fixture{db: d, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8)}
 	w := telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: f.capture, Stderr: io.Discard, Now: now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
 	f.store = store.New(d, store.Config{Now: now, Rand: &counting{}, Notice: s.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	engine := calls.New(calls.Config{
@@ -288,8 +288,8 @@ func TestMCP(t *testing.T) {
 	}
 }
 
-// R-VQ2R-9E4U
-func TestNoCookiesButOfDetails(t *testing.T) {
+// R-7E6A-HHHI
+func TestNoCookies(t *testing.T) {
 	f := newFixture(t)
 	h := web.Handler(f.cfg)
 	hour := func(n int) time.Time { return time.Date(2027, 1, 11, 15+n, 0, 0, 0, time.UTC) }
@@ -305,64 +305,85 @@ func TestNoCookiesButOfDetails(t *testing.T) {
 	if !f.cfg.Calls.Ready() {
 		t.Fatalf("Google is %q", f.cfg.Calls.Google().State)
 	}
-	paths := []string{"/", "/?zone=Asia/Tokyo", "/confirm?k=x", "/cancel?k=x", "/video-call.ics?k=x", "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp", "/visitor/calendar", "/visitor/hold", "/visitor/video-call.ics?k=x"}
-	var held store.Booking
-	for n, email := range []string{"a@example.com", "b@example.com", "c@example.com"} {
-		var err error
-		held, err = f.store.Hold(t.Context(), store.Request{Start: hour(n), Name: "Dana Reed", Email: email, Zone: "America/Chicago"})
+	hold := func(n int, email string) store.Booking {
+		t.Helper()
+		b, err := f.store.Hold(t.Context(), store.Request{Start: hour(n), Name: "Dana Reed", Email: email, Zone: "America/Chicago"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		// One is confirmed, one cancelled, and the last stays held.
-		switch n {
-		case 0:
-			paths = append(paths, "/confirm?k="+held.Link, "/video-call.ics?k="+held.Link, "/cancel?k="+held.Link)
-		case 1:
-			paths = append(paths, "/cancel?k="+held.Link, "/confirm?k="+held.Link)
-		}
+		return b
 	}
-	details := []string{"/details?time=2027-01-11T15:00:00Z", "/details?time=2027-01-11T18:00:00Z", "/details?time=2027-01-11T18:00:00Z&fix=" + held.Link, "/details?time=x"}
-	for _, header := range []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-other", "other@example.com")} {
-		header.Set("Cookie", "made-up=value; hold="+held.Link)
-		for _, method := range []string{"GET", "HEAD", "POST"} {
-			asked := paths
-			if method != "POST" {
-				asked = slices.Concat(paths, details)
-			}
-			for _, path := range asked {
-				if got := do(h, method, path, "", header).Header().Values("Set-Cookie"); len(got) != 0 {
-					t.Fatalf("%s %s set %q", method, path, got)
+	held, second := hold(0, "a@example.com"), hold(1, "b@example.com")
+	const free = "/details?time=2027-01-11T18:00:00Z"
+	paths := []string{
+		"/", "/?zone=Asia/Tokyo", free, free + "&fix=" + held.Fix, "/details?time=x", "/confirm?k=x", "/confirm?k=" + held.Link, "/cancel?k=x", "/cancel?k=" + held.Link,
+		"/video-call.ics?k=x", "/video-call.ics?k=" + held.Link, "/owner", "/owner/times", "/owner/cancel?call=x", "/assets/scheduler.css", "/nothing-here", "/mcp",
+		"/visitor/calendar", "/visitor/hold", "/visitor/nothing-here", "/visitor/video-call.ics?k=x", "/visitor/video-call.ics?k=" + held.Link,
+	}
+	callers := []http.Header{person("", ""), person("user-owner", "owner@example.com"), person("user-other", "other@example.com")}
+	for _, header := range callers {
+		header.Set("Cookie", "made-up=value; typed=x; hold="+held.Fix)
+	}
+	ask := func(method, path, body, contentType, origin string, header http.Header) *httptest.ResponseRecorder {
+		t.Helper()
+		header = header.Clone()
+		header.Set("Content-Type", contentType)
+		if origin != "" {
+			header.Set("Origin", origin)
+		}
+		w := do(h, method, path, body, header)
+		if got := w.Header().Values("Set-Cookie"); len(got) != 0 {
+			t.Fatalf("%s %s set %q", method, path, got)
+		}
+		return w
+	}
+	const formType = "application/x-www-form-urlencoded"
+	everything := func() {
+		t.Helper()
+		form := url.Values{"name": {"Dana Reed"}, "email": {"d@example.com"}, "zone": {"UTC"}}.Encode()
+		for _, header := range callers {
+			for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
+				for _, path := range paths {
+					ask(method, path, form, formType, "https://scheduler.example.com", header)
 				}
 			}
 		}
 	}
+	everything()
 
-	post := func(what, id string, form url.Values, want ...string) {
+	// Each answer of a visitor's call, and what the owner's forms do.
+	call := func(path, state string, body map[string]string) map[string]any {
 		t.Helper()
-		header := person("", "")
-		header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := do(h, "POST", "/details?time="+id, form.Encode(), header)
-		var names []string
-		for _, c := range w.Result().Cookies() {
-			names = append(names, c.Name)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
 		}
-		slices.Sort(names)
-		if !slices.Equal(names, want) || len(w.Header().Values("Set-Cookie")) != len(want) {
-			t.Fatalf("%s: answer %d set %q, want cookies %q", what, w.Code, w.Header().Values("Set-Cookie"), want)
+		w := ask("POST", "/visitor/"+path, string(b), "application/json", "https://example.com", callers[0])
+		var answer map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || answer["state"] != state {
+			t.Fatalf("%s is answered %q, %v; want %s", path, w.Body, err, state)
+		}
+		return answer
+	}
+	wanted := map[string]string{"time": hour(2).Format(time.RFC3339)}
+	call("details", visitor.StateDetails, wanted)
+	wanted["name"], wanted["email"] = "Dana Reed", "c@example.com"
+	given := call("hold", visitor.StateCheckEmail, wanted)
+	wanted["fix"], _ = given["fix"].(string)
+	call("hold", visitor.StateCheckEmail, wanted)
+	call("confirm", visitor.StateScheduled, map[string]string{"secret": held.Link})
+	call("booking", visitor.StateScheduled, map[string]string{"secret": held.Link})
+	call("hold", visitor.StateAlreadyBooked, map[string]string{"time": hour(3).Format(time.RFC3339), "name": "Dana Reed", "email": "a@example.com"})
+	call("cancel", visitor.StateCancelled, map[string]string{"secret": second.Link})
+	if w := ask("GET", "/visitor/video-call.ics?k="+held.Link, "", "", "", callers[0]); w.Code != http.StatusOK {
+		t.Fatalf("the calendar file is answered %d", w.Code)
+	}
+	for path, form := range map[string]string{"/owner/times": "close=" + hour(4).Format(time.RFC3339), "/owner/cancel?call=" + held.ID: ""} {
+		if w := ask("POST", path, form, formType, "https://scheduler.example.com", callers[1]); w.Code != http.StatusSeeOther {
+			t.Fatalf("%s is answered %d", path, w.Code)
 		}
 	}
-	form := func(email string) url.Values { return url.Values{"name": {"Dana Reed"}, "email": {email}} }
-	free, other := hour(3).Format(time.RFC3339), hour(4).Format(time.RFC3339)
-	post("an unreadable time", "x", form("d@example.com"))
-	post("an empty form", free, url.Values{})
-	post("an address with a hold", free, form("c@example.com"), "typed")
-	post("a hold", free, form("d@example.com"), "hold", "typed")
-	hours, err := f.store.Hours(t.Context(), hour(3))
-	if err != nil || len(hours) == 0 || hours[0].Booking == nil {
-		t.Fatalf("hours %v, %v; want one held", hours, err)
-	}
-	if _, err := f.store.Schedule(t.Context(), hours[0].Booking.ID); err != nil {
-		t.Fatal(err)
-	}
-	post("an address with a call", other, form("d@example.com"))
+	f.db.SetFailing(true)
+	everything()
+	f.db.SetFailing(false)
 }

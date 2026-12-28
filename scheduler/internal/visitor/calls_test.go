@@ -63,7 +63,7 @@ func whole(w *httptest.ResponseRecorder) string {
 	return spelled([]any{w.Code, w.Header(), w.Body.String()})
 }
 
-// R-Y91L-QPIP
+// R-7MPL-5VOD
 func TestNobodyIsKnown(t *testing.T) {
 	// Each visit is the same, so its secrets are too.
 	visit := func(edits func(b store.Booking) []edit) []string {
@@ -259,7 +259,7 @@ func TestTakenHour(t *testing.T) {
 	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarFull, month(denver, taken(first, denver), taken(second, denver)))
 }
 
-// unfixed makes a hold one that the release before this one stored.
+// unfixed makes a hold one that a release which knew no fix stored.
 func (f *fixture) unfixed(b store.Booking) store.Booking {
 	f.t.Helper()
 	if err := f.db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -296,11 +296,9 @@ func TestDetails(t *testing.T) {
 	}
 
 	f.want(details(open, ""), visitor.StateDetails, empty)
-	for _, fix := range []string{b.Fix, b.Link} {
-		f.want(details(b.Start, fix), visitor.StateDetails, formOf(b))
-		f.want(details(open, fix), visitor.StateDetails, formOf(b))
-		f.want(details(january(6), fix), visitor.StateCalendarTaken, month)
-	}
+	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
+	f.want(details(open, b.Fix), visitor.StateDetails, formOf(b))
+	f.want(details(january(6), b.Fix), visitor.StateCalendarTaken, month)
 	for _, fix := range []string{"unknown", b.ID} {
 		f.want(details(open, fix), visitor.StateDetails, empty)
 		f.want(details(b.Start, fix), visitor.StateCalendarTaken, month)
@@ -318,14 +316,64 @@ func TestDetails(t *testing.T) {
 		t.Errorf("the hold went from %+v to %+v", b, got)
 	}
 
-	old := f.unfixed(b)
-	f.want(details(b.Start, old.Link), visitor.StateDetails, formOf(b).with("fix", old.Link))
 	f.setClock(noon.Add(2*time.Hour - time.Second))
 	f.pass()
-	f.want(details(b.Start, b.Link), visitor.StateDetails, formOf(b).with("fix", b.Link))
+	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
 	f.setClock(noon.Add(2 * time.Hour))
 	f.pass()
-	f.want(details(b.Start, b.Link), visitor.StateDetails, empty)
+	f.want(details(b.Start, b.Fix), visitor.StateDetails, empty)
+}
+
+// R-7P5D-XF5R
+func TestALinkCorrectsNothing(t *testing.T) {
+	f := newFixture(t).start()
+	expired := f.hold(january(4), "Eve")
+	f.setClock(noon.Add(store.HoldFor))
+	f.pass()
+	held, old, called, cancelled, gone := f.hold(january(5), "Dana"), f.unfixed(f.hold(january(6), "Ada")), f.schedule(january(7), "Sam"), f.hold(january(8), "Kim"), f.hold(january(8).Add(time.Hour), "Lee")
+	f.cancel(cancelled)
+	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	expired, cancelled, gone = f.booking(expired.ID), f.booking(cancelled.ID), f.booking(gone.ID)
+	empty := form("", "", "", "", "")
+	for i, b := range []store.Booking{held, old, called, expired, cancelled, gone} {
+		open := january(11).Add(time.Duration(i) * time.Hour)
+		f.open(open)
+		details := func(start time.Time, fix string) *httptest.ResponseRecorder {
+			return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
+		}
+		f.want(details(open, b.Link), visitor.StateDetails, empty)
+		if got, want := whole(details(b.Start, b.Link)), whole(details(b.Start, "unknown")); got != want {
+			t.Errorf("at its own hour the link of %s is answered %s, want %s", b.Name, got, want)
+		}
+		name := "Pat" + string(rune('a'+i))
+		body := person(open, name).with("fix", b.Link)
+		f.want(f.post(holdPath, body.with("name", "")), visitor.StateDetails,
+			form("", "", strings.ToLower(name)+"@example.com", "555", "hello").with("name_missing", true))
+		w := f.post(holdPath, body)
+		f.want(w, visitor.StateCheckEmail, data{"email": strings.ToLower(name) + "@example.com", "fix": f.on(open).Fix})
+		// An address that has a hold is not told more by it.
+		f.want(f.post(holdPath, body.with("time", when.ID(january(4)))), visitor.StateCheckEmail, data{"email": strings.ToLower(name) + "@example.com", "fix": ""})
+		if got := f.booking(b.ID); got != b {
+			t.Errorf("the booking of %s went from %+v to %+v", b.Name, b, got)
+		}
+	}
+}
+
+// R-7P5D-XF5R
+func TestALinkAtItsOwnHour(t *testing.T) {
+	f := newFixture(t).start()
+	b := f.hold(january(4), "Dana")
+	details := data{"time": when.ID(b.Start), "zone": denver, "fix": b.Link}
+	f.want(f.post(detailsPath, details), visitor.StateCalendarFull, calendar(denver, workdays, firstWeek, slots{"January 4": {taken(b.Start, denver)}}))
+	f.open(january(5))
+	month := calendar(denver, workdays, firstWeek, slots{"January 4": {taken(b.Start, denver)}, "January 5": {free(january(5), denver)}})
+	f.want(f.post(detailsPath, details), visitor.StateCalendarTaken, month)
+	f.want(f.post(holdPath, person(b.Start, "Sam").with("fix", b.Link)), visitor.StateCalendarTaken, month)
+	if got := f.booking(b.ID); got != b {
+		t.Errorf("the hold went from %+v to %+v", b, got)
+	}
 }
 
 // R-YGD0-1BYV
@@ -348,7 +396,7 @@ func TestHoldWithProblems(t *testing.T) {
 			form("", strings.Trim(c.name, " \t\x00"), c.email, "5 5", "one\n  two").with("name_missing", c.nameMissing).with("email_invalid", c.emailWrong))
 	}
 	// A correction keeps its secret, and what was typed replaces what was held.
-	wrong := data{"time": when.ID(start), "email": "new", "fix": b.Link}
+	wrong := data{"time": when.ID(start), "email": "new", "fix": b.Fix}
 	filled := form(b.Fix, "", "new", "", "").with("name_missing", true).with("email_invalid", true)
 	f.want(f.post(holdPath, wrong), visitor.StateDetails, filled)
 	f.want(f.post(holdPath, wrong.with("time", when.ID(b.Start))), visitor.StateDetails, filled)
@@ -424,9 +472,7 @@ func TestHoldAnswers(t *testing.T) {
 	f.want(f.post(holdPath, again), visitor.StateCheckEmail, checkEmail("DORA@example.com", ""))
 	f.post(holdPath, person(first, "Kim"))
 	kim := f.on(first)
-	for _, fix := range []string{kim.Fix, kim.Link} {
-		f.want(f.post(holdPath, again.with("time", when.ID(third)).with("fix", fix)), visitor.StateCheckEmail, checkEmail("DORA@example.com", kim.Fix))
-	}
+	f.want(f.post(holdPath, again.with("time", when.ID(third)).with("fix", kim.Fix)), visitor.StateCheckEmail, checkEmail("DORA@example.com", kim.Fix))
 	f.want(f.post(holdPath, again.with("fix", dana.Fix)), visitor.StateCheckEmail, checkEmail("DORA@example.com", ""))
 
 	// Taken, by a hold and by an event the last pass did not see.
@@ -522,12 +568,10 @@ func TestALinkComesByItsEmailAlone(t *testing.T) {
 	if len(bookings) != 3 {
 		t.Errorf("%d bookings were made or met", len(bookings))
 	}
-	// One stored without another secret has its link told to who gave it, and
-	// to nobody else.
-	old := f.unfixed(f.on(january(6)))
+	// One stored without another secret is told no more of.
+	f.unfixed(f.on(january(6)))
 	post("an hour taken by an old hold", detailsPath, data{"time": when.ID(january(6))})
 	post("an old hold met", holdPath, person(january(5), "Kim"))
-	f.want(f.post(holdPath, person(january(5), "Kim").with("fix", old.Link).with("name", "")), visitor.StateDetails, form(old.Link, "", "kim@example.com", "555", "hello").with("name_missing", true))
 }
 
 // R-YK0P-6N6Y
@@ -658,7 +702,7 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-// R-XG5R-FIQ7
+// R-7NXH-JNF2
 func TestCalendarFile(t *testing.T) {
 	f := newFixture(t).start()
 	called, b, cancelled, gone := f.schedule(january(4), "Dana"), f.hold(january(5), "Sam"), f.schedule(january(6), "Kim"), f.hold(january(7), "Lee")
@@ -676,21 +720,35 @@ func TestCalendarFile(t *testing.T) {
 		f.setClock(now)
 		f.wantFile(file(called.Link), called)
 	}
+	unknown := strings.Repeat("a", 26)
+	none := func() {
+		t.Helper()
+		for _, link := range []string{"none", "a b&c=d#e\r\nX: y", called.Link + "a", called.Link[1:], strings.ToUpper(called.Link), strings.Repeat("a", 4000)} {
+			w := file(link)
+			f.wantRedirect(w, urls.SiteEntry(siteURL, ""))
+			if strings.Contains(whole(w), url.QueryEscape(link)) {
+				t.Errorf("the answer holds what was asked for: %s", whole(w))
+			}
+		}
+		f.wantRedirect(file(""), urls.SiteEntry(siteURL, ""))
+		f.wantRedirect(f.get(filePath), urls.SiteEntry(siteURL, ""))
+	}
+	none()
 	f.db.SetFailing(true)
-	for _, link := range []string{called.Link, b.Link, "none"} {
+	for _, link := range []string{called.Link, b.Link, unknown} {
 		w := file(link)
 		f.wantRedirect(w, urls.SiteFailed(siteURL))
 		if strings.Contains(whole(w), link) {
 			t.Errorf("the answer holds the link: %s", whole(w))
 		}
 	}
+	none()
 	f.db.SetFailing(false)
 	f.wantFile(file(called.Link), called)
 	f.setClock(called.Start.Add(time.Hour))
-	for _, link := range []string{called.Link, b.Link, cancelled.Link, gone.Link, called.ID, "none", "", "a b&c=d#e\r\nX: y"} {
+	for _, link := range []string{called.Link, b.Link, cancelled.Link, gone.Link, unknown} {
 		page(link)
 	}
-	f.wantRedirect(f.get(filePath), urls.SiteEntry(siteURL, ""))
 }
 
 // R-YOWA-PQ5Q

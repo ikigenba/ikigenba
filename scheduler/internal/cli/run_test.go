@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io/fs"
 	"maps"
 	"net"
@@ -35,7 +34,6 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/server"
-	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
@@ -186,7 +184,7 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	if !bookable(start) || !bookable(later) {
 		t.Fatal("an hour 49 hours away is not bookable")
 	}
-	r.hold(t, later, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
+	r.hold(t, later, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	hold := r.times(t)[when.ID(later)].Call
 	if hold.HoldEnds == nil || *hold.HoldEnds != early.Add(store.HoldFor).Format(time.RFC3339) {
 		t.Fatalf("hold %+v", hold)
@@ -222,7 +220,7 @@ func TestRunReadsOnlyItsOwnEnvironment(t *testing.T) {
 	r.start(t)
 	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
+	r.hold(t, callStart, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	r.do(t, http.MethodGet, "/owner", nil, owner)
 	r.do(t, http.MethodGet, "/owner", nil, identity.Caller{})
 	r.sentTo(t, 1)
@@ -265,10 +263,10 @@ func TestRunReadsRandomnessOneAtATime(t *testing.T) {
 	for hour := range r.times(t) {
 		n++
 		start, _ := when.Parse(hour)
-		form := url.Values{"name": {"Visitor"}, "email": {fmt.Sprintf("visitor%d@visitor.example", n)}}
+		body := details(start, map[string]string{"name": "Visitor", "email": fmt.Sprintf("visitor%d@visitor.example", n)})
 		holds.Go(func() {
 			<-begin
-			if _, _, _, err := r.try(http.MethodPost, details(start), form, identity.Caller{}); err != nil {
+			if _, err := r.tryAsk("/visitor/hold", siteOrigin, body, identity.Caller{}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -394,9 +392,9 @@ func TestRunNilDefaults(t *testing.T) {
 		t.Fatal("Google was not asked for a token and the list")
 	}
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
+	r.hold(t, callStart, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	link := linkIn(t, r.sentTo(t, 1)[0])
-	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
+	r.press(t, "/visitor/confirm", link)
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
@@ -447,13 +445,13 @@ func TestRunInASandboxUsesTheStandIn(t *testing.T) {
 				t.Fatalf("Google is %q", state)
 			}
 			r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-			r.hold(t, callStart, visitorForm())
+			r.hold(t, callStart, typed())
 			link := linkIn(t, file("mails/000001.eml"))
-			r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
+			r.press(t, "/visitor/confirm", link)
 			r.holds(t, callStart, store.Scheduled)
 			event := "events/" + r.times(t)[when.ID(callStart)].Call.ID + ".json"
 			file(event)
-			r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
+			r.press(t, "/visitor/cancel", link)
 			r.holds(t, callStart, "")
 			r.bell.wait(t, "the event's removal", func() bool {
 				_, err := fs.Stat(files, event)
@@ -515,14 +513,16 @@ func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
 
 	r.clock(at[1])
 	stranger := identity.Caller{UserID: "user-stranger", Email: "stranger@visitor.example"}
-	if status, _, _ := r.do(t, http.MethodPost, details(callStart), visitorForm(), stranger); status != http.StatusOK {
-		t.Fatalf("the request answers %d", status)
+	if answer, err := r.tryAsk("/visitor/hold", siteOrigin, details(callStart, typed()), stranger); err != nil || answer["state"] != visitorcalls.StateCheckEmail {
+		t.Fatalf("the request is answered %v, %v", answer, err)
 	}
 	r.holds(t, callStart, store.Held)
 	link := linkIn(t, r.sentTo(t, 1)[0])
 
 	r.clock(at[2])
-	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, owner)
+	if answer, err := r.tryAsk("/visitor/confirm", siteOrigin, map[string]string{"secret": link}, owner); err != nil || answer["state"] != visitorcalls.StateScheduled {
+		t.Fatalf("the confirmation is answered %v, %v", answer, err)
+	}
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
 
@@ -642,22 +642,6 @@ func TestRunIsReadyBeforeItAccepts(t *testing.T) {
 	assertNoNotification(t, r.notify)
 }
 
-// tooManyPage is the page a run answers a visitor at a limit.
-func tooManyPage(t *testing.T) string {
-	t.Helper()
-	set, err := template.ParseFS(scheduler.Assets(), "*.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := settingsEnv()
-	s := settings.Settings{OwnerName: env["SCHEDULER_OWNER_NAME"], OwnerEmail: env["SCHEDULER_OWNER_EMAIL"], OwnerPhone: env["SCHEDULER_OWNER_PHONE"]}
-	var page strings.Builder
-	if err := set.ExecuteTemplate(&page, "too-many", map[string]any{"Owner": s.Owner(), "Year": runInstant.Year()}); err != nil {
-		t.Fatal(err)
-	}
-	return page.String()
-}
-
 // R-LNLP-6UZF
 func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 	// While Google is silent the first pass has not ended, whatever else is
@@ -773,7 +757,7 @@ func TestRunLetsWorkInProgressFinish(t *testing.T) {
 	r.p.Inherit = func(uintptr) (net.Listener, error) { return &closeObserver{Listener: r.ln, closed: closed}, nil }
 	r.start(t)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
+	r.hold(t, callStart, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	select {
 	case <-sending:
 	case <-time.After(patience):
@@ -825,7 +809,7 @@ func TestRunStopsItsEngineBeforeItsTrail(t *testing.T) {
 	})
 	r.start(t)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}})
+	r.hold(t, callStart, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	select {
 	case <-sending:
 	case <-time.After(patience):
@@ -893,9 +877,9 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r.passed(t, 1)
 	r.pass(t)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, visitorForm())
+	r.hold(t, callStart, typed())
 	link := linkIn(t, r.sentTo(t, 1)[0])
-	r.do(t, http.MethodPost, "/confirm?k="+link, url.Values{}, identity.Caller{})
+	r.press(t, "/visitor/confirm", link)
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
 	r.stop(t)
@@ -984,19 +968,19 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 				t.Helper()
 				r.address = address
 				start := callStart.Add(time.Duration(hour) * time.Hour)
-				if status, _, _ := r.do(t, http.MethodPost, details(start), url.Values{"name": {"Visitor"}, "email": {email}}, identity.Caller{}); status != http.StatusOK {
-					t.Fatalf("the request from %s answers %d", address, status)
-				}
-				state := ""
+				state, want := "", visitorcalls.StateTooMany
 				if taken {
-					state = store.Held
+					state, want = store.Held, visitorcalls.StateCheckEmail
+				}
+				if answer := r.request(t, start, map[string]string{"name": "Visitor", "email": email}); answer["state"] != want {
+					t.Fatalf("the request from %s is answered %v; want %s", address, answer, want)
 				}
 				r.holds(t, start, state)
 			}
 			ask(one, 0, "first@visitor.example", true)
 			link := linkIn(t, r.sentTo(t, 1)[0])
 			ask(another, 1, "second@visitor.example", tc.beside)
-			r.do(t, http.MethodPost, "/cancel?k="+link, url.Values{}, identity.Caller{})
+			r.press(t, "/visitor/cancel", link)
 			r.holds(t, callStart, "")
 			ask(one, 2, "third@visitor.example", tc.after)
 		})
@@ -1028,8 +1012,8 @@ func TestRunOffersWhatItsSettingsState(t *testing.T) {
 		if got := opened(t, r, "2027-01-10", "sunday", 21, 22); !slices.Equal(got, []string{when.ID(evening)}) {
 			t.Fatalf("opened %v", got)
 		}
-		r.hold(t, evening, visitorForm())
-		r.do(t, http.MethodPost, "/confirm?k="+linkIn(t, r.sentTo(t, 1)[0]), url.Values{}, identity.Caller{})
+		r.hold(t, evening, typed())
+		r.press(t, "/visitor/confirm", linkIn(t, r.sentTo(t, 1)[0]))
 		r.holds(t, evening, store.Scheduled)
 	})
 	t.Run("working days two days ahead", func(t *testing.T) {
@@ -1041,8 +1025,8 @@ func TestRunOffersWhatItsSettingsState(t *testing.T) {
 		if got := opened(t, r, "2027-01-12", "tuesday", 9, 10); !slices.Equal(got, []string{when.ID(tuesday)}) {
 			t.Fatalf("opened %v", got)
 		}
-		if status, _, _ := r.do(t, http.MethodPost, details(tuesday), visitorForm(), identity.Caller{}); status != http.StatusOK {
-			t.Fatalf("the request answers %d", status)
+		if answer := r.request(t, tuesday, typed()); answer["state"] != visitorcalls.StateCalendarFull {
+			t.Fatalf("the request is answered %v", answer)
 		}
 		r.holds(t, tuesday, "")
 	})
@@ -1187,8 +1171,9 @@ func TestRunMakesOnePassUntilItsTimer(t *testing.T) {
 // visitor is a made-up person every value of whom would be seen in a trail.
 var visitor = struct{ name, email, phone, digits, note string }{"Zebulon Quackenbush", "zebulon.q@visitor.example", "(612) 555-0177", "6125550177", "Bring the lighthouse ledger"}
 
-func visitorForm() url.Values {
-	return url.Values{"name": {visitor.name}, "email": {visitor.email}, "phone": {visitor.phone}, "note": {visitor.note}}
+// typed is what the visitor types into the form.
+func typed() map[string]string {
+	return map[string]string{"name": visitor.name, "email": visitor.email, "phone": visitor.phone, "note": visitor.note}
 }
 
 // pieces cuts a secret so that no long part of it could be shown whole
@@ -1244,164 +1229,194 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 	}
 }
 
-// asker is one of the two ways a visitor has to the scheduler. hold asks for an
-// hour, correcting the hold of fix unless that is empty, and returns the secret
-// the answer gives to correct the new one; look only asks.
-type asker struct {
-	hold                  func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string
-	look, confirm, cancel func(t *testing.T, r *rig, link string)
-}
-
-func throughThePages() asker {
-	send := func(method, path string) func(*testing.T, *rig, string) {
-		return func(t *testing.T, r *rig, link string) {
-			t.Helper()
-			r.do(t, method, path+"?k="+link, url.Values{}, identity.Caller{})
+// visitOldAddresses sends a link and a correcting secret to the addresses that
+// forward to the site, with what the form of a page once drawn there held, and
+// proves that each forwards.
+func visitOldAddresses(t *testing.T, r *rig, link, fix string) {
+	t.Helper()
+	form := url.Values{"zone": {"America/Chicago"}}
+	for name, value := range typed() {
+		form.Set(name, value)
+	}
+	for _, secret := range []string{link, fix} {
+		for _, path := range []string{
+			"/?k=" + secret, "/confirm?k=" + secret, "/cancel?k=" + secret, "/video-call.ics?k=" + secret,
+			"/details?" + url.Values{"time": {when.ID(callStart)}, "fix": {secret}}.Encode(),
+		} {
+			if status, _, _ := r.do(t, http.MethodGet, path, nil, identity.Caller{}); status != http.StatusFound {
+				t.Fatalf("GET %s answers %d", path, status)
+			}
+			want := http.StatusSeeOther
+			if strings.HasPrefix(path, "/video-call.ics") {
+				want = http.StatusNotFound
+			}
+			if status, _, _ := r.do(t, http.MethodPost, path, form, identity.Caller{}); status != want {
+				t.Fatalf("POST %s answers %d", path, status)
+			}
 		}
 	}
-	return asker{
-		hold: func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string {
-			t.Helper()
-			_, _, header := r.do(t, http.MethodPost, details(start)+"&fix="+fix, form, identity.Caller{})
-			for _, c := range (&http.Response{Header: header}).Cookies() {
-				if c.Name == "hold" {
-					return c.Value
-				}
-			}
-			return ""
-		},
-		look: send(http.MethodGet, "/confirm"), confirm: send(http.MethodPost, "/confirm"), cancel: send(http.MethodPost, "/cancel"),
-	}
 }
 
-func throughTheCalls() asker {
-	send := func(path string) func(*testing.T, *rig, string) {
-		return func(t *testing.T, r *rig, link string) {
-			t.Helper()
-			r.ask(t, path, siteOrigin, map[string]string{"secret": link})
-		}
-	}
-	return asker{
-		hold: func(t *testing.T, r *rig, start time.Time, form url.Values, fix string) string {
-			t.Helper()
-			body := map[string]string{"time": when.ID(start), "zone": "America/Chicago", "fix": fix}
-			r.ask(t, "/visitor/details", siteOrigin, body)
-			for name := range form {
-				body[name] = form.Get(name)
-			}
-			given, _ := r.ask(t, "/visitor/hold", siteOrigin, body)["fix"].(string)
-			return given
-		},
-		look: send("/visitor/booking"), confirm: send("/visitor/confirm"), cancel: send("/visitor/cancel"),
-	}
-}
-
-// R-XVMP-J8D2 R-62AW-VKA8 R-52XT-S7S3
+// R-7LHO-S3XO R-62AW-VKA8 R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
-	for name, way := range map[string]asker{"through the pages": throughThePages(), "through the calls": throughTheCalls()} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t)
-			r.start(t)
-			r.passed(t, 1)
-			r.open(t, "2027-01-07", "2027-01-07", 10, 12)
-			mistyped := visitorForm()
-			mistyped.Set("email", "wrong."+visitor.email)
-			first := way.hold(t, r, callStart, mistyped, "")
-			r.holds(t, callStart, store.Held)
-			dead := linkIn(t, r.sentTo(t, 1)[0])
-			fix := way.hold(t, r, callStart, visitorForm(), first)
-			r.holds(t, callStart, store.Held)
-			link := linkIn(t, r.sentTo(t, 2)[1])
-			if first == "" || fix == "" || first == fix || link == dead {
-				t.Fatal("the hold was not corrected")
-			}
-			// The address asks for another hour while it has a hold, and again
-			// while it has a call.
-			again := func(fix string) {
-				t.Helper()
-				way.hold(t, r, callStart.Add(time.Hour), visitorForm(), fix)
-				r.holds(t, callStart.Add(time.Hour), "")
-			}
-			again("")
-			r.sentTo(t, 3)
-			for _, secret := range []string{link, dead, fix} {
-				way.look(t, r, secret)
-			}
-			way.confirm(t, r, link)
-			r.holds(t, callStart, store.Scheduled)
-			r.sentTo(t, 5)
-			again(fix)
-			r.sentTo(t, 6)
-			if r.google.held() != 1 {
-				t.Fatal("the call is not on the calendar")
-			}
-			if status := r.file(t, link); status != http.StatusOK {
-				t.Fatalf("the calendar file answers %d", status)
-			}
-			for _, secret := range []string{dead, fix} {
-				r.file(t, secret)
-			}
-			r.do(t, http.MethodGet, "/owner", nil, owner)
-			r.clock(callStart.Add(-calls.RemindBefore))
-			r.pass(t)
-			r.sentTo(t, 7)
-			way.cancel(t, r, link)
-			r.holds(t, callStart, "")
-			r.sentTo(t, 8)
-			r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
-			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
-				t.Fatalf("Run = %d, %q", code, r.errout.String())
-			}
-			for name, n := range map[string]int{"booking.held": 2, "booking.scheduled": 1, "booking.cancelled": 2, "mail.finished": 8} {
-				if got := len(r.sink.named(name)); got != n {
-					t.Fatalf("%d %s events; want %d", got, name, n)
-				}
-			}
-			for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
-				if len(r.sink.named(name)) == 0 {
-					t.Fatalf("no %s event", name)
-				}
-			}
-			assertNothingShown(t, r, link, dead, first, fix)
-		})
+	r := newRig(t)
+	r.start(t)
+	r.passed(t, 1)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+	// ask asks for an hour, correcting the hold of fix unless that is empty, and
+	// returns the secret that corrects the new one.
+	ask := func(start time.Time, person map[string]string, fix string) string {
+		t.Helper()
+		body := details(start, person)
+		body["fix"] = fix
+		r.ask(t, "/visitor/details", siteOrigin, body)
+		given, _ := r.ask(t, "/visitor/hold", siteOrigin, body)["fix"].(string)
+		return given
 	}
+	mistyped := typed()
+	mistyped["email"] = "wrong." + visitor.email
+	first := ask(callStart, mistyped, "")
+	r.holds(t, callStart, store.Held)
+	dead := linkIn(t, r.sentTo(t, 1)[0])
+	fix := ask(callStart, typed(), first)
+	r.holds(t, callStart, store.Held)
+	link := linkIn(t, r.sentTo(t, 2)[1])
+	if first == "" || fix == "" || first == fix || link == dead {
+		t.Fatal("the hold was not corrected")
+	}
+	visitOldAddresses(t, r, link, fix)
+	r.holds(t, callStart, store.Held)
+	// The address asks for another hour while it has a hold, and again
+	// while it has a call.
+	again := func(fix string) {
+		t.Helper()
+		ask(callStart.Add(time.Hour), typed(), fix)
+		r.holds(t, callStart.Add(time.Hour), "")
+	}
+	again("")
+	r.sentTo(t, 3)
+	for _, secret := range []string{link, dead, fix} {
+		r.press(t, "/visitor/booking", secret)
+	}
+	r.press(t, "/visitor/confirm", link)
+	r.holds(t, callStart, store.Scheduled)
+	r.sentTo(t, 5)
+	again(fix)
+	r.sentTo(t, 6)
+	if r.google.held() != 1 {
+		t.Fatal("the call is not on the calendar")
+	}
+	if status := r.file(t, link); status != http.StatusOK {
+		t.Fatalf("the calendar file answers %d", status)
+	}
+	for _, secret := range []string{dead, fix} {
+		r.file(t, secret)
+	}
+	r.do(t, http.MethodGet, "/owner", nil, owner)
+	r.clock(callStart.Add(-calls.RemindBefore))
+	r.pass(t)
+	r.sentTo(t, 7)
+	r.press(t, "/visitor/cancel", link)
+	r.holds(t, callStart, "")
+	r.sentTo(t, 8)
+	visitOldAddresses(t, r, dead, first)
+	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
+	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
+		t.Fatalf("Run = %d, %q", code, r.errout.String())
+	}
+	for name, n := range map[string]int{"booking.held": 2, "booking.scheduled": 1, "booking.cancelled": 2, "mail.finished": 8} {
+		if got := len(r.sink.named(name)); got != n {
+			t.Fatalf("%d %s events; want %d", got, name, n)
+		}
+	}
+	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
+		if len(r.sink.named(name)) == 0 {
+			t.Fatalf("no %s event", name)
+		}
+	}
+	assertNothingShown(t, r, link, dead, first, fix)
 }
 
-// R-YQ47-3HWF
+// R-87FV-NZA6
 func TestRunServesTheVisitorsCalls(t *testing.T) {
 	const site = "https://robin.example.net"
 	r := newRig(t)
 	r.env["SCHEDULER_SITE_URL"], r.env["SCHEDULER_REQUESTS_PER_HOUR"] = site+"/calls/", "1"
 	r.start(t)
 	r.passed(t, 1)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+	offered := func(start time.Time) bool {
+		t.Helper()
+		_, body, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
+		var answer struct{ Weeks []visitorcalls.Week }
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatal(err)
+		}
+		for _, week := range answer.Weeks {
+			for _, day := range week.Days {
+				if slices.ContainsFunc(day.Slots, func(s visitorcalls.Slot) bool { return s.ID == when.ID(start) }) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	another := callStart.Add(time.Hour)
+	for _, start := range []time.Time{callStart, another} {
+		if offered(start) {
+			t.Fatalf("%s is offered before it is opened", when.ID(start))
+		}
+		if status, _, _ := r.do(t, http.MethodPost, "/owner/times", url.Values{"open": {when.ID(start)}}, owner); status != http.StatusSeeOther {
+			t.Fatalf("the owner's form answers %d", status)
+		}
+		if !offered(start) {
+			t.Fatalf("%s is not offered", when.ID(start))
+		}
+	}
 	want := func(answer map[string]any, state string) {
 		t.Helper()
 		if answer["state"] != state {
 			t.Fatalf("answered %v, want %s", answer, state)
 		}
 	}
-	body := map[string]string{"time": when.ID(callStart)}
-	for name, values := range visitorForm() {
-		body[name] = values[0]
-	}
-	want(r.ask(t, "/visitor/hold", siteOrigin, body), "refused")
+	body := details(callStart, typed())
+	want(r.ask(t, "/visitor/hold", siteOrigin, body), visitorcalls.StateRefused)
 	r.holds(t, callStart, "")
-	want(r.ask(t, "/visitor/hold", site, body), "check-email")
+	want(r.ask(t, "/visitor/hold", site, body), visitorcalls.StateCheckEmail)
 	r.holds(t, callStart, store.Held)
 	mine := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-	want(r.ask(t, "/visitor/confirm", siteOrigin, mine), "refused")
+	want(r.ask(t, "/visitor/confirm", siteOrigin, mine), visitorcalls.StateRefused)
 	r.holds(t, callStart, store.Held)
-	want(r.ask(t, "/visitor/confirm", site, mine), "scheduled")
+	want(r.ask(t, "/visitor/confirm", site, mine), visitorcalls.StateScheduled)
 	r.holds(t, callStart, store.Scheduled)
 
-	form := url.Values{"name": {"Dana Reed"}, "email": {"dana@visitor.example"}}
-	if status, body, _ := r.do(t, http.MethodPost, details(callStart.Add(time.Hour)), form, identity.Caller{}); status != http.StatusOK || body != tooManyPage(t) {
-		t.Fatalf("the page's request is answered %d, %q", status, body)
+	second := details(another, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
+	want(r.ask(t, "/visitor/hold", site, second), visitorcalls.StateTooMany)
+	r.holds(t, another, "")
+}
+
+// R-804H-DCU0
+func TestRunCleansNoPath(t *testing.T) {
+	r := newRig(t)
+	r.start(t)
+	long := strings.Repeat("a", 4000)
+	ask := func(method, path string) (int, string, http.Header) {
+		t.Helper()
+		status, body, header := r.do(t, method, path, nil, identity.Caller{})
+		header.Del("Date")
+		return status, body, header
+	}
+	_, page, header := ask(http.MethodGet, "/nothing-here")
+	for _, path := range []string{"//confirm", "/confirm/", "/./confirm", "/confirm/../cancel", "/x/../details", "//", "//video-call.ics", "//visitor/calendar", "/visitor", "/x/../visitor/calendar", "//owner", "//mcp"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+			status, body, got := ask(method, path+"?k="+long)
+			if status != http.StatusNotFound || body != page || !maps.EqualFunc(got, header, slices.Equal) {
+				t.Errorf("%s %s answers %d %.300v", method, path, status, got)
+			}
+		}
 	}
 }
 
-// R-XVMP-J8D2 R-52XT-S7S3
+// R-7LHO-S3XO R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -1482,19 +1497,21 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			r.google.set(tc.answer)
 			r.start(t)
 			r.passed(t, 1)
-			another := visitorForm()
-			another.Set("email", "third."+visitor.email)
-			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), another, identity.Caller{})
-			r.do(t, http.MethodPost, details(callStart.Add(2*time.Hour)), visitorForm(), identity.Caller{})
-			r.do(t, http.MethodPost, "/confirm?k="+held.Link, url.Values{}, identity.Caller{})
-			site := throughTheCalls()
-			site.hold(t, r, callStart.Add(2*time.Hour), another, held.Fix)
-			site.confirm(t, r, held.Link)
+			another := typed()
+			another["email"] = "third." + visitor.email
+			for _, person := range []map[string]string{another, typed()} {
+				body := details(callStart.Add(2*time.Hour), person)
+				r.ask(t, "/visitor/hold", siteOrigin, body)
+				body["fix"] = held.Fix
+				r.ask(t, "/visitor/details", siteOrigin, body)
+				r.ask(t, "/visitor/hold", siteOrigin, body)
+			}
+			visitOldAddresses(t, r, held.Link, held.Fix)
+			r.press(t, "/visitor/confirm", held.Link)
 			r.file(t, held.Link)
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.pass(t)
-			site.cancel(t, r, held.Link)
-			r.do(t, http.MethodPost, "/cancel?k="+held.Link, url.Values{}, identity.Caller{})
+			r.press(t, "/visitor/cancel", held.Link)
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
 			}

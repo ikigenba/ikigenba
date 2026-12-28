@@ -84,7 +84,7 @@ func TestIDs(t *testing.T) {
 	}
 }
 
-// R-HWEM-AR56
+// R-7J1W-0KGA
 func TestZone(t *testing.T) {
 	for _, name := range []string{"America/Chicago", "America/Phoenix", "Europe/London", "UTC"} {
 		l, ok := when.Zone(name)
@@ -99,6 +99,20 @@ func TestZone(t *testing.T) {
 	for _, name := range []string{"", "Local", "America/Nowhere", "../etc/passwd", "Central Time"} {
 		if l, ok := when.Zone(name); ok || l != nil {
 			t.Fatalf("%q: %v %v", name, l, ok)
+		}
+	}
+
+	// Whether a name with more slashes is found depends on where the zones are.
+	slashes := func(n int) string { return "America" + strings.Repeat("/", n) + "Chicago" }
+	longest := slashes(50)
+	want, err := time.LoadLocation(longest)
+	l, ok := when.Zone(longest)
+	if len(longest) != 64 || ok != (err == nil) || ok && l.String() != want.String() || !ok && l != nil {
+		t.Fatalf("%d bytes: %v %v", len(longest), l, ok)
+	}
+	for _, name := range []string{slashes(51), slashes(4000)} {
+		if l, ok := when.Zone(name); ok || l != nil {
+			t.Fatalf("%d bytes: %v %v", len(name), l, ok)
 		}
 	}
 }

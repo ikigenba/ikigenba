@@ -1,5 +1,5 @@
-// Package pages answers the owner's screen, forwards the visitor's old addresses
-// to the owner's site, and draws what a page opened before still needs.
+// Package pages answers the owner's screen and forwards the visitor's old
+// addresses to the owner's site.
 package pages
 
 import (
@@ -68,7 +68,6 @@ func New(cfg Config) http.Handler {
 	h.grid = when.Grid{Open: cfg.Settings.OpenHour, Close: cfg.Settings.CloseHour, First: cfg.Settings.FirstDay, Last: cfg.Settings.LastDay, Zone: h.owner}
 	for name, contentType := range map[string]string{
 		"scheduler.css":       "text/css; charset=utf-8",
-		"scheduler.js":        "text/javascript; charset=utf-8",
 		"InterVariable.woff2": "font/woff2",
 		"OFL.txt":             plainType,
 	} {
@@ -90,21 +89,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var form url.Values
-	if r.Method == http.MethodPost {
-		var err error
-		if form, err = readForm(r); err != nil {
-			h.notFound(w, r)
-			return
-		}
-	}
-	if !h.route(w, r, form) {
+	if !h.route(w, r) {
 		h.notFound(w, r)
 	}
 }
 
-// route answers a request that has a page, and reports false for any other.
-func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values) bool {
+// route answers a request that has an answer of its own, by its path as it was
+// sent, and reports false for any other.
+func (h *handler) route(w http.ResponseWriter, r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		if file, ok := h.assets[r.URL.Path]; ok {
@@ -113,9 +105,9 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 		}
 		switch r.URL.Path {
 		case "/":
-			h.getCalendar(w, r)
+			h.forwardCalendar(w, r, r.URL.Query().Get("zone"))
 		case "/details":
-			h.getDetails(w, r)
+			h.forwardDetails(w, r)
 		case "/confirm":
 			h.forwardLink(w, r, urls.SiteConfirm)
 		case "/cancel":
@@ -131,15 +123,15 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 	case http.MethodPost:
 		switch r.URL.Path {
 		case "/":
-			forward(w, r, urls.SiteCalendar(h.cfg.Settings.SiteURL, h.zone(form.Get("zone")).String()))
+			h.forwardCalendar(w, r, postedZone(r))
 		case "/details":
-			h.postDetails(w, r, form)
+			h.forwardDetails(w, r)
 		case "/confirm":
-			h.postConfirm(w, r)
+			h.forwardLink(w, r, urls.SiteConfirm)
 		case "/cancel":
-			h.postCancel(w, r)
+			h.forwardLink(w, r, urls.SiteCancel)
 		case timesPath:
-			h.postTimes(w, r, form)
+			h.postTimes(w, r)
 		case cancelCallPath:
 			h.postCancelCall(w, r)
 		default:
@@ -148,14 +140,6 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, form url.Values)
 		return true
 	}
 	return false
-}
-
-// zone is the zone of that name, or the owner's when it is unknown.
-func (h *handler) zone(name string) *time.Location {
-	if zone, ok := when.Zone(name); ok {
-		return zone
-	}
-	return h.owner
 }
 
 // readForm reads a posted body of at most maxBody bytes. It leaves the query
@@ -206,8 +190,12 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, name 
 	write(w, r, status, htmlType, body.Bytes())
 }
 
+func (h *handler) linkPage() linkPage {
+	return linkPage{site: h.site(h.cfg.Now()), CalendarURL: urls.SiteCalendar(h.cfg.Settings.SiteURL, "")}
+}
+
 func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
-	h.page(w, r, http.StatusNotFound, "notfound", linkPage{site: h.site(h.cfg.Now()), CalendarURL: urls.Calendar("", "")})
+	h.page(w, r, http.StatusNotFound, "notfound", h.linkPage())
 }
 
 // wentWrong answers whatever fails on this side, and never says what did.
@@ -227,19 +215,6 @@ func write(w http.ResponseWriter, r *http.Request, status int, contentType strin
 func redirect(w http.ResponseWriter, status int, location string) {
 	w.Header().Set("Location", location)
 	w.WriteHeader(status)
-}
-
-// forward sends a visitor on to the owner's site. Nothing keeps the answer, so
-// that the release running decides each time, and the site is not told the
-// address it came from, which may hold a secret.
-func forward(w http.ResponseWriter, r *http.Request, address string) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	status := http.StatusFound
-	if r.Method == http.MethodPost {
-		status = http.StatusSeeOther
-	}
-	redirect(w, status, address)
 }
 
 // civil is the calendar date of t in zone, as midnight UTC. Dates are counted

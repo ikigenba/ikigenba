@@ -41,14 +41,14 @@ func request(host string, proto ...string) *http.Request {
 	return r
 }
 
-// R-30TP-DVWH
+// R-7BQH-PY04
 func TestDeclarations(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
 		t.Fatalf("%q", line)
 	}
 	onRequest := []func(*http.Request, string) string{urls.Auth, urls.SignIn}
-	onTwo := []func(string, string) string{urls.Calendar, urls.SiteCalendar, urls.SiteConfirm, urls.SiteCancel, urls.SiteEntry}
+	onTwo := []func(string, string) string{urls.SiteCalendar, urls.SiteConfirm, urls.SiteCancel, urls.SiteEntry}
 	onOne := []func(string) string{urls.SiteFailed}
 
 	path := servicesFile(t, "auth https://auth.example.test")
@@ -71,9 +71,9 @@ func TestDeclarations(t *testing.T) {
 			t.Fatal(f("https://a.test/"))
 		}
 	}
-	for _, f := range []func(string, string, string, string) string{urls.Details} {
-		if !strings.HasPrefix(f("https://a.test", "b", "c", "d"), "https://a.test/") {
-			t.Fatal(f("https://a.test", "b", "c", "d"))
+	for _, f := range []func(string, string, string, string) string{urls.SiteDetails} {
+		if !strings.HasPrefix(f("https://a.test/", "b", "c", "d"), "https://a.test/") {
+			t.Fatal(f("https://a.test/", "b", "c", "d"))
 		}
 	}
 }
@@ -150,15 +150,13 @@ func TestSameOrigin(t *testing.T) {
 	}
 }
 
-// R-321L-RNN6
-func TestPageAddresses(t *testing.T) {
-	const base = "https://scheduler.example.test"
+// R-7CYE-3PQT
+func TestSiteDetails(t *testing.T) {
+	const site = "https://example.com/schedule/"
 	for _, tc := range []struct{ got, want string }{
-		{urls.Calendar(base, ""), base + "/"},
-		{urls.Calendar(base, "America/Chicago"), base + "/?zone=America%2FChicago"},
-		{urls.Calendar("", "Etc/GMT+5"), "/?zone=Etc%2FGMT%2B5"},
-		{urls.Details(base, "2027-01-04T16:00:00Z", "America/Chicago", ""), base + "/details?time=2027-01-04T16%3A00%3A00Z&zone=America%2FChicago"},
-		{urls.Details("", "a&b", "c d", "e=f"), "/details?time=a%26b&zone=c+d&fix=e%3Df"},
+		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "America/Chicago", ""), site + "?zone=America%2FChicago#time=2027-01-04T16%3A00%3A00Z"},
+		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "", "plain"), site + "#time=2027-01-04T16%3A00%3A00Z&fix=plain"},
+		{urls.SiteDetails(site, "a&b", "c d", "e=f"), site + "?zone=c+d#time=a%26b&fix=e%3Df"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%q, want %q", tc.got, tc.want)

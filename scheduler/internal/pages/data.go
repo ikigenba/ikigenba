@@ -2,7 +2,6 @@ package pages
 
 import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
-	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -18,49 +17,6 @@ type site struct {
 type linkPage struct {
 	site
 	CalendarURL string
-}
-
-type notOwnerPage struct {
-	site
-	Email, CalendarURL string
-}
-
-type calendarPage struct {
-	site
-	ZoneURL    string
-	ZoneChosen bool
-	Zones      []when.Choice
-	Weekdays   []string
-	Weeks      []calendarWeek
-}
-
-type calendarWeek struct{ Days []calendarDay }
-
-type calendarDay struct {
-	Weekday, Date string
-	Slots         []slot
-}
-
-type slot struct{ Time, URL string }
-
-type detailsPage struct {
-	site
-	SubmitURL string
-	visitor.Fields
-	problems
-}
-
-// problems is why the details form is shown again.
-type problems struct{ NameMissing, EmailInvalid bool }
-
-type checkEmailPage struct {
-	site
-	Email, FixURL string
-}
-
-type scheduledPage struct {
-	site
-	When when.Moment
 }
 
 type ownerPage struct {

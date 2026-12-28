@@ -39,11 +39,7 @@ func (h *handler) admitOwner(w http.ResponseWriter, r *http.Request) bool {
 			redirect(w, http.StatusSeeOther, ownerPath)
 		}
 	case !h.cfg.Settings.IsOwner(caller):
-		h.page(w, r, http.StatusForbidden, "not-owner", notOwnerPage{
-			site:        h.site(h.cfg.Now()),
-			Email:       caller.Email,
-			CalendarURL: urls.Calendar("", ""),
-		})
+		h.page(w, r, http.StatusForbidden, "not-owner", h.linkPage())
 	case r.Method == http.MethodPost && !urls.SameOrigin(r):
 		write(w, r, http.StatusForbidden, plainType, []byte(urls.CrossOrigin+"\n"))
 	default:
@@ -148,7 +144,12 @@ func (h *handler) person(b store.Booking, now time.Time) *person {
 	return p
 }
 
-func (h *handler) postTimes(w http.ResponseWriter, r *http.Request, form url.Values) {
+func (h *handler) postTimes(w http.ResponseWriter, r *http.Request) {
+	form, err := readForm(r)
+	if err != nil {
+		h.notFound(w, r)
+		return
+	}
 	opens, closes := form["open"], form["close"]
 	if len(opens)+len(closes) != 1 {
 		redirect(w, http.StatusSeeOther, ownerPath)
@@ -173,6 +174,10 @@ func (h *handler) postTimes(w http.ResponseWriter, r *http.Request, form url.Val
 }
 
 func (h *handler) postCancelCall(w http.ResponseWriter, r *http.Request) {
+	if _, err := readForm(r); err != nil {
+		h.notFound(w, r)
+		return
+	}
 	b, err := h.cfg.Calls.CancelCall(r.Context(), r.URL.Query().Get("call"))
 	switch {
 	case err == nil, errors.Is(err, store.ErrNotCancellable):

@@ -452,7 +452,7 @@ func TestHoldFailingHalfWay(t *testing.T) {
 	broken, cancel := context.WithCancel(ctx)
 	f.rand.hook = cancel
 	r := request("dana@example.com", noon.Add(time.Hour))
-	r.Fix = first.Link
+	r.Fix = first.Fix
 	_, err := f.s.Hold(broken, r)
 	errIs(t, err, store.ErrUnreachable)
 	f.rand.hook = nil
@@ -673,7 +673,7 @@ func TestHoursOccupiedByTheLatest(t *testing.T) {
 	for range 6 {
 		f.advance(time.Minute)
 		r := request("one@example.com", noon)
-		r.Fix = last.Link
+		r.Fix = last.Fix
 		last = must(f.s.Hold(ctx, r))(t)
 		eq(t, f.occupies(noon), &last)
 		last = must(f.s.Mark(ctx, last.ID))(t)
@@ -702,7 +702,7 @@ func TestHoursOccupiedByTheLatestOfHoldsEndingTogether(t *testing.T) {
 		for range 6 {
 			f.advance(time.Minute)
 			r := request("one@example.com", noon)
-			r.Fix = last.Link
+			r.Fix = last.Fix
 			last = must(f.s.Mark(ctx, must(f.s.Hold(ctx, r))(t).ID))(t)
 		}
 		switch end {
@@ -863,7 +863,7 @@ func TestHoldLimitCountsOnlyHolds(t *testing.T) {
 	_, err = f.s.Hold(ctx, request("one@example.com", noon.Add(9*time.Hour)))
 	errIs(t, err, store.ErrAlready)
 	// The hold a request replaces is not one of the others.
-	r.Fix = b.Link
+	r.Fix = b.Fix
 	c := must(f.s.Hold(ctx, r))(t)
 	f.set(c.HoldEnds)
 	must(f.s.Hold(ctx, request("four@example.com", noon.Add(2*time.Hour))))(t)
@@ -956,21 +956,44 @@ func TestHoldHour(t *testing.T) {
 	eq(t, f.byID(b.ID).State, store.Expired)
 }
 
-// R-XAWF-14R9: the hold replaced, named by either of its secrets, stands in the
-// way neither of its address, nor of the limit of holds, nor of its hour.
+// R-XAWF-14R9: the hold replaced stands in the way neither of its address, nor
+// of the limit of holds, nor of its hour.
 func TestHoldInPlaceOfAnother(t *testing.T) {
 	f := newFixture(t, 100, 1, 100)
 	last := f.hold("dana@example.com", noon)
-	for _, secret := range []func(store.Booking) string{
-		func(b store.Booking) string { return b.Fix },
-		func(b store.Booking) string { return b.Link },
-	} {
-		r := request("dana@example.com", noon)
-		r.Fix = secret(last)
-		b := must(f.s.Hold(ctx, r))(t)
-		eq(t, f.byID(last.ID).State, store.Cancelled)
-		eq(t, f.occupies(noon), &b)
-		last = b
+	r := request("dana@example.com", noon)
+	r.Fix = last.Fix
+	b := must(f.s.Hold(ctx, r))(t)
+	eq(t, f.byID(last.ID).State, store.Cancelled)
+	eq(t, f.occupies(noon), &b)
+}
+
+// R-XAWF-14R9: neither a link nor an empty fix names a hold to replace, one
+// stored without a fix included.
+func TestHoldInPlaceOfNone(t *testing.T) {
+	f := newFixture(t)
+	later := noon.Add(time.Hour)
+	held := f.hold("dana@example.com", noon)
+	f.opened(later)
+	ok(t, f.write(insertBooking, "raw", "raw-link", later.UnixMilli(), "held", 1, noon.UnixMilli(), "raw@example.com"))
+	raw := f.byID("raw")
+	for n, fix := range []string{held.Link, raw.Link, ""} {
+		free := noon.Add(time.Duration(n+2) * time.Hour)
+		f.opened(free)
+		hold := func(email string, start time.Time) error {
+			r := request(email, start)
+			r.Fix = fix
+			_, err := f.s.Hold(ctx, r)
+			return err
+		}
+		errIs(t, hold("dana@example.com", free), store.ErrHeld)
+		errIs(t, hold("raw@example.com", free), store.ErrHeld)
+		email := fmt.Sprintf("%d@example.com", n)
+		errIs(t, hold(email, noon), store.ErrTaken)
+		errIs(t, hold(email, later), store.ErrTaken)
+		ok(t, hold(email, free))
+		eq(t, f.byID(held.ID), held)
+		eq(t, f.byID(raw.ID), raw)
 	}
 }
 
@@ -1023,7 +1046,7 @@ func TestHoldSucceeds(t *testing.T) {
 	// A correction, here of the address alone, replaces the hold in place.
 	must(f.s.Mark(ctx, b.ID))(t)
 	r = request("dana.b@example.com", noon)
-	r.Fix = b.Link
+	r.Fix = b.Fix
 	c := must(f.s.Hold(ctx, r))(t)
 	eq(t, c.Event, false)
 	eq(t, f.byID(b.ID).State, store.Cancelled)
@@ -1065,7 +1088,7 @@ func TestHoldRefused(t *testing.T) {
 			correct := func(email string, start time.Time, want error) {
 				t.Helper()
 				r := request(email, start)
-				r.Fix = first.Link
+				r.Fix = first.Fix
 				refused(r, want)
 			}
 			// Refused for the hour: nothing queued, and nothing counted as the end shows.
@@ -1172,6 +1195,29 @@ func TestIDsAndSecrets(t *testing.T) {
 	eq(t, f.rand.overlap.Load(), false)
 }
 
+// R-7HTZ-MSPL
+func TestIsSecret(t *testing.T) {
+	b := newFixture(t).hold("dana@example.com", noon)
+	for _, secret := range []string{b.Link, b.Fix} {
+		eq(t, store.IsSecret(secret), true)
+		for _, text := range []string{secret + "a", "a" + secret, secret[1:], secret[:25], strings.ToUpper(secret), secret + secret} {
+			if store.IsSecret(text) {
+				t.Errorf("%q is a secret", text)
+			}
+		}
+		for _, i := range []int{0, 13, 25} {
+			for c := range 256 {
+				text := secret[:i] + string([]byte{byte(c)}) + secret[i+1:]
+				if got, want := store.IsSecret(text), c >= 'a' && c <= 'z' || c >= '2' && c <= '7'; got != want {
+					t.Errorf("%q: %v, want %v", text, got, want)
+				}
+			}
+		}
+	}
+	eq(t, store.IsSecret(""), false)
+	eq(t, store.IsSecret(strings.Repeat("é", 13)), false)
+}
+
 // R-HIZQ-39ZJ
 func TestFind(t *testing.T) {
 	f := newFixture(t)
@@ -1190,19 +1236,16 @@ func TestFind(t *testing.T) {
 	}
 }
 
-// R-60WV-QQ86
+// R-7GM3-90YW
 func TestFindByCorrectingSecret(t *testing.T) {
 	f := newFixture(t)
 	a, b := f.hold("a@example.com", noon), f.call("b@example.com", noon.Add(time.Hour))
 	for range 2 {
 		for _, want := range []store.Booking{a, b} {
-			eq(t, want.Correcting(), want.Fix)
-			for _, secret := range []string{want.Fix, want.Link} {
-				eq(t, must(f.s.ByFix(ctx, secret))(t), want)
-			}
+			eq(t, must(f.s.ByFix(ctx, want.Fix))(t), want)
 			_, err := f.s.ByLink(ctx, want.Fix)
 			errIs(t, err, store.ErrNotFound)
-			for _, secret := range []string{"", want.ID, strings.ToUpper(want.Fix), want.Fix[:25], want.Fix + " ", want.Link[:25], "%"} {
+			for _, secret := range []string{"", want.ID, want.Link, strings.ToUpper(want.Fix), want.Fix[:25], want.Fix + " ", "%"} {
 				_, err := f.s.ByFix(ctx, secret)
 				errIs(t, err, store.ErrNotFound)
 			}
@@ -1210,13 +1253,15 @@ func TestFindByCorrectingSecret(t *testing.T) {
 		f.reopen()
 	}
 
-	// One stored by a release that knew no fix is corrected by its link.
+	// Nothing corrects one stored by a release that knew no fix.
 	ok(t, f.write(insertBooking, "raw", "raw-link", noon.Add(2*time.Hour).UnixMilli(), "held", 1, noon.UnixMilli(), "raw@example.com"))
 	raw := f.byID("raw")
-	eq(t, []string{raw.Fix, raw.Correcting()}, []string{"", "raw-link"})
-	eq(t, must(f.s.ByFix(ctx, raw.Correcting()))(t), raw)
-	_, err := f.s.ByFix(ctx, "")
-	errIs(t, err, store.ErrNotFound)
+	eq(t, raw.Fix, "")
+	eq(t, must(f.s.ByLink(ctx, raw.Link))(t), raw)
+	for _, secret := range []string{raw.Fix, raw.Link, raw.ID} {
+		_, err := f.s.ByFix(ctx, secret)
+		errIs(t, err, store.ErrNotFound)
+	}
 }
 
 // R-HK7M-H1Q8
@@ -1410,7 +1455,7 @@ func TestMarkTaken(t *testing.T) {
 	// No other booking is changed, nor is any other end of one told as taken.
 	first := f.hold("fixed@example.com", noon.Add(2*time.Hour))
 	r := request("fixed@example.com", first.Start)
-	r.Fix = first.Link
+	r.Fix = first.Fix
 	givenUp := must(f.s.Hold(ctx, r))(t)
 	first.State = store.Cancelled
 	givenUp = must(f.s.Cancel(ctx, givenUp.ID, false))(t)
@@ -2014,7 +2059,7 @@ func TestChangesAreWhole(t *testing.T) {
 			f.opened(hours...)
 			f.drain()
 			r := request("dana.b@example.com", hours[1])
-			r.Fix = first.Link
+			r.Fix = first.Fix
 			return func() error { _, err := f.s.Hold(ctx, r); return err }, func(made bool) {
 				if !made {
 					eq(f.t, f.byID(first.ID), first)

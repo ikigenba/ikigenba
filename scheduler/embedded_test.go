@@ -9,13 +9,11 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 )
 
-// R-VNMY-HUNG R-F0R5-S945 R-WV1Q-2448
+// R-7AIL-C69F R-F0R5-S945 R-WV1Q-2448
 func TestEmbeddedFilesIndependentOfWorkingDirectory(t *testing.T) {
 	assets := []string{
-		"InterVariable.woff2", "OFL.txt", "scheduler.css", "scheduler.js",
-		"already-booked.html", "calendar-full.html", "calendar-taken.html", "calendar.html", "call-over.html", "cancelled.html", "check-email.html",
-		"confirm.html", "details.html", "expired.html", "layout.html", "manage.html", "not-owner.html",
-		"notfound.html", "owner.html", "scheduled.html", "time-taken.html", "too-many.html", "weeks.html", "went-wrong.html", "email-layout.html", "event.txt", "entry.txt",
+		"InterVariable.woff2", "OFL.txt", "scheduler.css",
+		"layout.html", "not-owner.html", "notfound.html", "owner.html", "went-wrong.html", "email-layout.html", "event.txt", "entry.txt",
 	}
 	for _, name := range []string{"cancelled", "confirm", "owner-cancelled", "owner-moved", "owner-scheduled", "reminder", "scheduled"} {
 		assets = append(assets, "email-"+name+".html", "email-"+name+".txt")

@@ -15,13 +15,12 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-// R-KH2Z-DBHY
+// R-8502-WFSS
 func TestOwnerOnly(t *testing.T) {
 	f := newFixture(t, noon).start()
 	call := f.schedule(at(ownerZ, 2027, time.January, 4, 9), "Dana Green", ownerZ)
 	opened := at(ownerZ, 2027, time.January, 5, 9)
 	f.open(opened)
-	guest := func(*http.Request) {}
 	nameless := header("X-User-Email", "owen@example.com") // no user id
 	other := as("another", "another@example.com")
 	badBody := header("Content-Type", "application/json")
@@ -38,10 +37,10 @@ func TestOwnerOnly(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 			for _, from := range []string{origin, "https://elsewhere.example.test"} {
 				w := f.do(method, target, "close=2027-01-05T15:00:00Z", other, header("Origin", from))
-				f.want(w, "not-owner", data{"Email": "another@example.com", "CalendarURL": "/"})
+				f.want(w, "not-owner", data{"CalendarURL": siteURL})
 			}
 		}
-		f.want(f.do(http.MethodPost, target, "{}", other, badBody), "not-owner", data{"Email": "another@example.com", "CalendarURL": "/"})
+		f.want(f.do(http.MethodPost, target, "{}", other, badBody), "not-owner", data{"CalendarURL": siteURL})
 		for _, from := range [][]string{nil, {"null"}, {"https://auth.example.test"}, {"http://" + host}, {origin, origin}} {
 			w := f.do(http.MethodPost, target, "close=2027-01-05T15:00:00Z", asOwner, header("Origin", from...))
 			f.wantText(w, http.StatusForbidden, urls.CrossOrigin+"\n")
@@ -51,7 +50,7 @@ func TestOwnerOnly(t *testing.T) {
 	if list := f.records(); len(list) != 2 || !list[1].Opened || list[0].Booking.State != store.Scheduled {
 		t.Errorf("the records changed: %+v", list)
 	}
-	f.want(f.get("/ownership", other), "notfound", data{"CalendarURL": "/"})
+	f.wantNotFound(f.get("/ownership", other))
 }
 
 // cells is what an expected owner's screen holds, by hour; every other cell is
@@ -104,7 +103,7 @@ func date(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7 R-3BSS-TTKQ
+// R-DVHA-7ZZT R-DWP6-LRQI R-DXX2-ZJH7 R-7RL6-OYN5
 func TestOwnerScreen(t *testing.T) {
 	now := at(ownerZ, 2026, time.December, 30, 12) // a Wednesday
 	f := newFixture(t, at(ownerZ, 2026, time.December, 21, 12))

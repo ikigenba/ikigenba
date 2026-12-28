@@ -85,9 +85,13 @@ func Parse(id string) (time.Time, bool) {
 	return t, true
 }
 
+// maxZone is twice the longest name there is. Where the zones are files, extra
+// slashes spell one of them at any length.
+const maxZone = 64
+
 // Zone returns the named zone, and false for a name that is not one.
 func Zone(name string) (*time.Location, bool) {
-	if name == "" || name == "Local" {
+	if name == "" || name == "Local" || len(name) > maxZone {
 		return nil, false
 	}
 	l, err := time.LoadLocation(name)

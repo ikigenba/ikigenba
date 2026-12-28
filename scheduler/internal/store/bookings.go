@@ -12,8 +12,9 @@ import (
 
 const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved FROM bookings "
 
-// byFix finds a booking by either of the secrets that correct it, given twice.
-const byFix = "WHERE fix = ? OR link = ?"
+// byFix finds a booking by the secret that corrects it. One stored without it
+// has NULL there, which equals nothing.
+const byFix = "WHERE fix = ?"
 
 // latestLast orders the bookings of one hour as they were made, as far as their
 // rows tell. Holds cut short by the start of their hour end together; the one
@@ -104,6 +105,19 @@ func (s *Store) mint() (id, link, fix string, err error) {
 	return strings.ToLower(id), strings.ToLower(link), strings.ToLower(fix), nil
 }
 
+// IsSecret reports whether text is spelled as mint spells a link or a fix.
+func IsSecret(text string) bool {
+	if len(text) != 26 {
+		return false
+	}
+	for i := range len(text) {
+		if c := text[i]; (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
 // Hold holds an hour for a visitor, in place of the hold r.Fix names, or says
 // why not.
 func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
@@ -117,7 +131,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if full {
 			return ErrLimit
 		}
-		fix, err := one(ctx, tx, now, byFix, r.Fix, r.Fix)
+		fix, err := one(ctx, tx, now, byFix, r.Fix)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -213,9 +227,9 @@ func (s *Store) ByLink(ctx context.Context, link string) (Booking, error) {
 	return s.find(ctx, "WHERE link = ?", link)
 }
 
-// ByFix returns the booking a secret corrects: its fix, or its link.
+// ByFix returns the booking with that fix.
 func (s *Store) ByFix(ctx context.Context, secret string) (Booking, error) {
-	return s.find(ctx, byFix, secret, secret)
+	return s.find(ctx, byFix, secret)
 }
 
 // ByID returns the booking with that id.

@@ -38,7 +38,7 @@ var (
 	pages = htmltemplate.Must(htmltemplate.New("").Option(missing).ParseFS(scheduler.Assets(), "email-*.html"))
 )
 
-// zone returns the zone a booking was made in. The pages accept only zones
+// zone returns the zone a booking was made in. A visitor's call takes only zones
 // that load; UTC stands in for one that no longer does.
 func zone(b store.Booking) *time.Location {
 	if l, ok := when.Zone(b.Zone); ok {

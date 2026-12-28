@@ -49,6 +49,8 @@ const (
 	token    = "made-up-access-token"
 	wait     = 20 * time.Second
 	formType = "application/x-www-form-urlencoded"
+
+	clientAddress = "192.0.2.1" // of every request
 )
 
 // noon of a Monday in the owner's zone, the time most tests start at.
@@ -91,9 +93,6 @@ func days(first, last time.Weekday) option {
 	return func(s *settings.Settings) { s.FirstDay, s.LastDay = first, last }
 }
 func inZone(name string) option { return func(s *settings.Settings) { s.TimeZone = name } }
-func limits(requests, holds int) option {
-	return func(s *settings.Settings) { s.RequestsPerHour, s.MaxHolds = requests, holds }
-}
 
 // newFixture builds the pages over a real engine and store and a fake Google.
 // The engine makes no pass until start is called.
@@ -101,7 +100,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	t.Helper()
 	t.Setenv(services.Variable, "")
 	f := &fixture{
-		t: t, clock: now, google: &fakeGoogle{events: map[string]event{}},
+		t: t, clock: now, google: &fakeGoogle{t: t, events: map[string]event{}},
 		tick: make(chan time.Time), passed: make(chan struct{}, 64),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen <Owner>", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
@@ -282,6 +281,9 @@ func as(id, email string) edit {
 	}
 }
 
+// guest is nobody signed in.
+func guest(*http.Request) {}
+
 // asOwner is the owner, his address spelled otherwise, on his own page.
 func asOwner(r *http.Request) {
 	as("owner id", "Owen@Example.com")(r)
@@ -296,7 +298,7 @@ func (f *fixture) do(method, target, body string, edits ...edit) *httptest.Respo
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	r.Host = host
 	r.Header.Set("X-Forwarded-Proto", "https")
-	r.Header.Set("X-Real-IP", "192.0.2.1")
+	r.Header.Set("X-Real-IP", clientAddress)
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", formType)
 	}
@@ -361,7 +363,7 @@ func difference(got, want string) string {
 
 func (f *fixture) wantNotFound(w *httptest.ResponseRecorder) {
 	f.t.Helper()
-	f.want(w, "notfound", data{"CalendarURL": "/"})
+	f.want(w, "notfound", data{"CalendarURL": siteURL})
 }
 
 func (f *fixture) wantRedirect(w *httptest.ResponseRecorder, status int, location string) {
@@ -386,34 +388,11 @@ func (f *fixture) wantForward(w *httptest.ResponseRecorder, status int, address 
 	}
 }
 
-// getTaken asks for the form for an hour nobody can have, which is answered with
-// the calendar in zone.
-func (f *fixture) getTaken(zone string) *httptest.ResponseRecorder {
-	return f.get("/details?time=0001-01-01T00:00:00Z&zone=" + url.QueryEscape(zone))
-}
-
 func (f *fixture) wantText(w *httptest.ResponseRecorder, status int, body string) {
 	f.t.Helper()
 	if w.Code != status || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Body.String() != body {
 		f.t.Fatalf("answered %d %q %q, want %d %q", w.Code, w.Header().Get("Content-Type"), w.Body.String(), status, body)
 	}
-}
-
-// slots is what an expected calendar shows, by date as the page writes it.
-type slots map[string][]data
-
-// calendar is the data of a calendar whose weeks are the ones named by their
-// dates, one for each column.
-func calendar(zone string, columns []string, weeks [][]string, s slots) data {
-	rows := []data{}
-	for _, dates := range weeks {
-		days := []data{}
-		for i, date := range dates {
-			days = append(days, data{"Weekday": columns[i], "Date": date, "Slots": s[date]})
-		}
-		rows = append(rows, data{"Days": days})
-	}
-	return data{"ZoneURL": "/", "ZoneChosen": true, "Zones": when.Choices(zoneOf(zone)), "Weekdays": columns, "Weeks": rows}
 }
 
 func (d data) with(key string, value any) data {
@@ -426,14 +405,6 @@ var (
 	wholeWeek = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
 	workdays  = wholeWeek[:5]
 )
-
-func free(start time.Time, zone string) data {
-	return data{"Time": when.At(start, zoneOf(zone)).Time, "URL": "/details?time=" + url.QueryEscape(start.UTC().Format("2006-01-02T15:04:05Z")) + "&zone=" + url.QueryEscape(zone)}
-}
-
-func taken(start time.Time, zone string) data {
-	return data{"Time": when.At(start, zoneOf(zone)).Time, "URL": ""}
-}
 
 type event struct{ start, end time.Time }
 
@@ -468,12 +439,12 @@ func signed(body []byte) bool {
 // fakeGoogle answers as the token endpoint, the calendar and the mailbox do,
 // and counts every request.
 type fakeGoogle struct {
+	t        *testing.T
 	mu       sync.Mutex
 	events   map[string]event
 	contacts int
 	sentTo   []string // the recipient of each email
 	failing  int      // the status every request is answered with, unless 0
-	during   func()   // run once, inside the next request
 }
 
 func (g *fakeGoogle) count() int {
@@ -494,13 +465,6 @@ func (g *fakeGoogle) add(id string, start, end time.Time) {
 	g.events[id] = event{start, end}
 }
 
-func (g *fakeGoogle) has(id string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, ok := g.events[id]
-	return ok
-}
-
 // fail has every request answered with status, until it is told 0.
 func (g *fakeGoogle) fail(status int) {
 	g.mu.Lock()
@@ -510,11 +474,7 @@ func (g *fakeGoogle) fail(status int) {
 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	var sent struct {
-		ID         string `json:"id"`
-		Raw        string `json:"raw"`
-		Start, End struct {
-			DateTime time.Time `json:"dateTime"`
-		}
+		Raw string `json:"raw"`
 	}
 	forToken := r.URL.String() == google.AccessURL
 	var body []byte
@@ -532,19 +492,12 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	g.mu.Lock()
-	during := g.during
-	g.during = nil
-	g.mu.Unlock()
-	if during != nil {
-		during()
-	}
-	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.contacts++
 	status, answer := http.StatusOK, any(map[string]any{})
 	const events = "/calendar/v3/calendars/primary/events"
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
-	standing, exists := g.events[id]
+	_, exists := g.events[id]
 	switch {
 	case g.failing != 0:
 		status = g.failing
@@ -580,19 +533,12 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 		}
 		answer = map[string]any{"items": items}
-	case r.URL.Path == events && r.Method == http.MethodPost:
-		if _, ok := g.events[sent.ID]; ok {
-			status = http.StatusConflict
-			break
-		}
-		g.events[sent.ID] = event{sent.Start.DateTime, sent.End.DateTime}
-	case !exists:
-		status = http.StatusNotFound
-	case r.Method == http.MethodDelete:
+	case exists && r.Method == http.MethodDelete:
 		delete(g.events, id)
 		status = http.StatusNoContent
 	default:
-		answer = map[string]any{"id": id, "status": "confirmed", "start": map[string]any{"dateTime": standing.start.Format(time.RFC3339)}, "end": map[string]any{"dateTime": standing.end.Format(time.RFC3339)}}
+		g.t.Errorf("Google was sent an unexpected %s %s", r.Method, r.URL)
+		status = http.StatusNotFound
 	}
 	content, err := json.Marshal(answer)
 	if err != nil {
