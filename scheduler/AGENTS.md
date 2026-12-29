@@ -101,7 +101,7 @@ There are none. Google's paths, parameters, statuses and scopes are the ones its
 - Every email comes from the owner's account, and a reply to it goes to the owner alone. On 2026-12-27 the scheduled email came from his account with a `Reply-To` of him alone; the others are to be tested.
 - The emails reach the inbox, not the spam folder, and a received one's headers show a DKIM signature that passes for the domain they come from. The owner's notices, which he now sends to himself, show up in his inbox. On 2026-12-27 SPF, DKIM and DMARC passed at an address outside the domain. The inbox is to be repeated: on 2026-12-26 it passed, but from another account and only to an address of the same domain.
 - An event the owner adds to his calendar takes an open hour away and its removal gives the hour back; deleting a call's event cancels the call and the visitor is told. Passed on 2026-12-27. The email that tells the visitor is to be seen again with its new words.
-- The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. On 2026-12-27, with the limits lifted, the reminder came within a minute of confirming a call for the next day, its time and words right. Its arrival a real day ahead is to be tested with the real limits. A hold left unconfirmed freed its hour after two hours that same day.
+- The reminder arrives a day before the call with the right time in the visitor's zone, and a hold nobody confirms frees its hour after two hours. On 2026-12-27, with the limits lifted, the reminder came within a minute of confirming a call for the next day, its time and words right. With the real limits it went out once on 2026-12-29, a minute after the day-before mark, with the right day, hour and zone, and arrived at an address outside the owner's domain. A hold left unconfirmed freed its hour after two hours that same day.
 - A call is requested, confirmed and put on the calendar with no guests, its event showing the visitor's details, the longest note among them, all through the service account. That the event has no guests passed on 2026-12-27; the longest note is to be tested.
 - A call scheduled before the scheduler sent its own scheduled email has the visitor as a guest; cancelling one still works, and Google tells the guest. Passed on 2026-12-27; none is left.
 - The owner cancels a call on his screen. Not tested live; the visitor's link, `cancel_call` and deleting the event passed on 2026-12-27. The page the visitor's link opens, and Cancel on the confirm page, which gives the time up at once, passed on 2026-12-27 on release-125.
@@ -111,12 +111,14 @@ There are none. Google's paths, parameters, statuses and scopes are the ones its
 
 An email's plain-text part reaches the visitor as text made from the HTML, not as the `.txt` template's words, probably because Gmail rebuilds the message when it sends it. The links are in it and work.
 
-To be tested, now that the emails link to the owner's site:
+Since the emails link to the owner's site:
 
-- Each link of a new email opens its page there: confirm, cancel, the calendar in the visitor's zone, and Apple's on a real iPhone, which goes on to the file.
-- A link of an email sent before opens the same page on the site, and no address bar shows the scheduler's name but for the calendar file.
-- Each old address leads to its page there: `/details` with a time to the form, with a hold's `fix` filled in, and with a time or a secret that cannot be one to the page that says it doesn't exist.
-- A secret of 4,000 characters, at `/confirm` and at `/visitor/video-call.ics`, leads there too and not to nginx's error page.
+- Each link of a new email opens its page there: confirm, cancel, and Apple's, which goes on to the file. Passed in Chrome on 2026-12-28, and on 2026-12-29 on release-128. The Apple link in Safari on a Mac is to be tested, by the owner. No iPhone has been tried: the owner has none, and the Mac stands in for it.
+- A link of an email sent before opens the same page on the site, and no address bar shows the scheduler's name but for the calendar file. Passed on 2026-12-28 and 2026-12-29.
+- Each old address leads to its page there: `/details` with a time to the form, and with a time or a secret that cannot be one to the page that says it doesn't exist. Passed on 2026-12-29. `/details` with a hold's `fix`, which fills the form in, was not tried live.
+- A secret of 4,000 characters, at `/confirm` and at `/visitor/video-call.ics`, leads there too and not to nginx's error page. Passed on 2026-12-29.
+
+Two requests still get nginx's bare 502, and are left so: a `POST` of about 64 KB or more to an old address, sometimes, and a signed-out `/owner` address of about 4,000 characters or more. Neither changes anything, and no page or email leads to either.
 
 Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
 
