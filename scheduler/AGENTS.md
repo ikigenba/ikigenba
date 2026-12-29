@@ -2,6 +2,8 @@
 
 An app of the Ikigenba platform: someone who visits the owner's site schedules a video call with him, at `scheduler.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/scheduler.sock` on a host), behind the host's nginx. The owner opens hours on his screen or through an agent; a visitor picks one, gives a name and an email address, and confirms from an email within two hours; the call then goes on the owner's Google Calendar, the visitor gets an email with the link and a reminder the day before, and either side can cancel. The visitor is no guest on the owner's event, and Google sends them nothing; the scheduled email has links that add the call to a calendar of their own. Two people never get the same hour, which the database itself enforces.
 
+A visitor can book an open hour only when its date in the owner's zone, Central, is at least `SCHEDULER_NOTICE_DAYS` after today's there. That is 2, so never today or tomorrow, whatever zone the visitor is in. The rule applies when an hour is picked and when the details are sent; a hold made in time can still be confirmed and corrected after midnight, so that midnight takes nothing from a visitor halfway through. A visitor is shown only the hours that can be booked, while the owner's screen and the tools show every hour and its state.
+
 It is unlike the other apps in three ways. Its visitors are strangers with no credential: the manifest sets `guests = true`, and the calls under `/visitor/`, which the pages on the owner's own site make, are theirs, as are the old addresses that forward to those pages. Its owner's screen and tools are for one person, named by a setting, not for every signed-in user. And its pages wear the owner's own site's look, not the suite's style or chrome, so it has no banner, tools page or about screen.
 
 The visitor's pages are on the owner's own site, under `https://michaelgreenly.dev/schedule/`, in that site's repository, and every email to a visitor links there. The scheduler draws none of them. Its old addresses, `/`, `/details`, `/confirm`, `/cancel` and `/video-call.ics`, forward there and stay for good (`D09-pages`), because emails sent by earlier releases link to them.
@@ -10,9 +12,9 @@ It calls no sibling but telemetry, and outside the suite only Google: the owner'
 
 **The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the seven emails design names and no other: to the visitor, the one that asks them to confirm, the scheduled one, the reminder and the one for a call the owner cancelled; and to the owner, his notices of a call scheduled, moved and cancelled. The first two go again to an address that asks for another time. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
 
-**The Meet link never appears in this repository**, which is public: the link lets anyone ask to join the owner's calls. It is the secret `SCHEDULER_MEET_URL`; design, tests and fixtures use a made-up one, `https://meet.example.com/abc-defg-hij`.
+**No Meet link ever appears in this repository, which is public, in a log or in a report**: a link lets anyone ask to join the owner's calls. That goes for the standing one, the secret `SCHEDULER_MEET_URL`, and as much for a call's own, which `bookings.meet_url` holds; empty there means the call has the standing one. This release reads a call's own link and does not make one yet. Design, tests and fixtures use made-up ones, such as `https://meet.example.com/abc-defg-hij`.
 
-This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql`, `0003_own_email.sql`, `0004_time_taken.sql` and `0005_fix.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
+This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql`, `0003_own_email.sql`, `0004_time_taken.sql`, `0005_fix.sql` and `0006_meet_link.sql`; the first five have run on the owner's space and are frozen), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
 ## Assets
 
@@ -124,7 +126,7 @@ Remove the test bookings, events and hours afterwards, and only those: the hours
 
 ### Lifting the notice for a test
 
-Routine live tests of the scheduler lift the 48 hours' notice, so they run on the nearest times, any day and hour, today included; afterwards it is restored, and checked to be restored. Only a confirming round the owner asks for honours the real limits (owner, 2026-12-27). It is for a test only: while it is lifted, real visitors can book the next hour of whatever is open.
+Routine live tests of the scheduler lift the notice, so they run on the nearest times, any day and hour, today included; afterwards it is restored, and checked to be restored. Only a confirming round the owner asks for honours the real limits (owner, 2026-12-27). It is for a test only: while it is lifted, real visitors can book the next hour of whatever is open.
 
 It is done on the space's host with a drop-in under `/run`, which no release and no committed file carries. The unit opsctl writes reads the app's env file with one `EnvironmentFile=`; a drop-in's is read after it, and of two files that set one variable systemd takes the later. An `Environment=` line would not do, since any file overrides it.
 
@@ -132,14 +134,14 @@ It is done on the space's host with a drop-in under `/run`, which no release and
 
    ```
    sudo mkdir -p /run/systemd/system/ikigenba-scheduler.service.d
-   printf 'SCHEDULER_NOTICE_HOURS=0\nSCHEDULER_DAYS=monday-sunday\nSCHEDULER_HOURS=0-24\n' | sudo tee /run/scheduler-test.env
+   printf 'SCHEDULER_NOTICE_DAYS=0\nSCHEDULER_DAYS=monday-sunday\nSCHEDULER_HOURS=0-24\n' | sudo tee /run/scheduler-test.env
    printf '[Service]\nEnvironmentFile=/run/scheduler-test.env\n' | sudo tee /run/systemd/system/ikigenba-scheduler.service.d/test.conf
    sudo systemctl daemon-reload
    sudo systemctl restart ikigenba-scheduler.service
    ```
 
 2. Test. A call for an hour tomorrow, in the visitor's zone, that is less than 24 hours away gets its reminder at the next pass, within two minutes of the scheduled email, so the reminder can be checked the same day. A call for today gets no reminder.
-3. Cancel the test calls and close every hour opened for the test, before restoring: afterwards one outside the real days or hours is not on the owner's screen, `close_times` cannot reach it, and visitors would still see it.
+3. Cancel the test calls and close every hour opened for the test, before restoring: afterwards one outside the real days or hours is not on the owner's screen, `close_times` cannot reach it, and visitors would still see it if it is far enough ahead to book.
 4. Restore, all three settings together:
 
    ```
@@ -148,7 +150,7 @@ It is done on the space's host with a drop-in under `/run`, which no release and
    sudo systemctl restart ikigenba-scheduler.service
    ```
 
-5. Check that it is restored: `systemctl show ikigenba-scheduler.service -p DropInPaths -p EnvironmentFiles` names neither file, the owner's screen shows Monday to Friday and the real hours, and an hour opened less than 48 hours ahead, once there is one, shows there as too soon to book; close it again.
+5. Check that it is restored: `systemctl show ikigenba-scheduler.service -p DropInPaths -p EnvironmentFiles` names neither file, the owner's screen shows Monday to Friday and the real hours, and an hour opened for today or tomorrow, Central time, once there is one, shows there as too soon to book; close it again.
 
 A deploy does not end it; only these steps or a reboot of the host does.
 
@@ -284,12 +286,12 @@ If the key leaks, delete it from the service account first and replace it after.
 
 ## Changing a setting
 
-`D01-layout-and-run-seam` lists the settings. All but the Meet link and the Google key are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy; the key's steps are under Google access. What a change leaves behind:
+`D01-layout-and-run-seam` lists the settings. All but the standing Meet link and the Google key are in `etc/manifest.toml`, whose text a requirement of `D12-on-a-space` fixes: replace that requirement under a new id, build, release and deploy. The standing Meet link is changed in the secret store, then `devctl secrets push <space> scheduler` and a deploy; the key's steps are under Google access. What a change leaves behind:
 
 - **The site's address** (`SCHEDULER_SITE_URL`): its origin must be the `origin` of the manifest's `[pages]` table, in the same requirement. The links in emails already sent keep the old address, so the pages there must stay or forward, and the new ones be live before the release. When the two origins differ, nobody can book there: a browser keeps the answers from the page, or the scheduler refuses every `POST`.
 - **The Google account**: change it only when no scheduled call is to come. The next pass looks for each call's event on the new calendar, does not find it, and cancels the call as if the owner had deleted it, telling the visitor. The old events stay on the old calendar. The new account must belong to the same Workspace domain, or the delegation has to be made in its own, and a new domain needs DKIM.
-- **The Meet link**: scheduled emails already sent, the entries visitors added to their own calendars and the owner's events keep the old link; the reminders, a scheduled email sent again and the file of a calendar link opened later show the new one.
+- **The standing Meet link** (`SCHEDULER_MEET_URL`): a call with a link of its own keeps it. For the others, scheduled emails already sent, the entries visitors added to their own calendars and the owner's events keep the old link; the reminders, a scheduled email sent again and the file of a calendar link opened later show the new one.
 - **The hours, the days or the zone** (`SCHEDULER_HOURS`, `SCHEDULER_DAYS`, `SCHEDULER_TIME_ZONE`): hours already open stay open to visitors, but one outside the new hours or days is neither on the owner's screen nor in reach of `close_times`, so close those first. A call there is still in `list_times`.
-- **The notice** (`SCHEDULER_NOTICE_HOURS`): holds and calls stay as they are; from the restart on, an open hour can be booked down to the new notice. 0 lets a visitor book any hour still to come, and a call for the same day gets no reminder.
+- **The notice** (`SCHEDULER_NOTICE_DAYS`): holds and calls stay as they are; from the restart on, open hours are shown to visitors and can be booked by the new number of days. 0 lets a visitor book any hour still to come, and a call for the same day gets no reminder.
 
 The two-hour hold, the three weeks and the reminder's 24 hours are not settings but rules in the design (`D04-store`, `D05-when`, `D07-calls`), and changing one is a design change.
