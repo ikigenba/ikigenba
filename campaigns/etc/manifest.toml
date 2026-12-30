@@ -18,3 +18,7 @@ memory_max = "128M"
 
 [home]
 group = "application"
+
+[pages]
+origin = "https://michaelgreenly.dev"
+path = "/visitor/"

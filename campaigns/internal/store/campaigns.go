@@ -34,7 +34,7 @@ func (s *Store) CreateCampaign(ctx context.Context, c Campaign) (Campaign, error
 		if !ValidText(c.Name) || !ValidChannels(c.Channels) || !ValidDestination(c.Destination) {
 			return Campaign{}, ErrInvalid
 		}
-		id, e := s.mint(ctx, tx, "campaigns", "id", CampaignIDPrefix, 8)
+		id, e := s.mint(ctx, tx, CampaignIDPrefix, 8, "SELECT count(*) FROM campaigns WHERE id=?")
 		if e != nil {
 			return Campaign{}, e
 		}
@@ -43,7 +43,10 @@ func (s *Store) CreateCampaign(ctx context.Context, c Campaign) (Campaign, error
 		c.Deleted = false
 		c.Channels = channels(c.Channels)
 		e = exec(ctx, tx, "INSERT INTO campaigns(id,name,description,channels,destination,created,created_user_id,created_user_email) VALUES(?,?,?,?,?,?,?,?)", c.ID, c.Name, c.Description, strings.Join(c.Channels, ","), c.Destination, text(c.Created), c.CreatedUserID, c.CreatedUserEmail)
-		return c, e
+		if e != nil {
+			return Campaign{}, e
+		}
+		return c, usePage(ctx, tx, c.Destination)
 	})
 }
 
@@ -74,6 +77,9 @@ func (s *Store) EditCampaign(ctx context.Context, in CampaignEdit) (Campaign, bo
 		b := c.Name != old.Name || c.Description != old.Description || c.Destination != old.Destination
 		if b {
 			e = exec(ctx, tx, "UPDATE campaigns SET name=?,description=?,destination=? WHERE id=?", c.Name, c.Description, c.Destination, c.ID)
+		}
+		if e == nil && c.Destination != old.Destination {
+			e = usePage(ctx, tx, c.Destination)
 		}
 		return c, b, e
 	})

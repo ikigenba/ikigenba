@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,14 +45,22 @@ func (f noTelemetry) Deliver(context.Context, telemetry.Event) error {
 type noEvents struct{ t *testing.T }
 
 func (f noEvents) Deliver(context.Context, events.Event) error { f.t.Fatal("events used"); return nil }
+
+type noHTTP struct{ t *testing.T }
+
+func (f noHTTP) RoundTrip(*http.Request) (*http.Response, error) {
+	f.t.Fatal("page asked for")
+	return nil, io.EOF
+}
+
 func inert(t *testing.T, args []string) (cli.Process, *writes, *writes) {
 	t.Helper()
 	out, errout := &writes{}, &writes{}
-	p := cli.Process{Args: args, Dir: t.TempDir(), Stdout: out, Stderr: errout, Version: "test identity", LookupEnv: func(string) (string, bool) { t.Fatal("environment used"); return "", false }, Unsetenv: func(string) error { t.Fatal("unset used"); return nil }, Inherit: func(uintptr) (net.Listener, error) { t.Fatal("inherit used"); return nil, nil }, Now: func() time.Time { t.Fatal("clock used"); return time.Time{} }, Sleep: func(context.Context, time.Duration) { t.Fatal("pause used") }, SweepAfter: func(time.Duration) <-chan time.Time { t.Fatal("sweep timer used"); return nil }, Rand: forbidden{t}, Sink: noTelemetry{t}, EventSink: noEvents{t}, Banner: func(page.User) page.Banner { t.Fatal("banner used"); return page.Banner{} }, MCP: func(*telemetry.Writer) *mcp.Server { t.Fatal("MCP used"); return nil }}
+	p := cli.Process{Args: args, Dir: t.TempDir(), Stdout: out, Stderr: errout, Version: "test identity", LookupEnv: func(string) (string, bool) { t.Fatal("environment used"); return "", false }, Unsetenv: func(string) error { t.Fatal("unset used"); return nil }, Inherit: func(uintptr) (net.Listener, error) { t.Fatal("inherit used"); return nil, nil }, Now: func() time.Time { t.Fatal("clock used"); return time.Time{} }, Sleep: func(context.Context, time.Duration) { t.Fatal("pause used") }, SweepAfter: func(time.Duration) <-chan time.Time { t.Fatal("sweep timer used"); return nil }, CheckAfter: func(time.Duration) <-chan time.Time { t.Fatal("check timer used"); return nil }, HTTP: &http.Client{Transport: noHTTP{t}}, Rand: forbidden{t}, Sink: noTelemetry{t}, EventSink: noEvents{t}, Banner: func(page.User) page.Banner { t.Fatal("banner used"); return page.Banner{} }, MCP: func(*telemetry.Writer) *mcp.Server { t.Fatal("MCP used"); return nil }}
 	return p, out, errout
 }
 
-// R-XHSV-N8GB R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY
+// R-UYAZ-M6Y1 R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY
 func TestCommands(t *testing.T) {
 	if cli.ExitSuccess != 0 || cli.ExitServerFailed != 1 || cli.ExitUsage != 2 {
 		t.Fatal("exit codes")
@@ -99,7 +108,7 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-// R-V162-1KNZ R-V2DY-FCEO R-92HR-WE51 R-93PO-A5VQ R-IH2K-401Y R-IIAG-HRSN
+// R-UX33-8F7C R-V2DY-FCEO R-92HR-WE51 R-93PO-A5VQ R-X6SC-V1VV R-IIAG-HRSN
 func TestManifestAndFragment(t *testing.T) {
 	if strings.TrimSpace(pages.Description) == "" || strings.ContainsAny(pages.Description, "\"\\") {
 		t.Fatal("description")
@@ -109,7 +118,7 @@ func TestManifestAndFragment(t *testing.T) {
 			t.Fatal("description control")
 		}
 	}
-	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = []\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n"
+	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = []\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
 	if cli.Manifest != want {
 		t.Fatal("manifest bytes")
 	}
@@ -125,7 +134,7 @@ func TestManifestAndFragment(t *testing.T) {
 			t.Fatalf("%s %q %v", name, got, e)
 		}
 	}
-	if cli.NginxConf != "location = /events { return 404; }\nlocation = /declarations { return 404; }\n" {
+	if cli.NginxConf != "location = /events { return 404; }\nlocation = /declarations { return 404; }\nlocation = /calls { return 404; }\nlocation = /tracking { return 404; }\n" {
 		t.Fatal("fragment bytes")
 	}
 }
@@ -246,9 +255,9 @@ func TestStartFailures(t *testing.T) {
 	var _ error = &settings.Error{}
 }
 
-// R-R9OJ-VL8Q R-XHSV-N8GB
+// R-UUNA-GVPY R-UYAZ-M6Y1
 func TestProcessByPositionAndMinimalCommands(t *testing.T) {
-	var p = cli.Process{[]string{"--help"}, nil, nil, 0, io.Discard, io.Discard, "", nil, nil, nil, nil, nil, t.TempDir(), nil, nil, nil, nil}
+	var p = cli.Process{[]string{"--help"}, nil, nil, 0, io.Discard, io.Discard, "", nil, nil, nil, nil, nil, nil, nil, t.TempDir(), nil, nil, nil, nil}
 	if cli.Run(context.Background(), p) != cli.ExitSuccess {
 		t.Fatal("positional process")
 	}

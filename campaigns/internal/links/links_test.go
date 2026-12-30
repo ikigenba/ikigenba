@@ -21,9 +21,16 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/campaigns"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/trail"
+)
+
+// The homepage every link stays on, and a page of its site.
+const (
+	homepage     = "https://site.example/"
+	campaignPage = "https://site.example/campaign/"
 )
 
 type fixture struct {
@@ -37,6 +44,8 @@ type fixture struct {
 	campaign store.Campaign
 	piece    store.Piece
 	now      time.Time
+	unknown  *links.Limiter
+	pages    *checks.Checker
 }
 
 func setup(t *testing.T) *fixture {
@@ -49,7 +58,7 @@ func setup(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { _ = f.d.Close() })
 	f.st = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(randomFixture(7))})
-	f.campaign, err = f.st.CreateCampaign(context.Background(), store.Campaign{Name: "a campaign", CreatedUserID: "creator", Channels: []string{store.ChannelMail, store.ChannelEmail}, Destination: "https://destination.example/"})
+	f.campaign, err = f.st.CreateCampaign(context.Background(), store.Campaign{Name: "a campaign", CreatedUserID: "creator", Channels: []string{store.ChannelMail, store.ChannelEmail}, Destination: campaignPage})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +74,8 @@ func setup(t *testing.T) *fixture {
 	f.bus = &events.Capture{}
 	f.emitter = events.New(events.Config{Service: "campaigns", Sink: f.bus, Emits: trail.Emits(), Now: func() time.Time { return sinkNow }, Rand: bytes.NewReader(randomFixture(9)), Sleep: func(context.Context, time.Duration) {}})
 	t.Cleanup(func() { f.emitter.Shutdown(context.Background()) })
+	f.unknown = links.NewLimiter(func() time.Time { return f.now })
+	f.pages = checks.New(nil, homepage)
 	f.h = links.Handler(f.config())
 	return f
 }
@@ -102,7 +113,7 @@ func flush(t *testing.T, f *fixture) {
 	}
 }
 
-// R-ZIJY-G9FA R-ZJRU-U15Z R-ZONG-D44R R-ZKZR-7SWO R-ZM7N-LKND
+// R-VV89-XZYS R-VWG6-BRPH R-ZONG-D44R R-ZKZR-7SWO R-ZM7N-LKND
 func TestVisits(t *testing.T) {
 	f := setup(t)
 	for i, method := range []string{"GET", "GET", "HEAD"} {
@@ -125,7 +136,7 @@ func TestVisits(t *testing.T) {
 		if len(got) != i+1 {
 			t.Fatalf("visits %d", len(got))
 		}
-		want := store.Visit{Seq: got[0].Seq, Piece: f.piece.ID, At: f.now.UTC().Truncate(time.Second)}
+		want := store.Visit{Seq: got[0].Seq, Piece: f.piece.ID, TrackingID: f.piece.TrackingID, At: f.now.UTC().Truncate(time.Second)}
 		if i < 2 {
 			want.UserAgent = "first agent"
 			want.Address = "203.0.113.7"
@@ -138,7 +149,7 @@ func TestVisits(t *testing.T) {
 			t.Fatalf("visit %+v want %+v", got[0], want)
 		}
 	}
-	destination := "https://changed.example/"
+	destination := "https://site.example/changed/"
 	if _, _, err := f.st.EditCampaign(context.Background(), store.CampaignEdit{ID: f.campaign.ID, Destination: &destination}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,150 +159,174 @@ func TestVisits(t *testing.T) {
 	}
 }
 
-// R-29O9-GYYQ
-func TestPieceStatesAndRejectionRemainVisitable(t *testing.T) {
-	for _, state := range []string{store.StatePlanned, store.StateDelivered, store.StateDropped} {
-		t.Run(state, func(t *testing.T) {
-			f := setup(t)
-			var err error
-			switch state {
-			case store.StateDelivered:
-				_, _, err = f.st.DeliverPiece(context.Background(), store.PieceAction{UserID: "actor", Piece: f.piece.ID})
-			case store.StateDropped:
-				_, _, err = f.st.DropPiece(context.Background(), store.PieceAction{UserID: "actor", Piece: f.piece.ID})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err = f.st.RejectMember(context.Background(), store.Rejection{UserID: "actor", Campaign: f.campaign.ID, Candidate: f.piece.Candidate, Why: "test rejection"}); err != nil {
-				t.Fatal(err)
-			}
-			answer(t, request(t, f, "GET", "/t/"+f.piece.Token, nil, nil), f.campaign.Destination)
-			if len(visits(t, f)) != 1 {
-				t.Fatal("visit missing")
-			}
-		})
+// R-VV89-XZYS R-VWG6-BRPH R-ZONG-D44R
+func TestVisitsOfAnIDWithoutAPiece(t *testing.T) {
+	f := setup(t)
+	id := tracking(t, f, store.TrackingInput{Label: "an ad", Page: "https://site.example/ad/"})
+	for i, item := range []struct{ method, code string }{{http.MethodGet, id.Code}, {http.MethodGet, id.Code}, {http.MethodHead, strings.ToUpper(id.Code)}} {
+		f.now = f.now.Add(time.Minute)
+		answer(t, request(t, f, item.method, "/t/"+item.code, nil, nil), id.Page)
+		got := trackingVisits(t, f, id.ID)
+		if len(got) != i+1 || !reflect.DeepEqual(got[0], store.Visit{Seq: got[0].Seq, TrackingID: id.ID, At: f.now.UTC().Truncate(time.Second)}) {
+			t.Fatalf("visits after %d: %+v", i+1, got)
+		}
+	}
+	page := "https://site.example/ad/moved/"
+	if _, _, err := f.st.EditTrackingID(context.Background(), store.TrackingEdit{ID: id.ID, Page: &page}); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, request(t, f, http.MethodGet, "/t/"+id.Code, nil, nil), page)
+	if len(visits(t, f)) != 0 {
+		t.Fatal("visit counted for a piece")
 	}
 }
 
-// R-ZPVC-QVVG R-ZR39-4NM5 R-ZSB5-IFCU
+// R-VXO2-PJG6
+func TestPieceStatesRejectionAndDeletionRemainVisitable(t *testing.T) {
+	for _, state := range []string{store.StatePlanned, store.StateDelivered, store.StateDropped} {
+		for _, rejected := range []bool{false, true} {
+			for _, deleted := range []bool{false, true} {
+				if state == store.StateDelivered && deleted {
+					continue // A campaign holding a delivered piece cannot be deleted.
+				}
+				t.Run(fmt.Sprintf("%s-%t-%t", state, rejected, deleted), func(t *testing.T) {
+					f := setup(t)
+					var err error
+					switch state {
+					case store.StateDelivered:
+						_, _, err = f.st.DeliverPiece(context.Background(), store.PieceAction{UserID: "actor", Piece: f.piece.ID})
+					case store.StateDropped:
+						_, _, err = f.st.DropPiece(context.Background(), store.PieceAction{UserID: "actor", Piece: f.piece.ID})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rejected {
+						if _, _, err = f.st.RejectMember(context.Background(), store.Rejection{UserID: "actor", Campaign: f.campaign.ID, Candidate: f.piece.Candidate, Why: "test rejection"}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					want := campaignPage
+					if deleted {
+						if _, _, err = f.st.DeleteCampaign(context.Background(), f.campaign.ID); err != nil {
+							t.Fatal(err)
+						}
+						want = homepage
+					}
+					answer(t, request(t, f, http.MethodGet, "/t/"+f.piece.Token, nil, nil), want)
+					if got := trackingVisits(t, f, f.piece.TrackingID); len(got) != 1 || got[0].Piece != f.piece.ID {
+						t.Fatalf("visits: %+v", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// R-VYVZ-3B6V R-ZR39-4NM5 R-ZSB5-IFCU
 func TestNonVisitsAndDatabaseFailure(t *testing.T) {
 	f := setup(t)
-	paths := []string{"/t/", "/t/" + f.piece.Token + "/", "/t/" + f.piece.Token + "/x", "/t/" + f.piece.Token[:25], "/t/" + f.piece.Token + "a", "/t/a%2F" + strings.Repeat("a", 24), "/x/" + f.piece.Token, "/t/" + strings.Repeat("a", 26)}
+	paths := []string{"/t/", "/t/" + f.piece.Token + "/", "/t/" + f.piece.Token + "/x", "/t/" + f.piece.Token[:25], "/t/" + f.piece.Token + "a", "/t/a%2F" + strings.Repeat("a", 24), "/x/" + f.piece.Token, "/t/" + strings.Repeat("a", 26), "/t/" + strings.Repeat("Z", 26)}
 	for _, bad := range []string{"0", "1", "8", "9", "-", "."} {
 		paths = append(paths, "/t/"+bad+strings.Repeat("a", 25))
 	}
 	for _, path := range paths {
 		for _, method := range []string{"GET", "HEAD"} {
-			answer(t, request(t, f, method, path, nil, nil), "https://fallback.example/")
+			answer(t, request(t, f, method, path, nil, nil), homepage)
 		}
 	}
 	for _, method := range []string{"POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE"} {
-		answer(t, request(t, f, method, "/t/"+f.piece.Token, nil, nil), "https://fallback.example/")
+		answer(t, request(t, f, method, "/t/"+f.piece.Token, nil, nil), homepage)
+		answer(t, request(t, f, method, "/elsewhere", nil, nil), homepage)
 	}
 	if len(visits(t, f)) != 0 {
 		t.Fatal("non-visit recorded")
 	}
-	flush(t, f)
-	if len(f.capture.Events()) != 0 {
-		t.Fatal("non-visit emitted")
-	}
-	if _, _, err := f.st.DeleteCampaign(context.Background(), f.campaign.ID); err != nil {
-		t.Fatal(err)
-	}
-	answer(t, request(t, f, "GET", "/t/"+f.piece.Token, nil, nil), "https://fallback.example/")
 	if err := f.d.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range append(paths, "/t/"+f.piece.Token) {
-		answer(t, request(t, f, "GET", path, nil, nil), "https://fallback.example/")
+		for _, method := range []string{"GET", "HEAD"} {
+			answer(t, request(t, f, method, path, nil, nil), homepage)
+		}
 	}
-	flush(t, f)
-	if len(f.capture.Events()) != 0 {
-		t.Fatal("failed visit emitted")
+	flushBoth(t, f)
+	if len(f.capture.Events()) != 0 || len(f.bus.Events()) != 0 {
+		t.Fatal("non-visit emitted")
 	}
 }
 
-// R-U3PX-T70U R-2AW5-UQPF
+// R-W03V-H2XK R-2AW5-UQPF
 func TestIdentityIgnoredAndVisitTrail(t *testing.T) {
-	f := setup(t)
 	caller := identity.Caller{UserID: "owner", Email: "mgreenly+fake00@gmail.com", RequestID: "request-chosen"}
-	for i := range 3 {
-		headers := http.Header{"User-Agent": {"same agent"}, "Referer": {"same referrer"}, "X-Real-Ip": {"same address"}}
-		var c *identity.Caller
-		if i == 0 {
-			headers.Set("X-User-Id", caller.UserID)
-			headers.Set("X-User-Email", caller.Email)
-			headers.Set("Authorization", "Bearer fixture")
-			headers.Set("Cookie", "fixture=value")
-		}
-		if i == 1 {
-			c = &caller
-		}
-		answer(t, request(t, f, "GET", "/t/"+f.piece.Token, headers, c), f.campaign.Destination)
-	}
-	got := visits(t, f)
-	if len(got) != 3 {
-		t.Fatal(got)
-	}
-	for _, v := range got {
-		if v.UserAgent != "same agent" || v.Referrer != "same referrer" || v.Address != "same address" {
-			t.Fatal(v)
-		}
-	}
-	flush(t, f)
-	events := f.capture.Events()
-	if len(events) != 4 {
-		t.Fatal(events)
-	}
-	events = append(events[:1], events[2:]...)
-	for i, e := range events {
-		q := ""
-		if i == 1 {
-			q = caller.RequestID
-		}
-		if e.Name != trail.EventVisited || e.User != "" || e.RequestID != q || !reflect.DeepEqual(e.Attrs, telemetry.Attrs{"campaign": f.campaign.ID, "piece": f.piece.ID}) {
-			t.Fatalf("event %+v", e)
-		}
+	for _, piece := range []bool{true, false} {
+		t.Run(fmt.Sprint(piece), func(t *testing.T) {
+			f := setup(t)
+			code, id, destination := f.piece.Token, f.piece.TrackingID, campaignPage
+			name, attrs := trail.EventVisited, telemetry.Attrs{"campaign": f.campaign.ID, "piece": f.piece.ID}
+			opened := trail.EventMemberOpened
+			if !piece {
+				row := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})
+				code, id, destination = row.Code, row.ID, homepage
+				name, attrs = trail.EventTrackingVisited, telemetry.Attrs{"tracking_id": id}
+				opened = trail.EventTrackingOpened
+			}
+			for i := range 3 {
+				headers := http.Header{"User-Agent": {"same agent"}, "Referer": {"same referrer"}, "X-Real-Ip": {"same address"}}
+				var c *identity.Caller
+				if i == 0 {
+					headers.Set("X-User-Id", caller.UserID)
+					headers.Set("X-User-Email", caller.Email)
+					headers.Set("Authorization", "Bearer fixture")
+					headers.Set("Cookie", "fixture=value")
+				}
+				if i == 1 {
+					c = &caller
+				}
+				answer(t, request(t, f, http.MethodGet, "/t/"+code, headers, c), destination)
+			}
+			answer(t, request(t, f, http.MethodGet, "/t/"+strings.Repeat("a", 26), nil, &caller), homepage)
+			got := trackingVisits(t, f, id)
+			if len(got) != 3 {
+				t.Fatal(got)
+			}
+			for _, v := range got {
+				if v.UserAgent != "same agent" || v.Referrer != "same referrer" || v.Address != "same address" {
+					t.Fatal(v)
+				}
+			}
+			flushBoth(t, f)
+			all := f.capture.Events()
+			if len(all) != 4 || all[1].Name != opened {
+				t.Fatalf("trail: %+v", all)
+			}
+			for i, e := range append(all[:1:1], all[2:]...) {
+				q := ""
+				if i == 1 {
+					q = caller.RequestID
+				}
+				if e.Name != name || e.User != "" || e.RequestID != q || !reflect.DeepEqual(e.Attrs, attrs) {
+					t.Fatalf("event %+v", e)
+				}
+			}
+			assertNothingLeaked(t, f, code, "same agent", "same referrer", "same address")
+		})
 	}
 }
 
 // R-28GD-3781
 func TestWireAnswersHaveOneShape(t *testing.T) {
 	f := setup(t)
-	f.h = links.Handler(links.Config{Store: f.st, Telemetry: f.writer, DefaultDestination: f.campaign.Destination})
+	f.h = links.Handler(links.Config{Store: f.st, Telemetry: f.writer, Events: f.emitter, DefaultDestination: f.campaign.Destination, Unknown: f.unknown, Pages: f.pages})
 	server := httptest.NewServer(f.h)
 	defer server.Close()
 	var baseline string
 	for _, item := range []struct{ method, path string }{{"GET", "/t/" + f.piece.Token}, {"HEAD", "/t/" + strings.Repeat("a", 26)}, {"POST", "/t/" + strings.Repeat("a", 26)}, {"GET", "/different"}} {
-		conn, err := net.Dial("tcp", server.Listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: example.test\r\n\r\n", item.method, item.path); err != nil {
-			t.Fatal(err)
-		}
-		reader := bufio.NewReader(conn)
-		var wire strings.Builder
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(line, "Date:") {
-				wire.WriteString(line)
-			}
-			if line == "\r\n" {
-				break
-			}
-		}
-		if err = conn.Close(); err != nil {
-			t.Fatal(err)
-		}
+		got := wireAnswer(t, server, item.method, item.path)
 		if baseline == "" {
-			baseline = wire.String()
-		} else if baseline != wire.String() {
-			t.Fatalf("wire\n%q\nwant\n%q", wire.String(), baseline)
+			baseline = got
+		} else if baseline != got {
+			t.Fatalf("wire\n%q\nwant\n%q", got, baseline)
 		}
 	}
 	client := server.Client()
@@ -310,6 +345,76 @@ func TestWireAnswersHaveOneShape(t *testing.T) {
 	}
 }
 
+// wireAnswer is the answer's bytes on the wire without its Date.
+func wireAnswer(t *testing.T, server *httptest.Server, method, path string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: example.test\r\n\r\n", method, path); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	var wire strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(line, "Date:") {
+			wire.WriteString(line)
+		}
+		if line == "\r\n" {
+			return wire.String()
+		}
+	}
+}
+
+func tracking(t *testing.T, f *fixture, in store.TrackingInput) store.TrackingID {
+	t.Helper()
+	rows, err := f.st.CreateTrackingIDs(context.Background(), []store.TrackingInput{in}, "actor", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows[0].TrackingID
+}
+
+func trackingVisits(t *testing.T, f *fixture, id string) []store.Visit {
+	t.Helper()
+	v, err := f.st.ListTrackingVisits(context.Background(), id, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func unknownCodes(t *testing.T, f *fixture) []store.UnknownCode {
+	t.Helper()
+	codes, err := f.st.ListUnknownCodes(context.Background(), "", "", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return codes
+}
+
+// assertNothingLeaked checks that no event of the trail or the bus holds any
+// of the texts.
+func assertNothingLeaked(t *testing.T, f *fixture, texts ...string) {
+	t.Helper()
+	flushBoth(t, f)
+	all := fmt.Sprintf("%+v %+v", f.capture.Events(), f.bus.Events())
+	for _, text := range texts {
+		if strings.Contains(strings.ToLower(all), strings.ToLower(text)) {
+			t.Fatalf("%q in an event: %s", text, all)
+		}
+	}
+}
+
 func randomFixture(seed int) []byte {
 	out := make([]byte, 0, 131072)
 	for i := range 4096 {
@@ -320,5 +425,5 @@ func randomFixture(seed int) []byte {
 }
 
 func (f *fixture) config() links.Config {
-	return links.Config{Store: f.st, Telemetry: f.writer, Events: f.emitter, DefaultDestination: "https://fallback.example/"}
+	return links.Config{Store: f.st, Telemetry: f.writer, Events: f.emitter, DefaultDestination: homepage, Unknown: f.unknown, Pages: f.pages}
 }

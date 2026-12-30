@@ -13,6 +13,7 @@ func refusal(word, text string) error { return errors.New(word + ": " + text) }
 func invalid() error                  { return refusal(RefusalInvalid, RefuseInvalid) }
 func missing() error                  { return refusal(RefusalNotFound, RefuseNotFound) }
 func candidateFailure() error         { return refusal(RefusalUnavailable, RefuseCandidates) }
+func unknownCandidate() error         { return refusal(RefusalNotFound, RefuseNoCandidate) }
 func artifactFailure() error          { return refusal(RefusalUnavailable, RefuseArtifacts) }
 func storeError(err error, state bool) error {
 	if err == nil {
@@ -39,11 +40,11 @@ func campaignAnswer(c store.Campaign) Campaign {
 	return Campaign{c.ID, c.Name, c.Description, c.Channels, c.Destination, stamp(c.Created), c.CreatedUserID, c.CreatedUserEmail, c.Deleted}
 }
 func record(p store.Piece) PieceRecord {
-	return PieceRecord{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, stamp(p.Created), stamp(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, stamp(p.Dropped), p.DroppedUserID, p.DroppedUserEmail}
+	return PieceRecord{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.TrackingID, stamp(p.Created), stamp(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, stamp(p.Dropped), p.DroppedUserID, p.DroppedUserEmail}
 }
 func pieceAnswer(r store.PieceRow) Piece {
 	p := record(r.Piece)
-	return Piece{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.Created, p.Delivered, p.DeliveredBy, p.DeliveredEmail, p.How, p.Dropped, p.DroppedBy, p.DroppedEmail, r.Engagement.Opens, stamp(r.Engagement.First), stamp(r.Engagement.Last)}
+	return Piece{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.TrackingID, p.Created, p.Delivered, p.DeliveredBy, p.DeliveredEmail, p.How, p.Dropped, p.DroppedBy, p.DroppedEmail, r.Engagement.Opens, stamp(r.Engagement.First), stamp(r.Engagement.Last)}
 }
 func memberAnswer(r store.MemberRow) Member {
 	m := r.Member

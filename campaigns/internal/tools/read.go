@@ -102,7 +102,7 @@ func (h handlers) mergeList(ctx context.Context, _ identity.Caller, in MergeArgs
 			business = businessAnswer(b)
 		}
 		p := x.Piece
-		out.Rows = append(out.Rows, MergeRow{p.ID, p.Candidate, p.Channel, p.State, x.Rejected, h.LinkPrefix + p.Token, business})
+		out.Rows = append(out.Rows, MergeRow{p.ID, p.Candidate, p.Channel, p.State, x.Rejected, h.LinkPrefix + p.Token, p.TrackingID, business})
 	}
 	return out, nil
 }

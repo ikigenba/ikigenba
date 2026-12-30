@@ -8,17 +8,19 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
 // Config supplies the tool dependencies.
 type Config struct {
-	Store      *store.Store
-	Telemetry  *telemetry.Writer
-	Events     *events.Emitter
-	Candidates *candidates.Client
-	Artifacts  *artifacts.Client
-	LinkPrefix string
+	Store                          *store.Store
+	Telemetry                      *telemetry.Writer
+	Events                         *events.Emitter
+	Candidates                     *candidates.Client
+	Artifacts                      *artifacts.Client
+	LinkPrefix, DefaultDestination string
+	Pages                          *checks.Checker
 }
 
 // Refusal categories are stable machine words.
@@ -30,7 +32,7 @@ const (
 
 // Refusal sentences never contain supplied values.
 const (
-	RefuseNotFound       string = "The campaign, member or piece was not found."
+	RefuseNotFound       string = "The campaign, member, piece or tracking id was not found."
 	RefuseNoCandidate    string = "The candidate was not found."
 	RefuseNoProspectList string = "The prospect list was not found."
 	RefuseNoArtifact     string = "The artifact was not found."
@@ -38,6 +40,13 @@ const (
 	RefuseState          string = "The record does not permit this change."
 	RefuseCandidates     string = "Candidates is unavailable."
 	RefuseArtifacts      string = "Artifacts is unavailable."
+
+	RefusePageOutside     string = "The page must be on the homepage's site, and not its tracking page."
+	RefusePageUnreachable string = "The page could not be reached."
+	RefusePageStatus      string = "The page did not answer with a 200."
+	RefusePageRedirect    string = "The page redirects too often, or to an address a link may not lead to."
+	RefusePageNotHTML     string = "The page is empty or is not HTML."
+	RefuseTooMany         string = "The call takes more ids, pages or merged businesses than one call may."
 )
 
 // Skip reasons explain why a channel has no piece.
@@ -57,8 +66,8 @@ const (
 const (
 	DescribeCampaigns       string = "Lists campaigns."
 	DescribeCampaign        string = "Reads a campaign."
-	DescribeCreateCampaign  string = "Creates a campaign."
-	DescribeEditCampaign    string = "Edits a campaign."
+	DescribeCreateCampaign  string = "Creates a campaign.\n\nIts links lead to destination, a page of the homepage's site that is checked first, or to the homepage when it is left out."
+	DescribeEditCampaign    string = "Edits a campaign.\n\nA new destination is checked first; an empty one is the homepage."
 	DescribeDeleteCampaign  string = "Deletes a campaign."
 	DescribeAddProspectList string = "Adds a prospect list to a campaign."
 	DescribeAddMember       string = "Adds one member to a campaign."
@@ -71,6 +80,14 @@ const (
 	DescribeRemoveMaterial  string = "Removes a material reference."
 	DescribeMergeList       string = "Reads a channel merge list."
 	DescribeEngagement      string = "Reads recorded engagement."
+
+	DescribeTrackingIDs       string = "Lists tracking ids, newest first.\n\nNarrow by candidate, which finds the businesses merged into it too, by campaign, and by label, every word of which must be there. Each comes with its link, where it leads, and its visits and calls counted."
+	DescribeTrackingID        string = "Reads one tracking id."
+	DescribeCreateTrackingIDs string = "Creates tracking ids, each with a link of its own.\n\nGive each of up to 100 a candidate, a label or both, and a page of the homepage's site to lead to instead of the homepage if it needs one. At most 5 different pages, each checked first. All are made or none."
+	DescribeEditTrackingID    string = "Changes a tracking id's label, page or candidate.\n\nAn empty text takes the value away. The candidate is fixed from the first visit or call, and always for a campaign piece's id. A new page is checked first."
+	DescribeTrackingVisits    string = "Lists a tracking id's visits, newest first."
+	DescribeTrackingCalls     string = "Lists the calls scheduled from a tracking id, newest first."
+	DescribeUnknownCodes      string = "Lists the codes visited that match no tracking id, the last seen first."
 )
 
 // Catalog returns an independent ordered catalog.
@@ -92,6 +109,13 @@ func Catalog() []Entry {
 		{"remove_material", DescribeRemoveMaterial},
 		{"merge_list", DescribeMergeList},
 		{"engagement", DescribeEngagement},
+		{"tracking_ids", DescribeTrackingIDs},
+		{"tracking_id", DescribeTrackingID},
+		{"create_tracking_ids", DescribeCreateTrackingIDs},
+		{"edit_tracking_id", DescribeEditTrackingID},
+		{"tracking_visits", DescribeTrackingVisits},
+		{"tracking_calls", DescribeTrackingCalls},
+		{"unknown_codes", DescribeUnknownCodes},
 	}
 }
 
@@ -117,6 +141,13 @@ func Register(srv *mcp.Server, cfg Config) {
 	mcp.AddTool(srv, mcp.Tool[RemoveArgs, Removed]{Name: "remove_material", Description: DescribeRemoveMaterial, Effect: mcp.Destructive, Handler: h.removeMaterial})
 	mcp.AddTool(srv, mcp.Tool[MergeArgs, MergeList]{Name: "merge_list", Description: DescribeMergeList, Effect: mcp.Read, Handler: h.mergeList})
 	mcp.AddTool(srv, mcp.Tool[EngagementArgs, Engagement]{Name: "engagement", Description: DescribeEngagement, Effect: mcp.Read, Handler: h.engagement})
+	mcp.AddTool(srv, mcp.Tool[TrackingIDsArgs, TrackingIDList]{Name: "tracking_ids", Description: DescribeTrackingIDs, Effect: mcp.Read, Handler: h.trackingIDs})
+	mcp.AddTool(srv, mcp.Tool[TrackingIDArgs, TrackingID]{Name: "tracking_id", Description: DescribeTrackingID, Effect: mcp.Read, Handler: h.trackingID})
+	mcp.AddTool(srv, mcp.Tool[CreateTrackingIDsArgs, TrackingIDsMade]{Name: "create_tracking_ids", Description: DescribeCreateTrackingIDs, Effect: mcp.Additive, Handler: h.createTrackingIDs})
+	mcp.AddTool(srv, mcp.Tool[EditTrackingIDArgs, TrackingIDChange]{Name: "edit_tracking_id", Description: DescribeEditTrackingID, Effect: mcp.Additive, Handler: h.editTrackingID})
+	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingVisits]{Name: "tracking_visits", Description: DescribeTrackingVisits, Effect: mcp.Read, Handler: h.trackingVisits})
+	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingCalls]{Name: "tracking_calls", Description: DescribeTrackingCalls, Effect: mcp.Read, Handler: h.trackingCalls})
+	mcp.AddTool(srv, mcp.Tool[UnknownCodesArgs, UnknownCodes]{Name: "unknown_codes", Description: DescribeUnknownCodes, Effect: mcp.Read, Handler: h.unknownCodes})
 }
 
 type handlers struct{ Config }

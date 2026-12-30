@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,9 +50,85 @@ func clearMarkers(t *testing.T, f *fixture) {
 	t.Helper()
 	if err := f.d.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), "UPDATE members SET opened_emitted = ''")
+		if err == nil {
+			_, err = tx.ExecContext(context.Background(), "UPDATE tracking_ids SET opened_emitted = ''")
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// untoldIDs makes n ids for businesses, each visited and untold, in the order
+// of their ids.
+func untoldIDs(t *testing.T, f *fixture, n int) []store.TrackingID {
+	t.Helper()
+	result := make([]store.TrackingID, 0, n)
+	for len(result) < n {
+		in := make([]store.TrackingInput, min(store.MaxCreate, n-len(result)))
+		for i := range in {
+			in[i].Candidate = "cand_3333333333333333"
+		}
+		rows, err := f.st.CreateTrackingIDs(context.Background(), in, "actor", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if _, err = f.st.Visit(context.Background(), row.TrackingID.Code, store.VisitInput{}); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row.TrackingID)
+		}
+	}
+	clearMarkers(t, f)
+	slices.SortFunc(result, func(a, b store.TrackingID) int { return strings.Compare(a.ID, b.ID) })
+	return result
+}
+
+// splitOpens parts the members' opened events from the tracking ids'.
+func splitOpens(tr []telemetry.Event, bus []events.Event) (memberTrail, idTrail []telemetry.Event, memberBus, idBus []events.Event) {
+	for _, e := range tr {
+		if e.Name == trail.EventTrackingOpened {
+			idTrail = append(idTrail, e)
+		} else {
+			memberTrail = append(memberTrail, e)
+		}
+	}
+	for _, e := range bus {
+		if e.Name == trail.EventTrackingOpened {
+			idBus = append(idBus, e)
+		} else {
+			memberBus = append(memberBus, e)
+		}
+	}
+	return memberTrail, idTrail, memberBus, idBus
+}
+
+// assertIDOpens checks that each id was told once to both sinks, by request
+// for the one named live and by a sweep for the others.
+func assertIDOpens(t *testing.T, ids []store.TrackingID, at string, tr []telemetry.Event, bus []events.Event, live, request string) {
+	t.Helper()
+	if len(tr) != len(ids) || len(bus) != len(ids) {
+		t.Fatalf("id opens: trail %d bus %d want %d", len(tr), len(bus), len(ids))
+	}
+	trailByID, busByID := map[any]telemetry.Event{}, map[any]events.Event{}
+	for i := range tr {
+		trailByID[tr[i].Attrs["tracking_id"]] = tr[i]
+		busByID[bus[i].Attrs["tracking_id"]] = bus[i]
+	}
+	for _, id := range ids {
+		attrs := map[string]any{"tracking_id": id.ID, "candidate": id.Candidate, "at": at}
+		q := ""
+		if id.ID == live {
+			q = request
+		}
+		te, be := trailByID[id.ID], busByID[id.ID]
+		if !reflect.DeepEqual(te.Attrs, telemetry.Attrs(attrs)) || te.RequestID != q || te.User != "" {
+			t.Fatalf("trail event of %s: %+v", id.ID, te)
+		}
+		if !reflect.DeepEqual(be.Attrs, events.Attrs(attrs)) || be.RequestID != q || be.User != "" {
+			t.Fatalf("bus event of %s: %+v", id.ID, be)
+		}
 	}
 }
 
@@ -92,10 +169,15 @@ func assertOpens(t *testing.T, f *fixture, members []sweepMember, tr []telemetry
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("remaining untold: %+v, %v", remaining, err)
 	}
+	_, ids, err := f.st.MarkTrackingOpened(context.Background(), "", 5000)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("remaining untold ids: %+v, %v", ids, err)
+	}
 }
 
-// R-U2I1-FFA5 R-UB1C-3TH0 R-UC98-HL7P R-UH4U-0O6H
+// R-XAG2-0D3Y R-W2JO-8MEY R-W3RK-ME5N R-W8N6-5H4F
 func TestSweepCompletesEveryPageAndThenIsSilent(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	var untyped float64 = links.SweepBatchSize
 	if untyped != 500 {
@@ -111,7 +193,7 @@ func TestSweepCompletesEveryPageAndThenIsSilent(t *testing.T) {
 	if _, _, err := f.st.RejectMember(context.Background(), store.Rejection{UserID: "actor", Campaign: f.campaign.ID, Candidate: members[1].piece.Candidate, Why: "fixture rejection"}); err != nil {
 		t.Fatal(err)
 	}
-	deleted, err := f.st.CreateCampaign(context.Background(), store.Campaign{Name: "deleted fixture", CreatedUserID: "actor", Channels: []string{store.ChannelMail}, Destination: "https://deleted.example/"})
+	deleted, err := f.st.CreateCampaign(context.Background(), store.Campaign{Name: "deleted fixture", CreatedUserID: "actor", Channels: []string{store.ChannelMail}, Destination: campaignPage})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +201,24 @@ func TestSweepCompletesEveryPageAndThenIsSilent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.st.Visit(context.Background(), dm.Pieces[0].Piece.Token, store.VisitInput{}); err != nil {
+	dv, err := f.st.Visit(context.Background(), dm.Pieces[0].Piece.Token, store.VisitInput{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	members = append(members, sweepMember{piece: dm.Pieces[0].Piece, first: dv.First})
 	if _, _, err = f.st.DeleteCampaign(context.Background(), deleted.ID); err != nil {
 		t.Fatal(err)
 	}
+	made := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})
+	labelled := tracking(t, f, store.TrackingInput{Label: "an ad"})
+	for _, id := range []store.TrackingID{made, labelled} {
+		if _, err = f.st.Visit(context.Background(), id.Code, store.VisitInput{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := f.now.UTC().Format(time.RFC3339)
 	clearMarkers(t, f)
+	// The fixture's own member has no visit, so it is never told.
 	ctx := identity.NewContext(context.Background(), identity.Caller{UserID: "owner", RequestID: "sweep-inherited-request"})
 	var out writes
 	done := start(ctx, f.config(), &out)
@@ -134,25 +227,75 @@ func TestSweepCompletesEveryPageAndThenIsSilent(t *testing.T) {
 	if !reflect.DeepEqual(out.calls, [][]byte{[]byte("campaigns: opened events sent\n")}) {
 		t.Fatalf("completion writes = %q", out.calls)
 	}
-	assertOpens(t, f, members, f.capture.Events(), f.bus.Events())
+	memberTrail, idTrail, memberBus, idBus := splitOpens(f.capture.Events(), f.bus.Events())
+	assertOpens(t, f, members, memberTrail, memberBus)
+	assertIDOpens(t, []store.TrackingID{made}, at, idTrail, idBus, "", "")
+	f.now = f.now.Add(store.RetellAfter - time.Second)
 	var silent writes
 	await(t, start(ctx, f.config(), &silent))
-	if len(silent.calls) != 0 || len(f.capture.Events()) != len(members) || len(f.bus.Events()) != len(members) {
+	if len(silent.calls) != 0 || len(f.capture.Events()) != len(members)+1 || len(f.bus.Events()) != len(members)+1 {
 		t.Fatalf("caught-up sweep wrote %q or emitted more", silent.calls)
 	}
 	await(t, start(ctx, f.config(), nil))
 }
 
-// R-UH4U-0O6H
-func TestSweepDoesNotRetellLiveFirstOpen(t *testing.T) {
-	f := setup(t)
-	answer(t, serve(f.h, "/t/"+f.piece.Token, identity.Caller{RequestID: "live-request"}), f.campaign.Destination)
-	flushBoth(t, f)
-	var out writes
-	await(t, links.StartSweep(context.Background(), f.config(), &out))
-	if len(out.calls) != 0 || len(f.capture.Events()) != 2 || len(f.bus.Events()) != 1 {
-		t.Fatalf("live open retold: %q %+v %+v", out.calls, f.capture.Events(), f.bus.Events())
+// giveSweepItsTurn writes to the store often enough that a sweep that did not
+// wait for its events to be handed over would mark its next page meanwhile.
+func giveSweepItsTurn(t *testing.T, f *fixture) {
+	t.Helper()
+	for range 50 {
+		tracking(t, f, store.TrackingInput{Label: "an ad"})
 	}
+}
+
+// R-W2JO-8MEY R-W3RK-ME5N R-W7F9-RPDQ
+func TestSweepWalksEveryPageOfIDs(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ids := untoldIDs(t, f, 2*links.SweepBatchSize+1)
+	at := f.now.UTC().Format(time.RFC3339)
+	tr, bus := blockedSinks(t, f, false, true)
+	var out writes
+	done := links.StartSweep(context.Background(), f.config(), &out)
+	await(t, bus.entered)
+	giveSweepItsTurn(t, f)
+	live := ids[links.SweepBatchSize]
+	answer(t, serve(f.h, "/t/"+live.Code, identity.Caller{RequestID: "between-pages"}), homepage)
+	close(bus.release)
+	await(t, done)
+	flushBoth(t, f)
+	_, idTrail, _, idBus := splitOpens(tr.capture.Events(), bus.capture.Events())
+	assertIDOpens(t, ids, at, idTrail, idBus, live.ID, "between-pages")
+	if !reflect.DeepEqual(out.calls, [][]byte{[]byte("campaigns: opened events sent\n")}) {
+		t.Fatalf("writes = %q", out.calls)
+	}
+}
+
+// R-W8N6-5H4F
+func TestSweepDoesNotRetell(t *testing.T) {
+	f := setup(t)
+	id := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})
+	answer(t, serve(f.h, "/t/"+f.piece.Token, identity.Caller{RequestID: "live-request"}), campaignPage)
+	answer(t, serve(f.h, "/t/"+id.Code, identity.Caller{RequestID: "live-request"}), homepage)
+	flushBoth(t, f)
+	silent := func(when string) {
+		t.Helper()
+		var out writes
+		await(t, links.StartSweep(context.Background(), f.config(), &out))
+		if len(out.calls) != 0 || len(f.capture.Events()) != 4 || len(f.bus.Events()) != 2 {
+			t.Fatalf("%s: retold: %q %+v %+v", when, out.calls, f.capture.Events(), f.bus.Events())
+		}
+	}
+	f.now = f.now.Add(store.RetellAfter - time.Second)
+	silent("sent within the half hour")
+	if err := f.st.MemberTold(context.Background(), store.MemberKey{Campaign: f.campaign.ID, Candidate: f.piece.Candidate}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.TrackingTold(context.Background(), id.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	silent("taken by the bus")
 }
 
 type heldWrite struct {
@@ -168,7 +311,7 @@ func (w *heldWrite) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// R-UC98-HL7P
+// R-W3RK-ME5N
 func TestSweepClosesOnlyAfterCompletionWriteReturns(t *testing.T) {
 	f := setup(t)
 	members := untoldMembers(t, f, 1)
@@ -195,7 +338,7 @@ func TestSweepClosesOnlyAfterCompletionWriteReturns(t *testing.T) {
 	await(t, done)
 }
 
-// R-UDH4-VCYE
+// R-W4ZH-05WC
 func TestSweepFailureIsOneWriteAndCloses(t *testing.T) {
 	for _, nilOutput := range []bool{false, true} {
 		t.Run(fmt.Sprint(nilOutput), func(t *testing.T) {
@@ -226,10 +369,52 @@ func TestSweepFailureIsOneWriteAndCloses(t *testing.T) {
 	}
 }
 
-// R-UEP1-94P3
+type failingSink struct{ f *fixture }
+
+func (s failingSink) Deliver(ctx context.Context, e events.Event) error {
+	s.f.d.SetFailing(true)
+	return s.f.bus.Deliver(ctx, e)
+}
+
+// R-W4ZH-05WC
+func TestSweepFailureAmongTheIDsKeepsWhatItTold(t *testing.T) {
+	for _, nilOutput := range []bool{false, true} {
+		t.Run(fmt.Sprint(nilOutput), func(t *testing.T) {
+			f := setup(t)
+			untoldMembers(t, f, 1)
+			untoldIDs(t, f, 1)
+			f.emitter.Shutdown(context.Background())
+			now := f.now
+			f.emitter = events.New(events.Config{Service: "campaigns", Sink: failingSink{f}, Emits: trail.Emits(), Now: func() time.Time { return now }, Rand: strings.NewReader(string(randomFixture(63))), Sleep: func(context.Context, time.Duration) {}})
+			t.Cleanup(func() { f.emitter.Shutdown(context.Background()) })
+			var out writes
+			var stderr io.Writer = &out
+			if nilOutput {
+				stderr = nil
+			}
+			await(t, links.StartSweep(context.Background(), f.config(), stderr))
+			flushBoth(t, f)
+			_, _, expected := f.st.MarkTrackingOpened(context.Background(), "", links.SweepBatchSize)
+			if expected == nil {
+				t.Fatal("store did not fail")
+			}
+			bus := f.bus.Events()
+			if len(bus) != 1 || bus[0].Name != trail.EventMemberOpened || len(f.capture.Events()) != 1 {
+				t.Fatalf("told %+v", bus)
+			}
+			want := "campaigns: opened events failed\n\n" + strings.ReplaceAll(expected.Error(), "\n", " ") + "\n"
+			if !nilOutput && !reflect.DeepEqual(out.calls, [][]byte{[]byte(want)}) {
+				t.Fatalf("failure writes = %q want %q", out.calls, want)
+			}
+		})
+	}
+}
+
+// R-W67D-DXN1
 func TestSweepAlreadyCancelledChangesNothing(t *testing.T) {
 	f := setup(t)
 	members := untoldMembers(t, f, 1)
+	ids := untoldIDs(t, f, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var out writes
@@ -242,12 +427,18 @@ func TestSweepAlreadyCancelledChangesNothing(t *testing.T) {
 	if err != nil || len(remaining) != 1 || remaining[0].Candidate != members[0].piece.Candidate {
 		t.Fatalf("cancelled sweep marked: %+v %v", remaining, err)
 	}
+	_, left, err := f.st.MarkTrackingOpened(context.Background(), "", links.SweepBatchSize)
+	if err != nil || len(left) != 1 || left[0].ID != ids[0].ID {
+		t.Fatalf("cancelled sweep marked an id: %+v %v", left, err)
+	}
 }
 
-// R-UB1C-3TH0 R-UFWX-MWFS
+// R-W2JO-8MEY R-W7F9-RPDQ
 func TestSweepFlushesBothSinksBeforeMarkingNextPage(t *testing.T) {
+	t.Parallel()
 	for _, blockTrail := range []bool{true, false} {
 		t.Run(fmt.Sprint(blockTrail), func(t *testing.T) {
+			t.Parallel()
 			f := setup(t)
 			members := untoldMembers(t, f, 2*links.SweepBatchSize+1)
 			tr, bus := blockedSinks(t, f, blockTrail, !blockTrail)
@@ -263,6 +454,7 @@ func TestSweepFlushesBothSinksBeforeMarkingNextPage(t *testing.T) {
 				t.Fatal("sweep returned closed channel while sink blocks")
 			default:
 			}
+			giveSweepItsTurn(t, f)
 			p := members[links.SweepBatchSize].piece
 			answer(t, serve(f.h, "/t/"+p.Token, identity.Caller{UserID: "owner", RequestID: "between-pages"}), f.campaign.Destination)
 			if blockTrail {
@@ -322,10 +514,29 @@ func checkPageRace(t *testing.T, members []sweepMember, tr []telemetry.Event, bu
 	}
 }
 
-// R-UEP1-94P3
+// R-W67D-DXN1
+func TestSweepCancelledDuringItsLastFlushWritesNothing(t *testing.T) {
+	f := setup(t)
+	untoldIDs(t, f, 1)
+	_, bus := blockedSinks(t, f, false, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out writes
+	done := links.StartSweep(ctx, f.config(), &out)
+	await(t, bus.entered)
+	cancel()
+	await(t, done)
+	if len(out.calls) != 0 {
+		t.Fatalf("cut-off sweep wrote %q", out.calls)
+	}
+}
+
+// R-W67D-DXN1
 func TestSweepCancelledDuringFlushLeavesLaterPageUntold(t *testing.T) {
+	t.Parallel()
 	for _, size := range []int{1, 2*links.SweepBatchSize + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			t.Parallel()
 			f := setup(t)
 			members := untoldMembers(t, f, size)
 			tr, bus := blockedSinks(t, f, false, true)
@@ -357,7 +568,7 @@ func TestSweepCancelledDuringFlushLeavesLaterPageUntold(t *testing.T) {
 	}
 }
 
-// R-UICQ-EFX6
+// R-XCVU-RWLC
 func TestTwoSweepsAndVisitsShareOneMarker(t *testing.T) {
 	f := setup(t)
 	members := untoldMembers(t, f, 30)

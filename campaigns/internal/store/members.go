@@ -59,15 +59,22 @@ func (s *Store) AddMember(ctx context.Context, in MemberInput) (MemberRow, bool,
 			return MemberRow{}, false, e
 		}
 		for _, ch := range channels(in.Channels) {
-			id, e := s.mint(ctx, tx, "pieces", "id", PieceIDPrefix, 8)
+			id, e := s.mint(ctx, tx, PieceIDPrefix, 8, "SELECT count(*) FROM pieces WHERE id=?")
 			if e != nil {
 				return MemberRow{}, false, e
 			}
-			token, e := s.mint(ctx, tx, "pieces", "token", "", 16)
+			token, e := s.mintCode(ctx, tx)
 			if e != nil {
 				return MemberRow{}, false, e
 			}
-			if e = exec(ctx, tx, "INSERT INTO pieces(id,campaign,candidate,channel,state,token,created)VALUES(?,?,?,?,?,?,?)", id, m.Campaign, m.Candidate, ch, StatePlanned, token, text(m.Added)); e != nil {
+			t := TrackingID{Code: token, Candidate: m.Candidate, Created: m.Added, CreatedUserID: m.AddedUserID, CreatedUserEmail: m.AddedUserEmail}
+			if t.ID, e = s.mintTrackingID(ctx, tx); e != nil {
+				return MemberRow{}, false, e
+			}
+			if e = insertTrackingID(ctx, tx, t); e != nil {
+				return MemberRow{}, false, e
+			}
+			if e = exec(ctx, tx, "INSERT INTO pieces(id,campaign,candidate,channel,state,token,tracking_id,created)VALUES(?,?,?,?,?,?,?,?)", id, m.Campaign, m.Candidate, ch, StatePlanned, token, t.ID, text(m.Added)); e != nil {
 				return MemberRow{}, false, e
 			}
 		}

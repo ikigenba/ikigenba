@@ -85,7 +85,7 @@ func TestMembersRegisteredTypes(t *testing.T) {
 	equal(t, decode[MembersAdd](t, f.ok("add_members", MembersArgs{k.ID, []string{}})), MembersAdd{[]MemberResult{}})
 }
 
-// R-QHZI-V8HT R-QMV4-EBGL R-QGRM-HGR4
+// R-QHZI-V8HT R-QMV4-EBGL
 func TestMembersCampaignPrecedenceAndNoNeeded(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1)}}
@@ -123,7 +123,7 @@ func TestMembersCampaignPrecedenceAndNoNeeded(t *testing.T) {
 	equal(t, len(changeTrail(nilFixture.log.Events())), 0)
 }
 
-// R-QKFB-MRZ7 R-QO30-S37A R-QEBT-PX9Q R-QFJQ-3P0F R-QQIT-JMOO R-QSYM-B662
+// R-QKFB-MRZ7 R-QO30-S37A R-QEBT-PX9Q R-QFJQ-3P0F R-QQIT-JMOO R-WULD-1CGX
 func TestMembersDistinctOrderEligibilityAndTrail(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{}}
@@ -188,7 +188,7 @@ func TestMembersDistinctOrderEligibilityAndTrail(t *testing.T) {
 	equal(t, changeTrail(f.log.Events()), changeTrail(expected.log.Events()))
 }
 
-// R-QLN8-0JPW R-QGRM-HGR4
+// R-QLN8-0JPW
 func TestMembersPreflightRefusalsAddNothing(t *testing.T) {
 	for _, failure := range []string{"unavailable: failed", "stopping: failed", "arbitrary: failed", "http"} {
 		t.Run(failure, func(t *testing.T) {
@@ -227,10 +227,10 @@ func TestMembersPreflightRefusalsAddNothing(t *testing.T) {
 	}
 }
 
-// R-QPAX-5UXZ R-QQIT-JMOO
+// R-WPPR-I9I5 R-QQIT-JMOO
 func TestMembersStorePartialFailureAndRetry(t *testing.T) {
 	f := setup(t)
-	limited := &boundedReader{remaining: 56}
+	limited := &boundedReader{remaining: 72}
 	f.cfg.Store = store.New(f.d, store.Config{Now: fixtureTime, Rand: limited})
 	s := &sibling{businesses: map[string]map[string]any{}}
 	ids := []string{}

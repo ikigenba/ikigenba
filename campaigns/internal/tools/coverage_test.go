@@ -33,14 +33,14 @@ func expectedCampaign(c store.Campaign) Campaign {
 	return Campaign{c.ID, c.Name, c.Description, c.Channels, c.Destination, timeText(c.Created), c.CreatedUserID, c.CreatedUserEmail, c.Deleted}
 }
 func expectedRecord(p store.Piece) PieceRecord {
-	return PieceRecord{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, timeText(p.Created), timeText(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, timeText(p.Dropped), p.DroppedUserID, p.DroppedUserEmail}
+	return PieceRecord{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.TrackingID, timeText(p.Created), timeText(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, timeText(p.Dropped), p.DroppedUserID, p.DroppedUserEmail}
 }
 func expectedMember(r store.MemberRow) Member {
 	ps := []Piece{}
 	for _, r := range r.Pieces {
 		p := r.Piece
 		e := r.Engagement
-		ps = append(ps, Piece{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, timeText(p.Created), timeText(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, timeText(p.Dropped), p.DroppedUserID, p.DroppedUserEmail, e.Opens, timeText(e.First), timeText(e.Last)})
+		ps = append(ps, Piece{p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.TrackingID, timeText(p.Created), timeText(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, timeText(p.Dropped), p.DroppedUserID, p.DroppedUserEmail, e.Opens, timeText(e.First), timeText(e.Last)})
 	}
 	m := r.Member
 	e := r.Engagement
@@ -66,8 +66,8 @@ func expectBusiness(n int) Business {
 	return Business{fmt.Sprintf("business %d", n), []string{"alias"}, "street", "city", "state", "zip", "county", "phone", "mgreenly+fake01@gmail.com", []Person{{"person", "owner"}}}
 }
 
-// R-T621-QVNT R-3K95-BYL5 R-GKP2-TSCU R-T8HU-IF57 R-3QCN-8TAM
-// R-41BQ-OQYV R-42JN-2IPK R-3YVX-X7HH R-2VV5-OJR9 R-2X32-2BHY R-2YAY-G38N
+// R-T621-QVNT R-WKU5-Z6JD R-WM22-CYA2 R-T8HU-IF57 R-XE3R-5OC1
+// R-41BQ-OQYV R-42JN-2IPK R-WS5K-9SZJ R-XNUY-7U9L R-XP2U-LM0A R-XQAQ-ZDQZ
 func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2)}}
@@ -145,14 +145,14 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	rows := decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit}))
 	p := r1.Pieces[0].Piece
 	wantNext = (paging.Token{Tool: "merge_list"}).Encode(timeText(p.Created), id(1))
-	equal(t, rows, MergeList{[]MergeRow{{p.ID, id(1), "mail", "delivered", true, f.cfg.LinkPrefix + p.Token, expectBusiness(1)}}, &wantNext})
+	equal(t, rows, MergeList{[]MergeRow{{p.ID, id(1), "mail", "delivered", true, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(1)}}, &wantNext})
 	calls := s.calls()[before:]
 	equal(t, len(calls), 1)
 	equal(t, calls[0].Args, map[string]string{"candidate": id(1)})
 	before = len(s.calls())
 	rows = decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit, Page: rows.Next}))
 	p = r2.Pieces[0].Piece
-	equal(t, rows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, expectBusiness(2)}}})
+	equal(t, rows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(2)}}})
 	calls = s.calls()[before:]
 	equal(t, len(calls), 1)
 	equal(t, calls[0].Args, map[string]string{"candidate": id(2)})
@@ -160,7 +160,7 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	delete(s.businesses, id(2))
 	s.mu.Unlock()
 	missingRows := decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit, Page: &wantNext}))
-	equal(t, missingRows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, Business{Names: []string{}, People: []Person{}}}}})
+	equal(t, missingRows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, Business{Names: []string{}, People: []Person{}}}}})
 
 	f.flush()
 	expected := setup(t)
@@ -264,7 +264,7 @@ func TestThirtyCampaignsOrderedWithCounts(t *testing.T) {
 	equal(t, decode[CampaignList](t, f.ok("campaigns", CampaignsArgs{Page: page.Next})), CampaignList{Campaigns: want[paging.DefaultLimit:]})
 }
 
-// R-T8HU-IF57 R-3SSG-0CS0 R-3V88-RW9E
+// R-T8HU-IF57 R-XGJJ-X7TF R-XIZC-ORAT
 func TestBusinessEligibilityMergedAndProspectListOrder(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{}}
@@ -324,14 +324,14 @@ func TestBusinessEligibilityMergedAndProspectListOrder(t *testing.T) {
 	equal(t, decode[AddedMember](t, f.ok("add_member", MemberArgs{k2.ID, id(2)})), AddedMember{Member: original, Skipped: []Skip{}})
 }
 
-// R-TFT8-T1LD R-TI91-KL2R
+// R-WOHV-4HRG R-TI91-KL2R
 func TestEditValuesAndDeletedDependents(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1)}}
 	f.sibling(s, "candidates")
 	f.start()
 	k := f.create("mail")
-	name, destination := "new name", "https://other.example.test/changed"
+	name, destination := "new name", "https://michaelgreenly.dev/changed"
 	edited := decode[CampaignChange](t, f.ok("edit_campaign", EditArgs{Campaign: k.ID, Name: &name, Destination: &destination}))
 	k.Name = name
 	k.Destination = destination
@@ -352,7 +352,7 @@ func TestEditValuesAndDeletedDependents(t *testing.T) {
 	f.refuse("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail"}, RefusalNotFound, RefuseNotFound)
 }
 
-// R-QSYM-B662
+// R-WULD-1CGX
 func TestSiblingIsolationAndArtifactOrder(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2)}}
@@ -368,7 +368,7 @@ func TestSiblingIsolationAndArtifactOrder(t *testing.T) {
 	cases := []struct {
 		name string
 		args any
-	}{{"campaigns", CampaignsArgs{}}, {"campaign", CampaignArgs{Campaign: k.ID}}, {"create_campaign", CreateArgs{Name: "another", Channels: []string{"mail"}, Destination: "https://example.test/"}}, {"edit_campaign", EditArgs{Campaign: k.ID}}, {"delete_campaign", DeleteArgs{empty.ID}}, {"reject", RejectArgs{k.ID, id(1), "why"}}, {"drop", PieceArgs{a.Member.Pieces[0].ID}}, {"deliver", PieceArgs{b.Member.Pieces[0].ID}}, {"deliver_channel", ChannelArgs{k.ID, "email"}}, {"remove_material", RemoveArgs{k.ID, "path"}}, {"engagement", EngagementArgs{Campaign: k.ID, Candidate: id(1)}}}
+	}{{"campaigns", CampaignsArgs{}}, {"campaign", CampaignArgs{Campaign: k.ID}}, {"create_campaign", CreateArgs{Name: "another", Channels: []string{"mail"}, Destination: "https://michaelgreenly.dev/"}}, {"edit_campaign", EditArgs{Campaign: k.ID}}, {"delete_campaign", DeleteArgs{empty.ID}}, {"reject", RejectArgs{k.ID, id(1), "why"}}, {"drop", PieceArgs{a.Member.Pieces[0].ID}}, {"deliver", PieceArgs{b.Member.Pieces[0].ID}}, {"deliver_channel", ChannelArgs{k.ID, "email"}}, {"remove_material", RemoveArgs{k.ID, "path"}}, {"engagement", EngagementArgs{Campaign: k.ID, Candidate: id(1)}}, {"tracking_ids", TrackingIDsArgs{Campaign: k.ID}}, {"tracking_id", TrackingIDArgs{a.Member.Pieces[0].TrackingID}}, {"tracking_visits", TrackingListArgs{TrackingID: a.Member.Pieces[0].TrackingID}}, {"tracking_calls", TrackingListArgs{TrackingID: a.Member.Pieces[0].TrackingID}}, {"unknown_codes", UnknownCodesArgs{}}, {"create_tracking_ids", CreateTrackingIDsArgs{[]NewTrackingID{{Label: "ad"}}}}, {"edit_tracking_id", EditTrackingIDArgs{TrackingID: a.Member.Pieces[0].TrackingID}}}
 	for _, c := range cases {
 		f.ok(c.name, c.args)
 		equal(t, len(s.calls()), cn)
@@ -386,7 +386,7 @@ func TestSiblingIsolationAndArtifactOrder(t *testing.T) {
 	}
 }
 
-// R-2VV5-OJR9 R-2YAY-G38N
+// R-XNUY-7U9L R-XQAQ-ZDQZ
 func TestProspectListAndBatchMatchTrailHelpers(t *testing.T) {
 	f := setup(t)
 	s := &sibling{}

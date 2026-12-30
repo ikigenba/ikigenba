@@ -34,6 +34,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/cli"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
+	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
@@ -210,7 +211,44 @@ func integrationServices(t *testing.T, path string, entries map[string]string, a
 	}
 }
 
+// integrationHome and integrationPage are the homepage and another page of its site.
+var (
+	integrationHome = settings.Defaults().DefaultDestination
+	integrationPage = integrationHome + "offer"
+)
+
+// integrationSite stands in for the owner's site and keeps what it was asked.
+type integrationSite struct {
+	mu     sync.Mutex
+	asked  []string
+	answer func(*http.Request) (int, error)
+}
+
+func (s *integrationSite) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	s.asked = append(s.asked, r.Method+" "+r.URL.String())
+	answer := s.answer
+	s.mu.Unlock()
+	status := http.StatusOK
+	if answer != nil {
+		var err error
+		if status, err = answer(r); err != nil {
+			return nil, err
+		}
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("page")), Request: r}, nil
+}
+
+func (s *integrationSite) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.asked...)
+}
+
 type integrationOptions struct {
+	site                                *integrationSite
+	nilHTTP                             bool
+	checkAfter                          func(time.Duration) <-chan time.Time
 	socketDir                           string
 	acceptNotify, noNotify, unsetNotify bool
 	dir, path                           string
@@ -250,6 +288,9 @@ type integrationRun struct {
 	bus         *events.Capture
 	out, err    integrationBuffer
 	keys, unset []string
+	site        *integrationSite
+	answered    map[string]bool
+	refused     map[string]bool
 	sent        []string
 	inherit     int
 	mu          sync.Mutex
@@ -260,7 +301,10 @@ type integrationRun struct {
 func startIntegration(t *testing.T, o integrationOptions) *integrationRun {
 	t.Helper()
 	t.Setenv(services.Variable, o.path)
-	r := &integrationRun{t: t, dir: o.dir, capture: &telemetry.Capture{}, bus: &events.Capture{}, done: make(chan int, 1)}
+	r := &integrationRun{t: t, dir: o.dir, capture: &telemetry.Capture{}, bus: &events.Capture{}, done: make(chan int, 1), site: o.site, answered: map[string]bool{}, refused: map[string]bool{}}
+	if r.site == nil {
+		r.site = &integrationSite{}
+	}
 	if r.dir == "" {
 		r.dir = t.TempDir()
 	}
@@ -307,6 +351,13 @@ func startIntegration(t *testing.T, o integrationOptions) *integrationRun {
 	p.SweepAfter = o.sweepAfter
 	if p.SweepAfter == nil {
 		p.SweepAfter = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	}
+	p.CheckAfter = o.checkAfter
+	if p.CheckAfter == nil {
+		p.CheckAfter = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	}
+	if !o.nilHTTP {
+		p.HTTP = &http.Client{Transport: r.site}
 	}
 	if o.emptyDir {
 		p.Dir = ""
@@ -464,6 +515,7 @@ func (r *integrationRun) call(name string, args any, into any) {
 	if result.IsError() {
 		r.t.Fatalf("%s refused: %s", name, b)
 	}
+	r.answered[name] = true
 	if into != nil {
 		var env struct {
 			Content json.RawMessage `json:"structuredContent"`
@@ -489,15 +541,21 @@ func (r *integrationRun) refuse(name string, args any, word string) {
 	if !result.IsError() || !strings.Contains(string(b), word) {
 		r.t.Fatalf("%s expected %s refusal: %s", name, word, b)
 	}
+	r.refused[name] = true
 }
 func (r *integrationRun) request(method, path, user, id string, headers map[string]string) (int, http.Header) {
+	r.t.Helper()
+	status, header, _ := r.send(method, path, "", user, id, headers)
+	return status, header
+}
+func (r *integrationRun) send(method, path, body, user, id string, headers map[string]string) (int, http.Header, string) {
 	r.t.Helper()
 	if id != "" {
 		r.mu.Lock()
 		r.sent = append(r.sent, id)
 		r.mu.Unlock()
 	}
-	req, e := http.NewRequestWithContext(context.Background(), method, r.base+path, nil)
+	req, e := http.NewRequestWithContext(context.Background(), method, r.base+path, strings.NewReader(body))
 	if e != nil {
 		r.t.Fatal(e)
 	}
@@ -517,19 +575,19 @@ func (r *integrationRun) request(method, path, user, id string, headers map[stri
 	if e != nil {
 		r.t.Fatal(e)
 	}
-	_, e = io.Copy(io.Discard, res.Body)
+	answer, e := io.ReadAll(res.Body)
 	if e != nil {
 		r.t.Error(e)
 	}
 	if e = res.Body.Close(); e != nil {
 		r.t.Error(e)
 	}
-	return res.StatusCode, res.Header
+	return res.StatusCode, res.Header, string(answer)
 }
 func (r *integrationRun) create(name string) tools.Campaign {
 	r.t.Helper()
 	var c tools.Campaign
-	r.call("create_campaign", map[string]any{"name": name, "description": name, "channels": []string{"mail"}, "destination": "https://destination.test/"}, &c)
+	r.call("create_campaign", map[string]any{"name": name, "description": name, "channels": []string{"mail"}, "destination": integrationPage}, &c)
 	return c
 }
 func integrationTree(t *testing.T, d string) {
@@ -804,7 +862,7 @@ func integrationToken(t *testing.T, link string) string {
 	return token
 }
 
-// R-5BD2-EN8H R-POTZ-2NHP R-PQ1V-GF8E R-2PRN-RP1S R-4B2X-QWWF R-GMS2-C1J8 R-D6X2-J44K R-D84Y-WVV9 R-D9CV-ANLY R-4CAU-4ON4 R-4DIQ-IGDT R-4EQM-W84I R-Q4PI-PC2I
+// R-UVV6-UNGN R-YC8X-V93H R-WVT9-F47M R-WY92-6NP0 R-2PRN-RP1S R-WZGY-KFFP R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-XRIN-D5HO R-X5KG-HA56 R-XSQJ-QX8D R-YEOQ-MSKV R-Q4PI-PC2I
 func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake, artifactsFake := newIntegrationFake(t, false), newIntegrationFake(t, true)
 	markers := []string{}
@@ -816,7 +874,9 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake.business["people"] = []map[string]string{{"name": marker(), "role": marker()}}
 	phone := "8765432109"
 	candidatesFake.business["phone"] = phone
-	name, desc, destination, label := marker(), marker(), "https://"+marker()+".example/", marker()
+	name, desc, destination, label := marker(), marker(), integrationHome+marker(), marker()
+	trackingLabel, trackingPage, otherLabel, otherPage := marker(), integrationHome+marker(), marker(), integrationHome+marker()
+	brokenPage, unknownCode, pageReferrer := integrationHome+marker(), marker(), marker()
 	visitHeaders := map[string]string{"User-Agent": marker(), "Referer": marker(), "X-Real-IP": marker()}
 	queryMarker := marker()
 	candidatesFake.failureText = strings.Join(append(append([]string{}, markers...), phone), " ")
@@ -841,12 +901,19 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	}()
 	t.Cleanup(func() { _ = otherListener.Close(); <-otherDone })
 	entries := map[string]string{"candidates": candidatesFake.socket, "artifacts": artifactsFake.socket}
-	for _, n := range []string{"auth", "telemetry", "mcp", "repos", "sites", "scripts", "events", "cron", "home", "webhooks", "prompts", "connections", "gdrive", "gmail", "scrapes", "dummy"} {
+	for _, n := range []string{"auth", "telemetry", "mcp", "repos", "sites", "scripts", "events", "cron", "home", "webhooks", "prompts", "connections", "gdrive", "gmail", "scrapes", "ledger", "accounts", "sessions", "scheduler", "dummy"} {
 		entries[n] = otherListener.Addr().String()
 	}
 	path := filepath.Join(t.TempDir(), "services")
 	integrationServices(t, path, entries, "")
-	r := startIntegration(t, integrationOptions{path: path})
+	site := &integrationSite{answer: func(r *http.Request) (int, error) {
+		if r.URL.String() == brokenPage {
+			return http.StatusInternalServerError, nil
+		}
+		return http.StatusOK, nil
+	}}
+	timer := newIntegrationTimer(time.Minute)
+	r := startIntegration(t, integrationOptions{path: path, site: site, checkAfter: timer.after})
 	r.http.Transport = integrationHeaderTransport{r.http.Transport}
 	var campaign tools.Campaign
 	r.call("create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{"mail", "email"}, "destination": destination}, &campaign)
@@ -893,10 +960,28 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	for _, row := range emailMerge.Rows {
 		tokens = append(tokens, integrationToken(t, row.Link))
 	}
+	var made tools.TrackingIDsMade
+	r.call("create_tracking_ids", map[string]any{"tracking_ids": []map[string]any{{"candidate": "cand_0000000000000007", "label": trackingLabel, "page": trackingPage}, {"label": otherLabel, "page": otherPage}}}, &made)
+	ad, letter := made.TrackingIDs[1], made.TrackingIDs[0]
+	tokens = append(tokens, ad.Code, letter.Code)
+	for _, token := range tokens {
+		if !strings.ContainsAny(token, "ghijklmnopqrstuvwxyz") {
+			t.Fatalf("token %q could be hidden in hexadecimal", token)
+		}
+	}
+	r.call("edit_tracking_id", map[string]any{"tracking_id": ad.ID, "label": trackingLabel, "page": trackingPage}, nil)
+	r.call("tracking_ids", map[string]any{"candidate": "cand_0000000000000007"}, nil)
+	r.call("tracking_id", map[string]any{"tracking_id": letter.ID}, nil)
+	r.refuse("create_tracking_ids", map[string]any{"tracking_ids": []map[string]any{{"label": otherLabel, "page": brokenPage}}}, tools.RefusePageStatus)
+	r.refuse("edit_campaign", map[string]any{"campaign": id, "destination": brokenPage}, tools.RefusePageStatus)
+	r.refuse("create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{"mail"}, "destination": brokenPage}, tools.RefusePageStatus)
+	// This campaign leads to the homepage, which only a pass asks for.
+	r.call("create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{"mail"}}, nil)
 	for _, tc := range []struct {
 		name string
 		args any
 	}{
+		{"tracking_ids", map[string]any{"limit": 0}}, {"tracking_id", map[string]any{"tracking_id": "bad"}}, {"create_tracking_ids", map[string]any{"tracking_ids": []map[string]any{}}}, {"edit_tracking_id", map[string]any{"tracking_id": "bad", "label": otherLabel}}, {"tracking_visits", map[string]any{"tracking_id": "bad"}}, {"tracking_calls", map[string]any{"tracking_id": "bad"}}, {"unknown_codes", map[string]any{"limit": 0}},
 		{"campaigns", map[string]any{"limit": 0}}, {"campaign", map[string]any{"campaign": "bad"}}, {"create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{}, "destination": destination}}, {"edit_campaign", map[string]any{"campaign": "bad", "name": name, "description": desc, "destination": destination}}, {"delete_campaign", map[string]any{"campaign": "bad"}}, {"add_prospect_list", map[string]any{"campaign": "bad", "prospect_list": "pl_0000000000000001"}}, {"add_member", map[string]any{"campaign": "bad", "candidate": "cand_0000000000000001"}}, {"add_members", map[string]any{"campaign": "bad", "candidates": []string{"cand_0000000000000001"}}}, {"reject", map[string]any{"campaign": "bad", "candidate": "cand_0000000000000001", "why": "no"}}, {"drop", map[string]any{"piece": "bad"}}, {"deliver", map[string]any{"piece": "bad"}}, {"deliver_channel", map[string]any{"campaign": "bad", "channel": "mail"}}, {"add_material", map[string]any{"campaign": "bad", "path": "material", "label": label}}, {"remove_material", map[string]any{"campaign": "bad", "path": "material"}}, {"merge_list", map[string]any{"campaign": "bad", "channel": "mail"}}, {"engagement", map[string]any{}},
 	} {
 		r.refuse(tc.name, tc.args, "")
@@ -911,6 +996,8 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake.mu.Unlock()
 	type expectedVisit struct{ campaign, piece string }
 	visits := map[string]expectedVisit{}
+	trackingVisits := map[string]string{}
+	statuses := map[string]int64{}
 	requests := map[string]integrationRequest{}
 	for i, candidate := range []string{"cand_0000000000000001", "cand_0000000000000002", "cand_0000000000000003", "cand_0000000000000004"} {
 		row := rows[candidate]
@@ -930,7 +1017,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 				t.Fatal(status)
 			}
 			visits[q] = expectedVisit{id, row.Piece}
-			requests[q] = integrationRequest{Method: method, Path: p, ID: q, User: user}
+			requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q, User: user}
 		}
 	}
 	// A repeated open is a separate visit.
@@ -940,11 +1027,58 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		t.Fatal(status)
 	}
 	visits["visit-repeat"] = expectedVisit{id, rows["cand_0000000000000001"].Piece}
-	requests["visit-repeat"] = integrationRequest{Method: "GET", Path: "/t/" + token, ID: "visit-repeat"}
-	for i, tc := range []struct{ method, path string }{{"GET", "/t/unknown"}, {"HEAD", "/t/unknown"}, {"GET", "/t/" + deletedToken}, {"HEAD", "/t/" + deletedToken}, {"POST", "/t/" + token}, {"GET", "/t/" + token + "/x"}, {"GET", "/t/"}} {
+	requests["visit-repeat"] = integrationRequest{Method: "GET", Path: "/t/", ID: "visit-repeat"}
+	for _, method := range []string{"GET", "HEAD"} {
+		q := "visit-deleted-" + method
+		if status, header := r.request(method, "/t/"+deletedToken+"?r="+queryMarker, "", q, visitHeaders); status != 302 || header.Get("Location") != integrationHome {
+			t.Errorf("deleted campaign %d %v", status, header)
+		}
+		visits[q] = expectedVisit{doomed.ID, doomedMerge.Rows[0].Piece}
+		requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q}
+		q = "visit-tracking-" + method
+		if status, header := r.request(method, "/t/"+ad.Code+"?r="+queryMarker, "", q, visitHeaders); status != 302 || header.Get("Location") != trackingPage {
+			t.Errorf("tracking id %d %v", status, header)
+		}
+		trackingVisits[q] = ad.ID
+		requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q}
+	}
+	const callTimes = `"start":"2026-10-08T15:00:00Z","confirmed":"2026-10-05T08:00:00Z"`
+	for i, tc := range []struct {
+		path, body, want string
+		visit            expectedVisit
+		tracking         string
+	}{
+		{"/visitor/visit", fmt.Sprintf(`{"code":%q,"referrer":%q}`, token, pageReferrer), fmt.Sprintf(`{"known":true,"destination":%q}`, destination), expectedVisit{id, rows["cand_0000000000000001"].Piece}, ""},
+		{"/visitor/visit", fmt.Sprintf(`{"code":%q,"referrer":%q}`, letter.Code, pageReferrer), fmt.Sprintf(`{"known":true,"destination":%q}`, trackingPage), expectedVisit{}, letter.ID},
+		{"/visitor/visit", fmt.Sprintf(`{"code":%q,"referrer":%q}`, unknownCode, pageReferrer), fmt.Sprintf(`{"known":false,"destination":%q}`, integrationHome), expectedVisit{}, ""},
+		{"/calls", fmt.Sprintf(`{"call":"booking-1","code":%q,%s}`, letter.Code, callTimes), `{"known":true}`, expectedVisit{}, ""},
+		{"/calls", fmt.Sprintf(`{"call":"booking-2","code":%q,%s}`, unknownCode, callTimes), `{"known":false}`, expectedVisit{}, ""},
+		{"/tracking", fmt.Sprintf(`{"codes":[%q,%q]}`, letter.Code, unknownCode), fmt.Sprintf(`{"tracking":[{"code":%q,"id":%q,"candidate":"cand_0000000000000007","label":%q}]}`, letter.Code, letter.ID, trackingLabel), expectedVisit{}, ""},
+		{"/visitor/visit", fmt.Sprintf(`{"referrer":%q}`, pageReferrer), "", expectedVisit{}, ""},
+		{"/calls", fmt.Sprintf(`{"call":%q,"code":%q}`, unknownCode, letter.Code), "", expectedVisit{}, ""},
+		{"/tracking", fmt.Sprintf(`{"codes":%q}`, letter.Code), "", expectedVisit{}, ""},
+	} {
+		q := fmt.Sprintf("told-%d", i)
+		want := 200
+		if tc.want == "" {
+			want = 400
+		}
+		if status, _, body := r.send("POST", tc.path, tc.body, "", q, visitHeaders); status != want || body != tc.want {
+			t.Errorf("%s %s: %d %s", tc.path, tc.body, status, body)
+		}
+		statuses[q] = int64(want)
+		requests[q] = integrationRequest{Method: "POST", Path: tc.path, ID: q}
+		if tc.visit != (expectedVisit{}) {
+			visits[q] = tc.visit
+		}
+		if tc.tracking != "" {
+			trackingVisits[q] = tc.tracking
+		}
+	}
+	for i, tc := range []struct{ method, path string }{{"GET", "/t/unknown"}, {"HEAD", "/t/unknown"}, {"GET", "/t/" + strings.Repeat("a", 26)}, {"GET", "/t/" + unknownCode}, {"GET", "/t/%47" + unknownCode[1:]}, {"GET", "/t/" + unknownCode + "%2F" + unknownCode}, {"GET", "/t%2F" + unknownCode}, {"POST", "/t/" + unknownCode}, {"POST", "/t/" + token}, {"GET", "/t/" + token + "/x"}, {"GET", "/t/" + token + "a"}, {"GET", "/t/"}} {
 		q := fmt.Sprintf("no-visit-%d", i)
 		r.request(tc.method, tc.path+"?r="+queryMarker, "", q, visitHeaders)
-		requests[q] = integrationRequest{Method: tc.method, Path: tc.path, ID: q}
+		requests[q] = integrationRequest{Method: tc.method, Path: "/t/", ID: q}
 	}
 	for i, p := range []string{"/", "/campaigns/" + id, "/tools", "/about", "/missing"} {
 		q := fmt.Sprintf("page-%d", i)
@@ -962,6 +1096,32 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	requests["guest-mcp"] = integrationRequest{Method: "POST", Path: "/mcp", ID: "guest-mcp"}
 	r.request("GET", "/declarations", "", "declarations", nil)
 	requests["declarations"] = integrationRequest{Method: "GET", Path: "/declarations", ID: "declarations"}
+	var kept tools.TrackingVisits
+	r.call("tracking_visits", map[string]any{"tracking_id": letter.ID}, &kept)
+	if len(kept.Visits) != 1 || kept.Visits[0].Referrer != pageReferrer || kept.Visits[0].UserAgent != visitHeaders["User-Agent"] || kept.Visits[0].Address != visitHeaders["X-Real-IP"] {
+		t.Errorf("the markers were not kept: %+v", kept)
+	}
+	var booked tools.TrackingCalls
+	r.call("tracking_calls", map[string]any{"tracking_id": letter.ID}, &booked)
+	if len(booked.Calls) != 1 {
+		t.Errorf("calls %+v", booked)
+	}
+	var unknown tools.UnknownCodes
+	r.call("unknown_codes", map[string]any{}, &unknown)
+	counts := map[string]int{}
+	for _, c := range unknown.Codes {
+		counts[c.Code] = c.Count
+	}
+	if counts[unknownCode] != 4 {
+		t.Errorf("unknown codes %+v", unknown)
+	}
+	timer.next(t) <- integrationTime
+	timer.next(t)
+	for _, entry := range tools.Catalog() {
+		if !r.answered[entry.Name] || !r.refused[entry.Name] {
+			t.Errorf("%s answered %t refused %t", entry.Name, r.answered[entry.Name], r.refused[entry.Name])
+		}
+	}
 	if code := r.stop(); code != 0 {
 		t.Fatal(code)
 	}
@@ -971,6 +1131,21 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	if len(candidatesFake.snapshot()) == 0 || len(artifactsFake.snapshot()) != 2 {
 		t.Fatal("sibling fakes not exercised")
 	}
+	set := map[string]bool{}
+	for _, page := range []string{destination, trackingPage, otherPage, brokenPage, integrationHome} {
+		set["GET "+page] = false
+	}
+	for _, request := range site.requests() {
+		if _, ok := set[request]; !ok {
+			t.Errorf("asked for %s", request)
+		}
+		set[request] = true
+	}
+	for request, asked := range set {
+		if !asked {
+			t.Errorf("never asked for %s", request)
+		}
+	}
 	if r.out.Len() != 0 || r.err.Len() != 0 {
 		t.Fatalf("streams %s %s", r.out.String(), r.err.String())
 	}
@@ -978,10 +1153,10 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	bus := r.bus.Events()
 	byRequest := map[string][]telemetry.Event{}
 	closed := map[string]bool{}
-	for _, n := range []string{"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "event.lost", "sibling.called", "campaign.member.added", "campaign.member.rejected", "campaign.piece.delivered", "campaign.member.opened", "campaign.visited"} {
+	for _, n := range []string{"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "event.lost", "sibling.called", "campaign.member.added", "campaign.member.rejected", "campaign.piece.delivered", "campaign.member.opened", "campaign.visited", "tracking_id.opened", "tracking_id.visited"} {
 		closed[n] = true
 	}
-	visitCounts := map[string]int{}
+	visitCounts, trackingCounts := map[string]int{}, map[string]int{}
 	for _, event := range trail {
 		if !closed[event.Name] {
 			t.Errorf("unrecognized event %+v", event)
@@ -992,12 +1167,23 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		if event.Name == "sibling.called" && event.Attrs["target"] != "candidates" && event.Attrs["target"] != "artifacts" {
 			t.Error("other sibling", event)
 		}
+		if event.Name == "tracking_id.visited" {
+			trackingCounts[event.RequestID]++
+			if want, ok := trackingVisits[event.RequestID]; !ok || event.User != "" || !reflect.DeepEqual(event.Attrs, telemetry.Attrs{"tracking_id": want}) {
+				t.Errorf("tracking id visited %+v", event)
+			}
+		}
 		if event.Name == "campaign.visited" {
 			visitCounts[event.RequestID]++
 			want, ok := visits[event.RequestID]
 			if !ok || event.User != "" || !reflect.DeepEqual(event.Attrs, telemetry.Attrs{"campaign": want.campaign, "piece": want.piece}) {
 				t.Errorf("visited %+v", event)
 			}
+		}
+	}
+	for q := range trackingVisits {
+		if trackingCounts[q] != 1 {
+			t.Errorf("visit %s count %d", q, trackingCounts[q])
 		}
 	}
 	for q := range visits {
@@ -1019,6 +1205,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			t.Errorf("sent request %s pair: started %d finished %d", q, starts, finishes)
 		}
 	}
+	guestEvents := map[string]bool{"campaign.visited": true, "campaign.member.opened": true, "tracking_id.visited": true, "tracking_id.opened": true}
 	for q, es := range byRequest {
 		first, last := es[0], es[len(es)-1]
 		if first.Name != "request.started" || last.Name != "request.finished" {
@@ -1033,7 +1220,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			if event.Name == "request.finished" {
 				finishes++
 			}
-			if event.Name != "campaign.visited" && event.Name != "campaign.member.opened" && event.User != first.User {
+			if !guestEvents[event.Name] && event.User != first.User {
 				t.Errorf("request user %+v", event)
 			}
 		}
@@ -1057,7 +1244,9 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			if q == "declarations" {
 				status = 200
 			}
-
+			if told, ok := statuses[q]; ok {
+				status = told
+			}
 			if last.Attrs["status"] != status {
 				t.Errorf("request status %s %+v want %d", q, last, status)
 			}
@@ -1067,6 +1256,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	}
 	changeKeys := map[string][]string{"campaign.member.added": {"campaign", "candidate", "prospect_list"}, "campaign.member.rejected": {"campaign", "candidate", "reason"}, "campaign.piece.delivered": {"campaign", "candidate", "piece", "channel", "how"}}
 	changeKeys["campaign.member.opened"] = []string{"campaign", "candidate", "at"}
+	changeKeys["tracking_id.opened"] = []string{"tracking_id", "candidate", "at"}
 	changes := []telemetry.Event{}
 	for _, event := range trail {
 		if _, ok := changeKeys[event.Name]; ok {
@@ -1093,7 +1283,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			if !matched[j] && event.Name == change.Name && event.RequestID == change.RequestID && event.User == change.User && reflect.DeepEqual(map[string]any(event.Attrs), map[string]any(change.Attrs)) {
 				matched[j] = true
 				found = true
-				if change.Name != "campaign.member.opened" && (event.Cause != "evt_8c3f1a6e2d9b4075" || event.Depth != 2) {
+				if !guestEvents[change.Name] && (event.Cause != "evt_8c3f1a6e2d9b4075" || event.Depth != 2) {
 					t.Errorf("cause/depth %+v", event)
 				}
 				break
@@ -1102,7 +1292,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		if !found {
 			t.Errorf("no matching bus %+v", change)
 		}
-		if change.Name == "campaign.member.opened" {
+		if guestEvents[change.Name] {
 			continue
 		}
 		seenChange, seenCall := false, false
@@ -1144,37 +1334,23 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			t.Errorf("%s sibling trail=%v requests=%v", target, actual, want)
 		}
 	}
-	secrets := append(append([]string{}, markers...), phone)
+	secrets := append(append(append([]string{}, markers...), phone), tokens...)
 	for _, event := range trail {
 		b, e := json.Marshal(event)
 		if e != nil {
 			t.Fatal(e)
 		}
 		integrationNoSecrets(t, b, secrets)
-		if event.Name == "request.started" {
-			copyEvent := event
-			copyEvent.Attrs = telemetry.Attrs{}
-			for k, v := range event.Attrs {
-				if k != "path" {
-					copyEvent.Attrs[k] = v
-				}
-			}
-			b, e = json.Marshal(copyEvent)
-			if e != nil {
-				t.Fatal(e)
-			}
-		}
-		integrationNoSecrets(t, b, tokens)
 	}
 	for _, event := range bus {
 		b, e := json.Marshal(event)
 		if e != nil {
 			t.Fatal(e)
 		}
-		integrationNoSecrets(t, b, append(secrets, tokens...))
+		integrationNoSecrets(t, b, secrets)
 	}
-	integrationNoSecrets(t, r.out.Bytes(), append(secrets, tokens...))
-	integrationNoSecrets(t, r.err.Bytes(), append(secrets, tokens...))
+	integrationNoSecrets(t, r.out.Bytes(), secrets)
+	integrationNoSecrets(t, r.err.Bytes(), secrets)
 }
 func integrationNoSecrets(t *testing.T, b []byte, secrets []string) {
 	t.Helper()
@@ -1226,7 +1402,7 @@ func TestRunIntegrationConcurrentRandom(t *testing.T) {
 			args := map[string]any{}
 			if i%3 == 1 {
 				name = "create_campaign"
-				args = map[string]any{"name": "concurrent", "channels": []string{"mail"}, "destination": "https://destination.test/"}
+				args = map[string]any{"name": "concurrent", "channels": []string{"mail"}, "destination": integrationPage}
 			}
 			result, err := r.callAs(name, args, identity.Caller{UserID: "owner", Email: "mgreenly+fake01@gmail.com"})
 			if err != nil {
@@ -1267,16 +1443,25 @@ func (s *integrationBusSink) Deliver(ctx context.Context, e events.Event) error 
 	return nil
 }
 
-// R-XSDJ-PDX1 R-XYH1-M8MI R-PW5D-D9XV
+type integrationDownBus struct{}
+
+func (integrationDownBus) Deliver(context.Context, events.Event) error { return errors.New("bus down") }
+
+// R-XSDJ-PDX1 R-XYH1-M8MI R-GR25-SY1V
 func TestRunIntegrationRejectedBusKeepsTrail(t *testing.T) {
 	f := newIntegrationFake(t, false)
 	path := filepath.Join(t.TempDir(), "services")
 	integrationServices(t, path, map[string]string{"candidates": f.socket}, "")
-	var changes [2][]telemetry.Event
+	var changes [3][]telemetry.Event
 	sharedSocketDir := integrationSocketDir(t)
-	for i := range 2 {
+	for i := range 3 {
 		sink := &integrationBusSink{reject: i == 1, delivered: make(chan events.Event, 10)}
-		r := startIntegration(t, integrationOptions{path: path, bus: sink, socketDir: sharedSocketDir})
+		options := integrationOptions{path: path, bus: sink, socketDir: sharedSocketDir}
+		if i == 2 {
+			// The emitter tries this one again until the drain ends.
+			options.bus, options.env = integrationDownBus{}, map[string]string{"DRAIN_SECONDS": "1"}
+		}
+		r := startIntegration(t, options)
 		call := func(q, name string, args any, into any) {
 			t.Helper()
 			result, err := r.callAs(name, args, identity.Caller{UserID: "owner", Email: "mgreenly+fake01@gmail.com", RequestID: q})
@@ -1297,7 +1482,7 @@ func TestRunIntegrationRejectedBusKeepsTrail(t *testing.T) {
 			}
 		}
 		var c tools.Campaign
-		call("create", "create_campaign", map[string]any{"name": "Bus", "channels": []string{"mail", "email"}, "destination": "https://destination.test/"}, &c)
+		call("create", "create_campaign", map[string]any{"name": "Bus", "channels": []string{"mail", "email"}, "destination": integrationPage}, &c)
 		var added tools.AddedMember
 		call("add", "add_member", map[string]any{"campaign": c.ID, "candidate": "cand_0000000000000001"}, &added)
 		call("deliver", "deliver", map[string]any{"piece": added.Member.Pieces[0].ID}, nil)
@@ -1316,7 +1501,7 @@ func TestRunIntegrationRejectedBusKeepsTrail(t *testing.T) {
 		}
 		trail := r.capture.Events()
 		bus := sink.capture.Events()
-		if len(bus) != 4 {
+		if i != 2 && len(bus) != 4 {
 			t.Fatalf("bus calls %d", len(bus))
 		}
 		lost := map[string][]telemetry.Event{}
@@ -1351,8 +1536,10 @@ func TestRunIntegrationRejectedBusKeepsTrail(t *testing.T) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(changes[0], changes[1]) {
-		t.Errorf("bus delivery changed trail\nsuccess=%+v\nreject=%+v", changes[0], changes[1])
+	for _, down := range changes[1:] {
+		if !reflect.DeepEqual(changes[0], down) {
+			t.Errorf("bus delivery changed trail\nsuccess=%+v\ndown=%+v", changes[0], down)
+		}
 	}
 }
 
@@ -1530,7 +1717,7 @@ func seedIntegrationVisits(t *testing.T, count int, extra bool) (string, map[str
 		}
 	}()
 	st := store.New(d, store.Config{Now: func() time.Time { return now }, Rand: &integrationRandom{}})
-	c, err := st.CreateCampaign(context.Background(), store.Campaign{Name: "seed", CreatedUserID: "owner", Channels: []string{store.ChannelMail}, Destination: "https://destination.test/"})
+	c, err := st.CreateCampaign(context.Background(), store.Campaign{Name: "seed", CreatedUserID: "owner", Channels: []string{store.ChannelMail}, Destination: integrationPage})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1570,8 +1757,10 @@ func seedIntegrationVisits(t *testing.T, count int, extra bool) (string, map[str
 		if _, _, err = st.DeleteCampaign(context.Background(), doomed.ID); err != nil {
 			t.Fatal(err)
 		}
-		delete(expected, "cand_fffffffffffffffe")
 		add(c, "cand_ffffffffffffffff", true)
+		if err = st.MemberTold(context.Background(), store.MemberKey{Campaign: c.ID, Candidate: "cand_ffffffffffffffff"}); err != nil {
+			t.Fatal(err)
+		}
 		delete(expected, "cand_ffffffffffffffff")
 	}
 	if err = d.Write(context.Background(), func(tx *sql.Tx) error {
@@ -1583,14 +1772,17 @@ func seedIntegrationVisits(t *testing.T, count int, extra bool) (string, map[str
 	return dir, expected
 }
 
-type integrationTimer struct{ calls chan chan time.Time }
+type integrationTimer struct {
+	every time.Duration
+	calls chan chan time.Time
+}
 
-func newIntegrationTimer() *integrationTimer {
-	return &integrationTimer{calls: make(chan chan time.Time, 10)}
+func newIntegrationTimer(every time.Duration) *integrationTimer {
+	return &integrationTimer{every: every, calls: make(chan chan time.Time, 10)}
 }
 func (a *integrationTimer) after(d time.Duration) <-chan time.Time {
-	if d != time.Hour {
-		panic("wrong sweep interval")
+	if d != a.every {
+		panic("wrong interval")
 	}
 	c := make(chan time.Time, 1)
 	a.calls <- c
@@ -1602,7 +1794,7 @@ func (a *integrationTimer) next(t *testing.T) chan time.Time {
 	case c := <-a.calls:
 		return c
 	case <-time.After(5 * time.Second):
-		t.Fatal("sweep timer not called")
+		t.Fatal("timer not called")
 		return nil
 	}
 }
@@ -1648,7 +1840,7 @@ func integrationOpened(t *testing.T, trail []telemetry.Event, bus []events.Event
 	}
 }
 
-// R-ZI0H-GSGZ R-QD1K-0939 R-QFHC-RSKN R-PUXG-ZI76
+// R-ZI0H-GSGZ R-QD1K-0939 R-QFHC-RSKN R-X4CK-3IEH
 func TestRunIntegrationHourlySweep(t *testing.T) {
 	for _, extra := range []bool{false, true} {
 		t.Run(fmt.Sprint(extra), func(t *testing.T) {
@@ -1657,8 +1849,9 @@ func TestRunIntegrationHourlySweep(t *testing.T) {
 				count = 2
 			}
 			dir, expected := seedIntegrationVisits(t, count, extra)
-			timer := newIntegrationTimer()
-			r := startIntegration(t, integrationOptions{dir: dir, sweepAfter: timer.after})
+			timer := newIntegrationTimer(time.Hour)
+			// Late enough that a member once told would be told again if being told were not kept.
+			r := startIntegration(t, integrationOptions{dir: dir, sweepAfter: timer.after, now: func() time.Time { return integrationTime.Add(2 * store.RetellAfter) }})
 			first := timer.next(t)
 			first <- integrationTime
 			second := timer.next(t)
@@ -1683,7 +1876,7 @@ func TestRunIntegrationHourlySweep(t *testing.T) {
 // R-QE9G-E0TY R-QGP9-5KBC
 func TestRunIntegrationSweepWaitCancelled(t *testing.T) {
 	dir, _ := seedIntegrationVisits(t, 2*links.SweepBatchSize+1, false)
-	timer := newIntegrationTimer()
+	timer := newIntegrationTimer(time.Hour)
 	r := startIntegration(t, integrationOptions{dir: dir, sweepAfter: timer.after})
 	timer.next(t)
 	if code := r.stop(); code != cli.ExitSuccess {
@@ -1715,7 +1908,7 @@ func (s *integrationCutoffSink) Deliver(ctx context.Context, e events.Event) err
 func TestRunIntegrationStopsRunningSweep(t *testing.T) {
 	dir, _ := seedIntegrationVisits(t, 2*links.SweepBatchSize+1, false)
 	sink := &integrationCutoffSink{entered: make(chan struct{}), release: make(chan struct{})}
-	timer := newIntegrationTimer()
+	timer := newIntegrationTimer(time.Hour)
 	r := startIntegration(t, integrationOptions{dir: dir, sweepAfter: timer.after, bus: sink})
 	timer.next(t) <- integrationTime
 	select {
@@ -1755,14 +1948,14 @@ func TestRunIntegrationStopsRunningSweep(t *testing.T) {
 	integrationOpened(t, r.capture.Events(), sink.capture.Events(), expected)
 }
 
-// R-PR9R-U6Z3 R-PTPK-LQGH
+// R-PR9R-U6Z3 R-X34N-PQNS
 func TestRunIntegrationLiveFirstOpen(t *testing.T) {
 	f := newIntegrationFake(t, false)
 	path := filepath.Join(t.TempDir(), "services")
 	integrationServices(t, path, map[string]string{"candidates": f.socket}, "")
 	r := startIntegration(t, integrationOptions{path: path})
 	var c tools.Campaign
-	r.call("create_campaign", map[string]any{"name": "live first", "channels": []string{"mail", "email"}, "destination": "https://destination.test/"}, &c)
+	r.call("create_campaign", map[string]any{"name": "live first", "channels": []string{"mail", "email"}, "destination": integrationPage}, &c)
 	r.call("add_member", map[string]any{"campaign": c.ID, "candidate": "cand_0000000000000001"}, nil)
 	var mail, email tools.MergeList
 	r.call("merge_list", map[string]any{"campaign": c.ID, "channel": "mail"}, &mail)
@@ -1792,7 +1985,7 @@ func TestRunIntegrationLiveFirstOpen(t *testing.T) {
 	integrationAssertLiveOpened(t, r, c.ID, "cand_0000000000000001", integrationTime, []string{"concurrent-open-0", "concurrent-open-1"})
 }
 
-// R-PTPK-LQGH
+// R-X34N-PQNS
 func TestRunIntegrationEarlierVisitFirstOpen(t *testing.T) {
 	dir, expected := seedIntegrationVisits(t, 1, false)
 	var campaign string

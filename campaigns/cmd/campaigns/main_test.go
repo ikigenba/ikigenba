@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,12 +26,13 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/appkit/version"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/cli"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
 
-// R-B1K4-CN78 R-B2S0-QEXX R-B3ZX-46OM R-B57T-HYFB R-B6FP-VQ60 R-B7NM-9HWP R-B8VI-N9NE
+// R-B1K4-CN78 R-B2S0-QEXX R-B3ZX-46OM R-B57T-HYFB R-B6FP-VQ60 R-B7NM-9HWP R-B8VI-N9NE R-YDGU-90U6
 func TestBinary(t *testing.T) {
 	t.Setenv(services.Variable, "")
 	const commit = "abcdeff01234567890-dirty"
@@ -110,9 +112,25 @@ func TestBinary(t *testing.T) {
 	if e = os.WriteFile(servicePath, serviceBytes, 0600); e != nil {
 		t.Fatal(e)
 	}
+	var asked atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/offer" || r.UserAgent() != checks.UserAgent {
+			t.Errorf("asked for %s as %q", r.URL, r.UserAgent())
+		}
+		asked.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "page")
+	}))
+	defer site.Close()
 	dir := t.TempDir()
 	var campaign string
-	for i, signal := range []os.Signal{syscall.SIGTERM, syscall.SIGINT} {
+	// The third run has a homepage of its own; the first two keep every setting unset.
+	for i, signal := range []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGTERM} {
+		create := map[string]any{"name": "binary campaign", "channels": []string{"mail"}}
+		if i == 2 {
+			dir = t.TempDir()
+			create["destination"] = site.URL + "/offer"
+		}
 		socket := filepath.Join(socketDir, "serve"+string(rune('0'+i)))
 		ln, e := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 		if e != nil {
@@ -133,6 +151,9 @@ func TestBinary(t *testing.T) {
 		cmd.Env = append(append([]string{}, env...), "NOTIFY_SOCKET="+notify)
 		if i == 0 {
 			cmd.Env = append(cmd.Env, services.Variable+"="+servicePath)
+		}
+		if i == 2 {
+			cmd.Env = append(cmd.Env, "CAMPAIGNS_DEFAULT_DESTINATION="+site.URL+"/")
 		}
 		cmd.Dir = dir
 		cmd.ExtraFiles = []*os.File{file}
@@ -167,8 +188,12 @@ func TestBinary(t *testing.T) {
 		hc := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 		client := mcp.NewClient(mcp.ClientConfig{Endpoint: "http://campaigns/mcp", HTTPClient: hc})
 		caller := identity.Caller{UserID: "owner", Email: "mgreenly+fake00@gmail.com", RequestID: "binary-request"}
-		if i == 0 {
-			result, e := client.CallTool(context.Background(), caller, "create_campaign", json.RawMessage(`{"name":"binary campaign","channels":["mail"],"destination":"https://destination.test/"}`))
+		if i != 1 {
+			args, e := json.Marshal(create)
+			if e != nil {
+				t.Fatal(e)
+			}
+			result, e := client.CallTool(context.Background(), caller, "create_campaign", args)
 			if e != nil || result.IsError() {
 				t.Fatal(result, e)
 			}
@@ -182,6 +207,9 @@ func TestBinary(t *testing.T) {
 			campaign = raw.Structured.ID
 			if campaign == "" {
 				t.Fatalf("missing campaign: %s", j)
+			}
+			if i == 2 && (raw.Structured.Destination != site.URL+"/offer" || asked.Load() != 1) {
+				t.Fatalf("page asked for %d times: %s", asked.Load(), j)
 			}
 		}
 		result, e := client.CallTool(context.Background(), caller, "campaigns", nil)

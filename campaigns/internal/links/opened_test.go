@@ -3,7 +3,6 @@ package links_test
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +14,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/trail"
@@ -22,7 +22,7 @@ import (
 
 var _ func(links.Config) http.Handler = links.Handler
 
-// R-U1A5-1NJG
+// R-VSSH-6GHE
 func TestConfigContract(t *testing.T) {
 	f := setup(t)
 	cfg := links.Config(struct {
@@ -30,7 +30,9 @@ func TestConfigContract(t *testing.T) {
 		Telemetry          *telemetry.Writer
 		Events             *events.Emitter
 		DefaultDestination string
-	}{f.st, f.writer, f.emitter, "https://fallback.example/"})
+		Unknown            *links.Limiter
+		Pages              *checks.Checker
+	}{f.st, f.writer, f.emitter, homepage, f.unknown, f.pages})
 	handler := links.Handler
 	answer(t, serve(handler(cfg), "/t/"+f.piece.Token, identity.Caller{}), f.campaign.Destination)
 }
@@ -60,7 +62,7 @@ func memberPieces(t *testing.T, f *fixture) []store.PieceRow {
 	return m.Pieces
 }
 
-// R-U65Q-KQI8 R-U7DM-YI8X
+// R-U65Q-KQI8 R-W1BR-UUO9
 func TestFirstOpenAndOnlyFirstOpen(t *testing.T) {
 	f := setup(t)
 	caller := identity.Caller{UserID: "owner", RequestID: "first-open-request"}
@@ -79,12 +81,12 @@ func TestFirstOpenAndOnlyFirstOpen(t *testing.T) {
 		answer(t, request(t, f, http.MethodGet, "/t/"+p.Piece.Token, nil, &caller), f.campaign.Destination)
 	}
 	for _, item := range []struct{ method, path string }{{http.MethodGet, "/t/" + strings.Repeat("a", 26)}, {http.MethodPost, "/t/" + f.piece.Token}, {http.MethodGet, "/t/"}} {
-		answer(t, request(t, f, item.method, item.path, nil, &caller), "https://fallback.example/")
+		answer(t, request(t, f, item.method, item.path, nil, &caller), homepage)
 	}
 	if err := f.d.Close(); err != nil {
 		t.Fatal(err)
 	}
-	answer(t, request(t, f, http.MethodGet, "/t/"+f.piece.Token, nil, &caller), "https://fallback.example/")
+	answer(t, request(t, f, http.MethodGet, "/t/"+f.piece.Token, nil, &caller), homepage)
 	flushBoth(t, f)
 	if len(f.bus.Events()) != 1 {
 		t.Fatalf("later bus events: %+v", f.bus.Events())
@@ -182,8 +184,9 @@ func blockedSinks(t *testing.T, f *fixture, blockTrail, blockBus bool) (*blocked
 	}
 	f.writer.Shutdown(context.Background(), "test")
 	f.emitter.Shutdown(context.Background())
-	f.writer = telemetry.New(telemetry.Config{Service: "campaigns", Sink: tr, Now: func() time.Time { return f.now }, Rand: strings.NewReader(string(randomFixture(61))), Sleep: func(context.Context, time.Duration) {}})
-	f.emitter = events.New(events.Config{Service: "campaigns", Sink: bus, Emits: trail.Emits(), Now: func() time.Time { return f.now }, Rand: strings.NewReader(string(randomFixture(62))), Sleep: func(context.Context, time.Duration) {}})
+	now := f.now
+	f.writer = telemetry.New(telemetry.Config{Service: "campaigns", Sink: tr, Now: func() time.Time { return now }, Rand: strings.NewReader(string(randomFixture(61))), Sleep: func(context.Context, time.Duration) {}})
+	f.emitter = events.New(events.Config{Service: "campaigns", Sink: bus, Emits: trail.Emits(), Now: func() time.Time { return now }, Rand: strings.NewReader(string(randomFixture(62))), Sleep: func(context.Context, time.Duration) {}})
 	f.h = links.Handler(f.config())
 	t.Cleanup(func() {
 		if blockTrail {
@@ -204,7 +207,7 @@ func blockedSinks(t *testing.T, f *fixture, blockTrail, blockBus bool) (*blocked
 	return tr, bus
 }
 
-// R-U9TF-Q1QB
+// R-XBNY-E4UN
 func TestVisitsAnswerWhileSinksBlock(t *testing.T) {
 	for _, blocks := range []struct{ trail, bus bool }{{true, false}, {false, true}, {true, true}} {
 		t.Run(fmt.Sprintf("%t-%t", blocks.trail, blocks.bus), func(t *testing.T) {
@@ -212,30 +215,66 @@ func TestVisitsAnswerWhileSinksBlock(t *testing.T) {
 			tr, bus := blockedSinks(t, f, blocks.trail, blocks.bus)
 			server := httptest.NewServer(f.h)
 			defer server.Close()
-			client := server.Client()
-			client.Timeout = 5 * time.Second
-			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			var first http.Header
-			for i := range 2 {
-				resp, err := client.Get(server.URL + "/t/" + f.piece.Token)
-				if err != nil {
-					t.Fatal(err)
-				}
-				body, err := io.ReadAll(resp.Body)
-				_ = resp.Body.Close()
-				if err != nil || len(body) != 0 || resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != f.campaign.Destination {
-					t.Fatalf("response %d %v %q %v", resp.StatusCode, resp.Header, body, err)
-				}
-				resp.Header.Del("Date")
-				if i == 0 {
-					first = resp.Header
-				} else if !reflect.DeepEqual(first, resp.Header) {
-					t.Fatalf("answers differ: %v / %v", first, resp.Header)
-				}
-			}
+			first := wireAnswer(t, server, http.MethodGet, "/t/"+f.piece.Token)
 			await(t, tr.entered)
 			await(t, bus.entered)
+			second := wireAnswer(t, server, http.MethodGet, "/t/"+f.piece.Token)
+			if first != second || !strings.Contains(first, "Location: "+campaignPage+"\r\n") {
+				t.Fatalf("answers\n%q\n%q", first, second)
+			}
+			if len(visits(t, f)) != 2 {
+				t.Fatal("visits not recorded")
+			}
 		})
+	}
+}
+
+// R-Y01Y-1JOJ R-W1BR-UUO9
+func TestFirstVisitOfAnIDMadeForABusiness(t *testing.T) {
+	f := setup(t)
+	caller := identity.Caller{UserID: "owner", RequestID: "first-of-an-id"}
+	made := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})
+	labelled := tracking(t, f, store.TrackingInput{Label: "an ad"})
+	first := f.now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	for _, code := range []string{made.Code, made.Code, labelled.Code} {
+		answer(t, serve(f.h, "/t/"+code, caller), homepage)
+		f.now = f.now.Add(time.Hour)
+	}
+	flushBoth(t, f)
+	attrs := map[string]any{"tracking_id": made.ID, "candidate": made.Candidate, "at": first}
+	tr, bus := f.capture.Events(), f.bus.Events()
+	var names []string
+	for _, e := range tr {
+		names = append(names, e.Name)
+	}
+	if !reflect.DeepEqual(names, []string{trail.EventTrackingVisited, trail.EventTrackingOpened, trail.EventTrackingVisited, trail.EventTrackingVisited}) {
+		t.Fatalf("trail %v", names)
+	}
+	if !reflect.DeepEqual(tr[1].Attrs, telemetry.Attrs(attrs)) || tr[1].RequestID != caller.RequestID || tr[1].User != "" {
+		t.Fatalf("opened in the trail: %+v", tr[1])
+	}
+	if len(bus) != 1 || bus[0].Name != trail.EventTrackingOpened || !reflect.DeepEqual(bus[0].Attrs, events.Attrs(attrs)) || bus[0].RequestID != caller.RequestID || bus[0].User != "" {
+		t.Fatalf("bus: %+v", bus)
+	}
+}
+
+// R-Y01Y-1JOJ
+func TestConcurrentFirstVisitsOfAnID(t *testing.T) {
+	f := setup(t)
+	made := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			answer(t, serve(f.h, "/t/"+made.Code, identity.Caller{}), homepage)
+		})
+	}
+	close(start)
+	wg.Wait()
+	flushBoth(t, f)
+	if bus := f.bus.Events(); len(bus) != 1 || len(f.capture.Events()) != 9 || len(trackingVisits(t, f, made.ID)) != 8 {
+		t.Fatalf("bus %+v trail %+v", bus, f.capture.Events())
 	}
 }
 

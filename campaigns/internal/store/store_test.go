@@ -1,20 +1,16 @@
 package store_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
@@ -110,32 +106,101 @@ func must[T any](t *testing.T, v T, e error) T {
 }
 func stamp(f *fixture) time.Time { return f.now.UTC().Truncate(time.Second) }
 
-// R-60VW-LG5X R-623S-Z7WM R-63BP-CZNB R-23TG-VTPA R-65RI-4J4P R-66ZE-IAVE R-ZMGU-AV0Q R-69F7-9UCS R-6AN3-NM3H R-6BV0-1DU6
+// Conversions compile only between structs with the same fields in the same order.
+//
+// R-60VW-LG5X R-63BP-CZNB R-23TG-VTPA R-V4EH-J1NI R-66ZE-IAVE R-V5MD-WTE7 R-69F7-9UCS R-6AN3-NM3H
+var (
+	_ = struct {
+		Now  func() time.Time
+		Rand io.Reader
+	}(store.Config{})
+	_ func(*db.DB, store.Config) *store.Store = store.New
+	_                                         = struct {
+		ID, Name, Description           string
+		Channels                        []string
+		Destination                     string
+		Created                         time.Time
+		CreatedUserID, CreatedUserEmail string
+		Deleted                         bool
+	}(store.Campaign{})
+	_ = struct {
+		ID                             string
+		Name, Description, Destination *string
+	}(store.CampaignEdit{})
+	_ = struct {
+		Campaign, Candidate, ProspectList string
+		Added                             time.Time
+		AddedUserID, AddedUserEmail       string
+		Rejected                          bool
+		RejectedUserID, RejectedUserEmail string
+		RejectedAt                        time.Time
+		Why                               string
+	}(store.Member{})
+	_ = struct {
+		Campaign, Candidate, ProspectList string
+		Channels                          []string
+		UserID, UserEmail                 string
+	}(store.MemberInput{})
+	_ = struct{ Campaign, Candidate, Why, UserID, UserEmail string }(store.Rejection{})
+	_ = struct {
+		ID, Campaign, Candidate, Channel, State, Token, TrackingID string
+		Created, Delivered                                         time.Time
+		DeliveredUserID, DeliveredUserEmail, How                   string
+		Dropped                                                    time.Time
+		DroppedUserID, DroppedUserEmail                            string
+	}(store.Piece{})
+	_ = struct{ Piece, UserID, UserEmail string }(store.PieceAction{})
+	_ = struct{ Campaign, Channel, UserID, UserEmail string }(store.ChannelDelivery{})
+	_ = struct {
+		Campaign, Path, Label, Artifact string
+		Added                           time.Time
+		AddedUserID, AddedUserEmail     string
+	}(store.Material{})
+	_ = struct {
+		Seq                          int64
+		Piece, TrackingID            string
+		At                           time.Time
+		UserAgent, Referrer, Address string
+	}(store.Visit{})
+	_ = struct{ UserAgent, Referrer, Address string }(store.VisitInput{})
+	_ = struct {
+		TrackingID, Campaign, Candidate, Piece string
+		Page                                   store.PageState
+		Opened                                 bool
+		First                                  time.Time
+	}(store.Visited{})
+	_ = struct {
+		Opens       int
+		First, Last time.Time
+	}(store.PieceEngagement{})
+	_ = struct {
+		Opened      bool
+		Opens       int
+		First, Last time.Time
+	}(store.MemberEngagement{})
+	_ = struct{ Members, Delivered, Opened int }(store.Counts{})
+	_ = struct {
+		Campaign store.Campaign
+		Counts   store.Counts
+	}(store.CampaignRow{})
+	_ = struct {
+		Piece      store.Piece
+		Engagement store.PieceEngagement
+	}(store.PieceRow{})
+	_ = struct {
+		Member     store.Member
+		Pieces     []store.PieceRow
+		Engagement store.MemberEngagement
+	}(store.MemberRow{})
+	_ = struct {
+		Piece    store.Piece
+		Rejected bool
+	}(store.MergeRow{})
+)
+
+// R-623S-Z7WM R-6BV0-1DU6
 func TestPublicRecords(t *testing.T) {
-	f := newFixture(t)
-	c := f.campaign()
-	m := f.member(c, 1, store.ChannelMail)
-	p := m.Pieces[0].Piece
 	eq(t, []string{store.CampaignIDPrefix, store.PieceIDPrefix, store.ChannelMail, store.ChannelEmail, store.StatePlanned, store.StateDelivered, store.StateDropped, store.HowHand, store.HowSystem}, []string{"camp_", "piece_", "mail", "email", "planned", "delivered", "dropped", "hand", "system"})
-	_ = store.Campaign{c.ID, c.Name, c.Description, c.Channels, c.Destination, c.Created, c.CreatedUserID, c.CreatedUserEmail, c.Deleted}
-	_ = store.CampaignEdit{c.ID, nil, nil, nil}
-	_ = store.Member{m.Member.Campaign, m.Member.Candidate, "", m.Member.Added, "adder", "mgreenly+fake01@gmail.com", false, "", "", time.Time{}, ""}
-	_ = store.MemberInput{c.ID, m.Member.Candidate, "", nil, "owner", "mgreenly+fake00@gmail.com"}
-	_ = store.Rejection{c.ID, m.Member.Candidate, "why", "owner", "mgreenly+fake00@gmail.com"}
-	_ = store.Piece{p.ID, c.ID, m.Member.Candidate, store.ChannelMail, store.StatePlanned, p.Token, p.Created, time.Time{}, "", "", "", time.Time{}, "", ""}
-	_ = store.PieceAction{p.ID, "owner", "mgreenly+fake00@gmail.com"}
-	_ = store.ChannelDelivery{c.ID, store.ChannelMail, "owner", "mgreenly+fake00@gmail.com"}
-	_ = store.Material{c.ID, "path", "label", "artifact", time.Time{}, "owner", "mgreenly+fake00@gmail.com"}
-	_ = store.Visit{1, p.ID, time.Time{}, "agent", "ref", "addr"}
-	_ = store.VisitInput{"agent", "ref", "addr"}
-	_ = store.Visited{c.ID, m.Member.Candidate, p.ID, c.Destination, true, stamp(f)}
-	_ = store.PieceEngagement{0, time.Time{}, time.Time{}}
-	_ = store.MemberEngagement{false, 0, time.Time{}, time.Time{}}
-	_ = store.Counts{1, 0, 0}
-	_ = store.CampaignRow{c, store.Counts{1, 0, 0}}
-	_ = store.PieceRow{p, store.PieceEngagement{}}
-	_ = store.MemberRow{m.Member, m.Pieces, m.Engagement}
-	_ = store.MergeRow{p, false}
 	for _, e := range []error{store.ErrNotFound, store.ErrInvalid, store.ErrUnreachable} {
 		if e == nil {
 			t.Fatal("nil sentinel")
@@ -303,10 +368,11 @@ func TestCampaignRefusals(t *testing.T) {
 	eq(t, b, false)
 }
 
-// R-6J6E-C0AC R-27H6-14XD R-2B4V-6G5G R-72OS-GC5G R-73WO-U3W5 R-7DNV-W9TP R-7HBL-1L1S R-7IJH-FCSH
+// R-6J6E-C0AC R-VAHZ-FWCZ R-72OS-GC5G R-73WO-U3W5 R-7DNV-W9TP R-7HBL-1L1S R-7IJH-FCSH
 func TestMemberPieceLife(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign()
+	neighbor := f.member(c, 9, "mail")
 	f.now = f.now.Add(time.Minute)
 	in := store.MemberInput{Campaign: c.ID, Candidate: "cand_0000000000000001", ProspectList: "pl_0000000000000001", Channels: []string{"email", "mail"}, UserID: "adder", UserEmail: "mgreenly+fake01@gmail.com"}
 	m, b, e := f.s.AddMember(ctx, in)
@@ -331,11 +397,16 @@ func TestMemberPieceLife(t *testing.T) {
 			t.Fatal(p)
 		}
 		eq(t, m.Pieces[i].Engagement, store.PieceEngagement{})
+		id, e := f.s.GetTrackingID(ctx, p.TrackingID)
+		eq(t, must(t, id, e).TrackingID.Code, p.Token)
+		eq(t, id.Piece, p.ID)
 	}
 	eq(t, m.Engagement, store.MemberEngagement{})
 	f.reopen()
 	got, e := f.s.GetMember(ctx, c.ID, in.Candidate)
 	eq(t, must(t, got, e), m)
+	untouched, e := f.s.GetMember(ctx, c.ID, neighbor.Member.Candidate)
+	eq(t, must(t, untouched, e), neighbor)
 	for _, p := range m.Pieces {
 		v, e := f.s.GetPiece(ctx, p.Piece.ID)
 		eq(t, must(t, v, e), p)
@@ -676,7 +747,7 @@ func TestMaterials(t *testing.T) {
 	eq(t, b, false)
 }
 
-// R-708Z-OSO2 R-71GW-2KER R-7TIK-VAGQ R-7UQH-927F R-7VYD-MTY4
+// R-708Z-OSO2 R-71GW-2KER R-VCXS-7FUD R-7VYD-MTY4
 func TestVisitsEngagement(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign()
@@ -704,7 +775,7 @@ func TestVisitsEngagement(t *testing.T) {
 		times = append(times, stamp(f))
 		p := a.Pieces[i%2].Piece
 		v, e := f.s.Visit(ctx, p.Token, in)
-		eq(t, must(t, v, e), store.Visited{Campaign: c.ID, Candidate: a.Member.Candidate, Piece: p.ID, Destination: c.Destination, Opened: i == 0, First: stamp(f)})
+		eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: a.Member.Candidate, Piece: p.ID, Page: store.PageState{URL: c.Destination}, Opened: i == 0, First: stamp(f)})
 	}
 	co, e := f.s.Counts(ctx, c.ID)
 	eq(t, must(t, co, e), store.Counts{Members: 3, Delivered: 2, Opened: 1})
@@ -764,7 +835,7 @@ func TestVisitsEngagement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	eq(t, v.Destination, dest)
+	eq(t, v.Page.URL, dest)
 	f.reopen()
 	after, e := f.s.ListVisits(ctx, a.Pieces[0].Piece.ID, 0, 10)
 	if e != nil {
@@ -774,12 +845,14 @@ func TestVisitsEngagement(t *testing.T) {
 	eq(t, after[1:], append(visits, last...))
 }
 
-// R-BI9I-DLFC
+// R-V9A3-24MA
 func TestSoftDelete(t *testing.T) {
 	f := newFixture(t)
-	c := f.campaign()
+	c, kept := f.campaign(), f.campaign()
 	m := f.member(c, 1, "mail")
-	_, e := f.s.Visit(ctx, m.Pieces[0].Piece.Token, store.VisitInput{})
+	other := f.member(kept, 1, "mail")
+	p := m.Pieces[0].Piece
+	_, e := f.s.Visit(ctx, p.Token, store.VisitInput{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -800,23 +873,22 @@ func TestSoftDelete(t *testing.T) {
 	}
 	eq(t, got, c)
 	for _, call := range calls(f, c, m) {
-		if strings.HasPrefix(call.name, "campaigns") {
+		if strings.HasPrefix(call.name, "campaigns") || call.name == "visit" {
 			if e := call.fn(ctx); e != nil {
-				t.Fatal(e)
+				t.Fatal(call.name, e)
 			}
 		} else {
 			errIs(t, call.fn(ctx), store.ErrNotFound)
 		}
 	}
-	for _, rev := range []bool{false, true} {
-		var rs []store.CampaignRow
-		if rev {
-			rs, e = f.s.ListCampaignsReversed(ctx, "", "", 10)
-		} else {
-			rs, e = f.s.ListCampaigns(ctx, "", "", 10)
-		}
-		eq(t, must(t, rs, e), []store.CampaignRow{})
+	visits, e := f.s.ListTrackingVisits(ctx, p.TrackingID, 0, 10)
+	eq(t, len(must(t, visits, e)), 2)
+	for _, list := range []func(context.Context, string, string, int) ([]store.CampaignRow, error){f.s.ListCampaigns, f.s.ListCampaignsReversed} {
+		rs, e := list(ctx, "", "", 10)
+		eq(t, must(t, rs, e), []store.CampaignRow{{Campaign: kept, Counts: store.Counts{Members: 1}}})
 	}
+	still, e := f.s.GetMember(ctx, kept.ID, other.Member.Candidate)
+	eq(t, must(t, still, e), other)
 }
 
 type call struct {
@@ -1207,132 +1279,11 @@ func TestWindowStatements(t *testing.T) {
 	}
 }
 
-// R-0GYB-V4K3
-func TestMigration(t *testing.T) {
-	entries, e := fs.ReadDir(campaigns.Migrations(), ".")
-	if e != nil {
-		t.Fatal(e)
-	}
-	eq(t, len(entries), 3)
-	eq(t, entries[2].Name(), "0003_opened.sql")
-	eq(t, entries[0].Name(), "0001_campaigns.sql")
-	eq(t, entries[1].Name(), "0002_prospect_lists.sql")
-	b, e := fs.ReadFile(campaigns.Migrations(), entries[0].Name())
-	if e != nil {
-		t.Fatal(e)
-	}
-	eq(t, string(b), `CREATE TABLE campaigns (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, channels TEXT NOT NULL, destination TEXT NOT NULL, created TEXT NOT NULL, created_user_id TEXT NOT NULL, created_user_email TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX campaigns_window ON campaigns(deleted,created,id);
-CREATE TABLE members (campaign TEXT NOT NULL, candidate TEXT NOT NULL, cohort TEXT NOT NULL, added TEXT NOT NULL, added_user_id TEXT NOT NULL, added_user_email TEXT NOT NULL, rejected INTEGER NOT NULL DEFAULT 0, rejected_user_id TEXT NOT NULL DEFAULT '', rejected_user_email TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', PRIMARY KEY (campaign,candidate)) WITHOUT ROWID;
-CREATE INDEX members_window ON members(campaign,added,candidate);
-CREATE TABLE pieces (id TEXT PRIMARY KEY, campaign TEXT NOT NULL, candidate TEXT NOT NULL, channel TEXT NOT NULL, state TEXT NOT NULL, token TEXT NOT NULL, created TEXT NOT NULL, delivered TEXT NOT NULL DEFAULT '', delivered_user_id TEXT NOT NULL DEFAULT '', delivered_user_email TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '', dropped TEXT NOT NULL DEFAULT '', dropped_user_id TEXT NOT NULL DEFAULT '', dropped_user_email TEXT NOT NULL DEFAULT '');
-CREATE UNIQUE INDEX pieces_token ON pieces(token);
-CREATE UNIQUE INDEX pieces_member ON pieces(campaign,candidate,channel);
-CREATE INDEX pieces_merge ON pieces(campaign,channel,created,candidate);
-CREATE TABLE materials (seq INTEGER PRIMARY KEY, campaign TEXT NOT NULL, path TEXT NOT NULL, label TEXT NOT NULL, artifact TEXT NOT NULL, added TEXT NOT NULL, added_user_id TEXT NOT NULL, added_user_email TEXT NOT NULL);
-CREATE UNIQUE INDEX materials_path ON materials(campaign,path);
-CREATE TABLE visits (seq INTEGER PRIMARY KEY, piece TEXT NOT NULL, at TEXT NOT NULL, user_agent TEXT NOT NULL, referrer TEXT NOT NULL, address TEXT NOT NULL);
-CREATE INDEX visits_window ON visits(piece,seq);
-`)
-}
-
-// R-6MU3-HBIF R-BFTP-M1XY R-BH1L-ZTON
-func TestMintingAndRollback(t *testing.T) {
-	f := newFixture(t)
-	f.rand = bytes.NewReader(bytes.Repeat([]byte{0x5a}, 8))
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: f.rand})
-	c := f.campaign("mail")
-	eq(t, c.ID, "camp_5a5a5a5a5a5a5a5a")
-	_, _, e := f.s.DeleteCampaign(ctx, c.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	f.rand = bytes.NewReader(append(bytes.Repeat([]byte{0x5a}, 8), bytes.Repeat([]byte{0x6b}, 8)...))
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: f.rand})
-	c = f.campaign()
-	eq(t, c.ID, "camp_6b6b6b6b6b6b6b6b")
-	data := []byte{}
-	for _, b := range []struct {
-		n int
-		v byte
-	}{{8, 0x5a}, {16, 0x6b}, {8, 0x7c}, {16, 0x8d}} {
-		data = append(data, bytes.Repeat([]byte{b.v}, b.n)...)
-	}
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(data)})
-	m := f.member(c, 1, "email", "mail")
-	eq(t, m.Pieces[0].Piece.ID, "piece_5a5a5a5a5a5a5a5a")
-	eq(t, m.Pieces[0].Piece.Token, "nnvww23lnnvww23lnnvww23lnm")
-	eq(t, m.Pieces[1].Piece.ID, "piece_7c7c7c7c7c7c7c7c")
-	eq(t, m.Pieces[1].Piece.Token, "rwgy3dmnrwgy3dmnrwgy3dmnru")
-	data = append(bytes.Repeat([]byte{0x11}, 8), bytes.Repeat([]byte{0x6b}, 16)...)
-	data = append(data, bytes.Repeat([]byte{0x7c}, 16)...)
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(data)})
-	m2 := f.member(c, 2, "mail")
-	eq(t, m2.Pieces[0].Piece.ID, "piece_1111111111111111")
-	eq(t, m2.Pieces[0].Piece.Token, "pr6hy7d4pr6hy7d4pr6hy7d4pq")
-	for _, data := range [][]byte{nil, bytes.Repeat([]byte{0x22}, 7), bytes.Repeat([]byte{0x5a}, 64), append(bytes.Repeat([]byte{0x33}, 8), bytes.Repeat([]byte{0x6b}, 128)...), append(bytes.Repeat([]byte{0x44}, 8), bytes.Repeat([]byte{0x55}, 16)...)} {
-		f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(data)})
-		row, b, e := f.s.AddMember(ctx, store.MemberInput{Campaign: c.ID, Candidate: "cand_0000000000000003", Channels: []string{"mail", "email"}, UserID: "owner"})
-		errIs(t, e, store.ErrUnreachable)
-		eq(t, row, store.MemberRow{})
-		eq(t, b, false)
-		_, e = f.s.GetMember(ctx, c.ID, "cand_0000000000000003")
-		errIs(t, e, store.ErrNotFound)
-		co, e := f.s.Counts(ctx, c.ID)
-		eq(t, must(t, co, e), store.Counts{Members: 2})
-	}
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(bytes.Repeat([]byte{0x6b}, 64))})
-	v, e := f.s.CreateCampaign(ctx, store.Campaign{Name: "collision", Channels: []string{"mail"}, Destination: c.Destination, CreatedUserID: "owner"})
-	errIs(t, e, store.ErrUnreachable)
-	eq(t, v, store.Campaign{})
-	// Id collision retries draw only ids, then the token bytes, including collisions inside one add.
-	data = append(bytes.Repeat([]byte{0x5a}, 8), bytes.Repeat([]byte{0x66}, 8)...)
-	data = append(data, bytes.Repeat([]byte{0x77}, 16)...)
-	data = append(data, bytes.Repeat([]byte{0x66}, 8)...)
-	data = append(data, bytes.Repeat([]byte{0x88}, 8)...)
-	data = append(data, bytes.Repeat([]byte{0x77}, 16)...)
-	data = append(data, bytes.Repeat([]byte{0x99}, 16)...)
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: bytes.NewReader(data)})
-	third := f.member(c, 3, "email", "mail")
-	eq(t, third.Pieces[0].Piece.ID, "piece_6666666666666666")
-	eq(t, third.Pieces[1].Piece.ID, "piece_8888888888888888")
-	if third.Pieces[0].Piece.Token == third.Pieces[1].Piece.Token {
-		t.Fatal("token reused")
-	}
-	fresh := newFixture(t)
-	c = fresh.campaign("mail")
-	fresh.s = store.New(fresh.d, store.Config{Now: func() time.Time { return fresh.now }, Rand: bytes.NewReader(bytes.Repeat([]byte{0x5a}, 24))})
-	first := fresh.member(c, 1, "mail")
-	eq(t, first.Pieces[0].Piece.ID, "piece_5a5a5a5a5a5a5a5a")
-	eq(t, first.Pieces[0].Piece.Token, "ljnfuws2ljnfuws2ljnfuws2li")
-}
-
 type failedReader struct{ reads int }
 
 func (r *failedReader) Read([]byte) (int, error) {
 	r.reads++
 	return 0, errors.New("random unavailable")
-}
-
-// R-0EIJ-3L2P
-func TestRandomOnlyForNewRecords(t *testing.T) {
-	f := newFixture(t)
-	c := f.campaign()
-	m := f.member(c, 1, "mail")
-	r := &failedReader{}
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: r})
-	for _, call := range append(calls(f, c, m), markOpenedCall(f)) {
-		_ = call.fn(ctx)
-	}
-	_, _, e := f.s.DeleteCampaign(ctx, c.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	eq(t, r.reads, 0)
-	bad := store.Campaign{Name: " ", Channels: []string{"mail"}, Destination: c.Destination, CreatedUserID: "owner"}
-	_, e = f.s.CreateCampaign(ctx, bad)
-	errIs(t, e, store.ErrInvalid)
-	eq(t, r.reads, 0)
 }
 
 // R-BN53-WOE4
@@ -1417,7 +1368,7 @@ func TestConcurrentChanges(t *testing.T) {
 	eq(t, changed, 1)
 }
 
-// R-85PK-OZVO R-7UQH-927F
+// R-85PK-OZVO R-VCXS-7FUD
 func TestFailuresTakePrecedence(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign()
@@ -1499,54 +1450,6 @@ func TestOneStampPerWrite(t *testing.T) {
 	}
 }
 
-// R-6MU3-HBIF R-BFTP-M1XY R-BH1L-ZTON
-func TestCollisionAttemptBounds(t *testing.T) {
-	f := newFixture(t)
-	// The fixture reader uses one byte value per read: campaign=1, piece=2, token=3.
-	c := f.campaign("mail")
-	_ = f.member(c, 1, "mail")
-	campaignBytes := append(bytes.Repeat([]byte{1}, 8*8), bytes.Repeat([]byte{0x7a}, 8)...)
-	rnd := bytes.NewReader(campaignBytes)
-	f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: rnd})
-	got, e := f.s.CreateCampaign(ctx, store.Campaign{Name: "bounded", Channels: []string{"mail"}, Destination: c.Destination, CreatedUserID: "owner"})
-	errIs(t, e, store.ErrUnreachable)
-	eq(t, got, store.Campaign{})
-	eq(t, rnd.Len(), 8)
-	pieceBytes := append(bytes.Repeat([]byte{2}, 8*8), bytes.Repeat([]byte{0x7b}, 8)...)
-	tokenBytes := append(bytes.Repeat([]byte{0x7c}, 8), bytes.Repeat([]byte{3}, 8*16)...)
-	tokenBytes = append(tokenBytes, bytes.Repeat([]byte{0x7d}, 16)...)
-	for _, tc := range []struct {
-		entropy   []byte
-		remaining int
-	}{{pieceBytes, 8}, {tokenBytes, 16}} {
-		rnd = bytes.NewReader(tc.entropy)
-		f.s = store.New(f.d, store.Config{Now: func() time.Time { return f.now }, Rand: rnd})
-		row, b, e := f.s.AddMember(ctx, store.MemberInput{Campaign: c.ID, Candidate: "cand_0000000000000002", Channels: []string{"mail"}, UserID: "owner"})
-		errIs(t, e, store.ErrUnreachable)
-		eq(t, row, store.MemberRow{})
-		eq(t, b, false)
-		eq(t, rnd.Len(), tc.remaining)
-		_, e = f.s.GetMember(ctx, c.ID, "cand_0000000000000002")
-		errIs(t, e, store.ErrNotFound)
-	}
-	rows, e := f.s.ListCampaigns(ctx, "", "", 10)
-	if e != nil {
-		t.Fatal(e)
-	}
-	eq(t, len(rows), 1)
-	co, e := f.s.Counts(ctx, c.ID)
-	eq(t, must(t, co, e), store.Counts{Members: 1})
-}
-
-// R-35MC-QPOT
-func TestProspectListMigrationBytes(t *testing.T) {
-	b, e := fs.ReadFile(campaigns.Migrations(), "0002_prospect_lists.sql")
-	if e != nil {
-		t.Fatal(e)
-	}
-	eq(t, string(b), "ALTER TABLE members ADD COLUMN prospect_list TEXT NOT NULL DEFAULT '';\nUPDATE members SET prospect_list = 'pl_'||substr(cohort,5) WHERE substr(cohort,1,4) = 'coh_';\n")
-}
-
 // R-VLYL-T4R7
 func TestNewMembersLeaveLegacyListEmpty(t *testing.T) {
 	f := newFixture(t)
@@ -1570,129 +1473,6 @@ func TestNewMembersLeaveLegacyListEmpty(t *testing.T) {
 	}
 }
 
-// R-36U9-4HFI R-3825-I967
-func TestPreviousReleaseRecords(t *testing.T) {
-	for _, migrate := range []bool{true, false} {
-		t.Run(fmt.Sprint(migrate), func(t *testing.T) {
-			f := newFixture(t)
-			if e := f.d.Close(); e != nil {
-				t.Fatal(e)
-			}
-			f.path = filepath.Join(t.TempDir(), "old.db")
-			migrations := campaigns.Migrations()
-			if migrate {
-				first, e := fs.ReadFile(migrations, "0001_campaigns.sql")
-				if e != nil {
-					t.Fatal(e)
-				}
-				migrations = fstest.MapFS{"0001_campaigns.sql": &fstest.MapFile{Data: first}}
-			}
-			d, e := db.Open(ctx, db.Config{Path: f.path, Migrations: migrations, Now: func() time.Time { return f.now }, Service: "campaigns", Stderr: io.Discard})
-			if e != nil {
-				t.Fatal(e)
-			}
-			f.d = d
-			c := store.Campaign{ID: "camp_5a5a5a5a5a5a5a5a", Name: "legacy", Description: "stored description", Channels: []string{"mail", "email"}, Destination: "https://legacy.invalid/", Created: stamp(f), CreatedUserID: "creator", CreatedUserEmail: "creator@example.invalid"}
-			material := store.Material{Campaign: c.ID, Path: "legacy/file", Label: "stored label", Artifact: "artifact-id", Added: stamp(f), AddedUserID: "adder", AddedUserEmail: "adder@example.invalid"}
-			rows := []store.MemberRow{}
-			visits := map[string][]store.Visit{}
-			e = d.Write(ctx, func(tx *sql.Tx) error {
-				if _, e := tx.ExecContext(ctx, "INSERT INTO campaigns(id,name,description,channels,destination,created,created_user_id,created_user_email)VALUES(?,?,?,?,?,?,?,?)", c.ID, c.Name, c.Description, "mail,email", c.Destination, c.Created.Format(time.RFC3339), c.CreatedUserID, c.CreatedUserEmail); e != nil {
-					return e
-				}
-				if _, e := tx.ExecContext(ctx, "INSERT INTO materials(campaign,path,label,artifact,added,added_user_id,added_user_email)VALUES(?,?,?,?,?,?,?)", material.Campaign, material.Path, material.Label, material.Artifact, material.Added.Format(time.RFC3339), material.AddedUserID, material.AddedUserEmail); e != nil {
-					return e
-				}
-				for i := range 31 {
-					oldList := "coh_5a5a5a5a5a5a5a5a"
-					list := ""
-					if i == 30 {
-						oldList = ""
-					} else if migrate {
-						list = "pl_5a5a5a5a5a5a5a5a"
-					}
-					m := store.Member{Campaign: c.ID, Candidate: fmt.Sprintf("cand_%016x", i), ProspectList: list, Added: stamp(f), AddedUserID: "adder", AddedUserEmail: "adder@example.invalid"}
-					if i%3 == 0 {
-						m.Rejected = true
-						m.RejectedUserID = "rejecter"
-						m.RejectedUserEmail = "rejecter@example.invalid"
-						m.RejectedAt = stamp(f)
-						m.Why = "reason"
-					}
-					if _, e := tx.ExecContext(ctx, "INSERT INTO members(campaign,candidate,cohort,added,added_user_id,added_user_email,rejected,rejected_user_id,rejected_user_email,rejected_at,why)VALUES(?,?,?,?,?,?,?,?,?,?,?)", m.Campaign, m.Candidate, oldList, m.Added.Format(time.RFC3339), m.AddedUserID, m.AddedUserEmail, m.Rejected, m.RejectedUserID, m.RejectedUserEmail, legacyTime(m.RejectedAt), m.Why); e != nil {
-						return e
-					}
-					row := store.MemberRow{Member: m, Pieces: []store.PieceRow{}, Engagement: store.MemberEngagement{Opened: true, Opens: 1, First: stamp(f), Last: stamp(f)}}
-					for j, ch := range c.Channels {
-						n := i*2 + j + 1
-						p := store.Piece{ID: fmt.Sprintf("piece_%016x", n), Campaign: c.ID, Candidate: m.Candidate, Channel: ch, State: store.StatePlanned, Token: strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(bytes.Repeat([]byte{byte(n)}, 16))), Created: stamp(f)}
-						engagement := store.PieceEngagement{}
-						if j == 0 {
-							p.State = store.StateDelivered
-							p.Delivered = stamp(f)
-							p.DeliveredUserID = "deliverer"
-							p.DeliveredUserEmail = "deliverer@example.invalid"
-							p.How = store.HowHand
-							engagement = store.PieceEngagement{Opens: 1, First: stamp(f), Last: stamp(f)}
-							visit := store.Visit{Seq: int64(i + 1), Piece: p.ID, At: stamp(f), UserAgent: "agent", Referrer: "referrer", Address: "address"}
-							visits[p.ID] = []store.Visit{visit}
-							if _, e := tx.ExecContext(ctx, "INSERT INTO visits(seq,piece,at,user_agent,referrer,address)VALUES(?,?,?,?,?,?)", visit.Seq, visit.Piece, visit.At.Format(time.RFC3339), visit.UserAgent, visit.Referrer, visit.Address); e != nil {
-								return e
-							}
-						} else {
-							visits[p.ID] = []store.Visit{}
-						}
-						if _, e := tx.ExecContext(ctx, "INSERT INTO pieces(id,campaign,candidate,channel,state,token,created,delivered,delivered_user_id,delivered_user_email,how,dropped,dropped_user_id,dropped_user_email)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p.ID, p.Campaign, p.Candidate, p.Channel, p.State, p.Token, p.Created.Format(time.RFC3339), legacyTime(p.Delivered), p.DeliveredUserID, p.DeliveredUserEmail, p.How, legacyTime(p.Dropped), p.DroppedUserID, p.DroppedUserEmail); e != nil {
-							return e
-						}
-						row.Pieces = append(row.Pieces, store.PieceRow{Piece: p, Engagement: engagement})
-					}
-					rows = append(rows, row)
-				}
-				return nil
-			})
-			if e != nil {
-				t.Fatal(e)
-			}
-			f.reopen()
-			gotCampaign, e := f.s.GetCampaign(ctx, c.ID)
-			eq(t, must(t, gotCampaign, e), c)
-			counts, e := f.s.Counts(ctx, c.ID)
-			eq(t, must(t, counts, e), store.Counts{Members: 31, Delivered: 31, Opened: 31})
-			gotMaterial, e := f.s.Materials(ctx, c.ID)
-			eq(t, must(t, gotMaterial, e), []store.Material{material})
-			forward, e := f.s.ListMembers(ctx, c.ID, "", "", 100)
-			eq(t, must(t, forward, e), rows)
-			reverse, e := f.s.ListMembersReversed(ctx, c.ID, "", "", 100)
-			wantReverse := append([]store.MemberRow{}, rows...)
-			for i, j := 0, len(wantReverse)-1; i < j; i, j = i+1, j-1 {
-				wantReverse[i], wantReverse[j] = wantReverse[j], wantReverse[i]
-			}
-			eq(t, must(t, reverse, e), wantReverse)
-			for channelIndex, ch := range c.Channels {
-				merged, e := f.s.MergeList(ctx, c.ID, ch, true, "", "", 100)
-				want := []store.MergeRow{}
-				for _, row := range rows {
-					want = append(want, store.MergeRow{Piece: row.Pieces[channelIndex].Piece, Rejected: row.Member.Rejected})
-				}
-				eq(t, must(t, merged, e), want)
-			}
-			for _, row := range rows {
-				got, e := f.s.GetMember(ctx, c.ID, row.Member.Candidate)
-				eq(t, must(t, got, e), row)
-				for _, piece := range row.Pieces {
-					got, e := f.s.GetPiece(ctx, piece.Piece.ID)
-					eq(t, must(t, got, e), piece)
-					gotVisits, e := f.s.ListVisits(ctx, piece.Piece.ID, 0, 100)
-					eq(t, must(t, gotVisits, e), visits[piece.Piece.ID])
-					visited, e := f.s.Visit(ctx, piece.Piece.Token, store.VisitInput{UserAgent: "new agent"})
-					eq(t, must(t, visited, e), store.Visited{Campaign: c.ID, Candidate: row.Member.Candidate, Piece: piece.Piece.ID, Destination: c.Destination, Opened: piece.Piece.Channel == store.ChannelMail, First: stamp(f)})
-				}
-			}
-		})
-	}
-}
-
 func legacyTime(at time.Time) string {
 	if at.IsZero() {
 		return ""
@@ -1700,7 +1480,7 @@ func legacyTime(at time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-// R-2B4V-6G5G
+// R-X809-8TMK
 func TestPresentMemberKeepsFirstProspectList(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign("mail")

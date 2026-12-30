@@ -43,7 +43,7 @@ type CreateArgs struct {
 	Name        string   `json:"name" mcp:"required"`
 	Description string   `json:"description"`
 	Channels    []string `json:"channels" mcp:"required"`
-	Destination string   `json:"destination" mcp:"required"`
+	Destination string   `json:"destination"`
 }
 
 // EditArgs supplies arguments for the corresponding MCP tool.
@@ -146,6 +146,7 @@ type Piece struct {
 	Candidate      string `json:"candidate"`
 	Channel        string `json:"channel"`
 	State          string `json:"state"`
+	TrackingID     string `json:"tracking_id"`
 	Created        string `json:"created"`
 	Delivered      string `json:"delivered"`
 	DeliveredBy    string `json:"delivered_by"`
@@ -255,6 +256,7 @@ type PieceRecord struct {
 	Candidate      string `json:"candidate"`
 	Channel        string `json:"channel"`
 	State          string `json:"state"`
+	TrackingID     string `json:"tracking_id"`
 	Created        string `json:"created"`
 	Delivered      string `json:"delivered"`
 	DeliveredBy    string `json:"delivered_by"`
@@ -310,13 +312,14 @@ type Business struct {
 
 // MergeRow is one piece with its current business and tracking link.
 type MergeRow struct {
-	Piece     string   `json:"piece"`
-	Candidate string   `json:"candidate"`
-	Channel   string   `json:"channel"`
-	State     string   `json:"state"`
-	Rejected  bool     `json:"rejected"`
-	Link      string   `json:"link"`
-	Business  Business `json:"business"`
+	Piece      string   `json:"piece"`
+	Candidate  string   `json:"candidate"`
+	Channel    string   `json:"channel"`
+	State      string   `json:"state"`
+	Rejected   bool     `json:"rejected"`
+	Link       string   `json:"link"`
+	TrackingID string   `json:"tracking_id"`
+	Business   Business `json:"business"`
 }
 
 // MergeList is a window of merge rows.

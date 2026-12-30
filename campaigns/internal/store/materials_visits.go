@@ -66,37 +66,59 @@ func (s *Store) RemoveMaterial(ctx context.Context, c, path string) (Material, b
 	})
 }
 
-// Visit records a visit and reads its current destination.
+// Visit records a visit of the tracking id whose code is given and reads its page in use.
 func (s *Store) Visit(ctx context.Context, token string, in VisitInput) (Visited, error) {
+	// A code never changes, so an unknown one is answered without taking the writer.
+	if e := s.run(ctx, false, func(tx *sql.Tx) error {
+		_, e := one[TrackingID](ctx, tx, "SELECT * FROM tracking_ids WHERE code=?", token)
+		return e
+	}); e != nil {
+		return Visited{}, e
+	}
 	return result(ctx, s, true, func(tx *sql.Tx) (Visited, error) {
-		p, e := one[Piece](ctx, tx, "SELECT p.* FROM pieces p JOIN campaigns c ON c.id=p.campaign WHERE p.token=? AND c.deleted=0", token)
+		t, e := one[TrackingID](ctx, tx, "SELECT * FROM tracking_ids WHERE code=?", token)
 		if e != nil {
 			return Visited{}, e
 		}
-		c, e := campaign(ctx, tx, p.Campaign)
+		p, e := pointing(ctx, tx, t.ID)
 		if e != nil {
 			return Visited{}, e
 		}
-		at := s.stamp()
-		if e = exec(ctx, tx, "INSERT INTO visits(piece,at,user_agent,referrer,address)VALUES(?,?,?,?,?)", p.ID, at.Format(time.RFC3339), in.UserAgent, in.Referrer, in.Address); e != nil {
+		at := rfc(s.stamp())
+		if e = exec(ctx, tx, "INSERT INTO visits(piece,tracking_id,at,user_agent,referrer,address)VALUES(?,?,?,?,?,?)", p.Piece, t.ID, at, in.UserAgent, in.Referrer, in.Address); e != nil {
 			return Visited{}, e
 		}
-		r, e := tx.ExecContext(ctx, "UPDATE members SET opened_emitted=? WHERE campaign=? AND candidate=? AND opened_emitted=''", at.Format(time.RFC3339), p.Campaign, p.Candidate)
+		v := Visited{TrackingID: t.ID, Campaign: p.Campaign, Candidate: t.Candidate, Piece: p.Piece}
+		if p.Piece != "" {
+			v.Opened, e = wrote(ctx, tx, "UPDATE members SET opened_emitted=? WHERE campaign=? AND candidate=? AND opened_emitted=''", at, p.Campaign, p.Candidate)
+			if e == nil {
+				v.First, _, e = firstVisit(ctx, tx, MemberKey{p.Campaign, p.Candidate})
+			}
+		} else {
+			v.Opened, e = wrote(ctx, tx, "UPDATE tracking_ids SET opened_emitted=? WHERE id=? AND candidate<>'' AND opened_emitted=''", at, t.ID)
+			if e == nil {
+				v.First, _, e = firstTrackingVisit(ctx, tx, t.ID)
+			}
+		}
 		if e != nil {
 			return Visited{}, e
 		}
-		n, e := r.RowsAffected()
-		if e != nil {
-			return Visited{}, e
-		}
-		first, _, e := firstVisit(ctx, tx, MemberKey{p.Campaign, p.Candidate})
-		return Visited{p.Campaign, p.Candidate, p.ID, c.Destination, n > 0, first}, e
+		v.Page, e = pageState(ctx, tx, pageInUse(t, p))
+		return v, e
 	})
 }
 
 func firstVisit(ctx context.Context, tx *sql.Tx, key MemberKey) (time.Time, bool, error) {
+	return earliest(ctx, tx, "SELECT min(v.at) FROM pieces p JOIN visits v ON v.piece=p.id WHERE p.campaign=? AND p.candidate=?", key.Campaign, key.Candidate)
+}
+
+func firstTrackingVisit(ctx context.Context, tx *sql.Tx, id string) (time.Time, bool, error) {
+	return earliest(ctx, tx, "SELECT min(at) FROM visits WHERE tracking_id=?", id)
+}
+
+func earliest(ctx context.Context, tx *sql.Tx, q string, args ...any) (time.Time, bool, error) {
 	var first sql.NullString
-	e := tx.QueryRowContext(ctx, "SELECT min(v.at) FROM pieces p JOIN visits v ON v.piece=p.id WHERE p.campaign=? AND p.candidate=?", key.Campaign, key.Candidate).Scan(&first)
+	e := tx.QueryRowContext(ctx, q, args...).Scan(&first)
 	if e != nil || !first.Valid {
 		return time.Time{}, false, e
 	}
@@ -108,7 +130,10 @@ func firstVisit(ctx context.Context, tx *sql.Tx, key MemberKey) (time.Time, bool
 	return at, true, e
 }
 
-// MarkOpened examines a page of members and marks previously untold opens.
+// due selects the marks a sweep acts on: untold, and never sent or sent long enough ago.
+const due = "(opened_told='' AND (opened_emitted='' OR opened_emitted<=?))"
+
+// MarkOpened examines a page of members and marks those whose open the bus was not told of.
 func (s *Store) MarkOpened(ctx context.Context, after MemberKey, n int) (MemberKey, []Opened, error) {
 	type page struct {
 		last   MemberKey
@@ -128,24 +153,18 @@ func (s *Store) MarkOpened(ctx context.Context, after MemberKey, n int) (MemberK
 		}
 		at := s.stamp()
 		for _, key := range members {
-			first, found, e := firstVisit(ctx, tx, key)
+			marked, e := wrote(ctx, tx, "UPDATE members SET opened_emitted=? WHERE campaign=? AND candidate=? AND "+due+" AND EXISTS(SELECT 1 FROM pieces p JOIN visits v ON v.piece=p.id WHERE p.campaign=members.campaign AND p.candidate=members.candidate)", rfc(at), key.Campaign, key.Candidate, rfc(at.Add(-RetellAfter)))
 			if e != nil {
 				return page{}, e
 			}
-			if !found {
+			if !marked {
 				continue
 			}
-			r, e := tx.ExecContext(ctx, "UPDATE members SET opened_emitted=? WHERE campaign=? AND candidate=? AND opened_emitted='' AND EXISTS(SELECT 1 FROM campaigns WHERE id=? AND deleted=0)", at.Format(time.RFC3339), key.Campaign, key.Candidate, key.Campaign)
+			first, _, e := firstVisit(ctx, tx, key)
 			if e != nil {
 				return page{}, e
 			}
-			changed, e := r.RowsAffected()
-			if e != nil {
-				return page{}, e
-			}
-			if changed > 0 {
-				out.opened = append(out.opened, Opened{key.Campaign, key.Candidate, first})
-			}
+			out.opened = append(out.opened, Opened{key.Campaign, key.Candidate, first})
 		}
 		return out, nil
 	})
@@ -167,38 +186,16 @@ func (s *Store) ListVisits(ctx context.Context, id string, seq int64, n int) ([]
 		if _, e := piece(ctx, tx, id); e != nil {
 			return nil, e
 		}
-		q := VisitsFirst
-		args := []any{id, n}
 		if seq > 0 {
-			q = VisitsAfter
-			args = []any{id, seq, n}
+			return visits(ctx, tx, VisitsAfter, id, seq, n)
 		}
-		rs, e := tx.QueryContext(ctx, q, args...)
-		if e != nil {
-			return nil, e
-		}
-		ids := []int64{}
-		for rs.Next() {
-			var v int64
-			if e = rs.Scan(&v); e != nil {
-				_ = rs.Close()
-				return nil, e
-			}
-			ids = append(ids, v)
-		}
-		e = rs.Err()
-		_ = rs.Close()
-		if e != nil {
-			return nil, e
-		}
-		out := []Visit{}
-		for _, id := range ids {
-			v, e := one[Visit](ctx, tx, "SELECT * FROM visits WHERE seq=?", id)
-			if e != nil {
-				return nil, e
-			}
-			out = append(out, v)
-		}
-		return out, nil
+		return visits(ctx, tx, VisitsFirst, id, n)
 	})
+}
+
+// visits reads the visits whose sequence numbers a window statement answers.
+func visits(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]Visit, error) {
+	return each(ctx, tx, func(key string) (Visit, error) {
+		return one[Visit](ctx, tx, "SELECT * FROM visits WHERE seq=?", key)
+	}, q, args...)
 }

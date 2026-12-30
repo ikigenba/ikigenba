@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/campaigns"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/server"
@@ -41,31 +43,36 @@ const (
 const Usage string = "Usage: campaigns [--version|manifest|--help|db status]\n\nKeep outreach campaigns and track their visits.\nWith no arguments, serve on the socket systemd passes in.\ndb status reports database migrations.\n--version prints the release identity; manifest prints deployment settings.\n--help prints this help.\n\nExit codes: 0 success, 1 server or database failure, 2 usage error.\n"
 
 // Manifest is the deployment contract.
-const Manifest = "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = []\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n"
+const Manifest = "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = []\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
 
-// NginxConf hides the internal event-bus routes from public ingress.
-const NginxConf = "location = /events { return 404; }\nlocation = /declarations { return 404; }\n"
+// NginxConf hides the bus's and the scheduler's routes from public ingress.
+const NginxConf = "location = /events { return 404; }\nlocation = /declarations { return 404; }\nlocation = /calls { return 404; }\nlocation = /tracking { return 404; }\n"
+
+// reconcileBatch bounds one write of the repair made at every start.
+const reconcileBatch = 500
 
 // Process supplies every host-dependent operation used by Run.
 type Process struct {
-	Args       []string
-	LookupEnv  func(string) (string, bool)
-	Unsetenv   func(string) error
-	Pid        int
-	Stdout     io.Writer
-	Stderr     io.Writer
-	Version    string
-	Inherit    func(uintptr) (net.Listener, error)
-	Now        func() time.Time
-	Sleep      func(context.Context, time.Duration)
-	SweepAfter func(time.Duration) <-chan time.Time
-	Rand       io.Reader
-	Dir        string
-	Sink       telemetry.Sink
-	EventSink  events.Sink
-	Banner     func(page.User) page.Banner
-	MCP        func(*telemetry.Writer) *mcp.Server
+	Args                   []string
+	LookupEnv              func(key string) (string, bool)
+	Unsetenv               func(key string) error
+	Pid                    int
+	Stdout                 io.Writer
+	Stderr                 io.Writer
+	Version                string
+	Inherit                func(fd uintptr) (net.Listener, error)
+	Now                    func() time.Time
+	Sleep                  func(ctx context.Context, d time.Duration)
+	SweepAfter, CheckAfter func(d time.Duration) <-chan time.Time
+	HTTP                   *http.Client
+	Rand                   io.Reader
+	Dir                    string
+	Sink                   telemetry.Sink
+	EventSink              events.Sink
+	Banner                 func(u page.User) page.Banner
+	MCP                    func(w *telemetry.Writer) *mcp.Server
 }
+
 type lockedReader struct {
 	mu sync.Mutex
 	r  io.Reader
@@ -98,7 +105,7 @@ func Run(ctx context.Context, p Process) int {
 	}
 	s, err := settings.Read(p.LookupEnv)
 	if err != nil {
-		diagnostic(p.Stderr, err.Error())
+		_, _ = p.Stderr.Write([]byte("campaigns: " + err.Error() + "\n"))
 		return ExitUsage
 	}
 	pid, _ := p.LookupEnv("LISTEN_PID")
@@ -132,8 +139,18 @@ func Run(ctx context.Context, p Process) int {
 	defer func() { _ = d.Close() }()
 	rnd := &lockedReader{r: p.Rand}
 	st := store.New(d, store.Config{Now: p.Now, Rand: rnd})
+	for more := true; more; {
+		if more, err = st.Reconcile(ctx, reconcileBatch); err != nil {
+			diagnostic(p.Stderr, "cannot bring database state/campaigns.db up to date: "+err.Error())
+			return ExitServerFailed
+		}
+	}
+	bus := p.EventSink
+	if bus == nil {
+		bus = events.NewSocketSink()
+	}
 	w := telemetry.New(telemetry.Config{Service: pages.ServiceName, Version: p.Version, Sink: p.Sink, Stderr: stderr, Now: p.Now, Sleep: p.Sleep, Rand: rnd})
-	em := events.New(events.Config{Service: pages.ServiceName, Sink: p.EventSink, Stderr: stderr, Now: p.Now, Sleep: p.Sleep, Rand: rnd, Telemetry: w, Emits: trail.Emits()})
+	em := events.New(events.Config{Service: pages.ServiceName, Sink: links.Sink(bus, st), Stderr: stderr, Now: p.Now, Sleep: p.Sleep, Rand: rnd, Telemetry: w, Emits: trail.Emits()})
 	path, _ := p.LookupEnv(services.Variable)
 	var cc *candidates.Client
 	var ac *artifacts.Client
@@ -145,39 +162,30 @@ func Run(ctx context.Context, p Process) int {
 			ac = artifacts.NewClient(artifacts.ClientConfig{Service: entry, Telemetry: w})
 		}
 	}
+	checker := checks.New(p.HTTP, s.DefaultDestination)
 	w.Ready()
-	h := web.Handler(web.Config{Banner: p.Banner, MCP: p.MCP(w), ServicesPath: path, Store: st, Telemetry: w, Events: em, Candidates: cc, Artifacts: ac, Settings: s})
+	h := web.Handler(web.Config{Banner: p.Banner, MCP: p.MCP(w), ServicesPath: path, Store: st, Telemetry: w, Events: em, Candidates: cc, Artifacts: ac, Settings: s, Unknown: links.NewLimiter(p.Now), Pages: checker})
 	if socket, _ := p.LookupEnv("NOTIFY_SOCKET"); socket != "" {
 		if c, e := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: socket, Net: "unixgram"}); e == nil {
 			_, _ = c.Write([]byte("READY=1"))
 			_ = c.Close()
 		}
 	}
-	sweepCtx, cancelSweep := context.WithCancel(ctx)
-	sweepDone := make(chan struct{})
-	after := p.SweepAfter
-	if after == nil {
-		after = time.After
+	work, cancel := context.WithCancel(ctx)
+	swept := every(work, p.SweepAfter, time.Hour, func() {
+		<-links.StartSweep(work, links.Config{Store: st, Telemetry: w, Events: em, DefaultDestination: s.DefaultDestination}, stderr)
+	})
+	checked := every(work, p.CheckAfter, time.Minute, func() {
+		<-checks.StartPass(work, st, checker)
+	})
+	finish := func() {
+		cancel()
+		<-swept
+		<-checked
 	}
-	go func() {
-		defer close(sweepDone)
-		for sweepCtx.Err() == nil {
-			timer := after(time.Hour)
-			select {
-			case <-sweepCtx.Done():
-				return
-			case <-timer:
-			}
-			if sweepCtx.Err() != nil {
-				return
-			}
-			<-links.StartSweep(sweepCtx, links.Config{Store: st, Telemetry: w, Events: em, DefaultDestination: s.DefaultDestination}, stderr)
-		}
-	}()
-	defer func() { cancelSweep(); <-sweepDone }()
+	defer finish()
 	err = server.Serve(ctx, ln, h, s.Drain(), func(c context.Context) {
-		cancelSweep()
-		<-sweepDone
+		finish()
 		_ = em.Flush(c)
 		reason := ""
 		if cause := context.Cause(ctx); cause != nil {
@@ -192,6 +200,31 @@ func Run(ctx context.Context, p Process) int {
 	}
 	return ExitSuccess
 }
+
+// every runs one piece of background work each time a timer of its own fires,
+// asking for the next timer only once the work has ended. The channel it
+// returns closes when ctx has ended it.
+func every(ctx context.Context, after func(time.Duration) <-chan time.Time, d time.Duration, work func()) <-chan struct{} {
+	if after == nil {
+		after = time.After
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-after(d):
+			}
+			if ctx.Err() == nil {
+				work()
+			}
+		}
+	}()
+	return done
+}
+
 func command(ctx context.Context, p Process) int {
 	if len(p.Args) == 1 {
 		switch p.Args[0] {

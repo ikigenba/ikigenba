@@ -35,20 +35,35 @@ func (h handlers) channel(ctx context.Context, c, ch string) error {
 	return nil
 }
 func (h handlers) createCampaign(ctx context.Context, c identity.Caller, in CreateArgs) (Campaign, error) {
-	if !store.ValidText(in.Name) || !store.ValidChannels(in.Channels) || !store.ValidDestination(in.Destination) {
+	if !store.ValidText(in.Name) || !store.ValidChannels(in.Channels) {
 		return Campaign{}, invalid()
 	}
-	k, e := h.Store.CreateCampaign(ctx, store.Campaign{Name: in.Name, Description: in.Description, Channels: in.Channels, Destination: in.Destination, CreatedUserID: c.UserID, CreatedUserEmail: c.Email})
+	destination := in.Destination
+	if destination == "" {
+		destination = h.DefaultDestination
+	} else if e := h.checkPages(ctx, []string{destination}); e != nil {
+		return Campaign{}, e
+	}
+	k, e := h.Store.CreateCampaign(ctx, store.Campaign{Name: in.Name, Description: in.Description, Channels: in.Channels, Destination: destination, CreatedUserID: c.UserID, CreatedUserEmail: c.Email})
 	return campaignAnswer(k), storeError(e, false)
 }
 func (h handlers) editCampaign(ctx context.Context, _ identity.Caller, in EditArgs) (CampaignChange, error) {
-	if in.Name != nil && !store.ValidText(*in.Name) || in.Destination != nil && !store.ValidDestination(*in.Destination) {
+	if in.Name != nil && !store.ValidText(*in.Name) {
 		return CampaignChange{}, invalid()
 	}
-	if !store.ValidCampaignID(in.Campaign) {
-		return CampaignChange{}, missing()
+	held, e := h.live(ctx, in.Campaign)
+	if e != nil {
+		return CampaignChange{}, e
 	}
-	k, ch, e := h.Store.EditCampaign(ctx, store.CampaignEdit{ID: in.Campaign, Name: in.Name, Description: in.Description, Destination: in.Destination})
+	destination := in.Destination
+	if destination != nil && *destination == "" {
+		destination = &h.DefaultDestination
+	} else if destination != nil && *destination != held.Destination {
+		if e = h.checkPages(ctx, []string{*destination}); e != nil {
+			return CampaignChange{}, e
+		}
+	}
+	k, ch, e := h.Store.EditCampaign(ctx, store.CampaignEdit{ID: in.Campaign, Name: in.Name, Description: in.Description, Destination: destination})
 	return CampaignChange{campaignAnswer(k), ch}, storeError(e, false)
 }
 func (h handlers) deleteCampaign(ctx context.Context, _ identity.Caller, in DeleteArgs) (CampaignChange, error) {
@@ -63,7 +78,7 @@ func (h handlers) addMember(ctx context.Context, c identity.Caller, in MemberArg
 		return AddedMember{}, missing()
 	}
 	if !store.ValidCandidateID(in.Candidate) {
-		return AddedMember{}, refusal(RefusalNotFound, RefuseNoCandidate)
+		return AddedMember{}, unknownCandidate()
 	}
 	k, e := h.live(ctx, in.Campaign)
 	if e != nil {
@@ -81,7 +96,7 @@ func (h handlers) addMember(ctx context.Context, c identity.Caller, in MemberArg
 	}
 	b, e := h.Candidates.Candidate(ctx, in.Candidate)
 	if errors.Is(e, candidates.ErrNotFound) {
-		return AddedMember{}, refusal(RefusalNotFound, RefuseNoCandidate)
+		return AddedMember{}, unknownCandidate()
 	}
 	if e != nil {
 		return AddedMember{}, candidateFailure()

@@ -90,11 +90,11 @@ type Rejection struct{ Campaign, Candidate, Why, UserID, UserEmail string }
 
 // Piece is one channel of outreach to one member.
 type Piece struct {
-	ID, Campaign, Candidate, Channel, State, Token string
-	Created, Delivered                             time.Time
-	DeliveredUserID, DeliveredUserEmail, How       string
-	Dropped                                        time.Time
-	DroppedUserID, DroppedUserEmail                string
+	ID, Campaign, Candidate, Channel, State, Token, TrackingID string
+	Created, Delivered                                         time.Time
+	DeliveredUserID, DeliveredUserEmail, How                   string
+	Dropped                                                    time.Time
+	DroppedUserID, DroppedUserEmail                            string
 }
 
 // PieceAction names a piece and the caller changing it.
@@ -110,10 +110,10 @@ type Material struct {
 	AddedUserID, AddedUserEmail     string
 }
 
-// Visit records a visit and reads its current destination.
+// Visit is one visit to a tracking id's link; Piece is empty when no piece points at the id.
 type Visit struct {
 	Seq                          int64
-	Piece                        string
+	Piece, TrackingID            string
 	At                           time.Time
 	UserAgent, Referrer, Address string
 }
@@ -121,11 +121,12 @@ type Visit struct {
 // VisitInput holds request data preserved verbatim.
 type VisitInput struct{ UserAgent, Referrer, Address string }
 
-// Visited identifies the visit, current destination and first-open change.
+// Visited identifies what was visited, the page in use and the first-open change.
 type Visited struct {
-	Campaign, Candidate, Piece, Destination string
-	Opened                                  bool
-	First                                   time.Time
+	TrackingID, Campaign, Candidate, Piece string
+	Page                                   PageState
+	Opened                                 bool
+	First                                  time.Time
 }
 
 // MemberKey is a member's position in campaign and candidate order.
@@ -179,8 +180,11 @@ type MergeRow struct {
 }
 
 func (s *Store) run(ctx context.Context, write bool, fn func(*sql.Tx) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// Reads wait for no write; writes take turns, since they share Now and Rand.
+	if write {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return errors.Join(ErrUnreachable, err)
 	}

@@ -58,9 +58,15 @@ func (r rig) flush(t *testing.T) {
 	}
 }
 
-// R-VCKI-HB8X R-CDHM-9G0Y R-VF0B-8UQB R-VG87-MMH0 R-VORI-B0NV
+// R-VCKI-HB8X R-CDHM-9G0Y R-VQCO-EX00 R-X985-MLD9 R-VRKK-SOQP R-Y2HQ-T35X
 func TestDeclarations(t *testing.T) {
-	want := []events.Emission{{Event: "campaign.member.added", Attrs: []string{"campaign", "candidate", "prospect_list"}}, {Event: "campaign.member.rejected", Attrs: []string{"campaign", "candidate", "reason"}}, {Event: "campaign.piece.delivered", Attrs: []string{"campaign", "candidate", "piece", "channel", "how"}}, {Event: "campaign.member.opened", Attrs: []string{"campaign", "candidate", "at"}}}
+	want := []events.Emission{{Event: "campaign.member.added", Attrs: []string{"campaign", "candidate", "prospect_list"}}, {Event: "campaign.member.rejected", Attrs: []string{"campaign", "candidate", "reason"}}, {Event: "campaign.piece.delivered", Attrs: []string{"campaign", "candidate", "piece", "channel", "how"}}, {Event: "campaign.member.opened", Attrs: []string{"campaign", "candidate", "at"}}, {Event: "tracking_id.opened", Attrs: []string{"tracking_id", "candidate", "at"}}}
+	_ = []func(context.Context, *telemetry.Writer, *events.Emitter, string, string, time.Time){trail.TrackingOpened}
+	_ = []func(context.Context, *telemetry.Writer, string){trail.TrackingVisited}
+	const opened, visited string = trail.EventTrackingOpened, trail.EventTrackingVisited
+	if opened != want[4].Event || visited != "tracking_id.visited" {
+		t.Fatal("tracking names")
+	}
 	if trail.EventMemberAdded != want[0].Event || trail.EventMemberRejected != want[1].Event || trail.EventPieceDelivered != want[2].Event || trail.EventVisited != "campaign.visited" || trail.EventMemberOpened != want[3].Event {
 		t.Fatal("names")
 	}
@@ -68,21 +74,26 @@ func TestDeclarations(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
-	got[0].Event = "changed"
-	got[1].Attrs[0] = "changed"
-	if !reflect.DeepEqual(trail.Emits(), want) {
+	other := trail.Emits()
+	for i := range got {
+		got[i].Event = "changed"
+		for j := range got[i].Attrs {
+			got[i].Attrs[j] = "changed"
+		}
+	}
+	if !reflect.DeepEqual(other, want) || !reflect.DeepEqual(trail.Emits(), want) {
 		t.Fatal("shared declarations")
 	}
 	r := setup(t, nil, nil)
 	rec := httptest.NewRecorder()
 	events.DeclarationsHandler(r.em, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/declarations", nil))
-	body := `{"emits":[{"event":"campaign.member.added","attrs":["campaign","candidate","prospect_list"]},{"event":"campaign.member.opened","attrs":["campaign","candidate","at"]},{"event":"campaign.member.rejected","attrs":["campaign","candidate","reason"]},{"event":"campaign.piece.delivered","attrs":["campaign","candidate","piece","channel","how"]}],"accepts":[]}`
+	body := `{"emits":[{"event":"campaign.member.added","attrs":["campaign","candidate","prospect_list"]},{"event":"campaign.member.opened","attrs":["campaign","candidate","at"]},{"event":"campaign.member.rejected","attrs":["campaign","candidate","reason"]},{"event":"campaign.piece.delivered","attrs":["campaign","candidate","piece","channel","how"]},{"event":"tracking_id.opened","attrs":["tracking_id","candidate","at"]}],"accepts":[]}`
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" || rec.Body.String() != body {
 		t.Fatalf("%d %s %q", rec.Code, rec.Header(), rec.Body.String())
 	}
 }
 
-// R-1XPY-YYZT R-1YXV-CQQI R-2H8D-3AUX R-2IG9-H2LM R-2ESK-BRDJ R-2G0G-PJ48 R-3FG8-RYOP R-VJVW-RXP3 R-CVS4-005D
+// R-1XPY-YYZT R-1YXV-CQQI R-2H8D-3AUX R-2IG9-H2LM R-2ESK-BRDJ R-2G0G-PJ48 R-3FG8-RYOP R-VJVW-RXP3 R-CVS4-005D R-Y65F-YEE0
 func TestRecordsAndContexts(t *testing.T) {
 	for _, withCaller := range []bool{false, true} {
 		for _, done := range []bool{false, true} {
@@ -106,17 +117,19 @@ func TestRecordsAndContexts(t *testing.T) {
 				trail.MemberRejected(ctx, r.w, r.em, "", "candidate-b", "why")
 				trail.PieceDelivered(ctx, r.w, r.em, "campaign-a", "candidate-a", "piece-a", "mail", "hand")
 				trail.Visited(ctx, r.w, "campaign-a", "piece-a")
+				trail.TrackingVisited(ctx, r.w, "trk_5a5a5a5a5a5a5a5a")
+				trail.TrackingVisited(ctx, r.w, "")
 				r.w.Emit(ctx, "tool.called", telemetry.Attrs{"tool": "deliver"})
 				r.flush(t)
 				we, ee := r.wc.Events(), r.ec.Events()
-				wants := []telemetry.Attrs{{"campaign": "campaign-a", "candidate": "candidate-a", "prospect_list": ""}, {"campaign": "", "candidate": "candidate-b", "reason": "why"}, {"campaign": "campaign-a", "candidate": "candidate-a", "piece": "piece-a", "channel": "mail", "how": "hand"}, {"campaign": "campaign-a", "piece": "piece-a"}}
-				names := []string{trail.EventMemberAdded, trail.EventMemberRejected, trail.EventPieceDelivered, trail.EventVisited}
-				if len(we) != 5 || len(ee) != 3 {
+				wants := []telemetry.Attrs{{"campaign": "campaign-a", "candidate": "candidate-a", "prospect_list": ""}, {"campaign": "", "candidate": "candidate-b", "reason": "why"}, {"campaign": "campaign-a", "candidate": "candidate-a", "piece": "piece-a", "channel": "mail", "how": "hand"}, {"campaign": "campaign-a", "piece": "piece-a"}, {"tracking_id": "trk_5a5a5a5a5a5a5a5a"}, {"tracking_id": ""}}
+				names := []string{trail.EventMemberAdded, trail.EventMemberRejected, trail.EventPieceDelivered, trail.EventVisited, trail.EventTrackingVisited, trail.EventTrackingVisited}
+				if len(we) != 7 || we[6].Name != "tool.called" || len(ee) != 3 {
 					t.Fatalf("counts %d %d", len(we), len(ee))
 				}
 				for i := range wants {
 					wantUser := user
-					if i == 3 {
+					if i >= 3 {
 						wantUser = ""
 					}
 					if we[i].Name != names[i] || !reflect.DeepEqual(we[i].Attrs, wants[i]) || we[i].RequestID != request || we[i].User != wantUser {
@@ -171,7 +184,7 @@ func (s badTelemetry) Deliver(_ context.Context, e telemetry.Event) error {
 	return s.err
 }
 
-// R-VMBP-JH6H
+// R-VMBP-JH6H R-Y4XJ-KMNB
 func TestIndependentHalves(t *testing.T) {
 	ctx := contextWithCaller(context.Background(), "caller-a", "request-a")
 	for _, call := range busCalls() {
@@ -244,6 +257,7 @@ func busCalls() []busCall {
 		{trail.EventMemberRejected, "caller-a", telemetry.Attrs{"campaign": "c", "candidate": "b", "reason": "why"}, func(ctx context.Context, r rig) { trail.MemberRejected(ctx, r.w, r.em, "c", "b", "why") }},
 		{trail.EventPieceDelivered, "caller-a", telemetry.Attrs{"campaign": "c", "candidate": "b", "piece": "p", "channel": "mail", "how": "hand"}, func(ctx context.Context, r rig) { trail.PieceDelivered(ctx, r.w, r.em, "c", "b", "p", "mail", "hand") }},
 		{trail.EventMemberOpened, "", telemetry.Attrs{"campaign": "c", "candidate": "b", "at": time.Time{}.Format(time.RFC3339)}, func(ctx context.Context, r rig) { trail.MemberOpened(ctx, r.w, r.em, "c", "b", time.Time{}) }},
+		{trail.EventTrackingOpened, "", telemetry.Attrs{"tracking_id": "i", "candidate": "b", "at": time.Time{}.Format(time.RFC3339)}, func(ctx context.Context, r rig) { trail.TrackingOpened(ctx, r.w, r.em, "i", "b", time.Time{}) }},
 	}
 }
 
@@ -269,7 +283,7 @@ func (s blockingEvents) Deliver(context.Context, events.Event) error {
 	return nil
 }
 
-// R-VL3T-5PFS
+// R-VL3T-5PFS R-Y4XJ-KMNB R-Y65F-YEE0
 func TestReturnsWhileSinksBlock(t *testing.T) {
 	for _, mode := range []string{"writer", "emitter", "both"} {
 		t.Run(mode, func(t *testing.T) {
@@ -292,6 +306,7 @@ func TestReturnsWhileSinksBlock(t *testing.T) {
 					call.record(context.Background(), r)
 				}
 				trail.Visited(context.Background(), r.w, "c", "p")
+				trail.TrackingVisited(context.Background(), r.w, "i")
 				close(done)
 			}()
 			select {
@@ -317,7 +332,7 @@ func TestReturnsWhileSinksBlock(t *testing.T) {
 	}
 }
 
-// R-VNJL-X8X6
+// R-VNJL-X8X6 R-Y4XJ-KMNB R-Y65F-YEE0
 func TestConcurrentCalls(t *testing.T) {
 	r := setup(t, nil, nil)
 	type record struct {
@@ -329,15 +344,15 @@ func TestConcurrentCalls(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 40 {
 		id := fmt.Sprint(i)
-		names := []string{trail.EventMemberAdded, trail.EventMemberRejected, trail.EventPieceDelivered, trail.EventVisited, trail.EventMemberOpened}
-		attrs := []telemetry.Attrs{{"campaign": "c" + id, "candidate": "b" + id, "prospect_list": "h" + id}, {"campaign": "c" + id, "candidate": "b" + id, "reason": "why" + id}, {"campaign": "c" + id, "candidate": "b" + id, "piece": "p" + id, "channel": "mail", "how": "hand"}, {"campaign": "c" + id, "piece": "p" + id}, {"campaign": "c" + id, "candidate": "b" + id, "at": time.Time{}.Format(time.RFC3339)}}
+		names := []string{trail.EventMemberAdded, trail.EventMemberRejected, trail.EventPieceDelivered, trail.EventVisited, trail.EventMemberOpened, trail.EventTrackingVisited, trail.EventTrackingOpened}
+		attrs := []telemetry.Attrs{{"campaign": "c" + id, "candidate": "b" + id, "prospect_list": "h" + id}, {"campaign": "c" + id, "candidate": "b" + id, "reason": "why" + id}, {"campaign": "c" + id, "candidate": "b" + id, "piece": "p" + id, "channel": "mail", "how": "hand"}, {"campaign": "c" + id, "piece": "p" + id}, {"campaign": "c" + id, "candidate": "b" + id, "at": time.Time{}.Format(time.RFC3339)}, {"tracking_id": "i" + id}, {"tracking_id": "i" + id, "candidate": "b" + id, "at": time.Time{}.Format(time.RFC3339)}}
 		for j, name := range names {
 			expected := record{Name: name, RequestID: "q" + id, User: "u" + id, Attrs: attrs[j]}
 			if j >= 3 {
 				expected.User = ""
 			}
 			wantTrail["q"+id+name] = expected
-			if j != 3 {
+			if name != trail.EventVisited && name != trail.EventTrackingVisited {
 				expected.Cause = fmt.Sprintf("evt_%016x", i)
 				expected.Depth = i + 1
 				wantBus["q"+id+name] = expected
@@ -353,6 +368,8 @@ func TestConcurrentCalls(t *testing.T) {
 			trail.PieceDelivered(ctx, r.w, r.em, "c"+id, "b"+id, "p"+id, "mail", "hand")
 			trail.Visited(ctx, r.w, "c"+id, "p"+id)
 			trail.MemberOpened(ctx, r.w, r.em, "c"+id, "b"+id, time.Time{})
+			trail.TrackingVisited(ctx, r.w, "i"+id)
+			trail.TrackingOpened(ctx, r.w, r.em, "i"+id, "b"+id, time.Time{})
 		}()
 	}
 	wg.Wait()
@@ -380,55 +397,78 @@ func TestConcurrentCalls(t *testing.T) {
 	}
 }
 
-// R-VDSE-V2ZM R-VHG4-0E7P R-VIO0-E5YE R-VJVW-RXP3
-func TestMemberOpenedContextsAndOrder(t *testing.T) {
-	for _, at := range []time.Time{{}, time.Date(2026, 3, 4, 9, 15, 30, 750000000, time.FixedZone("west", -5*60*60))} {
-		for _, withCaller := range []bool{false, true} {
-			for _, done := range []bool{false, true} {
-				for _, cause := range []bool{false, true} {
-					for _, ids := range [][2]string{{"c", "b"}, {"", ""}} {
-						r := setup(t, nil, nil)
-						ctx, cancel := context.WithCancel(context.Background())
-						defer cancel()
-						request := ""
-						if withCaller {
-							request = "request-a"
-							ctx = contextWithCaller(ctx, "owner", request)
-						}
-						if cause {
-							ctx = events.NewContext(ctx, events.Cause{ID: "evt_0123456789abcdef", Depth: 2})
-						}
-						if done {
-							cancel()
-						}
-						trail.Visited(ctx, r.w, ids[0], "p")
-						trail.MemberOpened(ctx, r.w, r.em, ids[0], ids[1], at)
-						r.w.Emit(ctx, "tool.called", telemetry.Attrs{"tool": "after"})
-						trail.MemberAdded(ctx, r.w, r.em, "later-c", "later-b", "")
-						r.flush(t)
-						we, ee := r.wc.Events(), r.ec.Events()
-						if len(we) != 4 || len(ee) != 2 {
-							t.Fatalf("counts %d %d", len(we), len(ee))
-						}
-						want := telemetry.Attrs{"campaign": ids[0], "candidate": ids[1], "at": at.UTC().Format(time.RFC3339)}
-						if we[0].Name != trail.EventVisited || we[1].Name != trail.EventMemberOpened || we[2].Name != "tool.called" || we[3].Name != trail.EventMemberAdded {
-							t.Fatalf("trail order: %+v", we)
-						}
-						if !reflect.DeepEqual(we[1].Attrs, want) || we[1].RequestID != request || we[1].User != "" {
-							t.Fatalf("opened trail: %+v", we[1])
-						}
-						if ee[0].Name != trail.EventMemberOpened || ee[1].Name != trail.EventMemberAdded || !reflect.DeepEqual(telemetry.Attrs(ee[0].Attrs), want) || ee[0].RequestID != request || ee[0].User != "" {
-							t.Fatalf("opened bus/order: %+v", ee)
-						}
-						wantCause := ""
-						depth := 0
-						if cause {
-							wantCause = "evt_0123456789abcdef"
-							depth = 3
-						}
-						if ee[0].Cause != wantCause || ee[0].Depth != depth {
-							t.Fatalf("cause: %+v", ee[0])
-						}
+type opening struct {
+	name, visited, key string
+	visit              func(context.Context, rig, string)
+	open               func(context.Context, rig, string, string, time.Time)
+}
+
+func openings() []opening {
+	return []opening{
+		{trail.EventMemberOpened, trail.EventVisited, "campaign",
+			func(ctx context.Context, r rig, id string) { trail.Visited(ctx, r.w, id, "p") },
+			func(ctx context.Context, r rig, id, candidate string, at time.Time) {
+				trail.MemberOpened(ctx, r.w, r.em, id, candidate, at)
+			}},
+		{trail.EventTrackingOpened, trail.EventTrackingVisited, "tracking_id",
+			func(ctx context.Context, r rig, id string) { trail.TrackingVisited(ctx, r.w, id) },
+			func(ctx context.Context, r rig, id, candidate string, at time.Time) {
+				trail.TrackingOpened(ctx, r.w, r.em, id, candidate, at)
+			}},
+	}
+}
+
+// R-VDSE-V2ZM R-VHG4-0E7P R-VIO0-E5YE R-VJVW-RXP3 R-Y4XJ-KMNB R-Y65F-YEE0
+func TestOpenedContextsAndOrder(t *testing.T) {
+	times := []struct {
+		at   time.Time
+		text string
+	}{
+		{time.Time{}, "0001-01-01T00:00:00Z"},
+		{time.Date(2026, 3, 4, 9, 15, 30, 750000000, time.FixedZone("west", -5*60*60)), "2026-03-04T14:15:30Z"},
+	}
+	for _, o := range openings() {
+		for _, when := range times {
+			for bits := range 8 {
+				withCaller, done, cause := bits&1 != 0, bits&2 != 0, bits&4 != 0
+				for _, ids := range [][2]string{{"trk_5a5a5a5a5a5a5a5a", "cand_8e2b4d6f0a1c3957"}, {"", ""}} {
+					r := setup(t, nil, nil)
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					request := ""
+					if withCaller {
+						request = "request-a"
+						ctx = contextWithCaller(ctx, "owner", request)
+					}
+					wantCause, depth := "", 0
+					if cause {
+						wantCause, depth = "evt_0123456789abcdef", 3
+						ctx = events.NewContext(ctx, events.Cause{ID: wantCause, Depth: 2})
+					}
+					if done {
+						cancel()
+					}
+					o.visit(ctx, r, ids[0])
+					o.open(ctx, r, ids[0], ids[1], when.at)
+					r.w.Emit(ctx, "tool.called", telemetry.Attrs{"tool": "after"})
+					trail.MemberAdded(ctx, r.w, r.em, "later-c", "later-b", "")
+					r.flush(t)
+					we, ee := r.wc.Events(), r.ec.Events()
+					if len(we) != 4 || len(ee) != 2 {
+						t.Fatalf("counts %d %d", len(we), len(ee))
+					}
+					want := telemetry.Attrs{o.key: ids[0], "candidate": ids[1], "at": when.text}
+					if we[0].Name != o.visited || we[1].Name != o.name || we[2].Name != "tool.called" || we[3].Name != trail.EventMemberAdded {
+						t.Fatalf("trail order: %+v", we)
+					}
+					if !reflect.DeepEqual(we[1].Attrs, want) || we[1].RequestID != request || we[1].User != "" {
+						t.Fatalf("opened trail: %+v", we[1])
+					}
+					if ee[0].Name != o.name || ee[1].Name != trail.EventMemberAdded || !reflect.DeepEqual(telemetry.Attrs(ee[0].Attrs), want) || ee[0].RequestID != request || ee[0].User != "" {
+						t.Fatalf("opened bus/order: %+v", ee)
+					}
+					if ee[0].Cause != wantCause || ee[0].Depth != depth {
+						t.Fatalf("cause: %+v", ee[0])
 					}
 				}
 			}

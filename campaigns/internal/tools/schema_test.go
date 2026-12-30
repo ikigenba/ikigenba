@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,8 +25,8 @@ func schemaCases(t *testing.T, list []mcp.ToolInfo) {
 		{"campaigns", []string{"page", "limit"}, []string{}},
 		// R-F6P7-56YD
 		{"campaign", []string{"campaign", "page", "limit"}, []string{"campaign"}},
-		// R-FACW-AI6G
-		{"create_campaign", []string{"name", "description", "channels", "destination"}, []string{"name", "channels", "destination"}},
+		// R-WEQO-2BTW
+		{"create_campaign", []string{"name", "description", "channels", "destination"}, []string{"name", "channels"}},
 		// R-FBKS-O9X5
 		{"edit_campaign", []string{"campaign", "name", "description", "destination"}, []string{"campaign"}},
 		// R-FCSP-21NU
@@ -52,6 +53,20 @@ func schemaCases(t *testing.T, list []mcp.ToolInfo) {
 		{"merge_list", []string{"campaign", "channel", "all", "page", "limit"}, []string{"campaign", "channel"}},
 		// R-F94Z-WQFR
 		{"engagement", []string{"piece", "campaign", "candidate", "page", "limit"}, []string{}},
+		// R-ZP0X-62R9
+		{"tracking_ids", []string{"candidate", "campaign", "label", "page", "limit"}, []string{}},
+		// R-ZP0X-62R9
+		{"tracking_id", []string{"tracking_id"}, []string{"tracking_id"}},
+		// R-ZP0X-62R9
+		{"create_tracking_ids", []string{"tracking_ids"}, []string{"tracking_ids"}},
+		// R-ZP0X-62R9
+		{"edit_tracking_id", []string{"tracking_id", "candidate", "label", "page"}, []string{"tracking_id"}},
+		// R-ZP0X-62R9
+		{"tracking_visits", []string{"tracking_id", "page", "limit"}, []string{"tracking_id"}},
+		// R-ZP0X-62R9
+		{"tracking_calls", []string{"tracking_id", "page", "limit"}, []string{"tracking_id"}},
+		// R-ZP0X-62R9
+		{"unknown_codes", []string{"page", "limit"}, []string{}},
 	}
 	for i, c := range cases {
 		var s struct {
@@ -78,7 +93,7 @@ func schemaCases(t *testing.T, list []mcp.ToolInfo) {
 				t.Fatal("property order")
 			}
 			last = at
-			if k == "page" && p.Description != paging.PageDescription || k == "limit" && p.Description != paging.LimitDescription {
+			if k == "page" && c.name != "edit_tracking_id" && p.Description != paging.PageDescription || k == "limit" && p.Description != paging.LimitDescription {
 				t.Fatal("paging descriptions")
 			}
 		}
@@ -115,7 +130,7 @@ func outputValue[T any](t *testing.T, v T, keys []string) map[string]json.RawMes
 		t.Fatal(e)
 	}
 	ordered := append([]string{}, keys...)
-	if _, ok := schema.Properties["visits"]; ok {
+	if _, ok := schema.Properties["visits"]; ok && !slices.Contains(ordered, "visits") {
 		ordered = append(ordered, "visits")
 	}
 	if p, ok := schema.Properties["next"]; ok {
@@ -164,9 +179,9 @@ func TestOutputCampaignSummary(t *testing.T) {
 	outputValue(t, CampaignSummary{}, []string{"id", "name", "channels", "created", "members", "delivered", "opened"})
 }
 
-// R-FRFH-NAK6
+// R-WFYK-G3KL
 func TestOutputPiece(t *testing.T) {
-	outputValue(t, Piece{}, []string{"id", "campaign", "candidate", "channel", "state", "created", "delivered", "delivered_by", "delivered_email", "how", "dropped", "dropped_by", "dropped_email", "opens", "first", "last"})
+	outputValue(t, Piece{}, []string{"id", "campaign", "candidate", "channel", "state", "tracking_id", "created", "delivered", "delivered_by", "delivered_email", "how", "dropped", "dropped_by", "dropped_email", "opens", "first", "last"})
 }
 
 // R-2TFC-X09V
@@ -210,9 +225,9 @@ func TestOutputMemberChange(t *testing.T) {
 	outputValue(t, MemberChange{}, []string{"member", "changed"})
 }
 
-// R-G4UD-URPT
+// R-WH6G-TVBA
 func TestOutputPieceRecord(t *testing.T) {
-	outputValue(t, PieceRecord{}, []string{"id", "campaign", "candidate", "channel", "state", "created", "delivered", "delivered_by", "delivered_email", "how", "dropped", "dropped_by", "dropped_email"})
+	outputValue(t, PieceRecord{}, []string{"id", "campaign", "candidate", "channel", "state", "tracking_id", "created", "delivered", "delivered_by", "delivered_email", "how", "dropped", "dropped_by", "dropped_email"})
 }
 
 // R-G62A-8JGI
@@ -237,9 +252,9 @@ func TestOutputBusiness(t *testing.T) {
 	outputValue(t, Business{}, []string{"name", "names", "street", "city", "state", "zip", "county", "phone", "email", "people"})
 }
 
-// R-GDDO-J5WO
+// R-WIED-7N1Z
 func TestOutputMergeRow(t *testing.T) {
-	outputValue(t, MergeRow{}, []string{"piece", "candidate", "channel", "state", "rejected", "link", "business"})
+	outputValue(t, MergeRow{}, []string{"piece", "candidate", "channel", "state", "rejected", "link", "tracking_id", "business"})
 }
 
 // R-GELK-WXND

@@ -147,7 +147,7 @@ func query[T any](ctx context.Context, tx *sql.Tx, q string, args ...any) ([]T, 
 						}
 					case reflect.Bool:
 						f.SetBool(x.(int64) != 0)
-					case reflect.Int64:
+					case reflect.Int, reflect.Int64:
 						f.SetInt(x.(int64))
 					}
 				}
@@ -173,6 +173,36 @@ func exec(ctx context.Context, tx *sql.Tx, q string, args ...any) error {
 	_, e := tx.ExecContext(ctx, q, args...)
 	return e
 }
+
+// wrote reports whether a statement changed any row.
+func wrote(ctx context.Context, tx *sql.Tx, q string, args ...any) (bool, error) {
+	r, e := tx.ExecContext(ctx, q, args...)
+	if e != nil {
+		return false, e
+	}
+	n, e := r.RowsAffected()
+	return n > 0, e
+}
+
+// each reads the record of every key a window statement answers, in its order.
+func each[T any](ctx context.Context, tx *sql.Tx, read func(string) (T, error), q string, args ...any) ([]T, error) {
+	ids, e := keys(ctx, tx, q, args...)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]T, 0, len(ids))
+	for _, id := range ids {
+		v, e := read(id)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// rfc writes a time as text; unlike text it has no empty form.
+func rfc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func campaign(ctx context.Context, tx *sql.Tx, id string) (Campaign, error) {
 	return one[Campaign](ctx, tx, "SELECT * FROM campaigns WHERE id=? AND deleted=0", id)
 }
@@ -185,7 +215,9 @@ func member(ctx context.Context, tx *sql.Tx, c, id string) (Member, error) {
 	}
 	return one[Member](ctx, tx, "SELECT campaign,candidate,prospect_list,added,added_user_id,added_user_email,rejected,rejected_user_id,rejected_user_email,rejected_at,why FROM members WHERE campaign=? AND candidate=?", c, id)
 }
-func (s *Store) mint(ctx context.Context, tx *sql.Tx, table, col, prefix string, size int) (string, error) {
+
+// mint draws an id or a code; taken counts the records already holding one.
+func (s *Store) mint(ctx context.Context, tx *sql.Tx, prefix string, size int, taken string) (string, error) {
 	for range 8 {
 		b := make([]byte, size)
 		if _, e := io.ReadFull(s.cfg.Rand, b); e != nil {
@@ -196,7 +228,7 @@ func (s *Store) mint(ctx context.Context, tx *sql.Tx, table, col, prefix string,
 			v = strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
 		}
 		var n int
-		if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE "+col+"=?", v).Scan(&n); e != nil {
+		if e := tx.QueryRowContext(ctx, taken, v).Scan(&n); e != nil {
 			return "", e
 		}
 		if n == 0 {

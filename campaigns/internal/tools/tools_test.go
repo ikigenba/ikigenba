@@ -27,6 +27,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	campaigns "github.com/ikigenba/ikigenba/campaigns"
+	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/trail"
 )
@@ -41,6 +42,7 @@ type fixture struct {
 	server *mcp.Server
 	bus    *events.Capture
 	log    *telemetry.Capture
+	site   *site
 	at     *time.Time
 }
 
@@ -58,8 +60,9 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(func() { em.Shutdown(context.Background()); w.Shutdown(context.Background(), "test") })
 	at := fixtureTime()
 	s := store.New(d, store.Config{Now: func() time.Time { return at }, Rand: &fixtureEntropy{counter: 1}})
-	cfg := Config{s, w, em, nil, nil, "https://michaelgreenly.dev/c/?t="}
-	f := &fixture{t: t, cfg: cfg, d: d, bus: bus, log: log, at: &at}
+	pages := &site{answers: map[string]siteAnswer{}}
+	cfg := Config{s, w, em, nil, nil, homepage + "c/?t=", homepage, checks.New(&http.Client{Transport: pages}, homepage)}
+	f := &fixture{t: t, cfg: cfg, d: d, bus: bus, log: log, site: pages, at: &at}
 	return f
 }
 func (f *fixture) start() {
@@ -138,7 +141,7 @@ func decode[T any](t *testing.T, m map[string]json.RawMessage) T {
 	return out
 }
 func (f *fixture) create(ch ...string) Campaign {
-	return decode[Campaign](f.t, f.ok("create_campaign", CreateArgs{Name: "fixture", Channels: ch, Destination: "https://example.test/landing"}))
+	return decode[Campaign](f.t, f.ok("create_campaign", CreateArgs{Name: "fixture", Channels: ch, Destination: "https://michaelgreenly.dev/landing"}))
 }
 func (f *fixture) flush() {
 	f.t.Helper()
@@ -164,6 +167,9 @@ type sibling struct {
 	showFailure       string
 	candidateFailures map[string]string
 	candidateStatuses map[string]int
+	merged            map[string][]string
+	mergedMore        bool
+	before            func()
 }
 
 func (s *sibling) records() []string {
@@ -199,6 +205,9 @@ func (s *sibling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 400)
 		return
 	}
+	if s.before != nil {
+		s.before()
+	}
 	s.requests = append(s.requests, req.Params.Name)
 	s.details = append(s.details, siblingCall{Method: r.Method, Path: r.URL.Path, Tool: req.Params.Name, Args: req.Params.Arguments, User: r.Header.Get("X-User-ID"), Email: r.Header.Get("X-User-Email")})
 	var data any
@@ -217,7 +226,11 @@ func (s *sibling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok && failure == "" {
 			failure = "not_found: absent"
 		}
-		data = map[string]any{"candidate": b}
+		answer := map[string]any{"candidate": b}
+		if ids, ok := s.merged[candidate]; ok {
+			answer["merged_ids"], answer["merged_more"] = ids, s.mergedMore
+		}
+		data = answer
 	case "prospect_list":
 		data = map[string]any{"members": s.members}
 	case "show":
@@ -253,9 +266,10 @@ func business(n int) map[string]any {
 	return map[string]any{"id": id(n), "status": "active", "name": fmt.Sprintf("business %d", n), "names": []string{"alias"}, "street": "street", "city": "city", "state": "state", "zip": "zip", "county": "county", "phone": "phone", "email": "mgreenly+fake01@gmail.com", "people": []any{map[string]any{"name": "person", "role": "owner"}}}
 }
 
-// R-ZCZ3-MKQN R-F0LP-8C8W R-F1TL-M3ZL R-F31H-ZVQA R-F49E-DNGZ
+// R-W9V2-J8V4 R-F0LP-8C8W R-F1TL-M3ZL R-F31H-ZVQA R-F49E-DNGZ
 // R-SBKK-6M4G R-SCSG-KDV5 R-3BPU-NKEA R-SF89-BXCJ R-Q4KM-NRC6
-// R-Q5SJ-1J2V R-SIVY-H8KM R-Q70F-FATK R-3GLG-6ND2
+// R-WB2Y-X0LT R-SIVY-H8KM R-WCAV-ASCI R-3GLG-6ND2 R-ZSOM-BDZC
+// R-ZV4F-2XGQ
 func TestCatalogAndSchemas(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -270,11 +284,11 @@ func TestCatalogAndSchemas(t *testing.T) {
 		t.Fatal("catalog shares storage")
 	}
 	cat = copyCat
-	if len(cat) != 16 || len(list) != 16 || len(f.server.Tools()) != 16 {
+	if len(cat) != 23 || len(list) != 23 || len(f.server.Tools()) != 23 {
 		t.Fatal("catalog length")
 	}
-	names := []string{"campaigns", "campaign", "create_campaign", "edit_campaign", "delete_campaign", "add_prospect_list", "add_member", "add_members", "reject", "drop", "deliver", "deliver_channel", "add_material", "remove_material", "merge_list", "engagement"}
-	descriptions := []string{DescribeCampaigns, DescribeCampaign, DescribeCreateCampaign, DescribeEditCampaign, DescribeDeleteCampaign, DescribeAddProspectList, DescribeAddMember, DescribeAddMembers, DescribeReject, DescribeDrop, DescribeDeliver, DescribeDeliverChannel, DescribeAddMaterial, DescribeRemoveMaterial, DescribeMergeList, DescribeEngagement}
+	names := []string{"campaigns", "campaign", "create_campaign", "edit_campaign", "delete_campaign", "add_prospect_list", "add_member", "add_members", "reject", "drop", "deliver", "deliver_channel", "add_material", "remove_material", "merge_list", "engagement", "tracking_ids", "tracking_id", "create_tracking_ids", "edit_tracking_id", "tracking_visits", "tracking_calls", "unknown_codes"}
+	descriptions := []string{DescribeCampaigns, DescribeCampaign, DescribeCreateCampaign, DescribeEditCampaign, DescribeDeleteCampaign, DescribeAddProspectList, DescribeAddMember, DescribeAddMembers, DescribeReject, DescribeDrop, DescribeDeliver, DescribeDeliverChannel, DescribeAddMaterial, DescribeRemoveMaterial, DescribeMergeList, DescribeEngagement, DescribeTrackingIDs, DescribeTrackingID, DescribeCreateTrackingIDs, DescribeEditTrackingID, DescribeTrackingVisits, DescribeTrackingCalls, DescribeUnknownCodes}
 	seen := map[string]bool{}
 	for i, x := range cat {
 		line := FirstLine(x.Description)
@@ -286,7 +300,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 			t.Fatal("registered order/copy")
 		}
 		want := mcp.Additive
-		if i < 2 || i > 13 {
+		if i < 2 || i > 13 && i != 18 && i != 19 {
 			want = mcp.Read
 		}
 		if i == 4 || i == 13 {
@@ -303,14 +317,14 @@ func TestCatalogAndSchemas(t *testing.T) {
 		t.Fatal("machine constants")
 	}
 	seen = map[string]bool{store.Unreachable: true}
-	for _, x := range []string{RefuseNotFound, RefuseNoCandidate, RefuseNoProspectList, RefuseNoArtifact, RefuseInvalid, RefuseState, RefuseCandidates, RefuseArtifacts} {
+	for _, x := range []string{RefuseNotFound, RefuseNoCandidate, RefuseNoProspectList, RefuseNoArtifact, RefuseInvalid, RefuseState, RefuseCandidates, RefuseArtifacts, RefusePageOutside, RefusePageUnreachable, RefusePageStatus, RefusePageRedirect, RefusePageNotHTML, RefuseTooMany} {
 		if x == "" || strings.Contains(x, "\n") || seen[x] {
 			t.Fatal("refusal copy")
 		}
 		seen[x] = true
 	}
 	schemaCases(t, list)
-	if _, e := f.call("create_campaign", map[string]any{"name": "x", "channels": []string{"mail"}, "destination": "https://example.test/", "extra": true}); e == "" {
+	if _, e := f.call("create_campaign", map[string]any{"name": "x", "channels": []string{"mail"}, "destination": "https://michaelgreenly.dev/", "extra": true}); e == "" {
 		t.Fatal("unknown argument accepted")
 	}
 	if _, e := f.call("deliver", map[string]any{"piece": 123}); e == "" {
@@ -318,7 +332,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 	}
 }
 
-// R-3J18-Y6UG R-QGRM-HGR4 R-T4U5-D3X4 R-3LH1-PQBU R-3MOY-3I2J
+// R-3J18-Y6UG R-T4U5-D3X4 R-3LH1-PQBU R-3MOY-3I2J
 func TestPagingPrecedenceAndUnavailable(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -338,14 +352,14 @@ func TestPagingPrecedenceAndUnavailable(t *testing.T) {
 		f.refuse(name, args, "", paging.BadPage)
 	}
 	f.refuse("campaigns", map[string]any{}, RefusalUnavailable, store.Unreachable)
-	f.refuse("create_campaign", CreateArgs{Name: "x", Channels: []string{"mail"}, Destination: "https://example.test/"}, RefusalUnavailable, store.Unreachable)
+	f.refuse("create_campaign", CreateArgs{Name: "x", Channels: []string{"mail"}, Destination: "https://michaelgreenly.dev/"}, RefusalUnavailable, store.Unreachable)
 	f.refuse("create_campaign", CreateArgs{Channels: []string{}}, RefusalInvalid, RefuseInvalid)
 	f.refuse("deliver", PieceArgs{Piece: "piece_1111111111111111"}, RefusalUnavailable, store.Unreachable)
 	f.refuse("deliver", PieceArgs{Piece: "malformed"}, RefusalNotFound, RefuseNotFound)
 	f.refuse("engagement", EngagementArgs{}, RefusalInvalid, RefuseInvalid)
 }
 
-// R-TELC-F9UO R-TFT8-T1LD R-TI91-KL2R R-T621-QVNT R-3P4Q-V1JX
+// R-WN9Y-QQ0R R-WOHV-4HRG R-TI91-KL2R R-T621-QVNT R-3P4Q-V1JX
 func TestCampaignLifecycleAndWindows(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -355,10 +369,10 @@ func TestCampaignLifecycleAndWindows(t *testing.T) {
 		t.Fatalf("campaign %#v", a)
 	}
 	for _, chs := range [][]string{{}, {"mail", "mail"}, {"sms"}} {
-		f.refuse("create_campaign", CreateArgs{Name: "x", Channels: chs, Destination: "https://example.test/"}, RefusalInvalid, RefuseInvalid)
+		f.refuse("create_campaign", CreateArgs{Name: "x", Channels: chs, Destination: "https://michaelgreenly.dev/"}, RefusalInvalid, RefuseInvalid)
 	}
-	f.refuse("create_campaign", CreateArgs{Name: " ", Channels: []string{"mail"}, Destination: "https://example.test/"}, RefusalInvalid, RefuseInvalid)
-	f.refuse("create_campaign", CreateArgs{Name: "x", Channels: []string{"mail"}, Destination: "/relative"}, RefusalInvalid, RefuseInvalid)
+	f.refuse("create_campaign", CreateArgs{Name: " ", Channels: []string{"mail"}, Destination: "https://michaelgreenly.dev/"}, RefusalInvalid, RefuseInvalid)
+	f.refuse("create_campaign", CreateArgs{Name: "x", Channels: []string{"mail"}, Destination: "/relative"}, RefusalInvalid, RefusePageOutside)
 	x := decode[CampaignChange](t, f.ok("edit_campaign", EditArgs{Campaign: a.ID}))
 	if x.Changed {
 		t.Fatal("no op changed")
@@ -402,7 +416,9 @@ func TestCampaignLifecycleAndWindows(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"campaign", "edit_campaign"} {
-		f.refuse(n, map[string]any{"campaign": a.ID}, RefusalNotFound, RefuseNotFound)
+		for _, campaign := range []string{a.ID, "bad", "camp_ffffffffffffffff"} {
+			f.refuse(n, map[string]any{"campaign": campaign}, RefusalNotFound, RefuseNotFound)
+		}
 	}
 	w := decode[CampaignList](t, f.ok("campaigns", CampaignsArgs{}))
 	if len(w.Campaigns) != 1 || w.Campaigns[0].ID != b.ID {
@@ -411,10 +427,10 @@ func TestCampaignLifecycleAndWindows(t *testing.T) {
 	f.refuse("delete_campaign", DeleteArgs{Campaign: "bad"}, RefusalNotFound, RefuseNotFound)
 }
 
-// R-3RKJ-ML1B R-3SSG-0CS0 R-T8HU-IF57 R-3K95-BYL5 R-3QCN-8TAM
-// R-GN4V-LBU8 R-GKP2-TSCU R-GOCR-Z3KX R-3WG5-5O03 R-3HTC-KF3R
-// R-403U-AZ86 R-41BQ-OQYV R-42JN-2IPK R-3XO1-JFQS R-3YVX-X7HH
-// R-2VV5-OJR9 R-2X32-2BHY R-2YAY-G38N R-QRQP-XEFD R-QSYM-B662
+// R-XFBN-JG2Q R-XGJJ-X7TF R-T8HU-IF57 R-WKU5-Z6JD R-XE3R-5OC1
+// R-XLF5-GAS7 R-WM22-CYA2 R-XMN1-U2IW R-XK79-2J1I R-3HTC-KF3R
+// R-403U-AZ86 R-41BQ-OQYV R-42JN-2IPK R-3XO1-JFQS R-WS5K-9SZJ
+// R-XNUY-7U9L R-XP2U-LM0A R-XQAQ-ZDQZ R-WTDG-NKQ8 R-WULD-1CGX
 func TestMembersPiecesEngagementAndEvents(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2), id(3): business(3)}}
@@ -425,6 +441,8 @@ func TestMembersPiecesEngagementAndEvents(t *testing.T) {
 	k := f.create("mail", "email")
 	f.refuse("add_member", MemberArgs{Campaign: "bad", Candidate: id(1)}, RefusalNotFound, RefuseNotFound)
 	f.refuse("add_member", MemberArgs{Campaign: k.ID, Candidate: "bad"}, RefusalNotFound, RefuseNoCandidate)
+	f.refuse("add_member", MemberArgs{Campaign: "bad", Candidate: "bad"}, RefusalNotFound, RefuseNotFound)
+	f.refuse("add_member", MemberArgs{Campaign: "camp_ffffffffffffffff", Candidate: id(1)}, RefusalNotFound, RefuseNotFound)
 	if len(s.records()) != 0 {
 		t.Fatal(s.records())
 	}
@@ -485,6 +503,17 @@ func TestMembersPiecesEngagementAndEvents(t *testing.T) {
 	f.refuse("deliver", PieceArgs{c.Member.Pieces[0].ID}, RefusalInvalid, RefuseState)
 	f.ok("drop", PieceArgs{c.Member.Pieces[0].ID})
 	f.refuse("reject", RejectArgs{"bad", "bad", " "}, RefusalInvalid, RefuseInvalid)
+	for _, args := range []RejectArgs{{"bad", id(1), "why"}, {"camp_ffffffffffffffff", id(1), "why"}, {k.ID, "bad", "why"}, {k.ID, id(9), "why"}} {
+		f.refuse("reject", args, RefusalNotFound, RefuseNotFound)
+	}
+	for _, campaign := range []string{"bad", "camp_ffffffffffffffff"} {
+		f.refuse("deliver_channel", ChannelArgs{campaign, "mail"}, RefusalNotFound, RefuseNotFound)
+	}
+	for _, tool := range []string{"drop", "deliver"} {
+		for _, piece := range []string{"bad", "piece_ffffffffffffffff"} {
+			f.refuse(tool, PieceArgs{piece}, RefusalNotFound, RefuseNotFound)
+		}
+	}
 	rows := decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &z}))
 	if len(rows.Rows) != 1 || rows.Next == nil || rows.Rows[0].Business.Name != s.businesses[id(1)]["name"] || !strings.HasPrefix(rows.Rows[0].Link, f.cfg.LinkPrefix) {
 		t.Fatal(rows)
@@ -555,8 +584,8 @@ func TestMembersPiecesEngagementAndEvents(t *testing.T) {
 	}
 	n := 0
 	for _, e := range f.log.Events() {
-		if e.Name == trail.EventMemberOpened {
-			t.Fatal("tool recorded a member open", e)
+		if e.Name == trail.EventMemberOpened || e.Name == trail.EventTrackingOpened {
+			t.Fatal("tool recorded an open", e)
 		}
 		if e.Name == trail.EventMemberAdded || e.Name == trail.EventMemberRejected || e.Name == trail.EventPieceDelivered {
 			n++
@@ -663,10 +692,10 @@ func TestMaterialLifecycleAndRefusals(t *testing.T) {
 	}
 }
 
-// R-3U0C-E4IP R-3V88-RW9E R-30QR-7MQ1
+// R-3U0C-E4IP R-XIZC-ORAT R-WQXN-W18U
 func TestProspectListPartialFailureAndRepeat(t *testing.T) {
 	f := setup(t)
-	limited := &boundedReader{remaining: 56}
+	limited := &boundedReader{remaining: 72}
 	f.cfg.Store = store.New(f.d, store.Config{Now: fixtureTime, Rand: limited})
 	s := &sibling{businesses: map[string]map[string]any{}}
 	for n := 1; n <= 6; n++ {
@@ -739,6 +768,7 @@ func (r *boundedReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// R-XGJJ-X7TF R-XMN1-U2IW R-3U0C-E4IP R-3XO1-JFQS
 func TestAbsentSiblingsAndValidatedFailures(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -758,6 +788,7 @@ func TestAbsentSiblingsAndValidatedFailures(t *testing.T) {
 	}
 }
 
+// R-XGJJ-X7TF R-3U0C-E4IP R-XMN1-U2IW R-WS5K-9SZJ
 func TestSiblingRefusalsAndBatch(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2), id(3): business(3)}}
@@ -781,6 +812,11 @@ func TestSiblingRefusalsAndBatch(t *testing.T) {
 	}
 	s.mu.Lock()
 	s.failure = ""
+	s.candidateStatuses = map[string]int{id(1): 503}
+	s.mu.Unlock()
+	f.refuse("add_member", MemberArgs{k.ID, id(1)}, RefusalUnavailable, RefuseCandidates)
+	s.mu.Lock()
+	clear(s.candidateStatuses)
 	s.members = []map[string]any{{"candidate": business(1), "excluded": false}, {"candidate": map[string]any{"id": "malformed", "status": "active", "name": "bad"}, "excluded": true}}
 	s.mu.Unlock()
 	f.refuse("add_prospect_list", ProspectListArgs{k.ID, prospectList}, RefusalUnavailable, RefuseCandidates)
