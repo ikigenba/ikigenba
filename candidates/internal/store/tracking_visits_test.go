@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/candidates/internal/parks"
 	"github.com/ikigenba/ikigenba/candidates/internal/sources"
 	"github.com/ikigenba/ikigenba/candidates/internal/store"
 )
@@ -334,8 +333,13 @@ func TestOtherWritesLeaveTrackingVisits(t *testing.T) {
 	_, err = f.s.FillFacts(ctx, "", 500)
 	step("FillFacts", err)
 	step("ReplaceZipDrive", f.s.ReplaceZipDrive(ctx, map[string]int64{"55072": 99}))
-	_, err = f.s.AddPage(ctx, store.Page{Candidate: id, URL: "https://preserved.test/", Text: "preserved", UserID: "owner"})
+	page, err := f.s.AddPage(ctx, store.Page{Candidate: id, URL: "https://preserved.test/", Text: "preserved", UserID: "owner"})
 	step("AddPage", err)
+	contractOK(t, f.d.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO page_refetches(seq) VALUES (?)", page.Number)
+		return err
+	}))
+	step("SettleRefetch", f.s.SettleRefetch(ctx, page.Number, store.RefetchRead))
 	_, _, err = f.s.AddOwnerRecord(ctx, store.OwnerRecord{Candidate: id, Note: "note", UserID: "owner", Set: store.OwnerValues{Name: new("Owner name")}})
 	step("AddOwnerRecord", err)
 	step("AddCampaignUse", f.s.AddCampaignUse(ctx, id, "campaign", "", f.now))
@@ -354,8 +358,25 @@ func TestOtherWritesLeaveTrackingVisits(t *testing.T) {
 	}
 	_, err = f.s.DeleteProspectList(ctx, list.ID)
 	step("DeleteProspectList", err)
-	applyParkPlan(t, f, parks.Plan{News: []parks.New{{Cluster: parkCluster("first", "Town", "county", "55056", 100), Number: 1}}})
+	found := seedParks(t, f)
 	step("ApplyParks", nil)
+	rules, err := f.s.SetParkRules(ctx, store.ParkRulesEdit{Distance: i64(800)}, parkPass(store.OriginRules))
+	step("SetParkRules", err)
+	_, err = f.s.FailPass(ctx, rules.ID, store.ReasonStore)
+	step("FailPass", err)
+	for _, finished := range []bool{true, false} {
+		w := walkPass(t, f)
+		walkSweep(t, f, w, found[0], walkFound(fmt.Sprint("place-", finished), "Found business", "3205550101", ""))
+		step("RecordSweep", nil)
+		if finished {
+			_, err = f.s.FinishWalk(ctx, w.ID, store.Counts{}, false)
+		} else {
+			_, err = f.s.FailWalk(ctx, w.ID, store.ReasonPlaces, store.Counts{})
+		}
+		step("end walk", err)
+	}
+	_, err = f.s.Rebuild(ctx, "", 500)
+	step("Rebuild", err)
 	for _, kind := range []string{store.KindExclude, store.KindInclude} {
 		_, _, err = f.s.Decide(ctx, store.Ruling{Kind: kind, Candidate: id, Why: "owner", UserID: "owner"})
 		step(kind, err)
@@ -377,6 +398,8 @@ func TestOtherWritesLeaveTrackingVisits(t *testing.T) {
 	}
 	p, _, err := f.s.AddTargetPass(ctx, targetPassIDs(id), []string{id})
 	step("AddTargetPass", err)
+	_, err = f.s.StartPassKind(ctx, p.ID, "website_search")
+	step("StartPassKind", err)
 	_, err = f.s.EndPassKind(ctx, p.ID, store.KindEntry{Kind: "website_search"})
 	step("EndPassKind", err)
 	_, err = f.s.FinishPass(ctx, p.ID, store.Counts{})
