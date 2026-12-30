@@ -49,7 +49,7 @@ func TestFormatting(t *testing.T) {
 	}
 }
 
-// R-5DEB-1HUN R-Y1L4-IMIB R-QNJT-WLSZ R-Y2T0-WE90 R-4ZA6-4B1H
+// R-5DEB-1HUN R-3WIC-EHXQ R-QNJT-WLSZ R-Y2T0-WE90 R-4ZA6-4B1H
 func TestTemplateDataShape(t *testing.T) {
 	_ = struct {
 		Source, Low, High, Confidence, Filed, FiledText string
@@ -96,7 +96,7 @@ func TestTemplateDataShape(t *testing.T) {
 	for _, v := range []struct {
 		name string
 		data any
-	}{{"landing", landing}, {"candidate", CandidateData{b, cv, nil, &av, []EstimateView{ev}, []LinkView{lv}, []RulingView{rv}, []OwnerRecordRow{}, []PageRow{}, []EnrichmentRow{}, []RejectRecordRow{{"kind", "prospect_list", "prospect_list-name", "by", "user", "at", "at-text", "why"}}, []CampaignRow{}}}, {"pass", PassData{b, pv}}, {"tools", ToolsData{b, []ToolRow{{"name", "description"}}}}, {"about", AboutData{b, Description}}, {"notfound", NotFoundData{b}}} {
+	}{{"landing", landing}, {"candidate", CandidateData{b, cv, nil, &av, []EstimateView{ev}, []LinkView{lv}, []RulingView{rv}, []OwnerRecordRow{}, []PageRow{}, []EnrichmentRow{}, []RejectRecordRow{{"kind", "prospect_list", "prospect_list-name", "by", "user", "at", "at-text", "why"}}, []CampaignRow{}, []TrackingVisitRow{}}}, {"pass", PassData{b, pv}}, {"tools", ToolsData{b, []ToolRow{{"name", "description"}}}}, {"about", AboutData{b, Description}}, {"notfound", NotFoundData{b}}} {
 		if err := set.templates.ExecuteTemplate(&bytes.Buffer{}, v.name, v.data); err != nil {
 			t.Fatal(v.name, err)
 		}

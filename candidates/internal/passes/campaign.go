@@ -35,12 +35,7 @@ func (e *Engine) DeliverCampaign(ctx context.Context, d events.Delivery) events.
 	case trail.AcceptedDelivered:
 		err = e.cfg.Store.DeliverCampaignUse(ctx, candidate, campaign, d.Event.Time)
 	case trail.AcceptedOpened:
-		opened := d.Event.Time
-		if at, ok := d.Event.Attrs["at"].(string); ok {
-			if parsed, parseErr := time.Parse(time.RFC3339, at); parseErr == nil {
-				opened = parsed
-			}
-		}
+		opened := openedTime(d)
 		if opened.IsZero() {
 			return events.Skip()
 		}
@@ -48,6 +43,21 @@ func (e *Engine) DeliverCampaign(ctx context.Context, d events.Delivery) events.
 	default:
 		return events.Skip()
 	}
+	return recorded(err)
+}
+
+// openedTime is the visit's own time, or the event's when it carries none that parses.
+func openedTime(d events.Delivery) time.Time {
+	if at, ok := d.Event.Attrs["at"].(string); ok {
+		if parsed, err := time.Parse(time.RFC3339, at); err == nil {
+			return parsed
+		}
+	}
+	return d.Event.Time
+}
+
+// recorded answers a delivery with the outcome of its one store write.
+func recorded(err error) events.Outcome {
 	if errors.Is(err, store.ErrNotFound) {
 		return events.Skip()
 	}

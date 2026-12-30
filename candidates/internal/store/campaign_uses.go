@@ -60,15 +60,9 @@ func (s *Store) writeCampaignUse(ctx context.Context, candidate, campaign string
 		if candidate == "" || campaign == "" {
 			return ErrInvalid
 		}
-		c, err := candidateKey(ctx, tx, candidate)
+		c, err := activeEnd(ctx, tx, candidate)
 		if err != nil {
 			return err
-		}
-		for c.Status == StatusMerged {
-			c, err = candidateKey(ctx, tx, c.MergedInto)
-			if err != nil {
-				return err
-			}
 		}
 		us, err := readRecords[CampaignUse](ctx, tx, "campaign_uses", campaignUseColumns, " WHERE candidate=? AND campaign=?", c.ID, campaign)
 		if err != nil {

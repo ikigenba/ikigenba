@@ -91,7 +91,7 @@ func capturedCandidate(t *testing.T, cfg Config, id string) CandidateData {
 	return got
 }
 
-// R-9SBD-VETV R-Y1L4-IMIB R-8QIQ-63EB
+// R-9SBD-VETV R-3WIC-EHXQ R-8QIQ-63EB
 func TestCandidateEnrichmentsAndJudgedWebsite(t *testing.T) {
 	cfg, _ := pageFixture(t)
 	ctx := t.Context()

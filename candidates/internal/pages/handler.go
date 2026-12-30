@@ -235,7 +235,7 @@ func Handler(cfg Config) http.Handler {
 				fail()
 				return
 			}
-			d := CandidateData{Candidate: candidateView(c), Estimates: []EstimateView{}, Links: []LinkView{}, Rulings: []RulingView{}, Pages: []PageRow{}, EnrichmentResults: []EnrichmentRow{}, Rejects: []RejectRecordRow{}, Campaigns: []CampaignRow{}, OwnerRecords: []OwnerRecordRow{}}
+			d := CandidateData{Candidate: candidateView(c), Estimates: []EstimateView{}, Links: []LinkView{}, Rulings: []RulingView{}, Pages: []PageRow{}, EnrichmentResults: []EnrichmentRow{}, Rejects: []RejectRecordRow{}, Campaigns: []CampaignRow{}, TrackingVisits: []TrackingVisitRow{}, OwnerRecords: []OwnerRecordRow{}}
 			rulings, err := cfg.Store.Rulings(r.Context(), cid)
 			if err != nil {
 				fail()
@@ -285,6 +285,16 @@ func Handler(cfg Config) http.Handler {
 						return
 					}
 					d.Campaigns = append(d.Campaigns, row)
+				}
+				visits, err := cfg.Store.TrackingVisits(r.Context(), cid)
+				if err != nil {
+					fail()
+					return
+				}
+				for _, v := range visits {
+					row := TrackingVisitRow{TrackingID: v.TrackingID}
+					row.Opened, row.OpenedText = stamp(v.Opened, MinuteLayout)
+					d.TrackingVisits = append(d.TrackingVisits, row)
 				}
 				enrichments, err := cfg.Store.Enrichments(r.Context(), cid)
 				if err != nil {

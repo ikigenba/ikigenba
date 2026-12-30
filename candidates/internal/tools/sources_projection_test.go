@@ -91,7 +91,7 @@ func TestFactsSourceDatesAndCheckedURL(t *testing.T) {
 	}
 }
 
-// R-VYOV-LNTG R-CA24-HDKG
+// R-VYOV-LNTG R-41DX-XKWI
 func TestPopulatedFactsAndDetailSourceEncoding(t *testing.T) {
 	facts := Facts{KnownSince: "known", KnownSinceSource: "known-source", NewestFiling: "filed", NewestFilingSource: "filed-source", WebsiteCheckedURL: "https://checked.test/"}
 	b, err := json.Marshal(facts)
@@ -104,7 +104,7 @@ func TestPopulatedFactsAndDetailSourceEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err = json.Marshal(Detail{Sources: &Sources{Name: "name-source", Address: "address-source", Phone: "phone-source", Email: "email-source"}})
-	want = `{"candidate":` + string(candidate) + `,"sources":{"name":"name-source","address":"address-source","phone":"phone-source","email":"email-source","other_names":[],"other_addresses":[],"other_phones":[],"other_emails":[]},"estimates":[],"links":[],"rulings":[],"pages":[],"enrichment_results":[],"rejects":[],"campaigns":[],"owner_set":{},"owner_records":[]}`
+	want = `{"candidate":` + string(candidate) + `,"sources":{"name":"name-source","address":"address-source","phone":"phone-source","email":"email-source","other_names":[],"other_addresses":[],"other_phones":[],"other_emails":[]},"estimates":[],"links":[],"rulings":[],"pages":[],"enrichment_results":[],"rejects":[],"campaigns":[],"tracking_visits":[],"owner_set":{},"owner_records":[],"merged_ids":[]}`
 	if err != nil || string(b) != want {
 		t.Fatal(string(b), want, err)
 	}

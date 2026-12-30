@@ -39,7 +39,7 @@ func campaignUses(t *testing.T, f *fixture, id string) []store.CampaignUse {
 }
 
 // R-TLNW-TU9B R-0EOZ-5U1B R-TI07-OJ18 R-TJ84-2ARX R-TKG0-G2IM R-TO3P-LDQP R-TMVT-7M00
-// R-59LS-87KU R-V4JT-IKGF R-TFKE-WZJU
+// R-59LS-87KU R-V4JT-IKGF R-3HVJ-T91E
 func TestCampaignDeliveriesConvergeWithoutPasses(t *testing.T) {
 	var orders [][]int
 	for a := range 4 {

@@ -80,7 +80,7 @@ func TestSiteTextResultProjection(t *testing.T) {
 	}
 }
 
-// R-45QU-E5K8 R-Y1L4-IMIB R-ASUQ-T2E4
+// R-45QU-E5K8 R-3WIC-EHXQ R-ASUQ-T2E4
 func TestKeptPageProjections(t *testing.T) {
 	p := store.Page{Candidate: "cand_0123456789abcdef", Number: 7, URL: "https://fixture.test/", Size: 37, Fetched: fixtureTime(), UserID: "fixture-user", Text: "fixture text"}
 	row := pageRow(p)
@@ -339,10 +339,10 @@ func TestTargetPassPage(t *testing.T) {
 	}
 }
 
-// R-Y1L4-IMIB R-Y2T0-WE90 R-ASUQ-T2E4
+// R-3WIC-EHXQ R-Y2T0-WE90 R-ASUQ-T2E4
 // R-U5TU-I2XQ
 func TestAddedViewShapes(t *testing.T) {
-	candidate := CandidateData{page.Banner{}, CandidateView{}, nil, nil, []EstimateView{}, []LinkView{}, []RulingView{}, []OwnerRecordRow{}, []PageRow{}, []EnrichmentRow{}, []RejectRecordRow{}, []CampaignRow{}}
+	candidate := CandidateData{page.Banner{}, CandidateView{}, nil, nil, []EstimateView{}, []LinkView{}, []RulingView{}, []OwnerRecordRow{}, []PageRow{}, []EnrichmentRow{}, []RejectRecordRow{}, []CampaignRow{}, []TrackingVisitRow{}}
 	if candidate.Pages == nil || candidate.EnrichmentResults == nil {
 		t.Fatal(candidate)
 	}

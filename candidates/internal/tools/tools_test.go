@@ -351,7 +351,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 	_ = tools.Judgments{nil, nil, nil, nil, nil, nil, nil, "", nil, "", "", nil, nil, nil, nil, nil, false, 0, ""}
 	_ = tools.Estimate{"source", 1, nil, .5, nil, "", 1}
 	_ = tools.Ruling{"kind", "candidate", "other", nil, "why", "user", "email", "at"}
-	_ = tools.Detail{tools.Candidate{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ""}
+	_ = tools.Detail{tools.Candidate{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", nil, false}
 	_ = tools.Decision{tools.Ruling{}, nil}
 	_ = tools.EnrichArgs{"kind", "prospect_list", "candidate", nil, false}
 	_ = tools.AddPageArgs{"candidate", "url"}
@@ -396,9 +396,9 @@ func objectKeys(t *testing.T, b []byte) []string {
 	return out
 }
 
-// R-XFGZ-IYVN R-VWLI-BAIE R-MGDJ-LAMN R-SX62-ODQC R-R4MF-9E6P R-CA24-HDKG
+// R-XFGZ-IYVN R-VWLI-BAIE R-MGDJ-LAMN R-SX62-ODQC R-R4MF-9E6P R-41DX-XKWI
 // R-YNDH-GZXV R-SUQ9-WU8Y R-XIDP-GOVR R-SYDZ-25H1
-// R-2KBE-SFRV R-XFGZ-IYVN R-VWLI-BAIE R-MGDJ-LAMN R-SX62-ODQC R-R4MF-9E6P R-CA24-HDKG
+// R-2KBE-SFRV R-XFGZ-IYVN R-VWLI-BAIE R-MGDJ-LAMN R-SX62-ODQC R-R4MF-9E6P R-41DX-XKWI
 func TestAnswerJSONShapes(t *testing.T) {
 	tests := []struct {
 		v      any
@@ -416,7 +416,7 @@ func TestAnswerJSONShapes(t *testing.T) {
 		{tools.Member{}, "candidate basis trend categories classified_by fleet_verdict website website_source site_text brief minutes_source excluded", "categories", ""}, {tools.ProspectListList{}, "prospect_lists", "prospect_lists", ""}, {tools.ProspectList{}, "id name size filters order created_by created_email created changed_by changed_email changed", "order", "filters"}, {tools.Reject{}, "kind prospect_list candidate", "", ""}, {tools.ProspectListRead{}, "prospect_list matching classified by_basis changes members rejects", "members rejects", ""}, {tools.CandidateList{}, "candidates", "candidates", ""}, {tools.PassList{}, "passes", "passes", ""},
 		{tools.Link{}, "scraper source_id run digest name names street city state zip county phone email people class cargo fleet_verdict name_key phone_key domain_key ein establishment reason confidence first_seen last_seen gone walk park", "names people cargo", ""},
 		{tools.Estimate{}, "source low confidence facts formula", "", "facts"}, {tools.Judgments{}, "operating_evidence headcount_series trend excluded rules calculated", "operating_evidence headcount_series", ""},
-		{tools.Ruling{}, "kind candidate keys why user email at", "keys", ""}, {tools.Detail{}, "candidate estimates links rulings pages enrichment_results rejects campaigns owner_set owner_records", "estimates links rulings pages enrichment_results rejects campaigns owner_records", "owner_set"}, {tools.Decision{}, "ruling candidates", "candidates", ""},
+		{tools.Ruling{}, "kind candidate keys why user email at", "keys", ""}, {tools.Detail{}, "candidate estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_set owner_records merged_ids", "estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_records merged_ids", "owner_set"}, {tools.Decision{}, "ruling candidates", "candidates", ""},
 	}
 	for _, tt := range tests {
 		b, err := json.Marshal(tt.v)
@@ -456,7 +456,7 @@ func TestAnswerJSONShapes(t *testing.T) {
 		{tools.Estimate{High: &one, Filed: "2026-01-01"}, "source low high confidence facts filed formula"},
 		{tools.Judgments{OperatingConfidence: &confidence, RevenueLow: &one, RevenueHigh: &one, RevenueConfidence: &confidence}, "operating_confidence operating_evidence revenue_low revenue_high revenue_confidence headcount_series trend excluded rules calculated"},
 		{tools.Reject{Kind: "reject", ProspectList: "prospect_list", ProspectListName: "name", Candidate: "candidate", Why: "why", User: "user", Email: "email", At: "at"}, "kind prospect_list prospect_list_name candidate why user email at"},
-		{tools.Ruling{Other: "other"}, "kind candidate other keys why user email at"}, {tools.Detail{Park: &tools.ParkRef{"chosen-id", "chosen-name"}}, "candidate park estimates links rulings pages enrichment_results rejects campaigns owner_set owner_records"}, {tools.Detail{RunningPass: "chosen-pass"}, "candidate estimates links rulings pages enrichment_results rejects campaigns owner_set owner_records running_pass"}, {tools.Detail{Judgments: &tools.Judgments{}}, "candidate judgments estimates links rulings pages enrichment_results rejects campaigns owner_set owner_records"},
+		{tools.Ruling{Other: "other"}, "kind candidate other keys why user email at"}, {tools.Detail{Park: &tools.ParkRef{"chosen-id", "chosen-name"}}, "candidate park estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_set owner_records merged_ids"}, {tools.Detail{RunningPass: "chosen-pass"}, "candidate estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_set owner_records running_pass merged_ids"}, {tools.Detail{MergedMore: true}, "candidate estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_set owner_records merged_ids merged_more"}, {tools.Detail{Judgments: &tools.Judgments{}}, "candidate judgments estimates links rulings pages enrichment_results rejects campaigns tracking_visits owner_set owner_records merged_ids"},
 	}
 	for _, tt := range populated {
 		b, err := json.Marshal(tt.v)

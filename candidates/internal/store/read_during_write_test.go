@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/ikigenba/ikigenba/candidates/internal/parks"
 	"github.com/ikigenba/ikigenba/candidates/internal/sources"
@@ -13,7 +14,7 @@ import (
 	"github.com/ikigenba/ikigenba/candidates/internal/website"
 )
 
-// R-8BIB-H3JV
+// R-30SY-GGNO
 func TestContractReadsDuringQueuedWrites(t *testing.T) {
 	t.Parallel()
 	f := contractDB(t)
@@ -123,6 +124,23 @@ func TestContractReadsDuringQueuedWrites(t *testing.T) {
 		name string
 		call func() (any, error)
 	}{"CampaignUses", func() (any, error) { return f.s.CampaignUses(ctx, id) }})
+	joined := contractAttach(t, f, "run-joined", contractObservation("joined", "Joined before the write", f.now))[0]
+	trackingMerge(t, f, id, joined)
+	contractOK(t, f.s.RecordTrackingVisit(ctx, id, "held-tracking", f.now))
+	reads = append(reads, struct {
+		name string
+		call func() (any, error)
+	}{"TrackingVisits", func() (any, error) { return f.s.TrackingVisits(ctx, id) }},
+		struct {
+			name string
+			call func() (any, error)
+		}{"MergedIDs", func() (any, error) {
+			ids, more, err := f.s.MergedIDs(ctx, id)
+			return struct {
+				IDs  []string
+				More bool
+			}{ids, more}, err
+		}})
 	before := make([]any, len(reads))
 	for i, read := range reads {
 		value, err := read.call()
@@ -169,6 +187,8 @@ func TestContractReadsDuringQueuedWrites(t *testing.T) {
 		func() error { return f.s.RejectCampaignUse(ctx, id, "held-campaign", "queued reason", f.now) },
 		func() error { return f.s.DeliverCampaignUse(ctx, id, "held-campaign", f.now) },
 		func() error { return f.s.MarkCampaignUseOpened(ctx, id, "held-campaign", f.now) },
+		func() error { return f.s.RecordTrackingVisit(ctx, id, "held-tracking", f.now.Add(-time.Hour)) },
+		func() error { return f.s.RecordTrackingVisit(ctx, id, "queued-tracking", f.now) },
 		func() error {
 			obs := contractObservation("evidence", "Changed queued display", f.now)
 			obs.Digest = "queued-digest"

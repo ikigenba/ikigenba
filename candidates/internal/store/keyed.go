@@ -67,6 +67,15 @@ func candidateKey(ctx context.Context, tx *sql.Tx, id string) (Candidate, error)
 	}
 	return cs[0], nil
 }
+
+// activeEnd reads the active candidate at the end of an id's merge chain.
+func activeEnd(ctx context.Context, tx *sql.Tx, id string) (Candidate, error) {
+	c, err := candidateKey(ctx, tx, id)
+	for err == nil && c.Status == StatusMerged {
+		c, err = candidateKey(ctx, tx, c.MergedInto)
+	}
+	return c, err
+}
 func putCandidate(ctx context.Context, tx *sql.Tx, c Candidate) error {
 	if err := prepareSearchWrite(ctx, tx, c.ID); err != nil {
 		return err

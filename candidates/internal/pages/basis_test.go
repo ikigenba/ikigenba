@@ -329,7 +329,7 @@ func TestCandidateBasisAndKindsOnPages(t *testing.T) {
 		}
 		b := bannerFor(cfg)
 		b.Trail = []page.Level{{Name: id, URL: "/candidates/" + id}}
-		d := CandidateData{Banner: b, Candidate: candidateView(c), Enrichments: &EnrichmentsView{Basis: basis, Kinds: KindsView{present, missing}, Brief: briefView(es)}, Estimates: []EstimateView{}, Links: []LinkView{}, Rulings: []RulingView{}, Pages: []PageRow{}, EnrichmentResults: []EnrichmentRow{}, Rejects: []RejectRecordRow{}, Campaigns: []CampaignRow{}}
+		d := CandidateData{Banner: b, Candidate: candidateView(c), Enrichments: &EnrichmentsView{Basis: basis, Kinds: KindsView{present, missing}, Brief: briefView(es)}, Estimates: []EstimateView{}, Links: []LinkView{}, Rulings: []RulingView{}, Pages: []PageRow{}, EnrichmentResults: []EnrichmentRow{}, Rejects: []RejectRecordRow{}, Campaigns: []CampaignRow{}, TrackingVisits: []TrackingVisitRow{}}
 		setWebsite(&d.Candidate, es, "", "")
 		subject, e := cfg.Store.Subject(ctx, id)
 		if e != nil {

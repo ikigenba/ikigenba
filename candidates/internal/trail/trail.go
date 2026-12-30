@@ -20,6 +20,7 @@ const (
 	AcceptedRejected  = "campaign.member.rejected"
 	AcceptedDelivered = "campaign.piece.delivered"
 	AcceptedOpened    = "campaign.member.opened"
+	AcceptedTracking  = "tracking_id.opened"
 )
 
 // Emits returns independent declarations of the pass lifecycle events.

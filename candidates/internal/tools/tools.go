@@ -612,7 +612,11 @@ func detailValue(ctx context.Context, cfg Config, id string) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	out := Detail{OwnerRecords: []OwnerRecord{}, OwnerSet: map[string]OwnerSetBy{}, Pages: []Page{}, Candidate: candidateOf(c), Estimates: []Estimate{}, Links: []Link{}, Rulings: []Ruling{}, EnrichmentResults: []EnrichmentResult{}, Rejects: []Reject{}, Campaigns: []CampaignUse{}}
+	out := Detail{OwnerRecords: []OwnerRecord{}, OwnerSet: map[string]OwnerSetBy{}, Pages: []Page{}, Candidate: candidateOf(c), Estimates: []Estimate{}, Links: []Link{}, Rulings: []Ruling{}, EnrichmentResults: []EnrichmentResult{}, Rejects: []Reject{}, Campaigns: []CampaignUse{}, TrackingVisits: []TrackingVisit{}}
+	out.MergedIDs, out.MergedMore, err = cfg.Store.MergedIDs(ctx, id)
+	if err != nil {
+		return Detail{}, err
+	}
 	rs, err := cfg.Store.Rulings(ctx, id)
 	if err != nil {
 		return Detail{}, err
@@ -674,6 +678,13 @@ func detailValue(ctx context.Context, cfg Config, id string) (Detail, error) {
 		}
 		for _, use := range uses {
 			out.Campaigns = append(out.Campaigns, campaignUseOf(use))
+		}
+		visits, err := cfg.Store.TrackingVisits(ctx, id)
+		if err != nil {
+			return Detail{}, err
+		}
+		for _, v := range visits {
+			out.TrackingVisits = append(out.TrackingVisits, TrackingVisit{TrackingID: v.TrackingID, Opened: stamp(v.Opened)})
 		}
 		out.Enrichments = &Enrichments{}
 		f, err := cfg.Store.GetFacts(ctx, id)

@@ -588,16 +588,25 @@ type Detail struct {
 	EnrichmentResults []EnrichmentResult    `json:"enrichment_results"`
 	Rejects           []Reject              `json:"rejects"`
 	Campaigns         []CampaignUse         `json:"campaigns"`
+	TrackingVisits    []TrackingVisit       `json:"tracking_visits"`
 	EIN               *Sourced              `json:"ein,omitempty"`
 	Founded           *OwnerRecord          `json:"founded,omitempty"`
 	OwnerSet          map[string]OwnerSetBy `json:"owner_set"`
 	OwnerRecords      []OwnerRecord         `json:"owner_records"`
 	RunningPass       string                `json:"running_pass,omitempty"`
+	MergedIDs         []string              `json:"merged_ids"`
+	MergedMore        bool                  `json:"merged_more,omitempty"`
 }
 
 // MarshalJSON encodes empty collections as arrays or objects.
 func (v Detail) MarshalJSON() ([]byte, error) {
 	type plain Detail
+	if v.TrackingVisits == nil {
+		v.TrackingVisits = []TrackingVisit{}
+	}
+	if v.MergedIDs == nil {
+		v.MergedIDs = []string{}
+	}
 	if v.OwnerSet == nil {
 		v.OwnerSet = map[string]OwnerSetBy{}
 	}
@@ -819,6 +828,12 @@ type CampaignUse struct {
 	Reason       string `json:"reason,omitempty"`
 	Delivered    string `json:"delivered,omitempty"`
 	Opened       string `json:"opened,omitempty"`
+}
+
+// TrackingVisit is the first visit to a tracking id in no campaign.
+type TrackingVisit struct {
+	TrackingID string `json:"tracking_id"`
+	Opened     string `json:"opened"`
 }
 
 // IngestArgs selects one scraper or every source.

@@ -153,6 +153,7 @@ type CandidateData struct {
 	EnrichmentResults []EnrichmentRow
 	Rejects           []RejectRecordRow
 	Campaigns         []CampaignRow
+	TrackingVisits    []TrackingVisitRow
 }
 
 // CandidateView supplies candidate view page data.
@@ -370,6 +371,11 @@ type CampaignRow struct {
 	Campaign, CampaignPage, ProspectList, ProspectListName, ProspectListPage, Added, AddedText string
 	Rejected                                                                                   bool
 	RejectedAt, RejectedAtText, Reason, Delivered, DeliveredText, Opened, OpenedText           string
+}
+
+// TrackingVisitRow supplies the first visit to a tracking id in no campaign.
+type TrackingVisitRow struct {
+	TrackingID, Opened, OpenedText string
 }
 
 // EnrichmentsView holds the facts and brief.
