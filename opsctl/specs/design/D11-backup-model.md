@@ -50,7 +50,8 @@ makes it take its place from level 0 of the replica alone. When level 0 ends
 below another level, it gives new changes numbers the older files already
 cover, and a later restore can return old data without any error. A service
 restore replaces the metadata, which is why it has a guard that brings level 0
-up to the newest number first (D14). Nothing guards a reset made by hand.
+up to the newest number first, and refuses a replica that is already damaged
+this way (D14). Nothing guards a reset made by hand.
 
 A declared database's `path` is relative to the service's data directory,
 `/var/opt/ikigenba/<service>/`, the app's working directory (D08), so the
