@@ -37,6 +37,15 @@ const (
 	MaxCode = 64
 	// MaxDescription is the most characters kept of what Google said of it.
 	MaxDescription = 300
+	// LinkWait is how long Insert waits before it looks again for a link.
+	LinkWait = time.Second
+	// LinkWithin is how long after it was called Insert begins nothing more for
+	// a link.
+	LinkWithin = 15 * time.Second
+	// MaxLooks is the most times one Insert waits for a link.
+	MaxLooks = 5
+	// MaxMakes is the most times one Insert asks again for a link.
+	MaxMakes = 2
 )
 
 // Config supplies the client's dependencies, all of them required.
@@ -46,6 +55,7 @@ type Config struct {
 	Account   string
 	Telemetry *telemetry.Writer
 	Now       func() time.Time
+	After     func(d time.Duration) <-chan time.Time
 }
 
 // Client makes the calls to Google and is safe for concurrent use.
@@ -55,6 +65,7 @@ type Client struct {
 	account   string
 	telemetry *telemetry.Writer
 	now       func() time.Time
+	after     func(d time.Duration) <-chan time.Time
 	tokens    tokens
 }
 
@@ -66,15 +77,15 @@ type Busy struct {
 
 // Event is a call to put on the calendar.
 type Event struct {
-	ID, Summary, Description, Location string
-	Start, End                         time.Time
+	ID, Summary, Description string
+	Start, End               time.Time
 }
 
 // New builds a client without contacting anything.
 func New(cfg Config) *Client {
 	direct := *cfg.HTTP
 	direct.Transport = unredirected{direct.Transport}
-	return &Client{http: &direct, key: cfg.Key, account: cfg.Account, telemetry: cfg.Telemetry, now: cfg.Now}
+	return &Client{http: &direct, key: cfg.Key, account: cfg.Account, telemetry: cfg.Telemetry, now: cfg.Now, after: cfg.After}
 }
 
 // unredirected takes the address off every answer, so that the client neither
@@ -101,6 +112,10 @@ var (
 	ErrUnavailable = errors.New("google: unavailable")
 	// ErrRefused means Google refused this one request.
 	ErrRefused = errors.New("google: request refused")
+	// ErrNoLink means Google answered but the event has no Meet link yet.
+	ErrNoLink = errors.New("google: event has no meet link")
+	// ErrGone means the event was there and has been deleted.
+	ErrGone = errors.New("google: event deleted")
 )
 
 const called = "google.called"

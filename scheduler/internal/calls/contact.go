@@ -75,11 +75,12 @@ func (e *Engine) noteCalendar(ctx context.Context, err error) {
 }
 
 // reached keeps how a calendar contact other than Busy ended and returns err.
-// Google refusing what was asked says nothing against the calendar.
+// Google refusing what was asked, making no link for an event or having none
+// any more says nothing against the calendar.
 func (e *Engine) reached(ctx context.Context, err error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if errors.Is(err, google.ErrRefused) {
+	if errors.Is(err, google.ErrRefused) || errors.Is(err, google.ErrNoLink) || errors.Is(err, google.ErrGone) {
 		e.noteCalendar(ctx, nil)
 	} else {
 		e.noteCalendar(ctx, err)

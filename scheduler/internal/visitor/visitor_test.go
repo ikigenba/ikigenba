@@ -424,7 +424,7 @@ func (e *endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// R-DQ5U-4WY9
+// R-UIHD-7BQV
 func TestABodyIsReadToItsBound(t *testing.T) {
 	f := newFixture(t)
 	for _, path := range []string{detailsPath, holdPath, bookingPath, confirmPath, cancelPath, "/visitor/nothing"} {
@@ -457,7 +457,7 @@ func allocated(call func()) uint64 {
 	return least
 }
 
-// R-DQ5U-4WY9
+// R-UIHD-7BQV
 func TestNothingOfThePastIsHeld(t *testing.T) {
 	const past = 2000
 	costs := func(calls int) map[string]uint64 {

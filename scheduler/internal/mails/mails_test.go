@@ -199,10 +199,10 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-DD6S-HFVE
+// R-V2MJ-X8MP
 func TestCalendarDeclarations(t *testing.T) {
-	for _, event := range []func(settings.Settings, store.Booking) (title, description string){mails.Event} {
-		if title, description := event(ownersSettings(), booking()); title == "" || description == "" {
+	for _, event := range []func(store.Booking) (title, description string){mails.Event} {
+		if title, description := event(booking()); title == "" || description == "" {
 			t.Errorf("%q %q", title, description)
 		}
 	}
@@ -213,43 +213,30 @@ func TestCalendarDeclarations(t *testing.T) {
 	}
 }
 
-// R-DEEO-V7M3
+// R-YXOC-9A0L
 func TestEvent(t *testing.T) {
-	s, set := ownersSettings(), texts(t)
+	set := texts(t)
 	for _, bare := range []bool{false, true} {
 		b := booking()
 		b.Name, b.Link = "<b>Dana</b>", "thelink"
 		if bare {
 			b.Phone, b.Note = "", ""
 		}
-		data := struct{ Name, Email, Phone, Note, MeetURL string }{b.Name, b.Email, b.Phone, b.Note, s.MeetURL}
-		title, description := mails.Event(s, b)
-		if want := execute(t, set, "event-title", data); title != want {
-			t.Errorf("title %q, want %q", title, want)
+		data := struct{ Name, Email, Phone, Note string }{b.Name, b.Email, b.Phone, b.Note}
+		wantTitle, want := execute(t, set, "event-title", data), execute(t, set, "event", data)
+		for _, meetURL := range []string{"", own} {
+			b.MeetURL = meetURL
+			title, description := mails.Event(b)
+			if title != wantTitle || description != want {
+				t.Errorf("%q %q, want %q %q", title, description, wantTitle, want)
+			}
+			if strings.Contains(title+description, b.Link) || strings.Contains(title+description, own) {
+				t.Errorf("a link is told: %q %q", title, description)
+			}
+			if !strings.Contains(description, "&lt;b&gt;Dana&lt;/b&gt;") || strings.Contains(description, b.Name) {
+				t.Errorf("the name is not escaped: %q", description)
+			}
 		}
-		if want := execute(t, set, "event", data); description != want {
-			t.Errorf("description %q, want %q", description, want)
-		}
-		if strings.Contains(title+description, b.Link) {
-			t.Error("the booking's link is told")
-		}
-		if !strings.Contains(description, "&lt;b&gt;Dana&lt;/b&gt;") || strings.Contains(description, b.Name) {
-			t.Errorf("the name is not escaped: %q", description)
-		}
-	}
-}
-
-// R-9QC4-3PL1
-func TestEventKeepsTheStandingLink(t *testing.T) {
-	s, b := ownersSettings(), booking()
-	title, description := mails.Event(s, b)
-	b.MeetURL = own
-	gotTitle, got := mails.Event(s, b)
-	if gotTitle != title || got != description {
-		t.Errorf("%q %q, want %q %q", gotTitle, got, title, description)
-	}
-	if !strings.Contains(got, standing) || strings.Contains(gotTitle+got, own) {
-		t.Errorf("the wrong link: %q %q", gotTitle, got)
 	}
 }
 

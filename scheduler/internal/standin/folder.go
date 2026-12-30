@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -74,10 +75,27 @@ func write(to *bytes.Buffer, id string, event map[string]json.RawMessage) error 
 		return err
 	}
 	event["id"] = name
+	return compact(to, event)
+}
+
+func compact(to *bytes.Buffer, event map[string]json.RawMessage) error {
 	encoder := json.NewEncoder(to)
 	// An escape is longer than what it stands for, and the list has a limit.
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(event)
+}
+
+// encode returns the event as its file holds it, or errLong.
+func encode(event map[string]json.RawMessage) ([]byte, error) {
+	var data bytes.Buffer
+	if err := compact(&data, event); err != nil {
+		return nil, err
+	}
+	stored := bytes.TrimSuffix(data.Bytes(), []byte("\n"))
+	if len(stored) > MaxFile {
+		return nil, errLong
+	}
+	return stored, nil
 }
 
 func (f folder) list() answer {
@@ -130,26 +148,44 @@ func (f folder) entries(name string, limit int) ([]fs.DirEntry, error) {
 	return entries, err
 }
 
-func (f folder) get(id string) answer {
+// find reads the event id. An error matching fs.ErrNotExist means that there is
+// no such event, whatever its file is.
+func (f folder) find(id string) (path string, event map[string]json.RawMessage, err error) {
 	path, ok := eventFile(id)
 	if !ok {
-		return fault(http.StatusNotFound, "notFound")
+		return "", nil, fs.ErrNotExist
 	}
-	event, err := f.event(path)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && event == nil {
-		return fault(http.StatusNotFound, "notFound")
+	event, err = f.event(path)
+	if err == nil && event == nil {
+		err = fs.ErrNotExist
 	}
-	if err != nil {
-		return failed()
-	}
-	var body bytes.Buffer
-	if err := write(&body, id, event); err != nil {
-		return failed()
-	}
-	return answer{http.StatusOK, body.Bytes()}
+	return path, event, err
 }
 
-func (f folder) insert(id string, sent []byte) answer {
+func (f folder) get(id string) answer {
+	path, event, err := f.find(id)
+	if err != nil {
+		return refusal(err)
+	}
+	if unsettled(event) {
+		word, err := f.meet()
+		if err != nil {
+			return failed()
+		}
+		settled, err := settle(event, word)
+		if err != nil {
+			return refusal(err)
+		}
+		if settled != nil && f.replace(path, settled) != nil {
+			return failed()
+		}
+	}
+	return shown(id, event)
+}
+
+// insert adds the event sent, with a conference for the request id.
+func (f folder) insert(sent map[string]json.RawMessage, request string) answer {
+	id := text(sent["id"])
 	path, ok := eventFile(id)
 	if ok {
 		event, err := f.event(path)
@@ -162,11 +198,20 @@ func (f folder) insert(id string, sent []byte) answer {
 			return fault(http.StatusConflict, "duplicate")
 		}
 	}
-	switch {
-	case !idForm.MatchString(id):
+	if !idForm.MatchString(id) {
 		return fault(http.StatusBadRequest, "invalid")
-	case len(sent) > MaxFile:
-		return fault(http.StatusRequestEntityTooLarge, "uploadTooLarge")
+	}
+	word, err := f.meet()
+	if err != nil {
+		return failed()
+	}
+	delete(sent, "conferenceData")
+	if err := confer(sent, request, word); err != nil {
+		return failed()
+	}
+	data, err := encode(sent)
+	if err != nil {
+		return refusal(err)
 	}
 	entries, err := f.entries(eventsDir, MaxEvents)
 	if err != nil {
@@ -175,14 +220,14 @@ func (f folder) insert(id string, sent []byte) answer {
 	if len(entries) >= MaxEvents {
 		return fault(http.StatusForbidden, "quotaExceeded")
 	}
-	err = f.store(path, sent)
+	err = f.store(path, data)
 	if errors.Is(err, fs.ErrExist) {
 		return fault(http.StatusConflict, "duplicate")
 	}
 	if err != nil {
 		return failed()
 	}
-	return answer{http.StatusOK, sent}
+	return answer{http.StatusOK, data}
 }
 
 func (f folder) remove(id string) answer {
@@ -269,21 +314,55 @@ func (f folder) mails() (count, lowest, highest int, err error) {
 	}
 }
 
-// store writes a file that is not there yet. It is written beside its folder
-// and then given its name, so that nobody finds it half written, and an error
-// matching fs.ErrExist means another has the name.
-func (f folder) store(path string, data []byte) (err error) {
+// store writes a file that is not there yet. An error matching fs.ErrExist means
+// another has the name.
+func (f folder) store(path string, data []byte) error {
+	return f.draft(data, func(draft string) error { return f.root.Link(draft, path) })
+}
+
+// replace writes a file in place of the one there.
+func (f folder) replace(path string, data []byte) error {
+	return f.draft(data, func(draft string) error { return f.root.Rename(draft, path) })
+}
+
+// draft writes a file beside its folder and then has name give it its name, so
+// that nobody finds it half written.
+func (f folder) draft(data []byte, name func(draft string) error) (err error) {
 	draft := ".draft-" + rand.Text()
 	file, err := f.root.OpenFile(draft, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, f.root.Remove(draft)) }()
+	defer func() {
+		if gone := f.root.Remove(draft); !errors.Is(gone, fs.ErrNotExist) {
+			err = errors.Join(err, gone)
+		}
+	}()
 	if _, err := file.Write(data); err != nil {
 		return errors.Join(err, file.Close())
 	}
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return f.root.Link(draft, path)
+	return name(draft)
+}
+
+// lock keeps every other client of the folder waiting, another process's too,
+// until release is called.
+func (f folder) lock() (release func(), err error) {
+	dir, err := f.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	// Closing it ends the lock.
+	return func() { _ = dir.Close() }, nil
 }

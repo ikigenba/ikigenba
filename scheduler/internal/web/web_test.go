@@ -50,18 +50,41 @@ func (c *counting) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// fakeGoogle gives a token and keeps an empty calendar that takes every event.
+// fakeGoogle gives a token and keeps an empty calendar that takes every event
+// and makes the conference it asks for.
 type fakeGoogle struct{}
 
 func (fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
+	var sent struct {
+		ConferenceData struct {
+			CreateRequest struct {
+				RequestID string `json:"requestId"`
+			} `json:"createRequest"`
+		} `json:"conferenceData"`
+	}
 	if r.Body != nil {
 		defer func() { _ = r.Body.Close() }()
+		if r.Header.Get("Content-Type") == "application/json" {
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				return nil, err
+			}
+		}
 	}
 	body := `{"items":[]}`
 	if r.URL.String() == google.AccessURL {
 		body = `{"access_token":"made-up-access-token-of-some-length","expires_in":3600}`
+	} else if request := sent.ConferenceData.CreateRequest.RequestID; request != "" && r.URL.Query().Get("conferenceDataVersion") == "1" {
+		body = `{"hangoutLink":"https://meet.example.com/` + request + `"}`
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
+// link.
+func atOnce(time.Duration) <-chan time.Time {
+	over := make(chan time.Time, 1)
+	over <- time.Time{}
+	return over
 }
 
 type fixture struct {
@@ -98,7 +121,7 @@ func newFixture(t *testing.T) *fixture {
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: fakeGoogle{}}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private},
-			Account: s.GoogleAccount, Telemetry: w, Now: now,
+			Account: s.GoogleAccount, Telemetry: w, Now: now, After: atOnce,
 		}),
 		Settings: s, Telemetry: w, Now: now,
 		After: func(time.Duration) <-chan time.Time {

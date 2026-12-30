@@ -141,7 +141,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: writer, Now: f.now,
+			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
 		After: func(time.Duration) <-chan time.Time {
@@ -151,6 +151,14 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	})
 	f.handler = identity.Optional(pages.New(pages.Config{Calls: f.engine, Settings: f.settings, ServicesPath: f.services, Now: f.now}))
 	return f
+}
+
+// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
+// link.
+func atOnce(time.Duration) <-chan time.Time {
+	over := make(chan time.Time, 1)
+	over <- time.Time{}
+	return over
 }
 
 func (f *fixture) now() time.Time {

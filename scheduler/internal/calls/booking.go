@@ -131,7 +131,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		return b, unavailable(err)
 	}
 	if conflicts(b.Start, without(l.busy, b.ID)) {
-		return e.giveUp(ctx, b.ID)
+		return e.giveUp(ctx, b.ID, byConflict)
 	}
 
 	// The mark comes before the event, so that whatever happens in between
@@ -143,16 +143,19 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	if marked.State != store.Held {
 		return marked, nil
 	}
-	title, description := mails.Event(e.cfg.Settings, b)
+	title, description := mails.Event(b)
 	meetURL, err := e.cfg.Google.Insert(ctx, google.Event{
 		ID:          b.ID,
 		Summary:     title,
 		Description: description,
-		Location:    e.cfg.Settings.MeetURL,
 		Start:       b.Start,
 		End:         b.Start.Add(slot),
 	})
-	if e.reached(ctx, err) != nil {
+	switch err := e.reached(ctx, err); {
+	case errors.Is(err, google.ErrGone):
+		// An earlier try put the event there and the owner deleted it since.
+		return e.giveUp(ctx, b.ID, byCalendar)
+	case err != nil:
 		return marked, ErrUnavailable
 	}
 
@@ -179,14 +182,15 @@ func (e *Engine) schedule(ctx context.Context, id, meetURL string) (store.Bookin
 	return b, err
 }
 
-// giveUp ends a hold whose hour the calendar has taken and records it, unless
-// it has ended by itself. Only Confirm gives up, one at a time.
-func (e *Engine) giveUp(ctx context.Context, id string) (store.Booking, error) {
+// giveUp ends a hold whose hour the calendar has taken, by a conflict or by the
+// owner deleting its event, and records it, unless it has ended by itself. Only
+// Confirm gives up, one at a time.
+func (e *Engine) giveUp(ctx context.Context, id, by string) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
 	b, err := e.cfg.Store.MarkTaken(ctx, id)
 	if err == nil && b.Taken {
-		e.recordCancelled(ctx, b, byConflict)
+		e.recordCancelled(ctx, b, by)
 		e.prompt()
 	}
 	return b, err

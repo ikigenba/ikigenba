@@ -851,7 +851,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-F36Y-JSLJ
+// R-V52C-OS43
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -875,12 +875,10 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	}
 }
 
-// R-F36Y-JSLJ
+// R-V52C-OS43
 func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r := newRig(t)
-	after := r.p.After
-	asked := make(chan time.Duration, 8)
-	r.p.After = func(d time.Duration) <-chan time.Time { asked <- d; return after(d) }
+	r.google.slow = true
 	r.start(t)
 	r.passed(t, 1)
 	r.pass(t)
@@ -891,15 +889,45 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
 	r.stop(t)
-	close(asked)
-	for d := range asked {
-		if d != calls.Every {
-			t.Errorf("a timer of %s", d)
-		}
+	if want := []time.Duration{calls.Every, calls.Every, google.LinkWait}; !slices.Equal(r.asked, want) {
+		t.Errorf("timers of %v; want %v", r.asked, want)
 	}
 	sent := r.google.count(anyRequest)
 	if told := len(r.sink.named("google.called")); r.passes() != 2 || r.google.held() != 1 || sent == 0 || told != sent {
 		t.Fatalf("%d passes; %d requests to Google, %d through HTTP", r.passes(), told, sent)
+	}
+}
+
+// R-V6A9-2JUS
+func TestRunWaitsForAMeetLinkWithAfter(t *testing.T) {
+	r := newRig(t)
+	r.google.slow = true
+	r.start(t)
+	r.passed(t, 1)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+	r.hold(t, callStart, typed())
+	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
+	if answer := r.ask(t, "/visitor/confirm", siteOrigin, secret); answer["state"] != visitorcalls.StateScheduled {
+		t.Fatalf("the confirmation is answered %v; trail:\n%s", answer, r.trail())
+	}
+	own := r.google.link(t, r.times(t)[when.ID(callStart)].Call.ID)
+	emails := r.sentTo(t, 3)
+	r.stop(t)
+	if !slices.Contains(r.asked, google.LinkWait) {
+		t.Errorf("After was asked for %v", r.asked)
+	}
+	var asked []any
+	for _, e := range r.sink.named("google.called") {
+		if operation := fmt.Sprint(e.Attrs["operation"]); strings.HasPrefix(operation, "events.") && operation != "events.list" {
+			asked = append(asked, operation, e.Attrs["status"])
+		}
+	}
+	if want := []any{"events.insert", int64(200), "events.get", int64(200)}; !slices.Equal(asked, want) {
+		t.Errorf("Google was asked %v; want %v", asked, want)
+	}
+	scheduled := slices.IndexFunc(r.sink.named("mail.finished"), func(e telemetry.Event) bool { return e.Attrs["kind"] == store.MailScheduled })
+	if scheduled < 0 || !strings.Contains(strings.Join(partsOf(t, emails[scheduled]), "\n"), own) {
+		t.Errorf("the scheduled email, sent as %d, does not hold the call's link", scheduled)
 	}
 }
 
@@ -1099,7 +1127,9 @@ func TestRunLeadsVisitorsToTheSite(t *testing.T) {
 			r.clock(callStart.Add(-calls.RemindBefore))
 			r.pass(t)
 			r.sentTo(t, 5)
-			r.call(t, "cancel_call", map[string]string{"call": r.times(t)[when.ID(callStart)].Call.ID})
+			id := r.times(t)[when.ID(callStart)].Call.ID
+			own := r.google.link(t, id)
+			r.call(t, "cancel_call", map[string]string{"call": id})
 			emails := r.sentTo(t, 7)
 			r.stop(t)
 
@@ -1119,7 +1149,7 @@ func TestRunLeadsVisitorsToTheSite(t *testing.T) {
 						switch {
 						case strings.HasPrefix(address, site):
 							pages++
-						case address == meetURL, strings.HasPrefix(address, "https://calendar.google.com/"), strings.HasPrefix(address, "https://outlook.office.com/"):
+						case address == own, strings.HasPrefix(address, "https://calendar.google.com/"), strings.HasPrefix(address, "https://outlook.office.com/"):
 						default:
 							t.Errorf("%s leads to %s", kind, address)
 						}
@@ -1232,7 +1262,7 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 		t.Fatal("no statement was signed")
 	}
 	shown = strings.ToLower(shown)
-	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij", "own-link-xyz"}, minted...)
+	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij", "own-link-xyz", "made-link"}, minted...)
 	private = append(private, secrets(r)...)
 	for _, text := range private {
 		for _, spelled := range []string{text, url.QueryEscape(text)} {
@@ -1336,7 +1366,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	otherLink := linkIn(t, r.sentTo(t, 7)[6])
 	held := r.sink.named("booking.held")
 	id, _ := held[len(held)-1].Attrs["booking"].(string)
-	r.google.put(t, id, another)
+	r.google.put(id, another)
 	r.press(t, "/visitor/confirm", otherLink)
 	r.holds(t, another, store.Scheduled)
 	if scheduled := strings.Join(partsOf(t, r.sentTo(t, 9)[7]), "\n"); !strings.Contains(scheduled, ownMeetURL) {

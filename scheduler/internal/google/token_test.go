@@ -363,6 +363,27 @@ func start(m method, c *google.Client) <-chan error {
 	return result
 }
 
+func TestTokenDeniedOnTheWayToALinkIsThrownAway(t *testing.T) {
+	// R-5DWX-85GC
+	for name, p := range positions() {
+		for _, status := range []int{401, 403} {
+			r := newRig(t, append(p.before(), answer(status, `{}`), answer(200, `{}`))...)
+			r.google.grants = []reply{grant("token-one", "3600"), grant("token-two", "3600")}
+			requireKind(t, methods()[2].run(r.client), errDenied)
+			if got := steps(t, r, call); got != p.steps {
+				t.Fatalf("%s %d: asked %s, want %s", name, status, got, p.steps)
+			}
+			if err := methods()[4].run(r.client); err != nil {
+				t.Fatal(err)
+			}
+			requests := r.google.seen()
+			if n, used := len(r.google.asked()), requests[len(requests)-1].secret(); n != 2 || used != "token-two" {
+				t.Errorf("%s %d: %d token requests, then used %q", name, status, n, used)
+			}
+		}
+	}
+}
+
 func TestLateDenialKeepsNewerToken(t *testing.T) {
 	// R-5DWX-85GC
 	send, late := methods()[4], newGate()
@@ -476,6 +497,19 @@ func TestTokenIsSentWithEveryRequest(t *testing.T) {
 	for _, page := range r.google.seen() {
 		if page.secret() != accessToken {
 			t.Errorf("a page was asked for with %q", page.secret())
+		}
+	}
+
+	r = newRig(t, found(`{}`, shows("pending", ""), `{`+hangout+`}`)...)
+	if err := methods()[2].run(r.client); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(t, r, call); got != "POST GET PATCH1 GET" {
+		t.Fatalf("asked %s", got)
+	}
+	for _, request := range r.google.seen() {
+		if got := request.header.Values("Authorization"); !reflect.DeepEqual(got, []string{"Bearer " + accessToken}) {
+			t.Errorf("%s: Authorization %q", request.method, got)
 		}
 	}
 }

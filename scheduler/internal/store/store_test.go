@@ -1527,44 +1527,71 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-// R-E58H-A5XD
+// R-L7WQ-UJED
 func TestMarked(t *testing.T) {
 	f := newFixture(t)
-	eq(t, len(must(f.s.Marked(ctx))(t)), 0)
-	mark := func(email string, start time.Time) store.Booking {
+	marked := func(want ...store.Booking) {
 		t.Helper()
-		return must(f.s.Mark(ctx, f.hold(email, start).ID))(t)
+		got := must(f.s.Marked(ctx))(t)
+		eq(t, len(got), len(want))
+		if len(want) > 0 {
+			eq(t, got, want)
+		}
 	}
-	d := mark("d@example.com", noon.Add(4*time.Hour))
-	c := mark("c@example.com", noon.Add(3*time.Hour))
-	a := mark("a@example.com", noon)
-	b := mark("b@example.com", noon.Add(2*time.Hour))
-	f.hold("unmarked@example.com", noon.Add(time.Hour))
-	a = must(f.s.Schedule(ctx, a.ID, ""))(t)
-	b = must(f.s.Cancel(ctx, b.ID, false))(t)
-	c = must(f.s.Schedule(ctx, c.ID, ""))(t)
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{a, b, c, d})
-	ok(t, f.s.Unmark(ctx, c.ID))
-	d.State = store.Expired
-	f.set(noon.Add(-time.Millisecond))
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{a, b, d})
-	f.set(noon)
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{b, d})
+	marked()
+	at := func(n int) time.Time { return noon.Add(time.Duration(n) * time.Hour) }
+	mark := func(email string, n int) store.Booking {
+		t.Helper()
+		return must(f.s.Mark(ctx, f.hold(email, at(n)).ID))(t)
+	}
+	// Made in another order than that of their hours.
+	ended := mark("ended@example.com", 6)
+	called := mark("called@example.com", 0)
+	cancelled := mark("cancelled@example.com", 2)
+	givenUp := mark("given.up@example.com", 1)
+	taken := mark("taken@example.com", 4)
+	replaced := mark("replaced@example.com", 3)
+	f.hold("unmarked@example.com", at(7))
+	marked(called, givenUp, cancelled, replaced, taken, ended)
 
-	// A hold is still returned once its hour has started, whether or not a
-	// write has put it away. A call and a cancelled booking are not.
-	f.set(d.Start)
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{d})
+	called = must(f.s.Schedule(ctx, called.ID, ""))(t)
+	cancelled = must(f.s.Schedule(ctx, cancelled.ID, ""))(t)
+	cancelled = must(f.s.Cancel(ctx, cancelled.ID, true))(t)
+	givenUp = must(f.s.Cancel(ctx, givenUp.ID, false))(t)
+	taken = must(f.s.MarkTaken(ctx, taken.ID))(t)
+	f.opened(at(5))
+	r := request("replaced@example.com", at(5))
+	r.Fix = replaced.Fix
+	must(f.s.Hold(ctx, r))(t)
+	replaced.State = store.Cancelled
+	marked(called, givenUp, cancelled, replaced, taken, ended)
+
+	f.set(noon.Add(-time.Millisecond))
+	ended.State = store.Expired
+	marked(called, givenUp, cancelled, replaced, taken, ended)
+	// A call that has started is not returned, and all else is, however late.
+	f.set(noon)
+	marked(givenUp, cancelled, replaced, taken, ended)
+	f.set(ended.Start)
+	marked(givenUp, cancelled, replaced, taken, ended)
+	f.set(ended.Start.Add(100 * 24 * time.Hour))
+	f.reopen()
+	left := []store.Booking{givenUp, cancelled, replaced, taken, ended}
+	for len(left) > 0 {
+		marked(left...)
+		ok(t, f.s.Unmark(ctx, left[0].ID))
+		left = left[1:]
+	}
+	marked()
+
+	// A hold whose hour starts is returned before any write puts it away.
+	f = newFixture(t)
 	f.notice(0)
-	e := mark("e@example.com", noon.Add(5*time.Hour))
-	f.set(e.Start)
-	e.State = store.Expired
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{d, e})
-	f.hold("next@example.com", noon.Add(6*time.Hour))
-	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{d, e})
-	ok(t, f.s.Unmark(ctx, d.ID))
-	ok(t, f.s.Unmark(ctx, e.ID))
-	eq(t, len(must(f.s.Marked(ctx))(t)), 0)
+	f.set(at(0))
+	short := mark("short@example.com", 1)
+	f.set(short.Start)
+	short.State = store.Expired
+	marked(short)
 }
 
 // R-VYM1-XSBP

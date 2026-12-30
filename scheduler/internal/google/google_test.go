@@ -41,11 +41,29 @@ func TestConstants(t *testing.T) {
 	}
 }
 
+func TestLinkConstants(t *testing.T) {
+	// R-356Y-42DJ
+	const (
+		wait, within time.Duration = google.LinkWait, google.LinkWithin
+		looks, makes int           = google.MaxLooks, google.MaxMakes
+	)
+	if wait != time.Second || within != 15*time.Second || looks != 5 || makes != 2 {
+		t.Errorf("got %v, %v, %d, %d", wait, within, looks, makes)
+	}
+}
+
 func TestDeclarations(t *testing.T) {
-	// R-CW47-4NHO
-	if google.ErrUnavailable == nil || google.ErrRefused == nil ||
-		errors.Is(google.ErrUnavailable, google.ErrRefused) || errors.Is(google.ErrRefused, google.ErrUnavailable) {
-		t.Errorf("errors %v and %v", google.ErrUnavailable, google.ErrRefused)
+	// R-38UN-9DLM
+	kinds := []error{google.ErrUnavailable, google.ErrRefused, google.ErrNoLink, google.ErrGone}
+	for i, kind := range kinds {
+		if kind == nil {
+			t.Fatalf("error %d is nil", i)
+		}
+		for j, other := range kinds {
+			if i != j && errors.Is(kind, other) {
+				t.Errorf("%v is %v", kind, other)
+			}
+		}
 	}
 	var denied error = &google.DeniedError{}
 	if denied.Error() == "" {
@@ -67,14 +85,15 @@ func TestDeclarations(t *testing.T) {
 		Account   string
 		Telemetry *telemetry.Writer
 		Now       func() time.Time
+		After     func(d time.Duration) <-chan time.Time
 	}(google.Config{})
 	_ = struct {
 		ID         string
 		Start, End time.Time
 	}(google.Busy{})
 	_ = struct {
-		ID, Summary, Description, Location string
-		Start, End                         time.Time
+		ID, Summary, Description string
+		Start, End               time.Time
 	}(google.Event{})
 	declared := struct {
 		New func(google.Config) *google.Client
@@ -85,12 +104,12 @@ func TestDeclarations(t *testing.T) {
 }
 
 func TestMethods(t *testing.T) {
-	// R-8UCA-TC82
+	// R-6BU5-TM9V
 	var client interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
 		Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error)
 		Insert(ctx context.Context, e google.Event) (link string, err error)
-		Delete(ctx context.Context, id string) error
+		Delete(ctx context.Context, id string, tell bool) error
 		Send(ctx context.Context, raw []byte) error
 	} = newRig(t, answer(200, `{}`)).client
 	if err := client.Send(context.Background(), rawMail); err != nil {
@@ -99,7 +118,7 @@ func TestMethods(t *testing.T) {
 }
 
 func TestStatusesNotNamed(t *testing.T) {
-	// R-5GCP-ZOXQ R-5HKM-DGOF
+	// R-5GCP-ZOXQ R-5HKM-DGOF R-3CIC-EOTP
 	kinds := map[int]error{
 		400: google.ErrRefused, 401: errDenied, 402: google.ErrRefused, 403: errDenied, 404: google.ErrRefused,
 		408: google.ErrUnavailable, 409: google.ErrRefused, 410: google.ErrRefused, 412: google.ErrRefused, 429: google.ErrUnavailable, 499: google.ErrRefused,
@@ -183,7 +202,7 @@ func TestForbiddenByReason(t *testing.T) {
 
 // echo is an answer that quotes everything the request held.
 func echo() string {
-	return strings.Join([]string{quoted, accessToken, call.ID, call.Summary, call.Description, call.Location, string(rawMail)}, "\n")
+	return strings.Join([]string{quoted, accessToken, call.ID, call.Summary, call.Description, meetURL, string(rawMail)}, "\n")
 }
 
 // broken gives what it holds and then fails.
@@ -235,7 +254,7 @@ func unreadable() map[string]io.Reader {
 
 func TestUnreadableAnswers(t *testing.T) {
 	// R-5GCP-ZOXQ R-5HKM-DGOF
-	for _, m := range methods()[:2] {
+	for _, m := range methods()[:3] {
 		for name, body := range unreadable() {
 			t.Run(m.operation+" "+name, func(t *testing.T) {
 				r := newRig(t, reply{status: 200, body: body})
@@ -383,7 +402,7 @@ func TestDeniedHidesWhatWasSent(t *testing.T) {
 }
 
 func TestEveryRequestIsRecorded(t *testing.T) {
-	// R-5K0F-505T
+	// R-3X8M-WSFI
 	type event struct {
 		operation string
 		status    int64
@@ -447,5 +466,16 @@ func TestEveryRequestIsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 		require(t, r, event{"token", 200}, event{"events.list", 200}, event{"events.list", 200})
+	})
+	t.Run("each step to a link", func(t *testing.T) {
+		r := newRig(t, answer(409, quoted), answer(200, `{}`), answer(200, `{"conferenceData":{"createRequest":{"status":{"statusCode":"pending"}}}}`),
+			answer(200, `{}`), answer(503, quoted), answer(409, quoted), answer(200, `{}`), reply{err: errors.New("lost")})
+		for range 2 {
+			if methods()[2].run(r.client) == nil {
+				t.Fatal("no error")
+			}
+		}
+		require(t, r, event{"token", 200}, event{"events.insert", 409}, event{"events.get", 200}, event{"events.patch", 200},
+			event{"events.get", 200}, event{"events.patch", 503}, event{"events.insert", 409}, event{"events.get", 200}, event{"events.patch", 0})
 	})
 }

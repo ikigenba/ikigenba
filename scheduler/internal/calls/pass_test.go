@@ -345,7 +345,7 @@ func TestPassReadsTheCalendar(t *testing.T) {
 }
 
 func TestRemovals(t *testing.T) {
-	// R-JAEH-ZCJN
+	// R-6E9Y-L5R9
 	t.Run("cancelled and expired", func(t *testing.T) {
 		w := newWorld(t)
 		hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
@@ -378,6 +378,67 @@ func TestRemovals(t *testing.T) {
 		w.google.forget()
 		w.pass()
 		wantEqual(t, "removals once they are gone", deleted(w), []string(nil))
+	})
+	t.Run("whom Google tells", func(t *testing.T) {
+		tells := func(w *world, what string, want ...string) {
+			t.Helper()
+			w.google.forget()
+			w.pass()
+			got := []string{}
+			for _, r := range w.google.log(opDelete) {
+				got = append(got, r.id+" "+strings.Join(r.query["sendUpdates"], ","))
+			}
+			wantEqual(t, what, got, append([]string{}, want...))
+		}
+		w := newWorld(t)
+		w.start()
+		call := w.scheduled(thursday.Add(-time.Hour), "a@example.com") // takes place
+		b := w.scheduled(thursday, "b@example.com")
+		b, err := w.store.Cancel(t.Context(), b.ID, true)
+		w.must(err)
+		w.google.fail(opDelete, 500)
+		tells(w, "days before", b.ID+" all")
+		w.clock.set(thursday.Add(-time.Second))
+		tells(w, "a second before", b.ID+" all")
+		w.clock.set(thursday)
+		tells(w, "as it begins", b.ID+" none")
+		w.clock.set(thursday.Add(48 * time.Hour))
+		tells(w, "days after", b.ID+" none")
+		w.google.on(opDelete, nil)
+		tells(w, "once Google answers", b.ID+" none")
+		tells(w, "once it is gone")
+		wantEqual(t, "calendar", w.google.ids(), []string{call.ID})
+		wantEqual(t, "marks", []bool{w.booking(call.ID).Event, w.booking(b.ID).Event}, []bool{true, false})
+	})
+	t.Run("never while a Confirm waits for its link", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "a@example.com")
+		w.google.meets(meetPending)
+		wait := w.waiting()
+		result := make(chan store.Booking, 1)
+		go func() {
+			got, _ := w.engine.Confirm(t.Context(), b.Link)
+			result <- got
+		}()
+		wait.wait(t)
+		w.google.on(opDelete, func(context.Context, request) verdict {
+			select {
+			case <-wait.open:
+			default:
+				t.Error("an event was removed during a Confirm")
+			}
+			return verdict{}
+		})
+		_, err := w.engine.CancelLink(t.Context(), b.Link)
+		w.must(err)
+		// The errands have nothing to wait for but the Confirm.
+		awaitStack(t, []string{"sync.runtime_SemacquireMutex", "calls.(*Engine).removeEvent"})
+		w.google.meets(meetMade)
+		wait.release()
+		wantEqual(t, "state", receive(t, result, "Confirm").State, store.Cancelled)
+		w.start()
+		wantEqual(t, "calendar", w.google.ids(), []string{})
+		wantEqual(t, "mark", w.booking(b.ID).Event, false)
 	})
 	t.Run("never during a Confirm", func(t *testing.T) {
 		w := newWorld(t)
@@ -452,6 +513,69 @@ func TestRemovals(t *testing.T) {
 		remove.release()
 		w.must(receive(t, result, "Confirm"))
 	})
+}
+
+func TestRemovalOfEventsWithoutACall(t *testing.T) {
+	// R-L5GY-2ZWZ
+	later := thursday.Add(time.Hour)
+	for name, end := range map[string]struct {
+		how   func(w *world, b store.Booking)
+		state string
+	}{
+		"ended": {func(w *world, _ store.Booking) { w.clock.advance(store.HoldFor) }, store.Expired},
+		"cancelled": {func(w *world, b store.Booking) {
+			_, err := w.engine.CancelLink(w.t.Context(), b.Link)
+			w.must(err)
+		}, store.Cancelled},
+		"corrected": {func(w *world, b store.Booking) {
+			r := ask(later, "dana2@example.com")
+			r.Fix = b.Fix
+			_, err := w.engine.Request(w.t.Context(), client, r)
+			w.must(err)
+		}, store.Cancelled},
+		"taken": {func(w *world, b store.Booking) {
+			w.google.put("theirs", thursday, later)
+			got, err := w.engine.Confirm(w.t.Context(), b.Link)
+			w.must(err)
+			wantEqual(w.t, "taken", got.Taken, true)
+			w.google.remove("theirs")
+		}, store.Cancelled},
+	} {
+		for answer, status := range map[string]int{"removed": 0, "404": 404, "410": 410} {
+			t.Run(name+", then "+answer, func(t *testing.T) {
+				w := newWorld(t)
+				w.open(later)
+				w.start()
+				b := w.held(thursday, "dana@example.com")
+				w.google.meets(meetNone)
+				_, err := w.engine.Confirm(t.Context(), b.Link)
+				wantErr(t, err, calls.ErrUnavailable)
+				wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+
+				w.google.fail(opDelete, 503)
+				end.how(w, b)
+				wantEqual(t, "state", w.booking(b.ID).State, end.state)
+				for _, now := range []time.Time{w.clock.Now(), thursday.Add(-time.Minute), thursday, thursday.Add(72 * time.Hour)} {
+					w.clock.set(now)
+					w.google.forget()
+					w.pass()
+					if !slices.Contains(deleted(w), b.ID) {
+						t.Errorf("no removal was tried at %v", now)
+					}
+					wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+				}
+				w.google.on(opDelete, func(context.Context, request) verdict { return verdict{status: status} })
+				w.pass()
+				if status == 0 {
+					wantEqual(t, "calendar once Google answers", w.google.ids(), []string{})
+				}
+				wantEqual(t, "mark", w.booking(b.ID).Event, false)
+				w.google.forget()
+				w.pass()
+				wantEqual(t, "removals once it is gone", deleted(w), []string(nil))
+			})
+		}
+	}
 }
 
 func deleted(w *world) []string {
@@ -591,6 +715,36 @@ func TestDeletedEvents(t *testing.T) {
 		wantEqual(t, "state", w.booking(b.ID).State, store.Scheduled)
 		wantEqual(t, "asked about", len(w.google.log(opGet)), 0)
 	})
+}
+
+func TestAMovedCallKeepsItsLink(t *testing.T) {
+	// R-L6OU-GRNO
+	w := newWorld(t)
+	w.start()
+	b := w.held(thursday, "dana@example.com")
+	b, err := w.engine.Confirm(t.Context(), b.Link)
+	w.must(err)
+	w.pass()
+	w.google.forget()
+	w.google.move(b.ID, thursday.Add(3*time.Hour))
+	moved := w.google.shown(t, b.ID)
+	w.pass()
+	w.pass()
+	wantEqual(t, "moved to", w.booking(b.ID).Moved, thursday.Add(3*time.Hour))
+	w.clock.set(thursday.Add(-calls.RemindBefore))
+	w.pass()
+	kinds := w.finished("sent")
+	wantEqual(t, "the last email", kinds[len(kinds)-1], store.MailReminder)
+	sent := w.google.messages()
+	if said := texts(t, sent[len(sent)-1]); b.MeetURL == "" || !strings.Contains(said, w.google.link(b.ID)) || strings.Contains(said, standingCode) {
+		t.Errorf("the reminder has the wrong link:\n%s", said)
+	}
+	w.clock.set(thursday.Add(time.Minute)) // the call has begun
+	w.pass()
+	now := w.booking(b.ID)
+	wantEqual(t, "state and link", []string{now.State, now.MeetURL}, []string{store.Scheduled, b.MeetURL})
+	wantEqual(t, "the event", w.google.shown(t, b.ID), moved)
+	wantEqual(t, "changes asked of Google", len(w.google.log(opInsert, opPatch, opDelete)), 0)
 }
 
 func TestMovesAndMail(t *testing.T) {
@@ -977,7 +1131,7 @@ func TestMailWhileGmailRefuses(t *testing.T) {
 
 func TestRefusalUndoesNothing(t *testing.T) {
 	// R-5W7E-YPKR
-	calendarAndMail := []string{opList, opGet, opInsert, opDelete, opSend}
+	calendarAndMail := []string{opList, opGet, opInsert, opPatch, opDelete, opSend}
 	for name, c := range map[string]struct {
 		ops    []string
 		status int

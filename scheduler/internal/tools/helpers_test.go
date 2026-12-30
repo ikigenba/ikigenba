@@ -175,6 +175,14 @@ type rig struct {
 	client *mcp.Client
 }
 
+// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
+// link.
+func atOnce(time.Duration) <-chan time.Time {
+	over := make(chan time.Time, 1)
+	over <- time.Time{}
+	return over
+}
+
 func newRig(t *testing.T, at time.Time) *rig {
 	t.Helper()
 	t.Setenv(services.Variable, "")
@@ -200,7 +208,7 @@ func newRig(t *testing.T, at time.Time) *rig {
 		Store: r.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: r.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: r.writer, Now: r.clock.now,
+			Account: account, Telemetry: r.writer, Now: r.clock.now, After: atOnce,
 		}),
 		Settings: r.settings, Telemetry: r.writer, Now: r.clock.now,
 		After: func(time.Duration) <-chan time.Time {

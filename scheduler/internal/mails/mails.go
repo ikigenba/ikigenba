@@ -79,14 +79,13 @@ func meetLink(s settings.Settings, b store.Booking) string {
 }
 
 // Event returns the title and the description of a booking's event on the
-// owner's calendar. They always carry his standing link.
-func Event(s settings.Settings, b store.Booking) (title, description string) {
+// owner's calendar. Neither holds a link.
+func Event(b store.Booking) (title, description string) {
 	data := map[string]any{
-		"Name":    b.Name,
-		"Email":   b.Email,
-		"Phone":   b.Phone,
-		"Note":    b.Note,
-		"MeetURL": s.MeetURL,
+		"Name":  b.Name,
+		"Email": b.Email,
+		"Phone": b.Phone,
+		"Note":  b.Note,
 	}
 	return words("event-title", data), words("event", data)
 }

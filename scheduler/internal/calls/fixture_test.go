@@ -53,6 +53,7 @@ const (
 	opList   = "events.list"
 	opGet    = "events.get"
 	opInsert = "events.insert"
+	opPatch  = "events.patch"
 	opDelete = "events.delete"
 	opSend   = "messages.send"
 )
@@ -100,13 +101,24 @@ func (v verdict) said(op string) event {
 // event is one the fake calendar keeps, as Google spells it.
 type event map[string]any
 
+// What comes of a conference the fake Google is asked for: a link, none yet, a
+// failure, or no conference at all.
+const (
+	meetMade    = "success"
+	meetPending = "pending"
+	meetFailed  = "failure"
+	meetNone    = "none"
+)
+
 // fakeGoogle is a token endpoint, a calendar and a mailbox.
 type fakeGoogle struct {
 	mu       sync.Mutex
 	changed  chan struct{} // closed at each change
 	requests []request
 	events   map[string]event
-	sent     []string // each message's decoded bytes
+	meet     string              // what comes of asking for a conference
+	links    map[string][]string // each link made for an event
+	sent     []string            // each message's decoded bytes
 	rules    map[string]func(ctx context.Context, r request) verdict
 	busy     map[string]int // requests now in progress by operation
 	most     map[string]int // and the most there were
@@ -116,6 +128,8 @@ func newGoogle() *fakeGoogle {
 	return &fakeGoogle{
 		changed: make(chan struct{}),
 		events:  map[string]event{},
+		meet:    meetMade,
+		links:   map[string][]string{},
 		rules:   map[string]func(context.Context, request) verdict{},
 		busy:    map[string]int{},
 		most:    map[string]int{},
@@ -153,6 +167,81 @@ func (g *fakeGoogle) tell(id string, members event) {
 	maps.Copy(g.events[id], members)
 }
 
+// meets sets what comes of asking for a conference from now on, and of one
+// still pending when its event is next asked for.
+func (g *fakeGoogle) meets(how string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.meet = how
+}
+
+// confer makes the conference asked for, but not on a repeated request. A new
+// request replaces the link there is. mu is held.
+func (g *fakeGoogle) confer(e event, asked any) {
+	id := dig(asked, "createRequest", "requestId")
+	if id == nil || g.meet == meetNone || id == dig(e["conferenceData"], "createRequest", "requestId") {
+		return
+	}
+	e["conferenceData"] = event{"createRequest": event{"requestId": id}}
+	delete(e, "hangoutLink")
+	g.settle(e)
+}
+
+// settle has the event's conference become what conferences do now. mu is held.
+func (g *fakeGoogle) settle(e event) {
+	asked, _ := dig(e["conferenceData"], "createRequest").(event)
+	asked["status"] = event{"statusCode": g.meet}
+	if g.meet == meetMade {
+		id, _ := e["id"].(string)
+		request, _ := asked["requestId"].(string)
+		link := "https://meet.example.com/own-" + request
+		e["hangoutLink"] = link
+		g.links[id] = append(g.links[id], link)
+	}
+}
+
+// dig returns the member that names lead to in v, nil when there is none.
+func dig(v any, names ...string) any {
+	for _, name := range names {
+		switch all := v.(type) {
+		case event:
+			v = all[name]
+		case map[string]any:
+			v = all[name]
+		default:
+			return nil
+		}
+	}
+	return v
+}
+
+// shown is the event with that id as Google spells it, empty when there is none.
+func (g *fakeGoogle) shown(t *testing.T, id string) string {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	raw, err := json.Marshal(g.events[id])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// link is the Meet link the event with that id shows, empty for none.
+func (g *fakeGoogle) link(id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	link, _ := g.events[id]["hangoutLink"].(string)
+	return link
+}
+
+// made returns every link made for the event with that id.
+func (g *fakeGoogle) made(id string) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.links[id])
+}
+
 // conference is what an event tells of one with that status and entry points.
 func conference(status string, points ...event) event {
 	return event{"conferenceData": event{"createRequest": event{"status": event{"statusCode": status}}, "entryPoints": points}}
@@ -165,17 +254,25 @@ func (g *fakeGoogle) free(id string) {
 	g.events[id]["transparency"] = "transparent"
 }
 
-func (g *fakeGoogle) remove(id string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.events, id)
+// remove deletes an event as the owner does: Google goes on showing it by its
+// id, and refusing that id to another.
+func (g *fakeGoogle) remove(id string) { g.tell(id, event{"status": "cancelled"}) }
+
+// move gives an event another start as the owner does.
+func (g *fakeGoogle) move(id string, start time.Time) {
+	g.tell(id, event{"start": at(start), "end": at(start.Add(time.Hour))})
 }
 
+// ids returns the ids of the events that are not deleted.
 func (g *fakeGoogle) ids() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ids := slices.AppendSeq([]string{}, maps.Keys(g.events))
-	slices.Sort(ids)
+	ids := []string{}
+	for _, id := range slices.Sorted(maps.Keys(g.events)) {
+		if g.events[id]["status"] != "cancelled" {
+			ids = append(ids, id)
+		}
+	}
 	return ids
 }
 
@@ -203,6 +300,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		q.op, q.id = opGet, path.Base(r.URL.Path)
 	case r.Method == http.MethodDelete:
 		q.op, q.id = opDelete, path.Base(r.URL.Path)
+	case r.Method == http.MethodPatch:
+		q.op, q.id = opPatch, path.Base(r.URL.Path)
 	default:
 		q.op = opInsert
 	}
@@ -228,23 +327,30 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
-	status, body := v.status, any(v.said(q.op))
+	status := v.status
+	raw, err := json.Marshal(v.said(q.op))
 	if status == 0 {
-		status, body = g.act(q)
+		status, raw, err = g.act(q)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if v.lost {
 		return nil, errLost
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
 }
 
-func (g *fakeGoogle) act(q request) (int, any) {
+func (g *fakeGoogle) act(q request) (int, []byte, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	status, body := g.done(q)
+	raw, err := json.Marshal(body)
+	return status, raw, err
+}
+
+// done does what q asks and answers as Google does. mu is held.
+func (g *fakeGoogle) done(q request) (int, any) {
 	if q.op != opToken && q.token != "Bearer "+token {
 		return http.StatusUnauthorized, event{}
 	}
@@ -259,22 +365,37 @@ func (g *fakeGoogle) act(q request) (int, any) {
 		to, _ := time.Parse(time.RFC3339, q.query["timeMax"][0])
 		items := []event{}
 		for _, id := range slices.Sorted(maps.Keys(g.events)) {
-			if start, end := g.events[id].span(); start.Before(to) && end.After(from) {
+			if start, end := g.events[id].span(); g.events[id]["status"] != "cancelled" && start.Before(to) && end.After(from) {
 				items = append(items, g.events[id])
 			}
 		}
 		return http.StatusOK, event{"items": items}
 	case opGet:
-		if e, ok := g.events[q.id]; ok {
-			return http.StatusOK, e
-		}
-		return http.StatusNotFound, event{}
-	case opDelete:
-		if _, ok := g.events[q.id]; !ok {
+		e, ok := g.events[q.id]
+		if !ok {
 			return http.StatusNotFound, event{}
 		}
-		delete(g.events, q.id)
+		if g.meet != meetPending && dig(e["conferenceData"], "createRequest", "requestId") != nil &&
+			dig(e["conferenceData"], "createRequest", "status", "statusCode") == meetPending {
+			g.settle(e)
+		}
+		return http.StatusOK, e
+	case opDelete:
+		e, ok := g.events[q.id]
+		if !ok {
+			return http.StatusNotFound, event{}
+		}
+		if e["status"] == "cancelled" {
+			return http.StatusGone, event{}
+		}
+		e["status"] = "cancelled"
 		return http.StatusNoContent, event{}
+	case opPatch:
+		e, ok := g.events[q.id]
+		if !ok {
+			return http.StatusNotFound, event{}
+		}
+		return http.StatusOK, g.write(e, q)
 	case opInsert:
 		var e event
 		if err := json.Unmarshal(q.body, &e); err != nil {
@@ -284,12 +405,33 @@ func (g *fakeGoogle) act(q request) (int, any) {
 		if _, ok := g.events[id]; ok {
 			return http.StatusConflict, event{}
 		}
-		g.events[id] = e
-		return http.StatusOK, e
+		g.events[id] = event{"status": "confirmed"}
+		return http.StatusOK, g.write(g.events[id], q)
 	default:
 		g.sent = append(g.sent, message(q.body))
 		return http.StatusOK, event{}
 	}
+}
+
+// write gives e the members q sends, null taking one away, and the conference it
+// asks for, which Google heeds only from those who say they know of such. mu is
+// held.
+func (g *fakeGoogle) write(e event, q request) event {
+	var sent event
+	if err := json.Unmarshal(q.body, &sent); err != nil {
+		panic(err)
+	}
+	asked := sent["conferenceData"]
+	delete(sent, "conferenceData")
+	for name, value := range sent {
+		if e[name] = value; value == nil {
+			delete(e, name)
+		}
+	}
+	if slices.Equal(q.query["conferenceDataVersion"], []string{"1"}) {
+		g.confer(e, asked)
+	}
+	return e
 }
 
 // signed says whether a token request carries a statement made with the test's
@@ -527,6 +669,45 @@ type world struct {
 	engine   *calls.Engine
 	tick     chan time.Time     // delivers to After's channel
 	ended    chan time.Duration // what After was asked for, once a pass
+
+	mu     sync.Mutex
+	waited func() <-chan time.Time // the wait for a link, nil for none
+}
+
+// after is the one timer of the engine and its client: it delivers a wait for a
+// link at once, unless waiting says otherwise, and any other when the test does.
+func (w *world) after(d time.Duration) <-chan time.Time {
+	if d != google.LinkWait {
+		w.ended <- d
+		return w.tick
+	}
+	w.mu.Lock()
+	waited := w.waited
+	w.mu.Unlock()
+	if waited != nil {
+		return waited()
+	}
+	now := make(chan time.Time, 1)
+	now <- w.clock.Now()
+	return now
+}
+
+// waiting has each wait for a link last until the gate it returns is opened.
+func (w *world) waiting() *gate {
+	w.t.Helper()
+	h := newGate(w.t)
+	delivers := make(chan time.Time)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.waited = func() <-chan time.Time {
+		h.arrived <- struct{}{}
+		return delivers
+	}
+	go func() {
+		<-h.open
+		close(delivers)
+	}()
+	return h
 }
 
 // newWorld builds one where no pass has run.
@@ -572,13 +753,9 @@ func newWorldWith(t *testing.T, days int) *world {
 		Store: w.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: w.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: w.writer, Now: w.clock.Now,
+			Account: account, Telemetry: w.writer, Now: w.clock.Now, After: w.after,
 		}),
-		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now,
-		After: func(d time.Duration) <-chan time.Time {
-			w.ended <- d
-			return w.tick
-		},
+		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now, After: w.after,
 	}
 	w.engine = w.newEngine()
 	return w

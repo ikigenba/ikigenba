@@ -197,19 +197,21 @@ func (e *Engine) removeEvents(ctx context.Context) {
 	for _, b := range marked {
 		// What was read still holds once the calendar is ours.
 		if over(b) {
-			e.removeEvent(ctx, b.ID)
+			e.removeEvent(ctx, b)
 		}
 	}
 }
 
-func (e *Engine) removeEvent(ctx context.Context, id string) {
+// removeEvent has Google tell a guest only while the call is still to come.
+func (e *Engine) removeEvent(ctx context.Context, b store.Booking) {
 	e.calendar.Lock()
 	defer e.calendar.Unlock()
 	if e.halted() {
 		return
 	}
-	if e.reached(ctx, e.cfg.Google.Delete(ctx, id)) == nil {
-		e.failed(ctx, stepRemoval, e.cfg.Store.Unmark(ctx, id))
+	tell := b.Start.After(e.cfg.Now())
+	if e.reached(ctx, e.cfg.Google.Delete(ctx, b.ID, tell)) == nil {
+		e.failed(ctx, stepRemoval, e.cfg.Store.Unmark(ctx, b.ID))
 	}
 }
 

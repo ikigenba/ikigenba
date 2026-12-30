@@ -109,7 +109,7 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: writer, Now: f.now,
+			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
 		After: func(time.Duration) <-chan time.Time {
@@ -119,6 +119,14 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 	})
 	f.handler = visitor.New(visitor.Config{Calls: f.engine, Settings: f.settings, Now: f.now})
 	return f
+}
+
+// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
+// link.
+func atOnce(time.Duration) <-chan time.Time {
+	over := make(chan time.Time, 1)
+	over <- time.Time{}
+	return over
 }
 
 func (f *fixture) now() time.Time {
@@ -369,7 +377,27 @@ func ended(b store.Booking) data { return data{"zone": b.Zone} }
 
 func secret(value string) data { return data{"secret": value} }
 
-type event struct{ start, end time.Time }
+// event is one the fake calendar keeps. Its link is empty until a conference is
+// asked for, by the request it then names.
+type event struct {
+	start, end    time.Time
+	request, link string
+}
+
+// confer gives the event the conference a request asks for, unless it is the
+// one it was made for.
+func (e event) confer(request string) event {
+	if request != "" && request != e.request {
+		e.request, e.link = request, "https://meet.example.com/"+request
+	}
+	return e
+}
+
+// shown is the event as the calendar answers it.
+func (e event) shown(id string) map[string]any {
+	at := func(moment time.Time) map[string]any { return map[string]any{"dateTime": moment.Format(time.RFC3339)} }
+	return map[string]any{"id": id, "status": "confirmed", "start": at(e.start), "end": at(e.end), "hangoutLink": e.link}
+}
 
 // private is the key every test signs with, made by the run.
 var private = sync.OnceValue(func() *rsa.PrivateKey {
@@ -417,7 +445,7 @@ func (g *fakeGoogle) count() int {
 func (g *fakeGoogle) add(id string, start, end time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.events[id] = event{start, end}
+	g.events[id] = event{start: start, end: end}
 }
 
 func (g *fakeGoogle) has(id string) bool {
@@ -440,6 +468,11 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		Start, End struct {
 			DateTime time.Time `json:"dateTime"`
 		}
+		ConferenceData struct {
+			CreateRequest struct {
+				RequestID string `json:"requestId"`
+			} `json:"createRequest"`
+		} `json:"conferenceData"`
 	}
 	forToken := r.URL.String() == google.AccessURL
 	var body []byte
@@ -455,6 +488,10 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, err
 			}
 		}
+	}
+	request := sent.ConferenceData.CreateRequest.RequestID
+	if r.URL.Query().Get("conferenceDataVersion") != "1" {
+		request = ""
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -485,7 +522,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		items := []map[string]any{}
 		for id, e := range g.events {
 			if e.end.After(from) && e.start.Before(to) {
-				items = append(items, map[string]any{"id": id, "status": "confirmed", "start": map[string]any{"dateTime": e.start.Format(time.RFC3339)}, "end": map[string]any{"dateTime": e.end.Format(time.RFC3339)}})
+				items = append(items, e.shown(id))
 			}
 		}
 		answer = map[string]any{"items": items}
@@ -494,14 +531,18 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 			status = http.StatusConflict
 			break
 		}
-		g.events[sent.ID] = event{sent.Start.DateTime, sent.End.DateTime}
+		made := event{start: sent.Start.DateTime, end: sent.End.DateTime}.confer(request)
+		g.events[sent.ID], answer = made, made.shown(sent.ID)
 	case !exists:
 		status = http.StatusNotFound
 	case r.Method == http.MethodDelete:
 		delete(g.events, id)
 		status = http.StatusNoContent
+	case r.Method == http.MethodPatch:
+		standing = standing.confer(request)
+		g.events[id], answer = standing, standing.shown(id)
 	default:
-		answer = map[string]any{"id": id, "status": "confirmed", "start": map[string]any{"dateTime": standing.start.Format(time.RFC3339)}, "end": map[string]any{"dateTime": standing.end.Format(time.RFC3339)}}
+		answer = standing.shown(id)
 	}
 	content, err := json.Marshal(answer)
 	if err != nil {

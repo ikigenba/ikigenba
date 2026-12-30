@@ -52,6 +52,7 @@ const (
 	siteOrigin    = "https://example.com" // of SCHEDULER_SITE_URL
 	meetURL       = "https://meet.example.com/abc-defg-hij"
 	ownMeetURL    = "https://meet.example.com/own-link-xyz" // of an event or a call
+	madeMeetURL   = "https://meet.example.com/made-link-"   // begins those the fake Google makes
 	ownerEmail    = "owner@example.test"
 	account       = "account@example.test"
 	signer        = "signer@example.test"
@@ -238,13 +239,17 @@ func signed(assertion string) (header, claims []byte, ok bool) {
 
 // fakeGoogle is the transport of the client a run is handed: a token endpoint
 // that gives a token for a statement signed with the test's key, a calendar that
-// keeps the events inserted and a mailbox that keeps the messages sent.
+// keeps the events inserted, each with the conference asked for, and a mailbox
+// that keeps the messages sent.
 type fakeGoogle struct {
 	bell     *bell
 	mu       sync.Mutex
 	requests []seenRequest
-	events   map[string]json.RawMessage
+	events   map[string]map[string]any
 	messages [][]byte
+	// slow has it answer that a conference is pending, and make it by the time
+	// the event is next read.
+	slow bool
 	// before, when set, sees each request first and answers it unless both its
 	// results are nil.
 	before func(r *http.Request, body []byte) (*http.Response, error)
@@ -303,31 +308,101 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		g.messages = append(g.messages, raw)
 		return answer(r, 200, []byte(`{"id":"sent"}`)), nil
 	case at == calendar && r.Method == http.MethodGet:
-		items := []json.RawMessage{}
+		items := []map[string]any{}
 		for _, event := range g.events {
 			items = append(items, event)
 		}
 		page, err := json.Marshal(map[string]any{"items": items})
 		return answer(r, 200, page), err
 	case at == calendar && r.Method == http.MethodPost:
-		var event struct{ ID string }
+		event := map[string]any{}
 		if err := json.Unmarshal(body, &event); err != nil {
 			return answer(r, 400, nil), nil
 		}
-		if _, taken := g.events[event.ID]; taken {
+		id, _ := event["id"].(string)
+		if _, taken := g.events[id]; taken {
 			return answer(r, 409, []byte(`{}`)), nil
 		}
-		g.events[event.ID] = body
-		return answer(r, 200, body), nil
+		asked := event["conferenceData"]
+		delete(event, "conferenceData")
+		g.events[id] = event
+		g.confer(event, asked, r.URL.Query())
+		return shown(r, event)
 	case byID && !known:
 		return answer(r, 404, []byte(`{}`)), nil
 	case byID && r.Method == http.MethodGet:
-		return answer(r, 200, g.events[id]), nil
+		settle(g.events[id])
+		return shown(r, g.events[id])
+	case byID && r.Method == http.MethodPatch:
+		change := map[string]any{}
+		if err := json.Unmarshal(body, &change); err != nil {
+			return answer(r, 400, nil), nil
+		}
+		event, asked := g.events[id], change["conferenceData"]
+		delete(change, "conferenceData")
+		for name, value := range change {
+			if event[name] = value; value == nil {
+				delete(event, name)
+			}
+		}
+		g.confer(event, asked, r.URL.Query())
+		return shown(r, event)
 	case byID && r.Method == http.MethodDelete:
 		delete(g.events, id)
 		return answer(r, 204, nil), nil
 	}
 	return answer(r, 400, []byte(`{}`)), nil
+}
+
+func shown(r *http.Request, event map[string]any) (*http.Response, error) {
+	body, err := json.Marshal(event)
+	return answer(r, 200, body), err
+}
+
+// member returns what names lead to in v, nil when there is nothing.
+func member(v any, names ...string) any {
+	for _, name := range names {
+		all, _ := v.(map[string]any)
+		v = all[name]
+	}
+	return v
+}
+
+// confer gives an event the conference asked for, unless the request is the one
+// it was made for or the query does not say that conferences are understood.
+func (g *fakeGoogle) confer(event map[string]any, asked any, query url.Values) {
+	id, _ := member(asked, "createRequest", "requestId").(string)
+	if id == "" || query.Get("conferenceDataVersion") != "1" || id == member(event, "conferenceData", "createRequest", "requestId") {
+		return
+	}
+	delete(event, "hangoutLink")
+	event["conferenceData"] = map[string]any{"createRequest": map[string]any{"requestId": id, "status": map[string]any{"statusCode": "pending"}}}
+	if !g.slow {
+		settle(event)
+	}
+}
+
+// settle makes an event's conference that is pending, its link holding the
+// request's id.
+func settle(event map[string]any) {
+	status, _ := member(event, "conferenceData", "createRequest", "status").(map[string]any)
+	if status["statusCode"] != "pending" {
+		return
+	}
+	status["statusCode"] = "success"
+	event["hangoutLink"] = fmt.Sprint(madeMeetURL, member(event, "conferenceData", "createRequest", "requestId"))
+}
+
+// link returns the Meet link of an event the calendar keeps.
+func (g *fakeGoogle) link(t *testing.T, id string) string {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	link, _ := g.events[id]["hangoutLink"].(string)
+	if link == "" {
+		t.Fatalf("the event %q has no link", id)
+	}
+	return link
 }
 
 func (g *fakeGoogle) set(before func(*http.Request, []byte) (*http.Response, error)) {
@@ -358,18 +433,13 @@ func (g *fakeGoogle) sent() [][]byte {
 }
 
 // put puts an event of an hour with a Meet link of its own on the calendar.
-func (g *fakeGoogle) put(t *testing.T, id string, start time.Time) {
-	t.Helper()
+func (g *fakeGoogle) put(id string, start time.Time) {
 	at := func(moment time.Time) map[string]string {
 		return map[string]string{"dateTime": moment.Format(time.RFC3339)}
 	}
-	event, err := json.Marshal(map[string]any{"id": id, "status": "confirmed", "start": at(start), "end": at(start.Add(time.Hour)), "hangoutLink": ownMeetURL})
-	if err != nil {
-		t.Fatal(err)
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.events[id] = event
+	g.events[id] = map[string]any{"id": id, "status": "confirmed", "start": at(start), "end": at(start.Add(time.Hour)), "hangoutLink": ownMeetURL}
 }
 
 func (g *fakeGoogle) held() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.events) }
@@ -495,6 +565,7 @@ type rig struct {
 
 	mu     sync.Mutex
 	now    time.Time
+	asked  []time.Duration // of After
 	timers []chan time.Time
 	keys   []string
 }
@@ -513,7 +584,7 @@ func newRig(t *testing.T) *rig {
 	b := new(bell)
 	r := &rig{
 		connections: watch(t),
-		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]json.RawMessage{}}, sink: &ringingSink{bell: b},
+		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]map[string]any{}}, sink: &ringingSink{bell: b},
 		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant, address: "192.0.2.7",
 	}
 	r.env["LISTEN_PID"], r.env["LISTEN_FDS"], r.env["NOTIFY_SOCKET"] = "241", "1", notify.LocalAddr().String()
@@ -530,10 +601,16 @@ func newRig(t *testing.T) *rig {
 		Inherit: func(uintptr) (net.Listener, error) { return r.ln, nil },
 		Now:     func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Sleep:   func(context.Context, time.Duration) {},
-		After: func(time.Duration) <-chan time.Time {
+		// The wait for a Meet link is over at once; a pass waits for fire.
+		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
-			r.timers = append(r.timers, timer)
+			r.asked = append(r.asked, d)
+			if d == google.LinkWait {
+				timer <- r.now
+			} else {
+				r.timers = append(r.timers, timer)
+			}
 			r.mu.Unlock()
 			b.ring()
 			return timer

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -226,132 +225,6 @@ func TestStands(t *testing.T) {
 	}
 }
 
-func TestInsert(t *testing.T) {
-	// R-8VK7-73YR
-	// Even an answer that shows a link gives none: nobody asked for one.
-	r := newRig(t, answer(200, `{"hangoutLink":"`+meetURL+`"}`))
-	event := call
-	event.Start, event.End = call.Start.In(chicago(t)), call.End.In(chicago(t))
-	event.Description += " <a> & \"b\"\nsecond line"
-	if link, err := r.client.Insert(context.Background(), event); link != "" || err != nil {
-		t.Fatalf("gave %q, %v", link, err)
-	}
-	want := map[string]any{
-		"id": event.ID, "summary": event.Summary, "description": event.Description, "location": event.Location,
-		"start": map[string]any{"dateTime": "2027-01-05T15:00:00Z"},
-		"end":   map[string]any{"dateTime": "2027-01-05T16:00:00Z"},
-	}
-	request := onlyRequest(t, r.google)
-	if request.method != http.MethodPost || request.url != google.CalendarURL+"/calendars/primary/events?sendUpdates=none" {
-		t.Errorf("asked %s %s", request.method, request.url)
-	}
-	requireObject(t, request.body, want)
-}
-
-// insertAgain inserts an event Google already has and is then asked for, and
-// returns what Insert does.
-func insertAgain(t *testing.T, found reply) (link string, err error) {
-	t.Helper()
-	r := newRig(t, answer(409, quoted), found)
-	link, err = r.client.Insert(context.Background(), call)
-	requests := r.google.seen()
-	if len(requests) != 2 {
-		t.Fatalf("%d requests, want 2", len(requests))
-	}
-	if got := requests[1]; got.method != http.MethodGet || got.url != google.CalendarURL+"/calendars/primary/events/"+eventID || len(got.body) != 0 {
-		t.Errorf("then asked %s %s %q", got.method, got.url, got.body)
-	}
-	return link, err
-}
-
-// conference is a conferenceData of a status and entry points, as Google
-// spells them.
-func conference(status, points string) string {
-	return `"conferenceData":{"createRequest":{"status":{"statusCode":"` + status + `"}},"entryPoints":[` + points + `]}`
-}
-
-func TestInsertAgain(t *testing.T) {
-	// R-08E5-JDXH R-8WS3-KVPG
-	const (
-		other   = "https://meet.example.com/other"
-		phone   = `{"entryPointType":"phone","uri":"tel:+1-218-555-0100"}`
-		video   = `{"entryPointType":"video","uri":"` + meetURL + `"}`
-		second  = `{"entryPointType":"video","uri":"` + other + `"}`
-		hangout = `"hangoutLink":"` + meetURL + `"`
-	)
-	for body, want := range map[string]string{
-		`{` + hangout + `}`:                                           meetURL,
-		`{"status":"confirmed",` + hangout + `}`:                      meetURL,
-		`{` + hangout + `,` + conference("pending", "") + `}`:         meetURL,
-		`{` + hangout + `,` + conference("success", second) + `}`:     meetURL,
-		`{` + conference("success", phone+","+video+","+second) + `}`: meetURL,
-		`{` + conference("pending", video) + `}`:                      meetURL,
-		`{"hangoutLink":"",` + conference("success", video) + `}`:     meetURL,
-		`{"hangoutLink":null,` + conference("success", video) + `}`:   meetURL,
-		`{"conferenceData":{"entryPoints":[` + video + `]}}`:          meetURL,
-		`{}`: "",
-		`{"status":"confirmed","start":{"dateTime":"2027-01-05T15:00:00Z"}}`:               "",
-		`{"hangoutLink":null,"conferenceData":null}`:                                       "",
-		`{"conferenceData":{"createRequest":null,"entryPoints":null}}`:                     "",
-		`{` + conference("failure", "") + `}`:                                              "",
-		`{` + conference("success", phone) + `}`:                                           "",
-		`{` + conference("success", `{"entryPointType":"video"},`+second) + `}`:            "",
-		`{` + conference("success", `{"entryPointType":"video","uri":null},`+second) + `}`: "",
-		`{` + conference("success", `{"entryPointType":"video","uri":""},`+second) + `}`:   "",
-		`{"status":"cancelled"}`:                                                           "",
-		`{"status":"cancelled",` + hangout + `}`:                                           "",
-		`{"status":"cancelled",` + conference("pending", "") + `}`:                         "",
-		`{"status":"cancelled",` + hangout + `,` + conference("success", video) + `}`:      "",
-		`{` + hangout + `}` + strings.Repeat(" ", google.MaxAnswer-len(hangout)-2):         meetURL,
-	} {
-		if link, err := insertAgain(t, answer(200, body)); link != want || err != nil {
-			t.Errorf("%.200s gave %q, %v, want %q", body, link, err, want)
-		}
-	}
-	for _, status := range []int{404, 410} {
-		if link, err := insertAgain(t, answer(status, `{`+hangout+`}`)); link != "" || err != nil {
-			t.Errorf("status %d gave %q, %v", status, link, err)
-		}
-	}
-
-	refused := func(what string, found reply, want error) {
-		t.Helper()
-		link, err := insertAgain(t, found)
-		requireKind(t, err, want)
-		if link != "" {
-			t.Errorf("%s gave %q with an error", what, link)
-		}
-	}
-	for _, points := range []string{"", phone} {
-		refused("pending", answer(200, `{"status":"confirmed",`+conference("pending", points)+`}`), google.ErrUnavailable)
-	}
-	refused("too long", answer(200, `{`+hangout+`}`+strings.Repeat(" ", google.MaxAnswer-len(hangout)-1)), google.ErrUnavailable)
-	for name, body := range unreadable() {
-		refused(name, reply{status: 200, body: body}, google.ErrUnavailable)
-	}
-	refused("no answer", reply{err: errors.New("lost: " + echo())}, google.ErrUnavailable)
-	for status, want := range map[int]error{
-		400: google.ErrRefused, 401: errDenied, 403: errDenied, 409: google.ErrRefused, 429: google.ErrUnavailable, 201: google.ErrUnavailable, 500: google.ErrUnavailable,
-	} {
-		refused(strconv.Itoa(status), answer(status, echo()), want)
-	}
-}
-
-func TestInsertAgainIsRecorded(t *testing.T) {
-	// R-5K0F-505T
-	r := newRig(t, answer(409, quoted), answer(200, `{}`))
-	if _, err := r.client.Insert(context.Background(), call); err != nil {
-		t.Fatal(err)
-	}
-	var got [][2]any
-	for _, attrs := range r.called(t) {
-		got = append(got, [2]any{attrs["operation"], attrs["status"]})
-	}
-	if want := [][2]any{{"token", int64(200)}, {"events.insert", int64(409)}, {"events.get", int64(200)}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("recorded %v, want %v", got, want)
-	}
-}
-
 func requireObject(t *testing.T, body []byte, want map[string]any) {
 	t.Helper()
 	var got map[string]any
@@ -364,15 +237,17 @@ func requireObject(t *testing.T, body []byte, want map[string]any) {
 }
 
 func TestDelete(t *testing.T) {
-	// R-IM0I-BXPR
-	for _, status := range []int{200, 202, 204, 299, 404, 410} {
-		r := newRig(t, answer(status, quoted))
-		if err := r.client.Delete(context.Background(), eventID); err != nil {
-			t.Errorf("status %d: %v", status, err)
-		}
-		request := onlyRequest(t, r.google)
-		if request.method != http.MethodDelete || request.url != google.CalendarURL+"/calendars/primary/events/"+eventID+"?sendUpdates=all" {
-			t.Errorf("asked %s %s", request.method, request.url)
+	// R-6D22-7E0K
+	for tell, updates := range map[bool]string{true: "all", false: "none"} {
+		for _, status := range []int{200, 202, 204, 299, 404, 410} {
+			r := newRig(t, answer(status, quoted))
+			if err := r.client.Delete(context.Background(), eventID, tell); err != nil {
+				t.Errorf("status %d: %v", status, err)
+			}
+			request := onlyRequest(t, r.google)
+			if request.method != http.MethodDelete || request.url != google.CalendarURL+"/calendars/primary/events/"+eventID+"?sendUpdates="+updates {
+				t.Errorf("tell %t: asked %s %s", tell, request.method, request.url)
+			}
 		}
 	}
 }

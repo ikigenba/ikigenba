@@ -142,7 +142,13 @@ func (t *transport) answer(r *http.Request, body []byte) answer {
 		return failed()
 	}
 	defer func() { _ = root.Close() }()
-	return serve(folder{root}, r, target, body)
+	f := folder{root}
+	release, err := f.lock()
+	if err != nil {
+		return failed()
+	}
+	defer release()
+	return serve(f, r, target, body)
 }
 
 // allowed reports whether r carries the token.
@@ -264,6 +270,8 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 	telling := func(whom string) bool {
 		return len(query) == 1 && slices.Equal(query["sendUpdates"], []string{whom})
 	}
+	conferring := len(query) == 2 && slices.Equal(query["sendUpdates"], []string{"none"}) &&
+		slices.Equal(query["conferenceDataVersion"], []string{"1"})
 	if escaped, found := strings.CutPrefix(target, eventsURL+"/"); found {
 		id, err := url.PathUnescape(escaped)
 		switch {
@@ -271,20 +279,25 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 			return unknown
 		case r.Method == http.MethodGet && len(query) == 0:
 			return f.get(id)
-		case r.Method == http.MethodDelete && telling("all"):
+		case r.Method == http.MethodDelete && (telling("all") || telling("none")):
 			return f.remove(id)
+		case r.Method == http.MethodPatch && conferring:
+			if to, ok := changing(body); ok {
+				return f.patch(id, to)
+			}
 		}
 		return unknown
 	}
 	switch {
 	case r.Method == http.MethodGet && target == eventsURL && listing(query):
 		return f.list()
-	case r.Method == http.MethodPost && target == eventsURL && telling("none"):
+	case r.Method == http.MethodPost && target == eventsURL && conferring:
 		sent := members(body)
-		if sent == nil {
+		request, ok := asked(sent["conferenceData"])
+		if !ok {
 			return unknown
 		}
-		return f.insert(text(sent["id"]), body)
+		return f.insert(sent, request)
 	}
 	if message, ok := sending(r, target, body); ok {
 		return f.mail(message)

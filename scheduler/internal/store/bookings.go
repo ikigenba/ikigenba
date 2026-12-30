@@ -348,12 +348,12 @@ func (s *Store) MarkTaken(ctx context.Context, id string) (Booking, error) {
 	})
 }
 
-// Marked returns the bookings to come, and the holds that ended, that Google may
-// hold an event for.
+// Marked returns the bookings Google may hold an event for, but the calls that
+// have started.
 func (s *Store) Marked(ctx context.Context) ([]Booking, error) {
 	var out []Booking
 	err := s.read(ctx, func(tx *sql.Tx, now int64) (err error) {
-		out, err = many(ctx, tx, now, "WHERE event = 1 AND (start > ? OR state = 'expired' OR state = 'held' AND hold_ends <= ?) ORDER BY start, "+latestLast, now, now)
+		out, err = many(ctx, tx, now, "WHERE event = 1 AND (start > ? OR state <> 'scheduled') ORDER BY start, "+latestLast, now)
 		return err
 	})
 	if err != nil {

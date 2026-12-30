@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,7 +32,7 @@ import (
 
 const (
 	events    = google.CalendarURL + "/calendars/primary/events"
-	inserting = events + "?sendUpdates=none"
+	inserting = events + "?conferenceDataVersion=1&sendUpdates=none"
 	messages  = google.GmailURL + "/users/me/messages/send"
 	grantType = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=made-up"
 	hour      = `"start":{"dateTime":"2027-01-07T16:00:00Z"},"end":{"dateTime":"2027-01-07T17:00:00Z"}`
@@ -45,7 +46,50 @@ func list() string {
 	}.Encode()
 }
 
-func event(id string) string { return `{"id":"` + id + `",` + hour + `}` }
+// asking is the member that asks for a conference with the request id.
+func asking(request string) string {
+	return `"conferenceData":{"createRequest":{"requestId":"` + request + `","conferenceSolutionKey":{"type":"hangoutsMeet"}}}`
+}
+
+// event is one to insert, asking for a conference with its id as the request's.
+func event(id string) string { return `{"id":"` + id + `",` + hour + `,` + asking(id) + `}` }
+
+func patching(id string) string {
+	return events + "/" + id + "?conferenceDataVersion=1&sendUpdates=none"
+}
+
+func patch(description, request string) string {
+	return `{"description":"` + description + `","location":null,` + asking(request) + `}`
+}
+
+// conference returns the members an event shows of the conference made for the
+// request id, with that status code.
+func conference(request, code string) string {
+	made := `"conferenceData":{"createRequest":{"requestId":"` + request + `","conferenceSolutionKey":{"type":"hangoutsMeet"},"status":{"statusCode":"` + code + `"}}`
+	if code != "success" {
+		return made + `}`
+	}
+	link := "https://meet.example.com/" + request
+	return made + `,"entryPoints":[{"entryPointType":"video","uri":"` + link + `"}]},"hangoutLink":"` + link + `"`
+}
+
+// object reads the JSON object text is.
+func object(t *testing.T, text string) map[string]any {
+	t.Helper()
+	var all map[string]any
+	if err := json.Unmarshal([]byte(text), &all); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+// with returns the object text with that id.
+func with(t *testing.T, id, text string) map[string]any {
+	t.Helper()
+	all := object(t, text)
+	all["id"] = id
+	return all
+}
 
 func message(raw []byte) string {
 	return `{"raw":"` + base64.URLEncoding.EncodeToString(raw) + `"}`
@@ -300,19 +344,102 @@ func TestFolderIsReadEachTime(t *testing.T) {
 	r.want(200, http.MethodGet, list(), "")
 }
 
+// now is the time of every test here, which stands still.
+func now() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
+
+// google returns the scheduler's own client over the stand-in. It waits for
+// nothing.
+func (r *rig) google() *google.Client {
+	r.t.Helper()
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return google.New(google.Config{
+		HTTP: r.client, Key: google.Key{Email: "scheduler@example.com", ID: "made-up", Private: private}, Account: "owner@example.com",
+		Telemetry: telemetry.New(telemetry.Config{Service: "scheduler", Sink: new(telemetry.Capture), Now: now}), Now: now,
+		After: func(time.Duration) <-chan time.Time {
+			over := make(chan time.Time, 1)
+			over <- now()
+			return over
+		},
+	})
+}
+
+func TestInsertByTheScheduler(t *testing.T) {
+	// R-411A-AN7C
+	const standing = "https://meet.example.com/abc-defg-hij"
+	r := newRig(t)
+	client := r.google()
+	call := func(id string) google.Event {
+		return google.Event{ID: id, Summary: "made-up", Description: "sent", Start: now().Add(time.Hour), End: now().Add(2 * time.Hour)}
+	}
+	// linked inserts the call and wants the link its event then has.
+	linked := func(id string) string {
+		t.Helper()
+		link, err := client.Insert(t.Context(), call(id))
+		if shown := r.listed()[id].(map[string]any)["hangoutLink"]; err != nil || link == "" || shown != link {
+			t.Errorf("%s: %q, %v, its event showing %v", id, link, err, shown)
+		}
+		return link
+	}
+	if one, two := linked("first"), linked("second"); one == two {
+		t.Errorf("both have the link %q", one)
+	}
+
+	for _, meet := range []string{"pending", "failed", "none"} {
+		r = newRig(t)
+		client = r.google()
+		r.write("meet", meet)
+		for range 2 {
+			if link, err := client.Insert(t.Context(), call(id)); link != "" || !errors.Is(err, google.ErrNoLink) {
+				t.Errorf("%s: %q, %v", meet, link, err)
+			}
+		}
+		r.remove("meet")
+		linked(id)
+		if got := r.listed(); len(got) != 1 {
+			t.Errorf("%s: the calendar holds %v", meet, got)
+		}
+	}
+
+	r = newRig(t)
+	client = r.google()
+	name := "events/" + id + ".json"
+	r.write(name, `{ `+hour+`, "hangoutLink": "`+standing+`" }`)
+	before := r.files()
+	if link, err := client.Insert(t.Context(), call(id)); link != standing || err != nil {
+		t.Errorf("one with a link gives %q, %v", link, err)
+	}
+	if got := r.files(); !reflect.DeepEqual(got, before) {
+		t.Errorf("one with a link became %v", got)
+	}
+
+	r.write(name, `{`+hour+`,"description":"`+standing+`","location":"`+standing+`"}`)
+	if link := linked(id); link == standing {
+		t.Error("the link of its words is taken for its own")
+	}
+	if got, _ := r.listed()[id].(map[string]any); got["location"] != nil || got["description"] != "sent" {
+		t.Errorf("left %v", got)
+	}
+
+	for _, link := range []string{"", `,"hangoutLink":"` + standing + `"`, "," + conference("made-up", "success"), "," + conference("made-up", "pending")} {
+		r.write(name, `{`+hour+`,"status":"cancelled"`+link+`}`)
+		before = r.files()
+		if got, err := client.Insert(t.Context(), call(id)); got != "" || !errors.Is(err, google.ErrGone) {
+			t.Errorf("a cancelled one gives %q, %v", got, err)
+		}
+		if got := r.files(); !reflect.DeepEqual(got, before) {
+			t.Errorf("a cancelled one became %v", got)
+		}
+	}
+}
+
 // R-NP2O-XPL4: what the scheduler's own client makes of a refusal is what the
 // stand-in said, with nothing hidden.
 func TestRefusalsReadWhole(t *testing.T) {
-	private, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := newRig(t)
-	now := func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
-	client := google.New(google.Config{
-		HTTP: r.client, Key: google.Key{Email: "scheduler@example.com", ID: "made-up", Private: private}, Account: "owner@example.com",
-		Telemetry: telemetry.New(telemetry.Config{Service: "scheduler", Sink: new(telemetry.Capture), Now: now}), Now: now,
-	})
+	client := r.google()
 	busy := func() error {
 		_, err := client.Busy(context.Background(), now(), now().Add(time.Hour), time.UTC)
 		return err
@@ -386,9 +513,24 @@ func TestTokensAndStrangers(t *testing.T) {
 		{http.MethodGet, events + "/a/b", ""},
 		{http.MethodPut, events + "/" + id, event(id)},
 		{http.MethodDelete, events + "/" + id, ""},
-		{http.MethodDelete, events + "/" + id + "?sendUpdates=none", ""},
+		{http.MethodDelete, events + "/" + id + "?sendUpdates=externalOnly", ""},
 		{http.MethodPost, events, event(id)},
-		{http.MethodPost, events + "?sendUpdates=all", event(id)},
+		{http.MethodPost, events + "?sendUpdates=none", event(id)},
+		{http.MethodPost, events + "?conferenceDataVersion=0&sendUpdates=none", event(id)},
+		{http.MethodPost, events + "?conferenceDataVersion=1&sendUpdates=all", event(id)},
+		{http.MethodPost, inserting, `{"id":"` + id + `",` + hour + `}`},
+		{http.MethodPost, inserting, `{"id":"` + id + `","conferenceData":null}`},
+		{http.MethodPost, inserting, `{"id":"` + id + `","conferenceData":{"createRequest":{"requestId":"made-up"}}}`},
+		{http.MethodPost, inserting, `{"id":"` + id + `","conferenceData":{"createRequest":{"requestId":"made-up","conferenceSolutionKey":{"type":"eventHangout"}}}}`},
+		{http.MethodPatch, events + "/" + id, patch("made-up", "made-up")},
+		{http.MethodPatch, events + "/" + id + "?sendUpdates=none", patch("made-up", "made-up")},
+		{http.MethodPatch, patching(id), ""},
+		{http.MethodPatch, patching(id), `{"description":"made-up","location":null}`},
+		{http.MethodPatch, patching(id), `{"description":"made-up",` + asking("made-up") + `}`},
+		{http.MethodPatch, patching(id), `{"location":null,` + asking("made-up") + `}`},
+		{http.MethodPatch, patching(id), `{"description":null,"location":null,` + asking("made-up") + `}`},
+		{http.MethodPatch, patching(id), `{"description":"made-up","location":"there",` + asking("made-up") + `}`},
+		{http.MethodPatch, patching(id), `{"summary":"made-up","description":"made-up","location":null,` + asking("made-up") + `}`},
 		{http.MethodPost, inserting, "words"},
 		{http.MethodPost, inserting, "null"},
 		{http.MethodGet, messages, ""},
@@ -408,7 +550,7 @@ func TestTokensAndStrangers(t *testing.T) {
 }
 
 func TestEvents(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	r := newRig(t)
 	r.want(404, http.MethodGet, events+"/"+id, "")
 	r.want(410, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
@@ -416,14 +558,13 @@ func TestEvents(t *testing.T) {
 		t.Errorf("listed %v", got)
 	}
 
-	r.want(200, http.MethodPost, inserting, event(id))
-	r.write("events/By hand.json", `{"id":"other","summary":"<&>",`+hour+`}`)
-	var span map[string]any
-	if err := json.Unmarshal([]byte(`{`+hour+`}`), &span); err != nil {
-		t.Fatal(err)
+	stored := with(t, id, `{"summary":"<&>",`+hour+`,`+conference("made-up", "success")+`}`)
+	sent := `{"id":"` + id + `","summary":"<&>",` + hour + `,` + asking("made-up") + `}`
+	if got := r.want(200, http.MethodPost, inserting, sent); !reflect.DeepEqual(got, stored) {
+		t.Errorf("inserted %v, want %v", got, stored)
 	}
-	stored := map[string]any{"id": id, "start": span["start"], "end": span["end"]}
-	byHand := map[string]any{"id": "By hand", "summary": "<&>", "start": span["start"], "end": span["end"]}
+	r.write("events/By hand.json", `{"id":"other","summary":"<&>",`+hour+`}`)
+	byHand := with(t, "By hand", `{"summary":"<&>",`+hour+`}`)
 	if got := r.listed(); !reflect.DeepEqual(got, map[string]any{id: stored, "By hand": byHand}) {
 		t.Errorf("listed %v", got)
 	}
@@ -434,54 +575,245 @@ func TestEvents(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 
-	r.want(409, http.MethodPost, inserting, `{"id":"`+id+`"}`)
-	r.want(409, http.MethodPost, inserting, `{"id":"By hand"}`)
+	r.want(409, http.MethodPost, inserting, `{"id":"`+id+`",`+asking("another")+`}`)
+	r.want(409, http.MethodPost, inserting, `{"id":"By hand",`+asking("another")+`}`)
 	if got := r.want(200, http.MethodGet, events+"/"+id, ""); !reflect.DeepEqual(got, stored) {
 		t.Errorf("the second insert left %v", got)
 	}
-	r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
-	r.want(410, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
-	r.want(404, http.MethodGet, events+"/"+id, "")
-	if _, there := r.files()["events/"+id+".json"]; there {
-		t.Error("the file is still there")
+	for _, tell := range []string{"all", "none"} {
+		r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates="+tell, "")
+		r.want(410, http.MethodDelete, events+"/"+id+"?sendUpdates="+tell, "")
+		r.want(404, http.MethodGet, events+"/"+id, "")
+		if _, there := r.files()["events/"+id+".json"]; there {
+			t.Error("the file is still there")
+		}
+		r.want(200, http.MethodPost, inserting, event(id))
 	}
 }
 
-func TestEventsShowTheirLinks(t *testing.T) {
-	// R-92VL-HQEX
+func TestMeet(t *testing.T) {
+	// R-MFTB-LYZ9
+	const old = `"conferenceData":{"conferenceId":"old","createRequest":{"requestId":"old","status":{"statusCode":"success"}},"entryPoints":[{"entryPointType":"phone","uri":"tel:+1-218-555-0100"}]},"hangoutLink":"https://meet.example.com/old"`
+	for meet, want := range map[string]string{
+		"":                 conference("made-up", "success"),
+		"other":            conference("made-up", "success"),
+		"Pending":          conference("made-up", "success"),
+		"pending failed":   conference("made-up", "success"),
+		"nonesuch":         conference("made-up", "success"),
+		"pend ing":         conference("made-up", "success"),
+		"pending":          conference("made-up", "pending"),
+		" \n\tpending\r\n": conference("made-up", "pending"),
+		"failed\n":         conference("made-up", "failure"),
+		"none":             "",
+		"none" + strings.Repeat(" ", 2*standin.MaxFile):       "",
+		"none" + strings.Repeat(" ", 2*standin.MaxFile) + "x": conference("made-up", "success"),
+	} {
+		r := newRig(t)
+		r.write("meet", meet)
+		inserted, patched := `{`+hour, `{"description":"new",`+hour
+		if want != "" {
+			inserted, patched = inserted+","+want, patched+","+want
+		} else {
+			patched += "," + old
+		}
+		if got, want := r.want(200, http.MethodPost, inserting, `{"id":"`+id+`",`+hour+`,`+asking("made-up")+`}`), with(t, id, inserted+"}"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%.20q: inserted %v, want %v", meet, got, want)
+		}
+		r.write("events/byhand.json", `{`+hour+`,`+old+`}`)
+		if got, want := r.want(200, http.MethodPatch, patching("byhand"), patch("new", "made-up")), with(t, "byhand", patched+"}"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%.20q: patched to %v, want %v", meet, got, want)
+		}
+	}
+
+	// With no file at all there is a link too.
+	r := newRig(t)
+	if got, want := r.want(200, http.MethodPost, inserting, event(id)), with(t, id, `{`+hour+`,`+conference(id, "success")+`}`); !reflect.DeepEqual(got, want) {
+		t.Errorf("inserted %v, want %v", got, want)
+	}
+}
+
+func TestPatch(t *testing.T) {
+	// R-KV8F-J1HV
+	r := newRig(t)
+	r.want(404, http.MethodPatch, patching(id), patch("new", "made-up"))
+	r.write("events/words.json", "words")
+	r.want(404, http.MethodPatch, patching("words"), patch("new", "made-up"))
+	r.remove("events/words.json")
+
+	const rest = `"summary":"<&>","status":"confirmed","unknown":[1,null,{"a":"b"}],` + hour
+	patched := func(description, request, want string) {
+		t.Helper()
+		expected := with(t, id, want)
+		if got := r.want(200, http.MethodPatch, patching(id), patch(description, request)); !reflect.DeepEqual(got, expected) {
+			t.Errorf("patched to %v, want %v", got, expected)
+		}
+		if got := r.listed()[id]; !reflect.DeepEqual(got, any(expected)) {
+			t.Errorf("stored %v, want %v", got, expected)
+		}
+	}
+	r.write("events/"+id+".json", `{"description":"old","location":"there",`+rest+`}`)
+	patched("first", "one", `{"description":"first",`+rest+`,`+conference("one", "success")+`}`)
+	// The same request again keeps the link, whatever would be made now.
+	r.write("meet", "failed")
+	patched("second", "one", `{"description":"second",`+rest+`,`+conference("one", "success")+`}`)
+	r.remove("meet")
+	patched("third", "two", `{"description":"third",`+rest+`,`+conference("two", "success")+`}`)
+	info, err := os.Stat(r.path("events/" + id + ".json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("stored as %v, %v", info, err)
+	}
+
+	// One that would be too long changes nothing.
+	r.want(200, http.MethodPatch, patching(id), patch("", "two"))
+	room := standin.MaxFile - len(r.files()["events/"+id+".json"])
+	before := r.files()
+	r.want(413, http.MethodPatch, patching(id), patch(strings.Repeat("a", room+1), "two"))
+	if got := r.files(); !reflect.DeepEqual(got, before) {
+		t.Error("a patch too long changed something")
+	}
+	r.want(200, http.MethodPatch, patching(id), patch(strings.Repeat("a", room), "two"))
+
+	// It changes nothing but the conference it settled first.
+	r.write("events/"+id+".json", `{"description":"old","location":"there",`+hour+`,`+conference("one", "pending")+`}`)
+	r.want(413, http.MethodPatch, patching(id), patch(strings.Repeat("a", standin.MaxFile), "two"))
+	want := with(t, id, `{"description":"old","location":"there",`+hour+`,`+conference("one", "success")+`}`)
+	if got := r.listed()[id]; !reflect.DeepEqual(got, any(want)) {
+		t.Errorf("a patch too long left %v, want %v", got, want)
+	}
+}
+
+func TestPendingIsSettled(t *testing.T) {
+	// R-5ODG-7Y7V
+	r := newRig(t)
+	pending := `{` + hour + `,` + conference("one", "pending") + `}`
+	shows := func(ask func() map[string]any, want string) {
+		t.Helper()
+		expected := with(t, id, want)
+		if got := ask(); !reflect.DeepEqual(got, expected) {
+			t.Errorf("answered %v, want %v", got, expected)
+		}
+		if got := r.listed()[id]; !reflect.DeepEqual(got, any(expected)) {
+			t.Errorf("stored %v, want %v", got, expected)
+		}
+	}
+	get := func() map[string]any { return r.want(200, http.MethodGet, events+"/"+id, "") }
+	again := func() map[string]any { return r.want(200, http.MethodPatch, patching(id), patch("new", "one")) }
+	for _, x := range []struct{ meet, code string }{
+		{"pending", "pending"}, {"none", "pending"}, {"failed", "failure"}, {"", "success"},
+	} {
+		r.write("meet", x.meet)
+		r.write("events/"+id+".json", pending)
+		shows(get, `{`+hour+`,`+conference("one", x.code)+`}`)
+		r.write("events/"+id+".json", pending)
+		shows(again, `{"description":"new",`+hour+`,`+conference("one", x.code)+`}`)
+	}
+
+	// From the insert to the link, and no longer pending for good.
+	r.remove("events/" + id + ".json")
+	r.write("meet", "pending")
+	r.want(200, http.MethodPost, inserting, event(id))
+	shows(get, `{`+hour+`,`+conference(id, "pending")+`}`)
+	r.remove("meet")
+	if got, want := r.listed()[id], with(t, id, `{`+hour+`,`+conference(id, "pending")+`}`); !reflect.DeepEqual(got, any(want)) {
+		t.Errorf("the list settled %v", got)
+	}
+	shows(get, `{`+hour+`,`+conference(id, "success")+`}`)
+	r.write("meet", "failed")
+	shows(get, `{`+hour+`,`+conference(id, "success")+`}`)
+	r.remove("meet")
+
+	// One that is too long once settled stays as it is.
+	r.write("events/"+id+".json", pending)
+	r.want(200, http.MethodGet, events+"/"+id, "")
+	long := `{"summary":"` + strings.Repeat("a", standin.MaxFile-len(pending)-len(`"summary":"",`)) + `",` + pending[1:]
+	r.write("events/"+id+".json", long)
+	r.want(413, http.MethodGet, events+"/"+id, "")
+	r.want(413, http.MethodPatch, patching(id), patch("", "two"))
+	if got := r.files()["events/"+id+".json"]; got != long {
+		t.Error("an event too long to settle was changed")
+	}
+}
+
+func TestOtherGetsChangeNothing(t *testing.T) {
+	// R-5ODG-7Y7V
 	const (
-		link       = `"hangoutLink":"https://meet.example.com/abc-defg-hij"`
-		conference = `"conferenceData":{"createRequest":{"requestId":"made-up","status":{"statusCode":"success"}},"entryPoints":[{"entryPointType":"video","uri":"https://meet.example.com/abc-defg-hij?a=1&b=<2>"},{"entryPointType":"phone","uri":"tel:+1-218-555-0100"}],"unknown":[1,null]}`
+		link    = `"hangoutLink":"https://meet.example.com/abc-defg-hij"`
+		request = `"createRequest":{"requestId":"one","status":{"statusCode":"pending"}}`
+		video   = `{"entryPointType":"video","uri":"https://meet.example.com/abc-defg-hij?a=1&b=<2>"}`
 	)
 	r := newRig(t)
-	for _, told := range []string{link, conference, link + "," + conference} {
-		var want map[string]any
-		if err := json.Unmarshal([]byte("{"+told+"}"), &want); err != nil {
-			t.Fatal(err)
+	for name, more := range map[string]string{
+		"no conference":  `"summary":"made-up"`,
+		"null":           `"hangoutLink":null,"conferenceData":null`,
+		"linked":         link + `,"conferenceData":{` + request + `}`,
+		"linked by data": `"conferenceData":{` + request + `,"entryPoints":[{"entryPointType":"phone","uri":"tel:+1-218-555-0100"},` + video + `],"unknown":[1,null]}`,
+		"cancelled":      `"status":"cancelled","conferenceData":{` + request + `}`,
+		"failed":         conference("one", "failure"),
+		"made":           conference("one", "success"),
+		"no request id":  `"conferenceData":{"createRequest":{"status":{"statusCode":"pending"}}}`,
+		"an empty id":    `"conferenceData":{"createRequest":{"requestId":"","status":{"statusCode":"pending"}}}`,
+		"no code":        `"conferenceData":{"createRequest":{"requestId":"one"}}`,
+	} {
+		body := `{ ` + hour + `, ` + more + ` }`
+		r.write("events/"+id+".json", body)
+		before := r.files()
+		if got, want := r.want(200, http.MethodGet, events+"/"+id, ""), with(t, id, body); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
 		}
-		r.write("events/"+id+".json", "{"+hour+","+told+"}")
-		got := r.want(200, http.MethodGet, events+"/"+id, "")
-		for _, name := range []string{"hangoutLink", "conferenceData"} {
-			if !reflect.DeepEqual(got[name], want[name]) {
-				t.Errorf("%s: %v, want %v", name, got[name], want[name])
-			}
+		r.listed()
+		if got := r.files(); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: a read changed the event", name)
+		}
+	}
+	// A video entry that has no address is no link, whatever follows it.
+	r.write("events/"+id+".json", `{`+hour+`,"conferenceData":{`+request+`,"entryPoints":[{"entryPointType":"video","uri":""},`+video+`]}}`)
+	if got, want := r.want(200, http.MethodGet, events+"/"+id, ""), with(t, id, `{`+hour+`,`+conference("one", "success")+`}`); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPatchSettlesNoOther(t *testing.T) {
+	// R-5ODG-7Y7V
+	const (
+		request = `"createRequest":{"requestId":"one","status":{"statusCode":"pending"}}`
+		link    = `"https://meet.example.com/abc-defg-hij"`
+	)
+	r := newRig(t)
+	for name, kept := range map[string]string{
+		"cancelled":      `"status":"cancelled","conferenceData":{` + request + `}`,
+		"linked":         `"hangoutLink":` + link + `,"conferenceData":{` + request + `}`,
+		"linked by data": `"conferenceData":{` + request + `,"entryPoints":[{"entryPointType":"video","uri":` + link + `}]}`,
+	} {
+		r.write("events/"+id+".json", `{"description":"old","location":"there",`+hour+`,`+kept+`}`)
+		// The same request again makes no conference either.
+		want := with(t, id, `{"description":"new",`+hour+`,`+kept+`}`)
+		if got := r.want(200, http.MethodPatch, patching(id), patch("new", "one")); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: patched to %v, want %v", name, got, want)
+		}
+		if got := r.listed()[id]; !reflect.DeepEqual(got, any(want)) {
+			t.Errorf("%s: stored %v, want %v", name, got, want)
 		}
 	}
 }
 
 func TestInsertLimits(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	r := newRig(t)
 	for _, bad := range []string{"", "abcd", strings.Repeat("a", 65), "abcdw", "ABCDE", "abc-de", "../mails/x", "../../x", "abcde/", "a\\u0000bcde"} {
-		r.want(400, http.MethodPost, inserting, `{"id":"`+bad+`"}`)
+		r.want(400, http.MethodPost, inserting, `{"id":"`+bad+`",`+asking("made-up")+`}`)
 	}
-	r.want(400, http.MethodPost, inserting, `{"id":12345}`)
-	r.want(400, http.MethodPost, inserting, `{`+hour+`}`)
+	r.want(400, http.MethodPost, inserting, `{"id":12345,`+asking("made-up")+`}`)
+	r.want(400, http.MethodPost, inserting, `{`+hour+`,`+asking("made-up")+`}`)
 
-	sized := func(id string, n int) string {
-		const frame = `{"id":"","summary":""}`
-		return `{"id":"` + id + `","summary":"` + strings.Repeat("<", n-len(frame)-len(id)) + `"}`
+	filled := func(id string, n int) string {
+		return `{"id":"` + id + `","summary":"` + strings.Repeat("<", n) + `",` + asking("made-up") + `}`
 	}
+	// What an event takes in its file beside its id and its summary.
+	r.want(200, http.MethodPost, inserting, filled("probe", 0))
+	frame := len(r.files()["events/probe.json"]) - len("probe")
+	r.remove("events/probe.json")
+	// sized is an event whose file is n bytes long.
+	sized := func(id string, n int) string { return filled(id, n-frame-len(id)) }
 	r.want(413, http.MethodPost, inserting, sized("toolong", standin.MaxFile+1))
 	if got := r.files(); len(got) != 3 {
 		t.Fatalf("left %v", got)
@@ -514,7 +846,10 @@ func TestInsertLimits(t *testing.T) {
 	if got := r.want(403, http.MethodPost, inserting, event(id)); reason(got) != "quotaExceeded" {
 		t.Errorf("refused with %v", got)
 	}
+	// What else is wrong is said before that.
 	r.want(409, http.MethodPost, inserting, event(ids[0]))
+	r.want(400, http.MethodPost, inserting, event("abcdw"))
+	r.want(413, http.MethodPost, inserting, sized("toolong", standin.MaxFile+1))
 	r.write("events/onemore.json", `{}`)
 	r.want(500, http.MethodGet, list(), "")
 	r.want(204, http.MethodDelete, events+"/onemore?sendUpdates=all", "")
@@ -523,7 +858,7 @@ func TestInsertLimits(t *testing.T) {
 }
 
 func TestFilesThatAreNoEvents(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	r := newRig(t)
 	for name, body := range map[string]string{
 		"empty.json": "", "words.json": "words", "null.json": "null", "array.json": "[]", "two.json": "{}{}",
@@ -537,7 +872,7 @@ func TestFilesThatAreNoEvents(t *testing.T) {
 		// It is in the way of its id, also of one that is otherwise refused.
 		if id, named := strings.CutSuffix(name, ".json"); named && id != "" {
 			r.want(500, http.MethodPost, inserting, event(id))
-			r.want(500, http.MethodPost, inserting, `{"id":"`+id+`","summary":"`+strings.Repeat("a", standin.MaxFile)+`"}`)
+			r.want(500, http.MethodPost, inserting, `{"id":"`+id+`","summary":"`+strings.Repeat("a", standin.MaxFile)+`",`+asking("made-up")+`}`)
 			if r.files()["events/"+name] != body {
 				t.Errorf("%s was changed", name)
 			}
@@ -552,7 +887,7 @@ func TestFilesThatAreNoEvents(t *testing.T) {
 }
 
 func TestIdsStayInTheFolder(t *testing.T) {
-	// R-V6KD-FP9R R-V7M9-R9F1
+	// R-V6KD-FP9R R-5PLC-LPYK
 	r := newRig(t)
 	outside := filepath.Join(filepath.Dir(r.dir), "outside.json")
 	if err := os.WriteFile(outside, []byte(`{}`), 0o600); err != nil {
@@ -574,11 +909,12 @@ func TestIdsStayInTheFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.want(404, http.MethodGet, events+"/linked", "")
+	r.want(404, http.MethodPatch, patching("linked"), patch("made-up", "made-up"))
 	r.want(500, http.MethodGet, list(), "")
 }
 
 func TestOnlyRegularFilesAreEvents(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	for name, put := range map[string]func(path string) error{
 		"dangling link": func(path string) error { return os.Symlink("nowhere.json", path) },
 		"folder":        func(path string) error { return os.Mkdir(path, 0o700) },
@@ -624,6 +960,7 @@ func TestPipesHoldUpNothing(t *testing.T) {
 		"refuse": {http.MethodPost, google.AccessURL, grantType},
 		"events": {http.MethodGet, list(), ""},
 		"mails":  {http.MethodPost, messages, message([]byte("made-up"))},
+		"meet":   {http.MethodPost, inserting, event(id)},
 	} {
 		r := newRig(t)
 		r.remove(name)
@@ -689,7 +1026,7 @@ func TestFullListIsHeldOnce(t *testing.T) {
 }
 
 func TestInsertsAtOnce(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	r := newRig(t)
 	// Two clients, as two processes over one folder would be.
 	other := &rig{t: t, dir: r.dir, client: standin.Client(r.dir), token: r.token}
@@ -724,13 +1061,19 @@ func TestInsertsAtOnce(t *testing.T) {
 }
 
 func TestReadsDuringWrites(t *testing.T) {
-	// R-V7M9-R9F1
+	// R-5PLC-LPYK
 	r := newRig(t)
 	other := &rig{t: t, dir: r.dir, client: standin.Client(r.dir), token: r.token}
-	body := `{"id":"` + id + `","summary":"` + strings.Repeat("a", 32<<10) + `",` + hour + `}`
-	var whole map[string]any
-	if err := json.Unmarshal([]byte(body), &whole); err != nil {
-		t.Fatal(err)
+	const id = "changing01"
+	rest := `"summary":"` + strings.Repeat("a", 32<<10) + `",` + hour
+	// As it is inserted, once its link is made, and once it is patched.
+	states := []any{
+		any(with(t, id, `{`+rest+`,`+conference("one", "pending")+`}`)),
+		any(with(t, id, `{`+rest+`,`+conference("one", "success")+`}`)),
+		any(with(t, id, `{"description":"new",`+rest+`,`+conference("two", "success")+`}`)),
+	}
+	whole := func(got any) bool {
+		return slices.ContainsFunc(states, func(state any) bool { return reflect.DeepEqual(got, state) })
 	}
 	stop := make(chan struct{})
 	var group sync.WaitGroup
@@ -744,22 +1087,89 @@ func TestReadsDuringWrites(t *testing.T) {
 				}
 				status, page := reader.ask(http.MethodGet, list(), "")
 				items, _ := page["items"].([]any)
-				if status != 200 || len(items) > 1 || len(items) == 1 && !reflect.DeepEqual(items[0], any(whole)) {
+				if status != 200 || len(items) > 1 || len(items) == 1 && !whole(items[0]) {
 					t.Errorf("listed %d events with status %d", len(items), status)
 				}
 				status, one := reader.ask(http.MethodGet, events+"/"+id, "")
-				if status != 404 && (status != 200 || !reflect.DeepEqual(one, whole)) {
+				if status != 404 && (status != 200 || !whole(one)) {
 					t.Errorf("got an event with status %d", status)
 				}
 			}
 		})
 	}
-	for range 100 {
-		r.want(200, http.MethodPost, inserting, body)
+	for range 50 {
+		r.write("meet", "pending")
+		r.want(200, http.MethodPost, inserting, `{"id":"`+id+`",`+rest+`,`+asking("one")+`}`)
+		r.remove("meet")
+		r.want(200, http.MethodGet, events+"/"+id, "")
+		r.want(200, http.MethodPatch, patching(id), patch("new", "two"))
 		r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 	}
 	close(stop)
 	group.Wait()
+}
+
+// atOnce makes the requests at the same time, by two clients in turn, and
+// returns what each was answered.
+func (r *rig) atOnce(asks ...[3]string) (statuses []int, answers []map[string]any) {
+	r.t.Helper()
+	other := &rig{t: r.t, dir: r.dir, client: standin.Client(r.dir), token: r.token}
+	statuses, answers = make([]int, len(asks)), make([]map[string]any, len(asks))
+	begin := make(chan struct{})
+	var group sync.WaitGroup
+	for i, ask := range asks {
+		group.Go(func() {
+			<-begin
+			statuses[i], answers[i] = []*rig{r, other}[i%2].ask(ask[0], ask[1], ask[2])
+		})
+	}
+	close(begin)
+	group.Wait()
+	return statuses, answers
+}
+
+func TestChangesAtOnce(t *testing.T) {
+	// R-5PLC-LPYK
+	r := newRig(t)
+	name := "events/" + id + ".json"
+	get, remove := [3]string{http.MethodGet, events + "/" + id, ""}, [3]string{http.MethodDelete, events + "/" + id + "?sendUpdates=all", ""}
+	changed := func(n int) [3]string {
+		return [3]string{http.MethodPatch, patching(id), patch(fmt.Sprintf("by %d", n), fmt.Sprintf("request-%d", n))}
+	}
+	pending := `{"location":"there",` + hour + `,` + conference("one", "pending") + `}`
+	for range 30 {
+		// A conference settled by a read takes nothing from a patch.
+		r.write(name, pending)
+		statuses, _ := r.atOnce(get, changed(1), get, get)
+		if slices.ContainsFunc(statuses, func(status int) bool { return status != 200 }) {
+			t.Errorf("answered %v", statuses)
+		}
+		if got, want := r.listed()[id], with(t, id, `{"description":"by 1",`+hour+`,`+conference("request-1", "success")+`}`); !reflect.DeepEqual(got, any(want)) {
+			t.Fatalf("left %v, want %v", got, want)
+		}
+
+		// Of several patches one is the last, and what it left is whole.
+		_, answers := r.atOnce(changed(1), changed(2), changed(3), changed(4))
+		last := r.listed()[id]
+		if !slices.ContainsFunc(answers, func(one map[string]any) bool { return reflect.DeepEqual(any(one), last) }) {
+			t.Fatalf("left %v, answered %v", last, answers)
+		}
+
+		// An event that is deleted does not come back.
+		r.write(name, pending)
+		statuses, _ = r.atOnce(changed(1), remove, get, changed(2))
+		if statuses[1] != 204 {
+			t.Errorf("the delete was answered %d", statuses[1])
+		}
+		for _, i := range []int{0, 2, 3} {
+			if statuses[i] != 200 && statuses[i] != 404 {
+				t.Errorf("answered %v", statuses)
+			}
+		}
+		if got := r.listed(); len(got) != 0 {
+			t.Fatalf("after a delete there is %v", got)
+		}
+	}
 }
 
 func TestMessages(t *testing.T) {
@@ -832,6 +1242,7 @@ func TestRefuse(t *testing.T) {
 		{"calendar", http.MethodGet, list(), "", 200},
 		{"calendar", http.MethodGet, events + "/standing1", "", 200},
 		{"calendar", http.MethodPost, inserting, event(id), 200},
+		{"calendar", http.MethodPatch, patching("standing1"), patch("made-up", "made-up"), 200},
 		{"calendar", http.MethodDelete, events + "/standing1?sendUpdates=all", "", 204},
 		{"gmail", http.MethodPost, messages, message([]byte("second")), 200},
 	}
@@ -940,7 +1351,7 @@ func TestRefuseAnAddress(t *testing.T) {
 	}
 	r.write("refuse", "dana@example.com")
 	r.want(200, http.MethodPost, google.AccessURL, grantType)
-	r.want(200, http.MethodPost, inserting, `{"id":"`+id+`","summary":"dana@example.com",`+hour+`}`)
+	r.want(200, http.MethodPost, inserting, `{"id":"`+id+`","summary":"dana@example.com",`+hour+`,`+asking("made-up")+`}`)
 	r.want(200, http.MethodGet, list(), "")
 	r.want(200, http.MethodGet, events+"/"+id, "")
 	r.want(204, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
@@ -960,10 +1371,13 @@ func (c *counted) Read(p []byte) (int, error) {
 func TestBodyLimit(t *testing.T) {
 	// R-VA22-ISWF
 	r := newRig(t)
-	for _, target := range []string{google.AccessURL, inserting, messages} {
+	for _, ask := range [][2]string{
+		{http.MethodPost, google.AccessURL}, {http.MethodPost, inserting}, {http.MethodPatch, patching(id)}, {http.MethodPost, messages},
+	} {
+		method, target := ask[0], ask[1]
 		body := &counted{}
 		// One byte at a time, so that nothing is read ahead of the count.
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, iotest.OneByteReader(body))
+		request, err := http.NewRequestWithContext(context.Background(), method, target, iotest.OneByteReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -995,6 +1409,7 @@ func TestUnusableFolder(t *testing.T) {
 	r.want(500, http.MethodGet, list(), "")
 	r.want(500, http.MethodGet, events+"/"+id, "")
 	r.want(500, http.MethodPost, inserting, event(id))
+	r.want(500, http.MethodPatch, patching(id), patch("made-up", "made-up"))
 	r.want(500, http.MethodDelete, events+"/"+id+"?sendUpdates=all", "")
 	r = inTheWay("mails")
 	r.want(500, http.MethodPost, messages, message([]byte("made-up")))
@@ -1004,6 +1419,14 @@ func TestUnusableFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.want(500, http.MethodPost, google.AccessURL, grantType)
+
+	r = newRig(t)
+	if err := os.Mkdir(r.path("meet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.want(500, http.MethodPost, inserting, event(id))
+	r.write("events/"+id+".json", `{`+conference("made-up", "pending")+`}`)
+	r.want(500, http.MethodGet, events+"/"+id, "")
 
 	r = newRig(t)
 	r.remove(".")

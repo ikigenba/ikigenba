@@ -278,7 +278,7 @@ func describe(hours []calls.Hour) []described {
 }
 
 func TestGoogle(t *testing.T) {
-	// R-5OW0-O34L R-5Q3X-1UVA
+	// R-KVPR-0TZF R-5Q3X-1UVA
 	// visit has a visitor ask Google about an hour that is taken, so that it
 	// makes one calendar contact and nothing else.
 	visit := func(w *world, address string) error {
@@ -354,6 +354,13 @@ func TestGoogle(t *testing.T) {
 			_, err := w.engine.Confirm(w.t.Context(), b.Link)
 			wantErr(w.t, err, calls.ErrUnavailable)
 		},
+		opPatch: func(w *world) {
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			w.standing(b)
+			_, err := w.engine.Confirm(w.t.Context(), b.Link)
+			wantErr(w.t, err, calls.ErrUnavailable)
+		},
 		opGet: func(w *world) {
 			b := w.scheduled(thursday, "dana@example.com")
 			w.google.remove(b.ID)
@@ -383,6 +390,20 @@ func TestGoogle(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an event without a link or gone", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		first, second := w.held(thursday, "dana@example.com"), w.held(thursday.Add(time.Hour), "eve@example.com")
+		w.google.meets(meetNone)
+		_, err := w.engine.Confirm(t.Context(), first.Link)
+		wantErr(t, err, calls.ErrUnavailable)
+		w.wantGoogle("after no link", calls.GoogleWorking)
+		w.standing(second)
+		w.google.remove(second.ID)
+		_, err = w.engine.Confirm(t.Context(), second.Link)
+		w.must(err)
+		w.wantGoogle("after an event that is gone", calls.GoogleWorking)
+	})
 	t.Run(opSend, func(t *testing.T) {
 		w := newWorld(t)
 		hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
