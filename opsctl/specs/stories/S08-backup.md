@@ -79,6 +79,13 @@ Configuration keys:
 | `backup.service_files_seconds` | how often every service's files are copied; `0` or unset means never |
 | `backup.service_db_seconds` | how often a declared database is snapshotted whole |
 | `backup.service_wal_seconds` | how often a declared database's committed changes are shipped |
+| `backup.service_wal_prune_seconds` | how often litestream looks for shipped change files it no longer needs; unset means `300` |
+| `backup.service_wal_merge_seconds` | how often shipped changes are merged into larger files, one period for each of litestream's levels from 1 up, comma-separated without spaces; unset means `300,1800,10800` |
+
+`backup.service_wal_prune_seconds` takes a positive number of whole seconds,
+and `backup.service_wal_merge_seconds` one to eight of them, each greater than
+the one before. Any other value is refused by whatever command would generate
+`/etc/litestream.yml` from it, naming the key, and the file is left as it was.
 
 ## Two mechanisms, and where the line between them falls
 
@@ -130,16 +137,35 @@ discarding them, so every committed transaction stays on disk, and no other
 service's files are read or written by a restore. What the window costs is that
 those transactions are not yet in S3.
 
-litestream closes the window itself when it comes back. If the WAL was not
-reset while it was gone it resumes from its last offset and the gap never
-existed. If an application did reset the WAL, litestream sees the salt or the
-offset disagree with its last LTX file and takes a fresh snapshot instead of
-failing — and a database restored under it, which is behind a replica holding a
-higher TXID, is a case it detects by that same route. Either way the database
-is fully replicated again shortly after the restore, and the only thing the gap
-costs is the ability to restore to an instant inside it. `--at` can name such
-an instant, and litestream answers with the closest point it holds at or before
-it, so a restore aimed into a gap lands earlier than it was aimed.
+For every database but the restored one, litestream closes the window itself
+when it comes back. It finds its place from its metadata directory beside the
+database and ships what was committed while it was gone, whether or not an
+application reset the WAL meanwhile. The only thing the gap costs is the
+ability to restore to an instant inside it. `--at` can name such an instant,
+and litestream answers with the closest point it holds at or before it, so a
+restore aimed into a gap lands earlier than it was aimed.
+
+The restored database is another case, because its metadata directory goes with
+the rest of `state/`. litestream then takes its place from the replica, and
+from level 0 alone. It ships each change as a small file at level 0, merges
+those into larger files at the levels above, keeps its snapshots at level 9,
+and deletes the small files once they are merged, so level 0 can end below the
+newest change the replica holds. litestream would then give the restored
+database's changes numbers an older snapshot already covers, and a later
+restore would return old data without a word. **So every restore of a service
+with a database, plain, `--at` or `--from`, looks at the replica first**, once
+litestream is stopped and before anything of the service is changed. When
+level 0 is behind, it copies the newest snapshot to level 0 under its highest
+number, and litestream carries on above that with a whole copy of the restored
+database. When level 0 is behind and yet holds a file newer than that snapshot,
+a restore without this look may already have done the damage, and the restore
+refuses where it might return old data. When no snapshot holds the newest changes, level 0 cannot be
+repaired that way and the restore refuses, with the service's data as it was.
+
+Until litestream has shipped the restored database, at most one
+`backup.service_wal_seconds` period after it starts, the replica still ends at
+the state before the restore. The restore does not wait for that, so a second
+restore inside that period, or a host lost in it, gets the earlier state back.
 
 What is left is losing the host *during* a restore an operator is running by
 hand. That is the accepted risk.
@@ -241,8 +267,10 @@ which has no manifest, or a manifest that declares no database, has its whole
 `state/` in the tarball and nothing else.
 
 `init`'s sequence gains two steps after `nginx.conf`: `litestream`, which
-writes `/etc/litestream.yml` from the declared databases and the two database
-periods and enables `litestream.service`, and `timers`, which writes the two
+writes `/etc/litestream.yml` from the declared databases and the four settings
+`backup.service_db_seconds`, `backup.service_wal_seconds`,
+`backup.service_wal_prune_seconds` and `backup.service_wal_merge_seconds`, and
+enables `litestream.service`, and `timers`, which writes the two
 service and timer pairs that run the two file backups at their periods. The
 same step writes the certificate renewal pair `S06-certificates.md` describes; it
 is a timer on the host, so it is written where the timers are, but it has no
@@ -250,7 +278,7 @@ period key and is always enabled.
 
 `init` is not the only writer of `/etc/litestream.yml`. The file is a pure
 function of the manifests of the current release, or, for a restore before
-the first activate, of the release it runs from, and the two periods; a
+the first activate, of the release it runs from, and those four settings; a
 data-only service has no manifest and gets no entry. It names each declared
 database by its path under `/var/opt/ikigenba/<service>/` and replicates it to
 `<backup.s3_uri><service>/`. Whatever changes a manifest or a database
@@ -260,19 +288,38 @@ starts litestream again. Both leave `litestream.service` alone when the regenera
 file is byte for byte the old one. `init` alone enables the unit; the others
 assume it is enabled, because `init` ran before any app reached the host.
 
-The generated file turns litestream's own retention on, and litestream
-prunes its own replicas. A declared database is snapshotted whole every
-`backup.service_db_seconds`, or every 24 hours, litestream's default, when
-that is unset. The file keeps snapshots for two and a half of those periods,
-a duration, as litestream 0.5.17, the version first boot installs, takes it:
-60 hours at the daily period, which keeps three snapshots. litestream deletes
-what is older. There is no setting of its own; it follows from the period.
-How long litestream keeps its level-0 change files is its own default: the
-file sets neither that retention nor how often it is checked. The bucket's
-30-day expiry remains, as a backstop for anything litestream leaves behind.
-The consequence is that `restore --at` reaches back to the oldest kept
-snapshot, about two to three days at the daily period, no longer the
-bucket's whole 30-day window. The same file tells litestream to address
+Two programs delete old backups, each its own, and nothing else does so by age.
+
+litestream prunes its replicas: the generated file turns its retention on. A
+declared database is snapshotted whole every `backup.service_db_seconds`, or
+every 24 hours, litestream's default, when that is unset. The file keeps
+snapshots for two and a half of those periods, a duration, as litestream
+0.5.17, the version first boot installs, takes it: 60 hours at the daily
+period, which keeps three snapshots. litestream deletes what is older, but
+never a database's newest snapshot, however old it is. There is no setting of
+its own; it follows from the period. The consequence is that `restore --at`
+reaches back to the oldest kept snapshot, about two to three days at the daily
+period. The file also says how often litestream merges the changes it shipped
+into larger files and how often it looks for the small ones it no longer
+needs, from `backup.service_wal_merge_seconds` and
+`backup.service_wal_prune_seconds` or their defaults. How long it keeps a
+small file once merged is its own default, five minutes.
+
+opsctl prunes its own archives: once `opsctl backup`, `opsctl host backup` or
+`opsctl snapshot` has written a new one, it deletes those of the same service,
+or of the host, and of the same kind that are more than 30 days older than it.
+The age is read from the names. The newest is never deleted, so a service whose
+archives stop being written loses none.
+
+The bucket deletes no backup by age. A rule there could take a database's only
+snapshot, or an idle service's last tarball, and leave nothing. It may clear
+the parts of uploads that never finished.
+
+Some backups nobody deletes, so a person does, by hand: what a removed service
+left under its own name and under `snapshots/<service>/`. What a destroyed
+space left goes with `devctl space destroy --delete-backups`.
+
+The generated file also tells litestream to address
 the bucket path-style (`force-path-style: true` on every replica), because
 the bucket's name has dots in it.
 
@@ -310,6 +357,9 @@ or any SERVICE whose state/ is kept under /var/opt/ikigenba/SERVICE/. It
 declares its database with a [database] table in etc/manifest.toml naming its
 engine and its path. 'opsctl init' writes the timer that runs this at
 backup.service_files_seconds.
+
+Once a service's tarball is written, its tarballs older than 30 days are
+deleted. The newest is always kept.
 
 Configuration keys:
   aws.region      the region the backup bucket lives in
@@ -366,10 +416,85 @@ Postconditions:
   `state/crm.db-shm`, and nothing under `state/.crm.db-litestream/`.
   `dashboard`'s object holds all of its `state/`.
 - Every object of one run carries the same timestamp, so a run is one set.
-- Nothing on the host has changed, and no earlier backup was deleted or
-  overwritten. What is kept for how long is the bucket's lifecycle policy,
-  which infra owns and opsctl never touches.
+- Nothing on the host has changed, and no earlier backup was overwritten. A
+  service's tarballs more than 30 days older than the new one were deleted, as
+  the next story shows; nothing else was.
 - Running it again writes a new set under a new timestamp.
+
+## The host cleans up backups older than 30 days
+
+Once every line is printed, the run deletes each service's old tarballs. It
+does so only for a service whose new tarball was written: one whose line says
+`failed` keeps every backup it has. The clean-up says nothing. `opsctl host
+backup` does the same for the host's two kinds of object once both are
+written, and `opsctl snapshot` for each service's snapshots.
+
+Command:
+
+```
+$ sudo opsctl backup crm
+```
+
+Output:
+
+```
+crm: ok (2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+```
+
+Exits 0. The line is on stdout; stderr is empty.
+
+Preconditions:
+
+- `<backup.s3_uri>crm/` holds `2026-08-12T03:00:04Z.tar.zst`,
+  `2026-08-13T03:00:04Z.tar.zst` and `2026-09-11T03:00:02Z.tar.zst`, and what
+  litestream replicated.
+- `<backup.s3_uri>snapshots/crm/` and `<backup.s3_uri>dashboard/` hold objects
+  older than 30 days.
+
+Postconditions:
+
+- `crm/2026-08-12T03:00:04Z.tar.zst` is gone. The tarball exactly 30 days older
+  than the new one, the later ones and the new one are there.
+- Nothing litestream wrote was deleted, nor anything under another service's
+  name, under `host/` or under `snapshots/`, nor any object whose name is not
+  one opsctl gives a tarball.
+
+## A clean-up of old backups fails
+
+The new backup is written, which is what the run is for, so a clean-up that
+fails changes neither the lines nor the exit code. It is one line on stderr,
+naming the object it could not delete, or the prefix when the listing failed.
+The other services are still cleaned up, and the next run tries again.
+
+Command:
+
+```
+$ sudo opsctl backup; echo "exit $?"
+```
+
+Output:
+
+```
+crm: ok (2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+dashboard: ok (2026-09-12T03:00:04Z.tar.zst, 1.1 MiB)
+opsctl: crm: old archives not removed: s3://ikigenba.dev/sbx/crm/2026-08-12T03:00:04Z.tar.zst: <S3's refusal>
+exit 0
+```
+
+Exits 0. The `ok` lines are on stdout; the `opsctl:` line is on stderr.
+`opsctl snapshot` prints the same line for a service, and `opsctl host
+backup` prints it with `host` in the service's place.
+
+Preconditions:
+
+- `backup.s3_uri` is `s3://ikigenba.dev/sbx/`, and `crm/` and `dashboard/`
+  there each hold a tarball more than 30 days older than the new ones.
+- S3 refuses to delete `crm`'s.
+
+Postconditions:
+
+- Both new tarballs were written. `crm`'s old tarball is still there, and
+  `dashboard`'s is gone.
 
 ## An operator backs up one service
 
@@ -399,7 +524,7 @@ Preconditions:
 Postconditions:
 
 - One object was written, under `crm/` and no other prefix. No other
-  service was read.
+  service was read, and no other service's old tarballs were deleted.
 
 ## The host backs up a service that only keeps data
 
@@ -439,7 +564,7 @@ Postconditions:
   `gmail`'s `state/`, `state/gmail.db` included, and nothing else. `crm`'s
   and `dashboard`'s objects are as in the `host backs up its services` story.
 - What litestream replicated for `gmail` while it was in a release is still
-  under `<backup.s3_uri>gmail/`; nothing was deleted.
+  under `<backup.s3_uri>gmail/`: the clean-up deletes only old tarballs.
 - Nothing on the host has changed.
 
 ## The host backs up a service it cannot read
@@ -611,6 +736,9 @@ Subcommands:
 'opsctl init' writes the timer that runs the backup at
 backup.host_files_seconds.
 
+Once a backup is written, those older than 30 days are deleted. The newest is
+always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
@@ -685,8 +813,9 @@ Postconditions:
   either object, nor any home but `alice`'s and `bob`'s.
 - Nothing under `/opt/`, `/etc/opt/`, or `/var/opt/` was read: no
   environment file is in the backup. Nothing on the host has changed. No
-  earlier object was deleted or overwritten; the accounts object is kept as
-  long as the configuration object is, by the bucket's lifecycle policy.
+  earlier object was overwritten. Those of either kind more than 30 days older
+  than the new ones were deleted, so an accounts object is kept as long as the
+  configuration object beside it.
 - A configuration object written by this run always has its accounts object
   beside it: the accounts are written first, and a run whose accounts object
   is not written writes no configuration object either.
@@ -1357,6 +1486,9 @@ litestream metadata directory.
 
 'opsctl restore SERVICE --from URI' puts a snapshot back.
 
+Once a service's snapshot is written, its snapshots older than 30 days are
+deleted. The newest is always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
@@ -1420,8 +1552,9 @@ Postconditions:
   database declared there is no replica to read and no copy to make.
 - No unit was stopped or started, and `crm`'s live database, its `-wal`, and
   its replica are as litestream left them. Nothing on the host has changed.
-- No backup and no earlier snapshot was deleted or overwritten. Running it
-  again writes a new set under a new timestamp.
+- No backup was deleted or overwritten, and no earlier snapshot was
+  overwritten. A service's snapshots more than 30 days older than the new one
+  were deleted. Running it again writes a new set under a new timestamp.
 
 ## An operator snapshots one service
 
@@ -1482,8 +1615,8 @@ Postconditions:
 
 - `<backup.s3_uri>snapshots/gmail/2026-09-12T14:22:51Z.tar.zst` holds all of
   `gmail`'s `state/`, `state/gmail.db` included, and nothing else.
-- Nothing on the host has changed, and no backup or earlier snapshot was
-  deleted or overwritten.
+- Nothing on the host has changed. No backup was deleted, and of the earlier
+  snapshots only those more than 30 days older than the new one were.
 
 ## A snapshot finds a service with no replica yet
 
@@ -1649,11 +1782,12 @@ Options:
 --at governs both halves: the files come from the newest tarball written at or
 before that moment, and the database is rebuilt to the moment itself. The two
 are not the same instant, because the tarball is written on a timer and the
-database is replicated continuously.
+database is replicated continuously. A moment after the database's last change
+gives its newest state.
 
 --from takes state/ and the database from a snapshot 'opsctl snapshot' wrote,
-and reads neither the backups nor litestream's replica. It cannot be combined
-with --at.
+and takes nothing from the backups or litestream's replica. It cannot be
+combined with --at.
 
 Configuration keys:
   aws.region      the region the backup bucket lives in; passed to the app as AWS_REGION
@@ -1662,6 +1796,8 @@ Configuration keys:
   apps.drain_seconds  how long the app may drain when stopped (default 5)
   backup.service_db_seconds  how often a declared database is snapshotted whole
   backup.service_wal_seconds  how often a declared database's committed changes are shipped
+  backup.service_wal_prune_seconds  how often litestream looks for shipped changes to delete (default 300)
+  backup.service_wal_merge_seconds  how often shipped changes are merged, one period per level (default 300,1800,10800)
   hosts.domain    the domain hosts are named under; passed to the app
   hosts.zone_id   the hosted zone id of hosts.domain; passed to the app
   hosts.launch_template  the launch template hosts are launched from; passed to the app
@@ -1719,7 +1855,8 @@ Preconditions:
 - `aws.region` is `us-east-2` and `backup.s3_uri` is set, and the host's
   role can read under that prefix.
 - `<backup.s3_uri>crm/` holds at least one tarball and litestream has
-  replicated `crm`'s database there.
+  replicated `crm`'s database there. The replica's level 0 holds its newest
+  change.
 - `/opt/ikigenba/current` names the release
   `c604e32a4b1f9d07e5c38a26b1d4f0e97a3c5b18`, whose `label` is `r142`.
 - `crm` is in the current release:
@@ -1755,9 +1892,12 @@ Postconditions:
 - `/run/ikigenba/services.json` has been rewritten from the store, the
   current release, and which apps are disabled. No line reports it.
 - No unit was enabled or disabled, and nginx was not reloaded.
-- The restore itself wrote and deleted no object under `<backup.s3_uri>`. What
-  litestream ships once it is running again is litestream's business, not the
-  restore's.
+- The restore itself deleted no object under `<backup.s3_uri>`, and wrote none,
+  since the replica's level 0 held its newest change; the story of a replica
+  whose level 0 is behind shows the one object it can write. What litestream
+  ships once it is running again is litestream's business, not the restore's.
+- Until that first ship, at most one `backup.service_wal_seconds` period, the
+  replica still ends at the state before the restore.
 
 ## An operator puts a service back as it was at a moment
 
@@ -1799,8 +1939,9 @@ Postconditions:
 - Everything the ordinary restore's postconditions say, except that
   `/var/opt/ikigenba/crm/state/` is the `2026-09-11T03:00:02Z` tarball's and `/var/opt/ikigenba/crm/state/crm.db`
   is the database as it stood at `2026-09-11T18:00:00Z`.
-- Backups written after that moment were read past and not deleted. The
-  restore is a read: `<backup.s3_uri>crm/` holds what it held before.
+- Backups written after that moment were read past and not deleted, and
+  `<backup.s3_uri>crm/` holds what it held before, but for the one object the
+  restore writes when the replica's level 0 is behind.
 - litestream replicates forward from the restored database. The history it
   wrote after the requested moment is litestream's to reconcile, and the
   restore does not remove it.
@@ -1835,6 +1976,227 @@ Postconditions:
 
 - Nothing has changed. No unit was stopped and nothing under `/opt/ikigenba/`,
   `/etc/opt/ikigenba/crm/`, or `/var/opt/ikigenba/crm/` was written.
+
+## An operator asks for a moment after the last change
+
+A database that has been idle has no change near the moment asked for, and its
+state then is its newest state. So a moment after the last change, one in the
+future included, restores the newest, and the `db` line reports the moment
+asked for as always.
+
+Command:
+
+```
+$ sudo opsctl restore crm --at 2026-09-12T12:00:00Z
+```
+
+Output:
+
+```
+source: ok (crm/2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+secrets: ok (3 keys)
+stop: ok (ikigenba-crm.socket, ikigenba-crm.service, litestream.service)
+files: ok (/etc/opt/ikigenba/crm/env, /var/opt/ikigenba/crm/state, 12 files)
+db: ok (/var/opt/ikigenba/crm/state/crm.db, at 2026-09-12T12:00:00Z)
+litestream: ok (unchanged)
+start: ok (litestream.service, ikigenba-crm.socket, ikigenba-crm.service)
+```
+
+Exits 0. The lines are on stdout; stderr is empty.
+
+Preconditions:
+
+- As for the ordinary restore. The last change litestream shipped for `crm` is
+  from `2026-09-12T09:07:11Z`, and the newest tarball at or before the moment
+  is `2026-09-12T03:00:04Z.tar.zst`.
+
+Postconditions:
+
+- Everything the ordinary restore's postconditions say:
+  `/var/opt/ikigenba/crm/state/crm.db` is the database's newest state.
+
+## An operator asks for a moment before the database's history
+
+The files reach back 30 days and the database only two or three, so a moment
+can have a tarball and no database. That is known before anything is stopped:
+the restore asks litestream whether it can rebuild the moment, and refuses at
+`source` when it cannot, rather than leave the service without its database.
+When no tarball is old enough either, the missing tarball is what the line
+names, as in the story above.
+
+Command:
+
+```
+$ sudo opsctl restore crm --at 2026-09-01T18:00:00Z
+```
+
+Output:
+
+```
+source: failed: crm: no database backup at or before 2026-09-01T18:00:00Z
+opsctl: restore crm failed at source
+```
+
+Exits 1. The failed step is on stdout; the diagnostic is on stderr.
+
+Preconditions:
+
+- `<backup.s3_uri>crm/` holds a tarball written before `2026-09-01T18:00:00Z`,
+  and the oldest state litestream keeps there is newer than that.
+
+Postconditions:
+
+- Nothing has changed. No unit was stopped and nothing under `/opt/ikigenba/`,
+  `/etc/opt/ikigenba/crm/`, or `/var/opt/ikigenba/crm/` was written.
+- No object under `<backup.s3_uri>` was written or deleted.
+
+## An operator restores over a replica whose level 0 is behind
+
+The replica is whole, but its newest change is no longer at level 0, where
+litestream looks for its place once its metadata is gone. The restore puts it
+back there before it changes anything, and prints nothing about it. `--at` and
+`--from` do the same.
+
+Command:
+
+```
+$ sudo opsctl restore crm
+```
+
+Output:
+
+```
+source: ok (crm/2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+secrets: ok (3 keys)
+stop: ok (ikigenba-crm.socket, ikigenba-crm.service, litestream.service)
+files: ok (/etc/opt/ikigenba/crm/env, /var/opt/ikigenba/crm/state, 12 files)
+db: ok (/var/opt/ikigenba/crm/state/crm.db, newest 2026-09-12T09:07:11Z)
+litestream: ok (unchanged)
+start: ok (litestream.service, ikigenba-crm.socket, ikigenba-crm.service)
+```
+
+Exits 0. The lines are on stdout; stderr is empty. `newest` is the time of
+the earliest file left that holds the newest change, never that of the
+restore's copy.
+
+Preconditions:
+
+- As for the ordinary restore, except that the highest number under
+  `<backup.s3_uri>crm/` is `0000000000000a3f`, the snapshot
+  `0009/0000000000000001-0000000000000a3f.ltx` ends at it, and `0000/` holds
+  nothing or ends lower, with no file newer than that snapshot.
+
+Postconditions:
+
+- Everything the ordinary restore's postconditions say, except that the
+  restore wrote one object,
+  `<backup.s3_uri>crm/0000/0000000000000a3f-0000000000000a3f.ltx`, a copy of
+  that snapshot. The snapshot is still there, and nothing was deleted.
+- litestream numbers the restored database's changes above
+  `0000000000000a3f`, so once they are shipped a later restore returns them.
+
+## An operator restores over a replica whose level 0 cannot be repaired
+
+Only a snapshot can stand in at level 0. When the newest change is in a merged
+file and in no snapshot, going on would let a later restore return old data,
+so the restore stops where it is, before it touches the service's data.
+`--at` and `--from` are refused the same way.
+
+Command:
+
+```
+$ sudo opsctl restore crm; echo "exit $?"
+```
+
+Output:
+
+```
+source: ok (crm/2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+secrets: ok (3 keys)
+stop: failed: crm: the replica's newest changes are at level 1 only; level 0 cannot be repaired from it
+opsctl: restore crm failed at stop
+
+ikigenba-crm.socket, ikigenba-crm.service, and litestream.service were left stopped
+exit 1
+```
+
+Exits 1. The step lines are on stdout; the diagnostic is on stderr. The level
+is the lowest that holds the newest change. A replica that cannot be listed,
+or a copy S3 refuses, fails the same step with its own reason.
+
+Preconditions:
+
+- `ikigenba-crm.socket` is listening.
+- The highest number under `<backup.s3_uri>crm/` is that of a file in `0001/`,
+  and neither `0000/` nor `0009/` holds a file that ends at it.
+
+Postconditions:
+
+- `/var/opt/ikigenba/crm/state/`, its database and litestream's metadata
+  included, and `/etc/opt/ikigenba/crm/env` are as they were.
+- `ikigenba-crm.socket`, `ikigenba-crm.service`, and `litestream.service` are
+  stopped, and none was enabled or disabled. No database on this host is being
+  replicated until litestream is started: `systemctl start
+  litestream.service` and `opsctl restart crm` bring both back on the data
+  that was there.
+- No object under `<backup.s3_uri>` was written or deleted.
+
+## An operator restores over a replica that may already be damaged
+
+A restore that did not look at the replica first may have left its changes
+numbered under an older snapshot. Level 0 then ends below the snapshot yet
+holds files written after it, and litestream would return the snapshot's old
+data without a word. So a plain restore is refused, before anything of the
+service is changed. `--at` the snapshot's own time or later is refused too, with
+its own text; an earlier `--at`, and `--from`, still give the right data, so
+they go ahead and repair the replica as in "An operator restores over a replica
+whose level 0 is behind".
+
+The refusal is no proof of damage: a host that crashed while it was still
+shipping a backlog can leave a replica that looks the same. Nor is every damage
+caught: once the new numbers have passed the old snapshot's, the replica looks
+like any other, and a restore can return old data until a newer snapshot covers
+it.
+
+Command:
+
+```
+$ sudo opsctl restore crm; echo "exit $?"
+```
+
+Output:
+
+```
+source: ok (crm/2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
+secrets: ok (3 keys)
+stop: failed: crm: level 0 is newer than the snapshot above it; a plain restore may return old data
+opsctl: restore crm failed at stop
+
+ikigenba-crm.socket, ikigenba-crm.service, and litestream.service were left stopped
+exit 1
+```
+
+Exits 1. The step lines are on stdout; the diagnostic is on stderr. With `--at
+2026-09-12T04:00:00Z` or later, the third line is `stop: failed: crm: level 0 is
+newer than the snapshot above it; --at 2026-09-12T04:00:00Z or later may return
+old data`, on one line, naming the snapshot's time.
+
+Preconditions:
+
+- `ikigenba-crm.socket` is listening.
+- The highest number under `<backup.s3_uri>crm/` is that of a snapshot in
+  `0009/` from `2026-09-12T04:00:00Z`. `0000/` ends lower and holds a file from
+  `2026-09-12T09:07:11Z`.
+
+Postconditions:
+
+- `/var/opt/ikigenba/crm/state/`, its database and litestream's metadata
+  included, and `/etc/opt/ikigenba/crm/env` are as they were.
+- `ikigenba-crm.socket`, `ikigenba-crm.service`, and `litestream.service` are
+  stopped, and none was enabled or disabled. `systemctl start
+  litestream.service` and `opsctl restart crm` bring them back on the data that
+  was there.
+- No object under `<backup.s3_uri>` was written or deleted.
 
 ## An operator puts back a service that keeps no database
 
@@ -1984,7 +2346,9 @@ replica appears, and runs the same command again on the same running host. The
 retry finds `crm`'s socket and service inactive, but the operator did not stop
 them:
 the earlier failed restore did, so once the restore succeeds the retry starts it
-again and the outage the first attempt began ends here.
+again and the outage the first attempt began ends here. A restore cut short
+after it began to stop units, by a lost connection or a kill, is run again the
+same way.
 
 Command:
 
@@ -2020,6 +2384,9 @@ Postconditions:
 - Everything the ordinary restore's postconditions say: `crm`'s socket is
   listening, its service is active again, and `litestream.service` is
   running, replicating the restored database.
+- When the first attempt had already repaired the replica's level 0, the retry
+  finds it level and copies nothing, or copies a newer snapshot when litestream
+  has shipped one since.
 - An app the operator had stopped on purpose before the first attempt would
   instead have been left inactive, as in the previous story: the retry starts
   only what a restore stopped.
@@ -2431,8 +2798,9 @@ Postconditions:
 first copied a snapshot — from a golden set, or from another space — under
 this space's own prefix, at `seed/<service>/`, because the host can read
 nothing outside it. Everything comes from that one object: the files and the
-database are one moment, the moment the snapshot was taken, and neither this
-space's backups nor its replica are read. Otherwise the restore is the
+database are one moment, the moment the snapshot was taken, and nothing is taken from this
+space's backups or its replica. The replica is only looked at, as in every
+restore, so that litestream can carry on in it. Otherwise the restore is the
 ordinary one, step for step: `crm` is in this host's current release, its
 manifest there says what it declares, and the `secrets` step reads this host's own parameter
 for it before anything is stopped, so the `files` step writes the environment
@@ -2487,8 +2855,9 @@ Postconditions:
 - litestream replicates the restored database to `<backup.s3_uri>crm/` from
   the `start` line on. The history it held for the database this restore
   replaced is litestream's to reconcile, and the restore does not remove it.
-- The restore wrote and deleted no object under `<backup.s3_uri>`; the
-  snapshot is still where it was.
+- The restore deleted no object under `<backup.s3_uri>`, and wrote none unless
+  the replica's level 0 was behind; the snapshot is still where it was. A
+  `<backup.s3_uri>crm/` that holds nothing litestream wrote does not fail it.
 - The stop, start, disabled, retry, not-in-the-release, not-installed, and
   not-moved cases
   behave as the ordinary restore's stories show, with the `source` and `db` lines above. A

@@ -24,6 +24,70 @@ Host tools such as nginx, certbot, systemctl, Litestream and archive utilities a
 
 opsctl runs on a space's host, as root, from the release it belongs to: `/opt/ikigenba/releases/<sha>/opsctl/bin/opsctl`. `/usr/local/bin/opsctl` is a link to `/opt/ikigenba/current/opsctl/bin/opsctl`, re-created on every activate, so plain `opsctl` is always the running release's. It is not designed to run on the developer's machine, and there is no permanent test host.
 
+## Backups on a host
+
+**Who deletes what.** litestream prunes its replicas, keeping two to three days of history and always a database's newest snapshot, however old. opsctl deletes its own archives 30 days older than the one it just wrote, never the newest. The bucket deletes no backup by age; it may clear the parts of unfinished uploads. A removed service's leftovers, under its own name and under `snapshots/<service>/`, are deleted by hand; a destroyed space's by `devctl space destroy --delete-backups`.
+
+**Never run `litestream reset` and never delete a `.<db>-litestream` directory on a host**, but for the one case below. litestream then takes its place from level 0 of the replica alone. When level 0 ends below another level, new changes get numbers an older snapshot already covers, and a later restore silently returns old data. litestream's own log line advises exactly this, "Run 'litestream reset <db>' or delete the .sqlite-litestream directory and restart": do not follow it. `opsctl restore` also replaces that directory, but first repairs level 0 or refuses.
+
+**Repairing a database that logs "LTX file is missing".** Its replica has lost the level-0 files litestream resumes from, so nothing new is shipped. The repair puts one file back, with litestream running and nothing restarted. The example is `crm`, whose database is `state/crm.db`, on a space whose `backup.s3_uri` is `s3://ikigenba.dev/sbx/`; `opsctl config get backup.s3_uri` and `opsctl config get aws.region` give the host's values.
+
+1. Find the databases that log it; `db=` names each. Repair one at a time.
+
+   ```
+   sudo journalctl -u litestream.service --since '15 minutes ago' --grep 'LTX file is missing'
+   ```
+
+2. List the local level-0 files and what the replica holds.
+
+   ```
+   sudo ls /var/opt/ikigenba/crm/state/.crm.db-litestream/ltx/0/
+   sudo litestream ltx -level all /var/opt/ikigenba/crm/state/crm.db
+   ```
+
+   A file is named `<min>-<max>.ltx`, 16 hexadecimal digits each. Take the unbroken run that ends at the highest local number, each file starting one above the end of the file before, and from it the first, lowest file. That file must start no more than one above the highest number the replica holds at any level. If it starts later, stop: changes are missing between the two and this repair does not apply. The highest local number must also be no lower than the highest the replica holds at any level. If it is lower, stop: the local files carry numbers an older snapshot already covers, and copying one would leave a later restore returning old data.
+
+3. Copy that one file to level 0 of the replica under the same name.
+
+   ```
+   sudo aws s3 cp --region us-east-2 /var/opt/ikigenba/crm/state/.crm.db-litestream/ltx/0/<file> s3://ikigenba.dev/sbx/crm/0000/<file>
+   ```
+
+4. Wait for litestream's next tries; it retries by itself, more slowly the longer it has failed. The repair worked when all three hold: the error of step 1 no longer appears and the log says `replica sync recovered`; the listing of step 2 shows level 0 reaching the highest local number; and the replica restored to a scratch file matches the live database.
+
+   ```
+   sudo mktemp -d /var/tmp/ltx-check.XXXXXX
+   sudo litestream restore -o <directory>/crm.db /var/opt/ikigenba/crm/state/crm.db
+   ```
+
+   Compare the two by content, with this run once on each path. The app may have written since the last ship, so when they differ wait one `backup.service_wal_seconds` period, restore to a new file and compare again at a quiet moment. Then delete the scratch directory by its literal path.
+
+   ```
+   sudo python3 -c 'import sqlite3,sys,hashlib; h=hashlib.sha256(); [h.update(s.encode()) for s in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True).iterdump() if "_litestream" not in s]; print(h.hexdigest())' <path>
+   ```
+
+To undo it, delete the object copied in step 3, and only that one. Do so only while litestream has shipped nothing after it, since later files continue from it.
+
+```
+sudo aws s3 rm --region us-east-2 s3://ikigenba.dev/sbx/crm/0000/<file>
+```
+
+**When a restore is refused with "level 0 is newer than the snapshot above it".** An earlier restore may have numbered its changes under an older snapshot, or the host crashed while shipping a backlog; the listing cannot tell which. The refusal changed nothing. `opsctl snapshot` reads the same replica, so it can carry the same old data and is no check of it.
+
+- **The database is still on the host.** Do not restore; the live database is the good copy. To run as before, start the units again: `sudo systemctl start litestream.service` and `sudo opsctl restart crm`. To repair the replica, do this in order, `<min>-<max>.ltx` being the level 9 file with the highest number in `sudo litestream ltx -level all /var/opt/ikigenba/crm/state/crm.db`:
+
+  ```
+  sudo systemctl stop litestream.service
+  sudo aws s3 cp --region us-east-2 s3://ikigenba.dev/sbx/crm/0009/<min>-<max>.ltx s3://ikigenba.dev/sbx/crm/0000/<max>-<max>.ltx
+  sudo litestream reset /var/opt/ikigenba/crm/state/crm.db
+  sudo systemctl start litestream.service
+  sudo opsctl restart crm
+  ```
+
+  Go on to the reset only when the copy succeeded. This is the one safe use of `reset`: level 0 already holds the highest number, so litestream continues above it with a whole copy of the database. Every database on the host is unreplicated while litestream is stopped. Then compare a restore to a scratch file with the live database, as in step 4 above.
+- **The database is gone.** Restore `--at` a moment before the snapshot's time, or `--from` a snapshot known to be good. Later changes are lost.
+- **It is known to be a crash and not damage.** Make the `aws s3 cp` copy above by hand, with litestream stopped, then run the plain restore. On a damaged replica this returns the old data, so do it only when sure.
+
 ## Test files
 
 The test files are every `*_test.go` under `cmd/` and `internal/`. The canonical gap greps them for ids:

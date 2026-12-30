@@ -74,8 +74,14 @@ must be in place.
 **A bucket.** One object-storage bucket for backups, private, encrypted at
 rest, denying unencrypted transport. Name it after the zone, with dashes in
 place of dots and any uniqueness suffix the provider needs, for example
-`ikigenba-dev-<accountid>`. Retention and lifecycle are the bucket's
-concern, not `opsctl`'s.
+`ikigenba-dev-<accountid>`. The bucket must not delete backups by age: the
+host does its own clean-up. litestream prunes its database replicas, keeping
+two to three days of history and always a database's newest snapshot, and
+`opsctl` deletes its own archives once they are 30 days older than the newest,
+which it always keeps. So do not configure a lifecycle rule that expires
+objects, for the whole bucket or any prefix: it could take a database's only
+snapshot or an idle service's last archive. A rule that clears the parts of
+unfinished uploads is fine.
 
 ## Working with the person
 
