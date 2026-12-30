@@ -21,7 +21,7 @@ campaigns holds no copy of the stylesheet, fonts, or licences; appkit's `page` p
 - Go 1.26 (`go version` must report 1.26+)
 - a C compiler `cgo` can use (`gcc`, say): `go test -race` needs it, and without one gate 4 fails with `go: -race requires cgo`. The release build itself is cgo-free, which gate 3 proves.
 - the modules `go.mod` requires, in the Go module cache; `go.sum` is committed, and the gates themselves run offline. `go.mod` starts with the one requirement below, set by the delivery that created campaigns; the build run sets its `go.sum` lines, and moves to another release only when this file names one:
-  - appkit `v0.30.0`, set with `go get github.com/ikigenba/ikigenba/appkit@v0.30.0`: a release that exports the `db`, `paging`, `version`, `candidates` and `artifacts` packages, the `candidates` client with `ProspectList`, the `artifacts` client with `Head` and `Show`, and whose `page.Banner` carries the trail, the home link and the tools flag the templates use, with `Release` and `Commit`. See Adopting appkit below.
+  - appkit `v0.33.0`, set with `go get github.com/ikigenba/ikigenba/appkit@v0.33.0`: a release that exports the `db`, `paging`, `version`, `candidates` and `artifacts` packages, the `candidates` client with `ProspectList` and `MergedIDs`, the `artifacts` client with `Head` and `Show`, and whose `page.Banner` carries the trail, the home link and the tools flag the templates use, with `Release` and `Commit`. See Adopting appkit below.
 
   appkit and the modules it pulls in are campaigns' only dependencies.
 - `golangci-lint` v2 (config: `.golangci.yml` in this directory)
@@ -32,7 +32,7 @@ campaigns holds no copy of the stylesheet, fonts, or licences; appkit's `page` p
 
 ### Adopting appkit
 
-appkit is required only at a published release, here `v0.30.0`, fetched through the ordinary module proxy and checked against the checksum database (see the root `AGENTS.md`); it is set with `go get github.com/ikigenba/ikigenba/appkit@v0.30.0`. No `replace` directive, no `go.work`, no local module cache stands in for it.
+appkit is required only at a published release, here `v0.33.0`, fetched through the ordinary module proxy and checked against the checksum database (see the root `AGENTS.md`); it is set with `go get github.com/ikigenba/ikigenba/appkit@v0.33.0`. No `replace` directive, no `go.work`, no local module cache stands in for it.
 
 ## Test files
 
