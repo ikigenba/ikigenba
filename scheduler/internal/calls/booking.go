@@ -3,7 +3,6 @@ package calls
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
@@ -35,7 +34,7 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 	if err := e.cfg.Store.Admit(ctx, address); err != nil {
 		return store.Booking{}, err
 	}
-	offered, err := e.offered(ctx, r.Start)
+	offered, err := e.offered(ctx, r)
 	if err != nil {
 		return store.Booking{}, err
 	}
@@ -61,17 +60,23 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 	return held, err
 }
 
-// offered says whether the hour from start is opened and leaves the owner his
-// notice.
-func (e *Engine) offered(ctx context.Context, start time.Time) (bool, error) {
-	if !e.bookable(start, e.cfg.Now()) {
-		return false, nil
+// offered says whether the hour r asks for is opened and far enough ahead, which
+// the hour of the hold r corrects always is.
+func (e *Engine) offered(ctx context.Context, r store.Request) (bool, error) {
+	if !e.cfg.Settings.Notice().Met(r.Start, e.cfg.Now()) {
+		b, err := e.cfg.Store.ByFix(ctx, r.Fix)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		if b.State != store.Held || !b.Start.Equal(r.Start) {
+			return false, nil
+		}
 	}
-	hours, err := e.cfg.Store.Hours(ctx, start)
+	hours, err := e.cfg.Store.Hours(ctx, r.Start)
 	if err != nil {
 		return false, err
 	}
-	return len(hours) > 0 && hours[0].Start.Equal(start) && hours[0].Opened, nil
+	return len(hours) > 0 && hours[0].Start.Equal(r.Start) && hours[0].Opened, nil
 }
 
 // hold makes the hold and records it, and the end of the one it replaced.

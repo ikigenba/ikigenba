@@ -73,6 +73,25 @@ type Grid struct {
 	Zone        *time.Location
 }
 
+// Notice is how soon a visitor can book: the first day is Days after today, by
+// the calendar in Zone.
+type Notice struct {
+	Days int
+	Zone *time.Location
+}
+
+// Met reports whether an hour from start is far enough ahead at now.
+func (n Notice) Met(start, now time.Time) bool {
+	return start.After(now) && !civil(start, n.Zone).Before(civil(now, n.Zone).AddDate(0, 0, n.Days))
+}
+
+// civil is the calendar date of t in l, as midnight UTC. Days are counted on it
+// because every UTC day has 24 hours, whatever l's clocks do.
+func civil(t time.Time, l *time.Location) time.Time {
+	y, m, d := t.In(l).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
 // ID spells the hour that starts at t.
 func ID(t time.Time) string { return t.UTC().Format(idLayout) }
 
@@ -155,9 +174,7 @@ func LeftUntil(end, now time.Time) Left {
 
 // Tomorrow reports whether t falls on the day after now's in l.
 func Tomorrow(t, now time.Time, l *time.Location) bool {
-	y, m, d := now.In(l).Date()
-	ty, tm, td := t.In(l).Date()
-	return time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC).Equal(time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC))
+	return civil(t, l).Equal(civil(now, l).AddDate(0, 0, 1))
 }
 
 // Choices lists the zones to choose from, shown being the one selected.

@@ -169,7 +169,7 @@ func TestStoreErrorsAreReturned(t *testing.T) {
 }
 
 func TestHours(t *testing.T) {
-	// R-D27P-1I75
+	// R-FGJY-3M8I
 	w := newWorld(t)
 	ctx := t.Context()
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
@@ -184,8 +184,8 @@ func TestHours(t *testing.T) {
 	later := now.Truncate(time.Hour).Add(72 * time.Hour)
 	at := func(n int) time.Time { return later.Add(time.Duration(n) * time.Hour) }
 	w.clock.set(now)
-	w.open(at(-40)) // 32 hours off: too near
-	w.open(now.Add(notice), now.Add(notice+time.Second))
+	saturday := time.Date(2027, 1, 9, 0, 0, 0, 0, chicago()) // two days after today
+	w.open(saturday.Add(-time.Hour), saturday)
 	w.open(at(0))
 	w.google.put("lunch", at(1), at(2))
 	w.google.put("meeting", at(4), at(5))
@@ -207,9 +207,8 @@ func TestHours(t *testing.T) {
 	}
 	want := []calls.Hour{
 		{Start: hour(0), State: calls.Scheduled, Opened: true, Booking: find(started)},
-		{Start: at(-40), State: calls.Soon, Opened: true},
-		{Start: now.Add(notice), State: calls.Soon, Opened: true},
-		{Start: now.Add(notice + time.Second), State: calls.Open, Opened: true},
+		{Start: saturday.Add(-time.Hour), State: calls.Soon, Opened: true},
+		{Start: saturday, State: calls.Open, Opened: true},
 		{Start: at(0), State: calls.Open, Opened: true},
 		{Start: at(1), State: calls.Blocked, Opened: true},
 		{Start: at(2), State: calls.Held, Opened: false, Booking: find(held)},
@@ -219,7 +218,7 @@ func TestHours(t *testing.T) {
 	wantEqual(t, "hours", describe(hours), describe(want))
 	hours, err = w.engine.Hours(ctx, at(3))
 	w.must(err)
-	wantEqual(t, "hours from later on", describe(hours), describe(want[7:]))
+	wantEqual(t, "hours from later on", describe(hours), describe(want[6:]))
 
 	// The hold ends by the clock alone, and its hour with it.
 	w.clock.advance(store.HoldFor)
@@ -230,19 +229,24 @@ func TestHours(t *testing.T) {
 }
 
 func TestNotice(t *testing.T) {
-	// R-D0ZS-NQGG
-	for hours, ahead := range map[int]time.Duration{0: 0, 3: 3 * time.Hour} {
-		w := newWorldWith(t, hours)
-		w.open(thursday)
-		w.clock.set(thursday.Add(-ahead))
-		if hours > 0 {
-			wantEqual(t, "at the notice", w.state(thursday), calls.Soon)
-		}
-		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+	// R-FE45-C2R4
+	for _, c := range []struct {
+		days        int
+		start, last time.Time // last is the last second it can be requested
+		after       string    // its state a second later
+	}{
+		{0, thursday, thursday.Add(-time.Second), ""},
+		{2, time.Date(2027, 1, 7, 0, 0, 0, 0, chicago()), time.Date(2027, 1, 5, 23, 59, 59, 0, chicago()), calls.Soon},
+	} {
+		w := newWorldWith(t, c.days)
+		w.open(c.start)
+		w.clock.set(c.last.Add(time.Second))
+		wantEqual(t, "a second later", w.state(c.start), c.after)
+		_, err := w.engine.Request(t.Context(), client, ask(c.start, "dana@example.com"))
 		wantErr(t, err, store.ErrTaken)
-		w.clock.advance(-time.Second)
-		wantEqual(t, "a second before it", w.state(thursday), calls.Open)
-		b, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
+		w.clock.set(c.last)
+		wantEqual(t, "at the last second", w.state(c.start), calls.Open)
+		b, err := w.engine.Request(t.Context(), client, ask(c.start, "dana@example.com"))
 		w.must(err)
 		wantEqual(t, "state", b.State, store.Held)
 	}

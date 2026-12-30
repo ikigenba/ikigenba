@@ -273,7 +273,7 @@ func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f Field
 }
 
 // taken answers the calendar to a visitor who cannot have the hour he asked
-// for, on which that hour is not bookable even if the engine does not know yet.
+// for, which leaves that hour out even if the engine does not know yet.
 func (h *handler) taken(w http.ResponseWriter, r *http.Request, v visit) {
 	h.calendar(w, r, v.zone, StateCalendarTaken, v.start)
 }

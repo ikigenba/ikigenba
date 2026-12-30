@@ -19,7 +19,7 @@ type Fields struct {
 	Note  string `json:"note"`
 }
 
-// Slot is an hour on the calendar. ID is empty when it cannot be booked.
+// Slot is an hour a visitor can book.
 type Slot struct {
 	Time string `json:"time"`
 	ID   string `json:"id"`
@@ -109,28 +109,23 @@ func cut(text string, characters int) string {
 	return text
 }
 
-// Weeks lays the opened hours still to come out as the calendar shows them in
-// zone, one day of a week for each of weekdays. The hour gone is not bookable,
-// whatever its state.
+// Weeks lays the hours a visitor can book out as the calendar shows them in
+// zone: the weeks that have one, one day of each for each of weekdays. The hour
+// gone cannot be booked, whatever its state.
 func Weeks(hours []calls.Hour, now time.Time, zone *time.Location, gone time.Time) (weekdays []string, weeks []Week, bookable bool) {
 	slots := make(map[time.Time][]Slot)
-	var first, last time.Time
+	var mondays []time.Time
 	var saturday, sunday bool
 	for _, hour := range hours {
-		if !hour.Opened || !hour.Start.After(now) {
+		if !hour.Opened || !hour.Start.After(now) || hour.State != calls.Open || hour.Start.Equal(gone) {
 			continue
 		}
-		s := Slot{Time: when.At(hour.Start, zone).Time}
-		if hour.State == calls.Open && !hour.Start.Equal(gone) {
-			s.ID = when.ID(hour.Start)
-			bookable = true
-		}
 		date := civil(hour.Start, zone)
-		if len(slots) == 0 {
-			first = date
+		slots[date] = append(slots[date], Slot{Time: when.At(hour.Start, zone).Time, ID: when.ID(hour.Start)})
+		monday := date.AddDate(0, 0, -(int(date.Weekday())+6)%7)
+		if len(mondays) == 0 || !mondays[len(mondays)-1].Equal(monday) {
+			mondays = append(mondays, monday)
 		}
-		last = date
-		slots[date] = append(slots[date], s)
 		saturday = saturday || date.Weekday() == time.Saturday
 		sunday = sunday || date.Weekday() == time.Sunday
 	}
@@ -145,11 +140,7 @@ func Weeks(hours []calls.Hour, now time.Time, zone *time.Location, gone time.Tim
 		weekdays = append(weekdays, time.Weekday((column+1)%7).String())
 	}
 	weeks = []Week{}
-	if len(slots) == 0 {
-		return weekdays, weeks, bookable
-	}
-	monday := first.AddDate(0, 0, -(int(first.Weekday())+6)%7)
-	for ; !monday.After(last); monday = monday.AddDate(0, 0, 7) {
+	for _, monday := range mondays {
 		var week Week
 		for i, column := range columns {
 			date := monday.AddDate(0, 0, column)
@@ -161,7 +152,7 @@ func Weeks(hours []calls.Hour, now time.Time, zone *time.Location, gone time.Tim
 		}
 		weeks = append(weeks, week)
 	}
-	return weekdays, weeks, bookable
+	return weekdays, weeks, len(weeks) > 0
 }
 
 // civil is the calendar date of t in zone, as midnight UTC. Dates are counted

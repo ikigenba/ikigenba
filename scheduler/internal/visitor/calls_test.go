@@ -80,7 +80,7 @@ func TestNobodyIsKnown(t *testing.T) {
 			answers = append(answers, whole(w))
 			return w
 		}
-		month := calendar(denver, workdays, firstWeek, slots{"January 4": {taken(january(4), denver)}, "January 5": {free(january(5), denver)}, "January 6": {free(january(6), denver)}})
+		month := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}, "January 6": {free(january(6), denver)}})
 		ask(f.get(inDenver, who...))
 		f.want(ask(f.post(detailsPath, data{"time": when.ID(january(5)), "zone": denver}, who...)), visitor.StateDetails, form("", "", "", "", ""))
 		f.want(ask(f.post(detailsPath, data{"time": when.ID(january(4)), "zone": denver}, who...)), visitor.StateCalendarTaken, month)
@@ -230,33 +230,33 @@ func TestCalendar(t *testing.T) {
 	f.google.fail(0)
 	f.pass()
 	f.hold(january(4), "Dana")
-	f.want(f.get(inDenver), visitor.StateCalendarFull, shown(denver, taken(january(4), denver)))
+	f.want(f.get(inDenver), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 	f.setClock(january(4))
 	f.pass()
 	f.want(f.get(inDenver), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-// R-YDX7-9SHH
+// R-AD7S-10LB
 func TestTakenHour(t *testing.T) {
 	f := newFixture(t)
 	first, second := january(4), january(5)
 	f.open(first, second)
-	month := func(zone string, a, b data) data {
-		return calendar(zone, workdays, firstWeek, slots{"January 4": {a}, "January 5": {b}})
+	both := func(zone string) data {
+		return calendar(zone, workdays, firstWeek, slots{"January 4": {free(first, zone)}, "January 5": {free(second, zone)}})
 	}
 	// An hour that is not open leaves the calendar as it is.
 	other := data{"time": when.ID(january(6)), "zone": denver}
 	f.want(f.post(detailsPath, other), visitor.StateWentWrong, nil)
 	f.start()
-	f.want(f.post(detailsPath, other), visitor.StateCalendarTaken, month(denver, free(first, denver), free(second, denver)))
-	f.want(f.post(detailsPath, other.with("zone", "Nowhere")), visitor.StateCalendarTaken, month(chicago, free(first, chicago), free(second, chicago)))
+	f.want(f.post(detailsPath, other), visitor.StateCalendarTaken, both(denver))
+	f.want(f.post(detailsPath, other.with("zone", "Nowhere")), visitor.StateCalendarTaken, both(chicago))
 
 	// The last pass saw neither conflict, so the calendar offers both hours.
 	f.google.add("dentist", first, first.Add(time.Hour))
-	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarTaken, month(denver, taken(first, denver), free(second, denver)))
-	f.want(f.get(inDenver), visitor.StateCalendar, month(denver, free(first, denver), free(second, denver)))
+	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, slots{"January 5": {free(second, denver)}}))
+	f.want(f.get(inDenver), visitor.StateCalendar, both(denver))
 	f.hold(second, "Sam")
-	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarFull, month(denver, taken(first, denver), taken(second, denver)))
+	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
 // unfixed makes a hold one that a release which knew no fix stored.
@@ -281,7 +281,7 @@ func TestDetails(t *testing.T) {
 		return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
 	}
 	empty := form("", "", "", "", "")
-	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}, "January 5": {taken(b.Start, denver)}})
+	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}})
 
 	// Before the first pass has ended there is no form, not even the hold's own.
 	f.want(details(open, ""), visitor.StateWentWrong, nil)
@@ -366,9 +366,9 @@ func TestALinkAtItsOwnHour(t *testing.T) {
 	f := newFixture(t).start()
 	b := f.hold(january(4), "Dana")
 	details := data{"time": when.ID(b.Start), "zone": denver, "fix": b.Link}
-	f.want(f.post(detailsPath, details), visitor.StateCalendarFull, calendar(denver, workdays, firstWeek, slots{"January 4": {taken(b.Start, denver)}}))
+	f.want(f.post(detailsPath, details), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 	f.open(january(5))
-	month := calendar(denver, workdays, firstWeek, slots{"January 4": {taken(b.Start, denver)}, "January 5": {free(january(5), denver)}})
+	month := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}})
 	f.want(f.post(detailsPath, details), visitor.StateCalendarTaken, month)
 	f.want(f.post(holdPath, person(b.Start, "Sam").with("fix", b.Link)), visitor.StateCalendarTaken, month)
 	if got := f.booking(b.ID); got != b {
@@ -401,7 +401,7 @@ func TestHoldWithProblems(t *testing.T) {
 	f.want(f.post(holdPath, wrong), visitor.StateDetails, filled)
 	f.want(f.post(holdPath, wrong.with("time", when.ID(b.Start))), visitor.StateDetails, filled)
 	// A time that is gone comes before a problem with a field.
-	month := calendar(chicago, workdays, firstWeek, slots{"January 4": {free(start, chicago)}, "January 5": {free(other, chicago)}, "January 6": {taken(b.Start, chicago)}})
+	month := calendar(chicago, workdays, firstWeek, slots{"January 4": {free(start, chicago)}, "January 5": {free(other, chicago)}})
 	f.want(f.post(holdPath, wrong.with("time", when.ID(january(7)))), visitor.StateCalendarTaken, month)
 	f.want(f.post(holdPath, data{"time": when.ID(b.Start)}), visitor.StateCalendarTaken, month)
 	for _, id := range []string{"", "soon", "2027-01-04T09:00:00-06:00"} {
@@ -442,9 +442,7 @@ func TestHoldAnswers(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.MaxHolds = 3 }).start()
 	first, second, third := january(4), january(5), january(6)
 	f.open(first, second, third)
-	month := func(a, b, c data) data {
-		return calendar(denver, workdays, firstWeek, slots{"January 4": {a}, "January 5": {b}, "January 6": {c}})
-	}
+	full := calendar(denver, workdays, nil, nil)
 	checkEmail := func(email, fix string) data { return data{"email": email, "fix": fix} }
 
 	// Each is sent with the fix of the answer before and another address.
@@ -476,17 +474,14 @@ func TestHoldAnswers(t *testing.T) {
 	f.want(f.post(holdPath, again.with("fix", dana.Fix)), visitor.StateCheckEmail, checkEmail("DORA@example.com", ""))
 
 	// Taken, by a hold and by an event the last pass did not see.
-	f.want(f.post(holdPath, person(first, "Sam")), visitor.StateCalendarTaken, month(taken(first, denver), taken(second, denver), free(third, denver)))
+	f.want(f.post(holdPath, person(first, "Sam")), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, slots{"January 6": {free(third, denver)}}))
 	f.google.add("dentist", third, third.Add(time.Hour))
-	f.want(f.post(holdPath, person(third, "Sam")), visitor.StateCalendarFull, month(taken(first, denver), taken(second, denver), taken(third, denver)))
+	f.want(f.post(holdPath, person(third, "Sam")), visitor.StateCalendarFull, full)
 
 	f.schedule(january(7), "Sam")
 	f.want(f.post(holdPath, person(first, "Sam")), visitor.StateAlreadyBooked, nil)
 	f.hold(january(8), "Ada") // the third hold there may be
-	f.want(f.post(holdPath, person(third, "Pat")), visitor.StateCalendarFull, calendar(denver, workdays, firstWeek, slots{
-		"January 4": {taken(first, denver)}, "January 5": {taken(second, denver)}, "January 6": {taken(third, denver)},
-		"January 7": {taken(january(7), denver)}, "January 8": {taken(january(8), denver)},
-	}))
+	f.want(f.post(holdPath, person(third, "Pat")), visitor.StateCalendarFull, full)
 	f.want(f.post(holdPath, person(second, "Pat")), visitor.StateTooMany, nil)
 
 	f.google.fail(http.StatusInternalServerError)
@@ -670,7 +665,7 @@ func TestCancel(t *testing.T) {
 			f.want(cancel(f, b), visitor.StateCancelled, ended(b))
 		}
 		// No pass has run since, and another has the hour at once.
-		f.want(f.get(inDenver), visitor.StateCalendar, calendar(denver, workdays, firstWeek, slots{"January 4": {free(b.Start, denver)}, "January 5": {taken(called.Start, denver)}}))
+		f.want(f.get(inDenver), visitor.StateCalendar, calendar(denver, workdays, firstWeek, slots{"January 4": {free(b.Start, denver)}}))
 		if again, err := f.store.Hold(context.Background(), store.Request{Start: b.Start, Name: "Kim", Email: "kim@example.com", Zone: denver}); err != nil || again.State != store.Held {
 			t.Errorf("the hour was not free: %+v, %v", again, err)
 		}

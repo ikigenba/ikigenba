@@ -102,7 +102,7 @@ func TestConflicts(t *testing.T) {
 }
 
 func TestRequest(t *testing.T) {
-	// R-D4NH-T1OJ
+	// R-OLR4-KA59
 	t.Run("held", func(t *testing.T) {
 		w := newWorld(t)
 		w.open(thursday)
@@ -137,7 +137,7 @@ func TestRequest(t *testing.T) {
 	})
 	t.Run("not offered", func(t *testing.T) {
 		w := newWorld(t)
-		near := monday.Add(notice)
+		near := time.Date(2027, 1, 5, 23, 0, 0, 0, chicago()) // the last hour of tomorrow
 		w.open(near, thursday.Add(time.Hour))
 		for _, start := range []time.Time{near, thursday, thursday.Add(30 * time.Minute)} {
 			_, err := w.engine.Request(t.Context(), client, ask(start, "dana@example.com"))
@@ -149,6 +149,40 @@ func TestRequest(t *testing.T) {
 		_, err := w.engine.Request(t.Context(), client, ask(thursday, "dana@example.com"))
 		wantErr(t, err, store.ErrTaken)
 		wantEqual(t, "contacts", len(w.google.log()), 0)
+	})
+	t.Run("too soon by now", func(t *testing.T) {
+		w := newWorld(t)
+		w.open(thursday.Add(2 * time.Hour))
+		midnight := time.Date(2027, 1, 6, 0, 0, 0, 0, chicago())
+		request := func(start time.Time, fix string) (store.Booking, error) {
+			r := ask(start, "finn@example.com")
+			r.Fix = fix
+			return w.engine.Request(t.Context(), start.String()+fix, r)
+		}
+		refused := func(what string, start time.Time, fix string) {
+			t.Helper()
+			_, err := request(start, fix)
+			wantErr(t, err, store.ErrTaken)
+			wantEqual(t, "contacts for "+what, len(w.google.log()), 0)
+		}
+		w.clock.set(midnight.Add(-3 * time.Hour))
+		ended := w.held(thursday, "dana@example.com")
+		w.clock.set(midnight)
+		refused("an ended hold's hour", thursday, ended.Fix)
+		w.clock.set(midnight.Add(-time.Hour))
+		b, other := w.held(thursday, "dana@example.com"), w.held(thursday.Add(time.Hour), "eve@example.com")
+		w.clock.set(midnight)
+		refused("another hour", thursday.Add(2*time.Hour), b.Fix)
+		refused("the hour of another's hold", other.Start, b.Fix)
+		refused("its hour without its fix", thursday, "")
+		refused("its hour by its link", thursday, b.Link)
+		w.must(closeHour(w, thursday))
+		refused("its hour, closed", thursday, b.Fix)
+		w.open(thursday)
+		got, err := request(thursday, b.Fix)
+		w.must(err)
+		wantEqual(t, "state and hour", []any{got.State, got.Start}, []any{store.Held, thursday})
+		wantEqual(t, "lists", len(w.google.log(opList)), 1)
 	})
 	t.Run("Google failing", func(t *testing.T) {
 		w := newWorld(t)
@@ -219,6 +253,44 @@ func TestRequest(t *testing.T) {
 			t.Errorf("errors %v, want one hold and one refusal", errs)
 		}
 	})
+}
+
+// beforeMidnight has a visitor hold 9 AM of the Thursday at 11:30 PM of the
+// Tuesday, 10 AM being open too, and then makes it 12:30 AM of the Wednesday.
+func beforeMidnight(t *testing.T) (*world, store.Booking) {
+	t.Helper()
+	w := newWorld(t)
+	nine := thursday.Add(-time.Hour)
+	w.open(nine, thursday)
+	w.clock.set(time.Date(2027, 1, 5, 23, 30, 0, 0, chicago()))
+	b, err := w.engine.Request(t.Context(), client, ask(nine, "dana@exmple.com"))
+	w.must(err)
+	w.clock.set(time.Date(2027, 1, 6, 0, 30, 0, 0, chicago()))
+	return w, b
+}
+
+func TestRequestCorrectsAfterMidnight(t *testing.T) {
+	// R-FIZQ-V5PW
+	w, first := beforeMidnight(t)
+	r := ask(thursday, "dana@example.com")
+	r.Fix = first.Fix
+	_, err := w.engine.Request(t.Context(), client, r)
+	wantErr(t, err, store.ErrTaken)
+	wantEqual(t, "the hold", w.booking(first.ID), first)
+	r.Start = first.Start
+	got, err := w.engine.Request(t.Context(), client, r)
+	w.must(err)
+	wantEqual(t, "the new hold", got, w.booking(got.ID))
+	wantEqual(t, "its state, hour and address", []any{got.State, got.Start, got.Email}, []any{store.Held, first.Start, r.Email})
+	wantEqual(t, "the old hold", w.booking(first.ID).State, store.Cancelled)
+}
+
+func TestConfirmAfterMidnight(t *testing.T) {
+	// R-FLFJ-MP7A
+	w, b := beforeMidnight(t)
+	got, err := w.engine.Confirm(t.Context(), b.Link)
+	w.must(err)
+	wantEqual(t, "id and state", []string{got.ID, got.State}, []string{b.ID, store.Scheduled})
 }
 
 func parse(t *testing.T, s string) time.Time {

@@ -17,12 +17,13 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 var order = []string{
 	"DRAIN_SECONDS", "SCHEDULER_OWNER_NAME", "SCHEDULER_OWNER_EMAIL", "SCHEDULER_OWNER_PHONE", "SCHEDULER_MEET_URL",
 	"SCHEDULER_HOURS", "SCHEDULER_DAYS", "SCHEDULER_TIME_ZONE", "SCHEDULER_GOOGLE_ACCOUNT", "SCHEDULER_GOOGLE_KEY",
-	"SCHEDULER_NOTICE_HOURS", "SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
+	"SCHEDULER_NOTICE_DAYS", "SCHEDULER_REQUESTS_PER_HOUR", "SCHEDULER_MAX_HOLDS", "SCHEDULER_EMAILS_PER_DAY",
 	"SCHEDULER_SITE_URL",
 }
 
@@ -57,7 +58,7 @@ func valid() map[string]string {
 		"SCHEDULER_TIME_ZONE":         "America/Chicago",
 		"SCHEDULER_GOOGLE_ACCOUNT":    "calendar@example.com",
 		"SCHEDULER_GOOGLE_KEY":        keyText(),
-		"SCHEDULER_NOTICE_HOURS":      "48",
+		"SCHEDULER_NOTICE_DAYS":       "2",
 		"SCHEDULER_REQUESTS_PER_HOUR": "5",
 		"SCHEDULER_MAX_HOLDS":         "10",
 		"SCHEDULER_EMAILS_PER_DAY":    "50",
@@ -71,7 +72,7 @@ func want() settings.Settings {
 		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
 		FirstDay: time.Tuesday, LastDay: time.Saturday, TimeZone: "America/Chicago",
 		GoogleAccount: "calendar@example.com",
-		NoticeHours:   48, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
+		NoticeDays:    2, RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 50,
 		SiteURL: "https://example.com/schedule/",
 	}
 }
@@ -113,18 +114,18 @@ func refuses(t *testing.T, name, value, wanted string) {
 	}
 }
 
-// R-WXHI-TNLM
+// R-8KD0-ZCPE
 func TestSettingsFields(t *testing.T) {
 	// Assigning to an unnamed struct holds the fields to these names, types and order.
 	var s struct {
-		DrainSeconds                                         int64
-		OwnerName, OwnerEmail, OwnerPhone, MeetURL           string
-		OpenHour, CloseHour                                  int
-		FirstDay, LastDay                                    time.Weekday
-		TimeZone, GoogleAccount                              string
-		GoogleKey                                            google.Key
-		NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
-		SiteURL                                              string
+		DrainSeconds                                        int64
+		OwnerName, OwnerEmail, OwnerPhone, MeetURL          string
+		OpenHour, CloseHour                                 int
+		FirstDay, LastDay                                   time.Weekday
+		TimeZone, GoogleAccount                             string
+		GoogleKey                                           google.Key
+		NoticeDays, RequestsPerHour, MaxHolds, EmailsPerDay int
+		SiteURL                                             string
 	}
 	got, err := settings.Read(in(valid()))
 	s = got
@@ -177,7 +178,7 @@ func TestWants(t *testing.T) {
 	}
 }
 
-// R-X157-YYTP
+// R-8LKX-D4G3
 func TestReadOrderAndFirstError(t *testing.T) {
 	var keys []string
 	_, err := settings.Read(func(k string) (string, bool) { keys = append(keys, k); return in(valid())(k) })
@@ -198,7 +199,7 @@ func TestReadOrderAndFirstError(t *testing.T) {
 		"SCHEDULER_TIME_ZONE":         {"Nowhere", settings.WantZone},
 		"SCHEDULER_GOOGLE_ACCOUNT":    {"calendar", settings.WantEmail},
 		"SCHEDULER_GOOGLE_KEY":        {"made-up words", settings.WantKey},
-		"SCHEDULER_NOTICE_HOURS":      {"-1", settings.WantNotice},
+		"SCHEDULER_NOTICE_DAYS":       {"-1", settings.WantNotice},
 		"SCHEDULER_REQUESTS_PER_HOUR": {"0", settings.WantCount},
 		"SCHEDULER_MAX_HOLDS":         {"none", settings.WantCount},
 		"SCHEDULER_EMAILS_PER_DAY":    {"-1", settings.WantCount},
@@ -406,16 +407,25 @@ func TestDays(t *testing.T) {
 	}
 }
 
-// R-C5AE-PP6E
+// R-8O0Q-4NXH
 func TestNotice(t *testing.T) {
-	for v, n := range map[string]int{"48": 48, "0": 0, "1": 1, "1000000": 1000000} {
-		s := accepts(t, "SCHEDULER_NOTICE_HOURS", v)
-		if s.NoticeHours != n || s.Notice() != time.Duration(n)*time.Hour {
-			t.Errorf("%q: %d %v", v, s.NoticeHours, s.Notice())
+	for v, n := range map[string]int{"2": 2, "0": 0, "1": 1, "1000000": 1000000} {
+		s := accepts(t, "SCHEDULER_NOTICE_DAYS", v)
+		if s.NoticeDays != n || s.Notice().Days != n {
+			t.Errorf("%q: %d %v", v, s.NoticeDays, s.Notice())
 		}
 	}
-	for _, v := range []string{"048", "-1", "1.5", "00", "-0", "+1", "1000001", "99999999999999999999", "1e3", "1_000", " 1", "1 ", "48h", "x"} {
-		refuses(t, "SCHEDULER_NOTICE_HOURS", v, settings.WantNotice)
+	for _, v := range []string{"02", "-1", "1.5", "00", "-0", "+1", "1000001", "99999999999999999999", "1e3", "1_000", " 1", "1 ", "2d", "x"} {
+		refuses(t, "SCHEDULER_NOTICE_DAYS", v, settings.WantNotice)
+	}
+
+	func(func(settings.Settings) when.Notice) {}(settings.Settings.Notice)
+	at := time.Date(2027, 1, 4, 16, 0, 0, 0, time.UTC)
+	for zone, clock := range map[string]string{"America/Chicago": "10:00", "Asia/Kolkata": "21:30"} {
+		notice := accepts(t, "SCHEDULER_TIME_ZONE", zone).Notice()
+		if notice.Days != 2 || notice.Zone.String() != zone || at.In(notice.Zone).Format("15:04") != clock {
+			t.Errorf("%s: %+v", zone, notice)
+		}
 	}
 }
 

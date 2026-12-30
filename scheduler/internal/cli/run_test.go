@@ -163,14 +163,15 @@ func TestRunKeepsItsRecordsUnderDir(t *testing.T) {
 	}
 }
 
-// R-C0ET-6M7M
+// R-8J54-LKYP
 func TestRunReadsEveryTimeFromNow(t *testing.T) {
 	r := newRig(t)
 	// The run lives 28 years before the other tests' week, on the same days of
 	// the week, so whatever read the machine's clock would find every hour of
 	// it long past. The database is the run's own, stamped by it alone.
 	start := callStart.AddDate(-28, 0, 0)
-	early := start.Add(-49 * time.Hour)
+	midnight := time.Date(1999, 1, 6, 6, 0, 0, 0, time.UTC) // which ends the Tuesday in the owner's zone
+	early := midnight.Add(-time.Second)
 	r.clock(early)
 	r.start(t)
 	r.passed(t, 1)
@@ -182,7 +183,7 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 		return strings.Contains(body, when.ID(start))
 	}
 	if !bookable(start) || !bookable(later) {
-		t.Fatal("an hour 49 hours away is not bookable")
+		t.Fatal("an hour of the Thursday is not bookable on the Tuesday")
 	}
 	r.hold(t, later, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
 	hold := r.times(t)[when.ID(later)].Call
@@ -194,16 +195,23 @@ func TestRunReadsEveryTimeFromNow(t *testing.T) {
 			t.Fatalf("%s at %s; the clock says %s", e.Name, e.Time, early)
 		}
 	}
-	r.clock(early.Add(2 * time.Hour))
+	r.clock(midnight)
+	if bookable(start) {
+		t.Fatal("once the Tuesday has ended the hour is still bookable")
+	}
+	if answer := r.request(t, start, typed()); answer["state"] != visitorcalls.StateCalendarFull {
+		t.Fatalf("a request for it is answered %v", answer)
+	}
+	r.clock(early.Add(store.HoldFor))
 	r.pass(t)
 	if bookable(start) || !bookable(later) {
-		t.Fatal("47 hours before its start the hour is still bookable, or the other is not again")
+		t.Fatal("once the hold has ended its hour is not bookable again, or the other is")
 	}
 	if status := r.stop(t); status != cli.ExitSuccess {
 		t.Fatal(status)
 	}
 	for _, e := range r.sink.Events() {
-		if !e.Time.Equal(early) && !e.Time.Equal(early.Add(2*time.Hour)) {
+		if !e.Time.Equal(early) && !e.Time.Equal(midnight) && !e.Time.Equal(early.Add(store.HoldFor)) {
 			t.Fatalf("%s at %s", e.Name, e.Time)
 		}
 	}
@@ -987,13 +995,13 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 	}
 }
 
-// R-CA60-8S56
+// R-8P8M-IFO6
 func TestRunOffersWhatItsSettingsState(t *testing.T) {
 	sunday := time.Date(2027, 1, 10, 18, 0, 0, 0, time.UTC) // noon in the owner's zone
 	offering := func(t *testing.T, days, hours, notice string) *rig {
 		t.Helper()
 		r := newRig(t)
-		r.env["SCHEDULER_DAYS"], r.env["SCHEDULER_HOURS"], r.env["SCHEDULER_NOTICE_HOURS"] = days, hours, notice
+		r.env["SCHEDULER_DAYS"], r.env["SCHEDULER_HOURS"], r.env["SCHEDULER_NOTICE_DAYS"] = days, hours, notice
 		r.clock(sunday)
 		r.start(t)
 		r.passed(t, 1)
@@ -1017,18 +1025,24 @@ func TestRunOffersWhatItsSettingsState(t *testing.T) {
 		r.holds(t, evening, store.Scheduled)
 	})
 	t.Run("working days two days ahead", func(t *testing.T) {
-		r := offering(t, "monday-friday", "9-17", "48")
+		r := offering(t, "monday-friday", "9-17", "2")
 		if got := opened(t, r, "2027-01-10", "sunday", 9, 17); len(got) != 0 {
 			t.Fatalf("opened %v", got)
 		}
-		tuesday := sunday.Add(45 * time.Hour)
+		monday, tuesday := sunday.Add(21*time.Hour), sunday.Add(45*time.Hour)
+		if got := opened(t, r, "2027-01-11", "monday", 9, 10); !slices.Equal(got, []string{when.ID(monday)}) {
+			t.Fatalf("opened %v", got)
+		}
 		if got := opened(t, r, "2027-01-12", "tuesday", 9, 10); !slices.Equal(got, []string{when.ID(tuesday)}) {
 			t.Fatalf("opened %v", got)
 		}
-		if answer := r.request(t, tuesday, typed()); answer["state"] != visitorcalls.StateCalendarFull {
+		if answer := r.request(t, monday, typed()); answer["state"] != visitorcalls.StateCalendarTaken {
 			t.Fatalf("the request is answered %v", answer)
 		}
-		r.holds(t, tuesday, "")
+		r.holds(t, monday, "")
+		r.hold(t, tuesday, typed())
+		r.press(t, "/visitor/confirm", linkIn(t, r.sentTo(t, 1)[0]))
+		r.holds(t, tuesday, store.Scheduled)
 	})
 }
 
@@ -1337,7 +1351,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	assertNothingShown(t, r, link, dead, first, fix)
 }
 
-// R-87FV-NZA6
+// R-AEFO-ESC0
 func TestRunServesTheVisitorsCalls(t *testing.T) {
 	const site = "https://robin.example.net"
 	r := newRig(t)

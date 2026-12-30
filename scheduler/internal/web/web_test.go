@@ -80,7 +80,7 @@ func newFixture(t *testing.T) *fixture {
 		DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
 		FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
-		GoogleAccount: "account@example.com", NoticeHours: 48,
+		GoogleAccount: "account@example.com", NoticeDays: 2,
 		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100, SiteURL: "https://example.com/schedule/",
 	}
 	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: now, Stderr: io.Discard})

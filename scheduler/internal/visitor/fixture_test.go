@@ -89,7 +89,7 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen Owner", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: chicago,
-			GoogleAccount: account, NoticeHours: 48,
+			GoogleAccount: account, NoticeDays: 2,
 			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000, SiteURL: siteURL,
 		},
 	}
@@ -343,10 +343,6 @@ func calendar(zone string, columns []string, weeks [][]string, s slots) data {
 
 func free(start time.Time, zone string) data {
 	return data{"time": when.At(start, zoneOf(zone)).Time, "id": when.ID(start)}
-}
-
-func taken(start time.Time, zone string) data {
-	return data{"time": when.At(start, zoneOf(zone)).Time, "id": ""}
 }
 
 // form is the members of the details answer.

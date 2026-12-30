@@ -433,3 +433,92 @@ func TestCanOpen(t *testing.T) {
 		}
 	}
 }
+
+// R-8ROF-9Z5K
+func TestNotice(t *testing.T) {
+	// Assigning to an unnamed struct holds the fields to these names, types and order.
+	var fields struct {
+		Days int
+		Zone *time.Location
+	} = when.Notice{Days: 2}
+	if fields.Days != 2 || fields.Zone != nil {
+		t.Fatal(fields)
+	}
+	chicago := zone(t, "America/Chicago")
+	at := func(y int, m time.Month, d, h, minute, s int) time.Time {
+		return time.Date(y, m, d, h, minute, s, 0, chicago)
+	}
+	lastOfTuesday, wednesday, noon := at(2026, 12, 29, 23, 59, 59), at(2026, 12, 30, 0, 0, 0), at(2026, 12, 29, 12, 0, 0)
+	for _, tc := range []struct {
+		days       int
+		start, now time.Time
+		want       bool
+	}{
+		{2, at(2026, 12, 31, 0, 0, 0), lastOfTuesday, true},
+		{2, at(2026, 12, 30, 23, 0, 0), lastOfTuesday, false},
+		{2, at(2026, 12, 31, 23, 0, 0), wednesday, false},
+		{2, at(2027, 1, 1, 0, 0, 0), wednesday, true},
+		{2, at(2026, 12, 1, 12, 0, 0), wednesday, false},
+		{1, at(2026, 12, 30, 0, 0, 0), lastOfTuesday, true},
+		{1, at(2026, 12, 30, 23, 0, 0), wednesday, false},
+		{0, noon.Add(time.Second), noon, true},
+		{0, noon, noon, false},
+		{0, at(2026, 12, 29, 11, 0, 0), noon, false},
+	} {
+		if got := (when.Notice{Days: tc.days, Zone: chicago}).Met(tc.start, tc.now); got != tc.want {
+			t.Errorf("%d days, %v at %v: %v", tc.days, tc.start, tc.now, got)
+		}
+	}
+}
+
+// R-92SS-U0H3
+func TestNoticeAcrossDaylightSaving(t *testing.T) {
+	chicago, santiago := zone(t, "America/Chicago"), zone(t, "America/Santiago")
+	at := func(l *time.Location, m time.Month, d, h int) time.Time { return time.Date(2027, m, d, h, 0, 0, 0, l) }
+	wholeDay := func(l *time.Location, m time.Month, d int) []time.Time {
+		times := []time.Time{at(l, m, d+1, 0).Add(-time.Second)}
+		for h := range 24 {
+			times = append(times, at(l, m, d, h))
+		}
+		return times
+	}
+	for _, tc := range []struct {
+		l     *time.Location
+		nows  []time.Time
+		start time.Time
+		want  bool
+	}{
+		{chicago, wholeDay(chicago, 3, 13), at(chicago, 3, 15, 0), true},
+		{chicago, wholeDay(chicago, 3, 13), at(chicago, 3, 14, 23), false},
+		{chicago, wholeDay(chicago, 11, 6), at(chicago, 11, 8, 0), true},
+		{chicago, wholeDay(chicago, 11, 6), at(chicago, 11, 7, 23), false},
+		{santiago, []time.Time{at(santiago, 9, 3, 12)}, at(santiago, 9, 4, 23), false},
+	} {
+		for _, now := range tc.nows {
+			if got := (when.Notice{Days: 2, Zone: tc.l}).Met(tc.start, now); got != tc.want {
+				t.Errorf("%v at %v: %v", tc.start, now, got)
+			}
+		}
+	}
+}
+
+// R-940P-7S7S
+func TestNoticeInItsZone(t *testing.T) {
+	chicago := zone(t, "America/Chicago")
+	utc := func(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, time.UTC) }
+	for _, tc := range []struct {
+		zone       *time.Location
+		start, now time.Time
+		want       bool
+	}{
+		{chicago, utc(2026, 12, 31, 15), utc(2026, 12, 30, 3), true},
+		{time.UTC, utc(2026, 12, 31, 15), utc(2026, 12, 30, 3), false},
+		{chicago, utc(2027, 1, 1, 5), time.Date(2026, 12, 30, 0, 0, 0, 0, chicago), false},
+	} {
+		for _, l := range []*time.Location{time.UTC, chicago, zone(t, "Asia/Tokyo")} {
+			if got := (when.Notice{Days: 2, Zone: tc.zone}).Met(tc.start.In(l), tc.now.In(l)); got != tc.want {
+				t.Errorf("in %v, %v at %v: %v", tc.zone, tc.start.In(l), tc.now.In(l), got)
+			}
+		}
+	}
+}

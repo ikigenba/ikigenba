@@ -184,7 +184,7 @@ func newRig(t *testing.T, at time.Time) *rig {
 			DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
 			FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
-			GoogleAccount: account, NoticeHours: 48,
+			GoogleAccount: account, NoticeDays: 2,
 			RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
 		},
 	}

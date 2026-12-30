@@ -257,7 +257,7 @@ func TestRefusedSettingsStopBeforeAnything(t *testing.T) {
 	}
 }
 
-// R-XWUL-X03R
+// R-8QGI-W7EV
 func TestManifest(t *testing.T) {
 	const manifest string = cli.Manifest
 	want := strings.Join([]string{
@@ -276,7 +276,7 @@ func TestManifest(t *testing.T) {
 		`SCHEDULER_DAYS = "monday-friday"`,
 		`SCHEDULER_TIME_ZONE = "America/Chicago"`,
 		`SCHEDULER_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"`,
-		`SCHEDULER_NOTICE_HOURS = "48"`,
+		`SCHEDULER_NOTICE_DAYS = "2"`,
 		`SCHEDULER_REQUESTS_PER_HOUR = "5"`,
 		`SCHEDULER_MAX_HOLDS = "5"`,
 		`SCHEDULER_EMAILS_PER_DAY = "30"`,

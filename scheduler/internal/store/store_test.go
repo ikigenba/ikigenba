@@ -22,6 +22,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 var ctx = context.Background()
@@ -83,7 +84,7 @@ func newFixture(t *testing.T, limits ...int) *fixture {
 func newFixtureOver(t *testing.T, migrations fs.FS, limits ...int) *fixture {
 	t.Helper()
 	f := &fixture{t: t, path: filepath.Join(t.TempDir(), "scheduler.db"), migrations: migrations, rand: &sequence{}, now: time.Date(2030, 3, 4, 13, 0, 0, 0, time.UTC)}
-	f.cfg = store.Config{Now: f.clock, Rand: f.rand, Notice: 48 * time.Hour, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100}
+	f.cfg = store.Config{Now: f.clock, Rand: f.rand, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100}
 	if len(limits) == 3 {
 		f.cfg.RequestsPerHour, f.cfg.MaxHolds, f.cfg.EmailsPerDay = limits[0], limits[1], limits[2]
 	}
@@ -218,9 +219,9 @@ func (f *fixture) queue(kind, booking string) store.Mail {
 	return f.next(kind, booking)
 }
 
-// notice rebuilds the store with another notice.
-func (f *fixture) notice(d time.Duration) {
-	f.cfg.Notice = d
+// notice rebuilds the store with another notice, in days.
+func (f *fixture) notice(days int) {
+	f.cfg.Notice.Days = days
 	f.s = store.New(f.d, f.cfg)
 }
 
@@ -317,7 +318,7 @@ func TestTypes(t *testing.T) {
 	if newStore(f.d, store.Config(struct {
 		Now                                     func() time.Time
 		Rand                                    io.Reader
-		Notice                                  time.Duration
+		Notice                                  when.Notice
 		RequestsPerHour, MaxHolds, EmailsPerDay int
 	}(f.cfg))) == nil {
 		t.Fatal("no store")
@@ -823,7 +824,7 @@ func TestAdmitEmails(t *testing.T) {
 	ok(t, f.s.Admit(ctx, "192.0.2.2"))
 }
 
-// R-XAWF-14R9: each refusal comes before those after it.
+// R-F6SR-1GAY: each refusal comes before those after it.
 func TestHoldOrderOfRefusals(t *testing.T) {
 	f := newFixture(t, 100, 2, 4)
 	free := noon.Add(5 * time.Hour)
@@ -850,7 +851,7 @@ func TestHoldOrderOfRefusals(t *testing.T) {
 	ok(t, hold("dana@example.com", free))
 }
 
-// R-XAWF-14R9
+// R-F6SR-1GAY
 func TestHoldLimitCountsOnlyHolds(t *testing.T) {
 	f := newFixture(t, 100, 1, 100)
 	f.call("one@example.com", noon)
@@ -869,7 +870,7 @@ func TestHoldLimitCountsOnlyHolds(t *testing.T) {
 	must(f.s.Hold(ctx, request("four@example.com", noon.Add(2*time.Hour))))(t)
 }
 
-// R-XAWF-14R9: the day's emails come before the address with a call too.
+// R-F6SR-1GAY: the day's emails come before the address with a call too.
 func TestHoldEmailLimitBeforeACall(t *testing.T) {
 	f := newFixture(t, 100, 100, 2)
 	f.call("dana@example.com", noon)
@@ -885,7 +886,7 @@ func TestHoldEmailLimitBeforeACall(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-XAWF-14R9
+// R-F6SR-1GAY
 func TestHoldAddress(t *testing.T) {
 	f := newFixture(t)
 	called := f.call("Dana@example.com", noon)
@@ -915,7 +916,7 @@ func TestHoldAddress(t *testing.T) {
 	eq(t, f.byID(other.ID), other)
 }
 
-// R-XAWF-14R9
+// R-F6SR-1GAY
 func TestHoldHour(t *testing.T) {
 	f := newFixture(t)
 	taken := func(email string, start time.Time) {
@@ -925,7 +926,7 @@ func TestHoldHour(t *testing.T) {
 	}
 	taken("a@example.com", noon) // Not opened.
 	f.opened(noon)
-	f.set(noon.Add(-f.cfg.Notice))
+	f.set(noon.Truncate(24*time.Hour).AddDate(0, 0, -1))
 	taken("a@example.com", noon)
 	f.advance(-time.Millisecond)
 	a := must(f.s.Hold(ctx, request("a@example.com", noon)))(t)
@@ -956,7 +957,7 @@ func TestHoldHour(t *testing.T) {
 	eq(t, f.byID(b.ID).State, store.Expired)
 }
 
-// R-XAWF-14R9: the hold replaced stands in the way neither of its address, nor
+// R-F6SR-1GAY: the hold replaced stands in the way neither of its address, nor
 // of the limit of holds, nor of its hour.
 func TestHoldInPlaceOfAnother(t *testing.T) {
 	f := newFixture(t, 100, 1, 100)
@@ -968,7 +969,7 @@ func TestHoldInPlaceOfAnother(t *testing.T) {
 	eq(t, f.occupies(noon), &b)
 }
 
-// R-XAWF-14R9: neither a link nor an empty fix names a hold to replace, one
+// R-F6SR-1GAY: neither a link nor an empty fix names a hold to replace, one
 // stored without a fix included.
 func TestHoldInPlaceOfNone(t *testing.T) {
 	f := newFixture(t)
@@ -997,19 +998,79 @@ func TestHoldInPlaceOfNone(t *testing.T) {
 	}
 }
 
-// R-XAWF-14R9: the notice is the one the store was given.
+// R-F6SR-1GAY: the notice is the one the store was given, in its zone.
 func TestHoldNotice(t *testing.T) {
 	f := newFixture(t)
 	f.opened(noon)
-	for _, notice := range []time.Duration{72 * time.Hour, 5 * time.Hour, 0} {
-		f.notice(notice)
-		f.set(noon.Add(-notice))
+	for _, notice := range []when.Notice{{Days: 3, Zone: time.UTC}, {Days: 1, Zone: time.UTC}, {Days: 2, Zone: time.FixedZone("west", -6*3600)}} {
+		f.cfg.Notice = notice
+		f.reopen()
+		// The midnight in that zone from which the hour is too soon.
+		y, m, d := noon.In(notice.Zone).Date()
+		f.set(time.Date(y, m, d-notice.Days+1, 0, 0, 0, 0, notice.Zone))
 		_, err := f.s.Hold(ctx, request("dana@example.com", noon))
 		errIs(t, err, store.ErrTaken)
 		f.advance(-time.Millisecond)
 		b := must(f.s.Hold(ctx, request("dana@example.com", noon)))(t)
 		must(f.s.Cancel(ctx, b.ID, false))(t)
 	}
+	f.notice(0)
+	f.set(noon)
+	_, err := f.s.Hold(ctx, request("dana@example.com", noon))
+	errIs(t, err, store.ErrTaken)
+	f.advance(-time.Millisecond)
+	must(f.s.Hold(ctx, request("dana@example.com", noon)))(t)
+}
+
+// R-F6SR-1GAY: a correction may keep its hour however soon it is, but not one
+// that was closed, nor have another that is too soon.
+func TestHoldKeepsItsHour(t *testing.T) {
+	f := newFixture(t)
+	midnight := noon.Truncate(24*time.Hour).AddDate(0, 0, -1)
+	another, far := noon.Add(time.Hour), noon.Add(24*time.Hour)
+	f.opened(another, far)
+	f.set(midnight.Add(-30 * time.Minute))
+	first := f.hold("dana@example.com", noon)
+	f.set(midnight.Add(30 * time.Minute))
+
+	correct := func(b store.Booking, start time.Time) (store.Booking, error) {
+		r := request("dana.b@example.com", start)
+		r.Fix = b.Fix
+		return f.s.Hold(ctx, r)
+	}
+	_, err := correct(first, another)
+	errIs(t, err, store.ErrTaken)
+	eq(t, f.byID(first.ID), first)
+	second := must(correct(first, noon))(t)
+	eq(t, f.byID(first.ID).State, store.Cancelled)
+	eq(t, f.occupies(noon), &second)
+
+	must(f.s.Close(ctx, []time.Time{noon}))(t)
+	_, err = correct(second, noon)
+	errIs(t, err, store.ErrTaken)
+	eq(t, f.byID(second.ID), second)
+	f.opened(noon)
+
+	// A hold that was replaced or has ended keeps no hour.
+	_, err = correct(store.Booking{}, noon)
+	errIs(t, err, store.ErrHeld) // the address has the second hold
+	third := must(correct(second, far))(t)
+	_, err = correct(third, noon)
+	errIs(t, err, store.ErrTaken)
+	must(f.s.Cancel(ctx, third.ID, false))(t)
+	for _, b := range []store.Booking{first, second, {}} {
+		_, err = correct(b, noon)
+		errIs(t, err, store.ErrTaken)
+	}
+
+	// Even a minute before it starts.
+	f.notice(0)
+	f.set(noon.Add(-2 * time.Minute))
+	last := f.hold("eve@example.com", noon)
+	f.notice(2)
+	f.advance(time.Minute)
+	last = must(correct(last, noon))(t)
+	eq(t, f.occupies(noon), &last)
 }
 
 // R-VXE5-K0L0: a hold never outlasts the start of its hour.

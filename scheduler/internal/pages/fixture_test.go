@@ -105,7 +105,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen <Owner>", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: meetURL, OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: ownerZ,
-			GoogleAccount: account, NoticeHours: 48,
+			GoogleAccount: account, NoticeDays: 2,
 			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000, SiteURL: siteURL,
 		},
 	}

@@ -221,7 +221,7 @@ func (e *Engine) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
 			h.State, h.Booking = Blocked, nil
 		case conflicts(s.Start, busy):
 			h.State = Blocked
-		case !e.bookable(s.Start, now):
+		case !e.cfg.Settings.Notice().Met(s.Start, now):
 			h.State = Soon
 		default:
 			h.State = Open
@@ -266,11 +266,6 @@ func (e *Engine) Find(ctx context.Context, link string) (store.Booking, error) {
 // FindFix returns the booking that secret corrects.
 func (e *Engine) FindFix(ctx context.Context, secret string) (store.Booking, error) {
 	return e.cfg.Store.ByFix(ctx, secret)
-}
-
-// bookable says whether an hour from start leaves the owner his notice.
-func (e *Engine) bookable(start, now time.Time) bool {
-	return start.After(now.Add(e.cfg.Settings.Notice()))
 }
 
 // conflicts says whether one of busy takes away the hour from start.

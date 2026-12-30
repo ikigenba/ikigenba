@@ -42,7 +42,7 @@ const (
 	account  = "account@example.com"
 	token    = "made-up-access-token-of-some-length"
 	patience = 20 * time.Second
-	notice   = 48 * time.Hour
+	notice   = 2 // in days
 )
 
 // The operations of the fake Google, as its log and a refusal name them.
@@ -518,11 +518,11 @@ type world struct {
 // newWorld builds one where no pass has run.
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	return newWorldWith(t, int(notice/time.Hour))
+	return newWorldWith(t, notice)
 }
 
-// newWorldWith builds one whose owner wants that many hours' notice.
-func newWorldWith(t *testing.T, noticeHours int) *world {
+// newWorldWith builds one whose owner wants that many days' notice.
+func newWorldWith(t *testing.T, days int) *world {
 	t.Helper()
 	w := &world{
 		t: t, clock: &clock{now: monday}, google: newGoogle(),
@@ -531,7 +531,7 @@ func newWorldWith(t *testing.T, noticeHours int) *world {
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			GoogleAccount: account, NoticeHours: noticeHours,
+			GoogleAccount: account, NoticeDays: days,
 			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20, SiteURL: "https://example.com/schedule/",
 		},
 	}

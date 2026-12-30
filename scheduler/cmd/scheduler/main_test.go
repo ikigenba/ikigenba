@@ -45,7 +45,7 @@ func TestBinary(t *testing.T) {
 		"SCHEDULER_OWNER_NAME": "Robin Fields", "SCHEDULER_OWNER_EMAIL": ownerEmail, "SCHEDULER_OWNER_PHONE": "(218) 555-0100",
 		"SCHEDULER_MEET_URL": "https://meet.example.com/abc-defg-hij", "SCHEDULER_HOURS": "9-17", "SCHEDULER_DAYS": "monday-friday", "SCHEDULER_TIME_ZONE": "America/Chicago",
 		"SCHEDULER_GOOGLE_ACCOUNT": "account@example.test", "SCHEDULER_GOOGLE_KEY": throwawayKey(t),
-		"SCHEDULER_NOTICE_HOURS": "48", "SCHEDULER_REQUESTS_PER_HOUR": "5", "SCHEDULER_MAX_HOLDS": "5", "SCHEDULER_EMAILS_PER_DAY": "30",
+		"SCHEDULER_NOTICE_DAYS": "2", "SCHEDULER_REQUESTS_PER_HOUR": "5", "SCHEDULER_MAX_HOLDS": "5", "SCHEDULER_EMAILS_PER_DAY": "30",
 		"SCHEDULER_SITE_URL": "https://example.com/schedule/",
 	}
 	maps.Copy(configured, identified)

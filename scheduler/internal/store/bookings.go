@@ -150,7 +150,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 			}
 			return s.emailStranger(ctx, tx, now, kind, theirs.ID)
 		}
-		if err := s.available(ctx, tx, now, r.Start.UnixMilli(), fix.ID); err != nil {
+		if err := s.available(ctx, tx, now, r.Start.UnixMilli(), fix); err != nil {
 			return err
 		}
 		if err := putAway(ctx, tx, now, fix.ID); err != nil {
@@ -177,9 +177,10 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 	return held, refusal
 }
 
-// available says whether an hour can be held, leaving out the hold replaced.
-func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix string) error {
-	holds, err := count(ctx, tx, "SELECT count(*) FROM bookings WHERE live = 1 AND state = 'held' AND hold_ends > ? AND id <> ?", now, fix)
+// available says whether an hour can be held, leaving out the hold replaced,
+// whose own hour is not too soon however near it is.
+func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix Booking) error {
+	holds, err := count(ctx, tx, "SELECT count(*) FROM bookings WHERE live = 1 AND state = 'held' AND hold_ends > ? AND id <> ?", now, fix.ID)
 	if err != nil {
 		return err
 	}
@@ -190,14 +191,15 @@ func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix
 	if err != nil {
 		return err
 	}
-	if opened == 0 || start <= now+s.cfg.Notice.Milliseconds() {
+	kept := fix.State == Held && fix.Start.UnixMilli() == start
+	if opened == 0 || !kept && !s.cfg.Notice.Met(instant(start), instant(now)) {
 		return ErrTaken
 	}
 	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY "+latestLast, start)
 	if err != nil {
 		return err
 	}
-	if b := occupant(there); b != nil && b.ID != fix {
+	if b := occupant(there); b != nil && b.ID != fix.ID {
 		return ErrTaken
 	}
 	return nil

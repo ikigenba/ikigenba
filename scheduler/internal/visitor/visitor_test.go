@@ -124,7 +124,7 @@ func week(weekdays, dates []string, s map[string][]visitor.Slot) visitor.Week {
 	return w
 }
 
-// R-2JTG-OS3E
+// R-9RK0-HHBQ
 func TestWeeks(t *testing.T) {
 	hour := func(start time.Time, state string) calls.Hour {
 		return calls.Hour{Start: start, State: state, Opened: true}
@@ -148,6 +148,7 @@ func TestWeeks(t *testing.T) {
 	type columns = map[string][]visitor.Slot
 	weekOf := func(names ...string) []string { return names }
 	first, second, third := firstWeek[0], weekOf("January 11", "January 12", "January 13", "January 14", "January 15"), weekOf("January 18", "January 19", "January 20", "January 21", "January 22")
+	const nine, monday = "9:00–10:00 AM", "2027-01-04T15:00:00Z"
 
 	for _, c := range []struct {
 		name     string
@@ -162,19 +163,23 @@ func TestWeeks(t *testing.T) {
 		{"none", nil, chicago, time.Time{}, workdays, nil, nil, false},
 		{"none to come", mixed[:2], chicago, time.Time{}, workdays, nil, nil, false},
 		{"none opened", []calls.Hour{closed}, chicago, time.Time{}, workdays, nil, nil, false},
-		{"a weekend not opened", append(open(day(1, 4, 9)), calls.Hour{Start: day(1, 9, 9), State: calls.Held}, calls.Hour{Start: day(1, 10, 9), State: calls.Scheduled}),
-			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot("9:00–10:00 AM", "2027-01-04T15:00:00Z")}}, true},
+		{"a weekend not bookable", append(open(day(1, 4, 9)), calls.Hour{Start: day(1, 9, 9), State: calls.Open}, hour(day(1, 10, 9), calls.Scheduled)),
+			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
+		{"a weekend gone", open(day(1, 4, 9), day(1, 9, 9)), chicago, day(1, 9, 9), workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
 		{"a weekend that has passed", open(noon.AddDate(0, 0, -2), noon.AddDate(0, 0, -1), day(1, 4, 9)),
-			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot("9:00–10:00 AM", "2027-01-04T15:00:00Z")}}, true},
-		{"every state", mixed, chicago, time.Time{}, workdays, [][]string{first, second, third}, columns{
-			"January 4":  {slot("9:00–10:00 AM", ""), slot("11:00 AM–12:00 PM", "2027-01-04T17:00:00Z")},
-			"January 5":  {slot("9:00–10:00 AM", ""), slot("10:00–11:00 AM", "")},
-			"January 6":  {slot("9:00–10:00 AM", "")},
-			"January 18": {slot("9:00–10:00 AM", "2027-01-18T15:00:00Z")},
+			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
+		{"every state", mixed, chicago, time.Time{}, workdays, [][]string{first, third}, columns{
+			"January 4":  {slot("11:00 AM–12:00 PM", "2027-01-04T17:00:00Z")},
+			"January 18": {slot(nine, "2027-01-18T15:00:00Z")},
 		}, true},
-		{"one gone", mixed[:4], chicago, day(1, 4, 11), workdays, [][]string{first}, columns{
-			"January 4": {slot("9:00–10:00 AM", ""), slot("11:00 AM–12:00 PM", "")},
-		}, false},
+		{"none bookable", mixed[4 : len(mixed)-1], chicago, time.Time{}, workdays, nil, nil, false},
+		{"weeks at the ends not bookable", []calls.Hour{hour(day(1, 4, 9), calls.Soon), hour(day(1, 12, 9), calls.Open), hour(day(1, 18, 9), calls.Held)},
+			chicago, time.Time{}, workdays, [][]string{second}, columns{"January 12": {slot(nine, "2027-01-12T15:00:00Z")}}, true},
+		{"several of one day", open(day(1, 4, 9), day(1, 4, 10), day(1, 5, 9)), chicago, time.Time{}, workdays, [][]string{first}, columns{
+			"January 4": {slot(nine, monday), slot("10:00–11:00 AM", "2027-01-04T16:00:00Z")}, "January 5": {slot(nine, "2027-01-05T15:00:00Z")},
+		}, true},
+		{"one gone", mixed[:4], chicago, day(1, 4, 11), workdays, nil, nil, false},
+		{"one gone of two", open(day(1, 4, 9), day(1, 4, 11)), chicago, day(1, 4, 11), workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
 		{"Monday is Tuesday", open(day(1, 4, 9)), tokyo, time.Time{}, workdays, [][]string{first}, columns{
 			"January 5": {slot("12:00–1:00 AM", "2027-01-04T15:00:00Z")},
 		}, true},
@@ -192,7 +197,6 @@ func TestWeeks(t *testing.T) {
 			}, true},
 		{"daylight saving begins", open(day(3, 12, 10), day(3, 22, 10)), chicago, time.Time{}, workdays, [][]string{
 			weekOf("March 8", "March 9", "March 10", "March 11", "March 12"),
-			weekOf("March 15", "March 16", "March 17", "March 18", "March 19"),
 			weekOf("March 22", "March 23", "March 24", "March 25", "March 26"),
 		}, columns{
 			"March 12": {slot("10:00–11:00 AM", "2027-03-12T16:00:00Z")},
@@ -400,7 +404,7 @@ func TestOriginsAndBodies(t *testing.T) {
 
 	// Only a POST is refused for where it comes from.
 	f.want(f.get(calendarPath+"?zone="+denver, header("Origin", "https://other.example.com")), visitor.StateCalendar,
-		calendar(denver, workdays, firstWeek, slots{"January 4": {free(start, denver)}, "January 5": {taken(b.Start, denver)}}))
+		calendar(denver, workdays, firstWeek, slots{"January 4": {free(start, denver)}}))
 
 	// None of all this counted against the one request the address has, and one
 	// without an Origin is taken.
@@ -480,7 +484,7 @@ func TestNothingOfThePastIsHeld(t *testing.T) {
 		f.open(january(5))
 		b := f.hold(january(4), "Dana")
 		f.start()
-		shown := calendar(denver, workdays, firstWeek, slots{"January 4": {taken(january(4), denver)}, "January 5": {free(january(5), denver)}})
+		shown := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}})
 		found := map[string]uint64{}
 		cost := func(name string, call func() *httptest.ResponseRecorder, state string, members data) {
 			f.want(call(), state, members)

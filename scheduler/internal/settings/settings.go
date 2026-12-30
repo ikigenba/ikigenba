@@ -30,7 +30,7 @@ const (
 	WantDays    = "two days from monday to sunday, the second not before the first, such as monday-friday"
 	WantZone    = "a time zone such as America/Chicago"
 	WantKey     = "the JSON key of a Google service account"
-	WantNotice  = "a whole number of hours from 0 to 1000000"
+	WantNotice  = "a whole number of days from 0 to 1000000"
 	WantCount   = "a whole number from 1 to 1000000"
 	WantSite    = "an https address without a port that ends with a slash, such as https://example.com/schedule/"
 )
@@ -46,14 +46,14 @@ var week = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "sat
 
 // Settings holds everything the owner might change, read once at start.
 type Settings struct {
-	DrainSeconds                                         int64
-	OwnerName, OwnerEmail, OwnerPhone, MeetURL           string
-	OpenHour, CloseHour                                  int
-	FirstDay, LastDay                                    time.Weekday
-	TimeZone, GoogleAccount                              string
-	GoogleKey                                            google.Key
-	NoticeHours, RequestsPerHour, MaxHolds, EmailsPerDay int
-	SiteURL                                              string
+	DrainSeconds                                        int64
+	OwnerName, OwnerEmail, OwnerPhone, MeetURL          string
+	OpenHour, CloseHour                                 int
+	FirstDay, LastDay                                   time.Weekday
+	TimeZone, GoogleAccount                             string
+	GoogleKey                                           google.Key
+	NoticeDays, RequestsPerHour, MaxHolds, EmailsPerDay int
+	SiteURL                                             string
 }
 
 // Owner is the owner as visitors see him.
@@ -89,7 +89,7 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"SCHEDULER_TIME_ZONE", WantZone, text(&s.TimeZone, validZone)},
 		{"SCHEDULER_GOOGLE_ACCOUNT", WantEmail, text(&s.GoogleAccount, ValidEmail)},
 		{"SCHEDULER_GOOGLE_KEY", WantKey, s.setKey},
-		{"SCHEDULER_NOTICE_HOURS", WantNotice, count(&s.NoticeHours, 0)},
+		{"SCHEDULER_NOTICE_DAYS", WantNotice, count(&s.NoticeDays, 0)},
 		{"SCHEDULER_REQUESTS_PER_HOUR", WantCount, count(&s.RequestsPerHour, 1)},
 		{"SCHEDULER_MAX_HOLDS", WantCount, count(&s.MaxHolds, 1)},
 		{"SCHEDULER_EMAILS_PER_DAY", WantCount, count(&s.EmailsPerDay, 1)},
@@ -251,7 +251,7 @@ func (s Settings) Drain() time.Duration {
 }
 
 // Notice is how far ahead an hour must be for a visitor to book it.
-func (s Settings) Notice() time.Duration { return time.Duration(s.NoticeHours) * time.Hour }
+func (s Settings) Notice() when.Notice { return when.Notice{Days: s.NoticeDays, Zone: s.Location()} }
 
 // SiteOrigin returns the origin of the owner's site, as a browser spells it.
 func (s Settings) SiteOrigin() string { return "https://" + siteHost(s.SiteURL) }

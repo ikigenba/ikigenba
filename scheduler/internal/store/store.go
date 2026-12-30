@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 // The states of a booking.
@@ -60,7 +61,7 @@ var (
 type Config struct {
 	Now                                     func() time.Time
 	Rand                                    io.Reader
-	Notice                                  time.Duration
+	Notice                                  when.Notice
 	RequestsPerHour, MaxHolds, EmailsPerDay int
 }
 
