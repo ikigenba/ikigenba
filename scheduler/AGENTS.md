@@ -2,7 +2,7 @@
 
 An app of the Ikigenba platform: someone who visits the owner's site schedules a video call with him, at `scheduler.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/scheduler.sock` on a host), behind the host's nginx. The owner opens hours on his screen or through an agent; a visitor picks one, gives a name and an email address, and confirms from an email within two hours; the call then goes on the owner's Google Calendar, the visitor gets an email with the link and a reminder the day before, and either side can cancel. The visitor is no guest on the owner's event, and Google sends them nothing; the scheduled email has links that add the call to a calendar of their own. Two people never get the same hour, which the database itself enforces.
 
-A visitor can book an open hour only when its date in the owner's zone, Central, is at least `SCHEDULER_NOTICE_DAYS` after today's there. That is 2, so never today or tomorrow in Central time. The rule applies when an hour is picked and when the details are sent; a hold made in time can still be confirmed and corrected after midnight, so that midnight takes nothing from a visitor halfway through. A visitor is shown only the hours that can be booked, while the owner's screen and the tools show every hour and its state.
+A visitor can book an open hour only when its date in the owner's zone, Central, is at least `SCHEDULER_NOTICE_DAYS` after today's there. That is 2, so never today or tomorrow in Central time. The rule applies when an hour is picked and when the details are sent; a hold made in time can still be confirmed and corrected after midnight, so that midnight takes nothing from a visitor halfway through. An hour a cancelled call or an ended hold frees comes back under the same rule. A visitor is shown only the hours that can be booked, while the owner's screen and the tools show every hour and its state.
 
 It is unlike the other apps in three ways. Its visitors are strangers with no credential: the manifest sets `guests = true`, and the calls under `/visitor/`, which the pages on the owner's own site make, are theirs, as are the old addresses that forward to those pages. Its owner's screen and tools are for one person, named by a setting, not for every signed-in user. And its pages wear the owner's own site's look, not the suite's style or chrome, so it has no banner, tools page or about screen.
 
@@ -12,7 +12,7 @@ It calls no sibling but telemetry, and outside the suite only Google: the owner'
 
 **The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the seven emails design names and no other: to the visitor, the one that asks them to confirm, the scheduled one, the reminder and the one for a call the owner cancelled; and to the owner, his notices of a call scheduled, moved and cancelled. The first two go again to an address that asks for another time. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
 
-**No Meet link ever appears in this repository, which is public, in a log or in a report**: a link lets anyone ask to join the owner's calls. That goes for the standing one, the secret `SCHEDULER_MEET_URL`, and as much for a call's own, which Google makes when the call is confirmed and `bookings.meet_url` keeps. The owner sees a call's own link only as the Join button of its event, never in the event's text or place. `SCHEDULER_MEET_URL` serves only the calls whose `bookings.meet_url` is empty, those made before each call got its own or while that change was undone, and it can go in a later release once the last of them is over and nobody will go back to a release that still requires it. Design, tests and fixtures use made-up ones, such as `https://meet.example.com/abc-defg-hij`.
+**No Meet link ever appears in this repository, which is public, in a log or in a report**: a link lets anyone ask to join the owner's calls. That goes for the standing one, the secret `SCHEDULER_MEET_URL`, and as much for a call's own, which Google makes when the call is confirmed and `bookings.meet_url` keeps. The owner sees a call's own link only as the Join button of its event, never in the event's text or place. `SCHEDULER_MEET_URL` serves only the calls whose `bookings.meet_url` is empty, those made before each call got its own or while that change was undone, so the standing link itself has to keep working until the last of them is over. It can go in a later release after that, once nobody will go back to a release that still requires it. Design, tests and fixtures use made-up ones, such as `https://meet.example.com/abc-defg-hij`.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql`, `0003_own_email.sql`, `0004_time_taken.sql`, `0005_fix.sql` and `0006_meet_link.sql`; all six have run on the owner's space and are frozen), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
@@ -122,13 +122,19 @@ Since the emails link to the owner's site:
 
 Two requests still get nginx's bare 502, and are left so: a `POST` of about 64 KB or more to an old address, sometimes, and a signed-out `/owner` address of about 4,000 characters or more. Neither changes anything, and no page or email leads to either.
 
+Since the notice is counted in days:
+
+- With the real notice the site shows no hour for today or tomorrow, Central time, and none that is booked. To be tested.
+
 Since each call has a Meet link of its own:
 
 - Two calls get two different links, and each call's is the same in its event's Join button, the scheduled email, the reminder and the calendar entries. To be tested.
 - The event holds no link in its text or its place. To be tested.
 - A hold whose event an earlier release made, with the standing link in its text and place, is confirmed with a link of its own, and the event loses the standing one from both. To be tested.
+- A call scheduled before keeps the standing link on its event. To be tested.
 - A call's event the owner moves keeps its link. To be tested.
-- Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. To be tested.
+- Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. On 2026-12-29 it did on a computer, with the link of a test event made with the scheduler's access before any release made one, while a made-up link did not. A call's own is to be tested, and no phone has been tried.
+- The owner joins from the event's Join button and lets in someone signed out of Google. To be tested, by the owner.
 
 To see that last one without troubling the owner, open the link in ordinary Chrome with a new, empty profile, on a virtual display (Xvfb); Meet refuses headless Chrome. Reaching that page is the proof. Never press Ask to join: it rings the owner. Never put the link on a command line that is logged, or in a report.
 
@@ -201,6 +207,8 @@ scheduler ships in the suite release: `devctl build <sha|tag>` builds it with ev
 
 **Undoing the release that first makes a link for each call** goes to the one before it and no further. That one runs on the database as it is, reads a call's own link and makes none, so every call already scheduled keeps its link, and the calls it schedules itself get the standing link, which they keep once the later release runs again. One case is to be looked at afterwards: a hold whose event the later release put on the calendar but Google gave no link. The earlier release schedules it with the standing link, which the owner's event then does not show.
 
+**Going back to release-128**, the last without that column, needs nothing more than that. Its notice is 48 hours, not days, under the name `SCHEDULER_NOTICE_HOURS`, which lifting the notice for a test then has to use. It sends the site the hours that can't be booked too, without an `id`, and the site's pages leave them out.
+
 **Going back to release-127**, the last that drew visitor pages, needs nothing more than that: it has the calls under `/visitor/`, runs on the database as it is, and its emails link to the site as this one's do. No link that was sent breaks, and a hold is corrected there as here.
 
 **Going back to release-126**, the one before the emails linked to the owner's site, needs nothing more than that either, as long as that release has the calls under `/visitor/`: the site's pages go on working, so every link already sent does. An email still waiting goes out with that release's links, which work there and are forwarded later. A browser keeps no forward.
@@ -211,7 +219,7 @@ scheduler ships in the suite release: `devctl build <sha|tag>` builds it with ev
 
 **Going back to release-124** needs nothing more than that. It runs on the database as it is and sends every email still waiting, with its own words; a scheduled email waiting to be sent again goes out as its email for an address that already has a time. The links in emails already sent keep working, those to the site by the pages that forward, but show that release's pages: a time that was taken before it was confirmed reads as cancelled, and a call that has started as not found.
 
-Before the first deploy the Google side is set up (see Google access). DKIM signing is on for the domain of the owner's account, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam. Then the owner opens his first hours; nothing is open until he does.
+Before the first deploy the Google side is set up (see Google access). DKIM signing is on for the domain of the owner's account, in the Workspace admin console, with its key in the domain's DNS; without it the emails are likelier to be taken for spam. Then the owner opens his first hours; nothing is open until he does. Nothing opens hours by itself later either, and the site tells a visitor who finds none that new times open next week, which is true only if he opens some.
 
 Visitors are given `michaelgreenly.dev/schedule`. A release whose emails link to pages there is deployed only once those pages are live and work with the release that is running.
 
@@ -266,6 +274,8 @@ The stand-in is the folder `~/.local/state/ikigenba/sandbox/<name>/apps/schedule
 
 A change to the calendar or to `refuse` shows after the next pass, within two minutes, or at once in what asks Google itself, such as a request for a time or Confirm. `meet` counts at once, also in a Confirm that is still waiting for its link. `gmail` alone shows only once an email is due, so ask for a time after writing it. The newest 50 emails are kept, and at most 50 events. `sandbox wipe` removes it all.
 
+No setting shifts the clock. To see midnight, build a `main` of your own inside the worktree that hands `cli.Run` a shifted `Now`, run it in place of the sandbox's binary, and never commit it. On 2026-12-29 the notice was seen so just before and after midnight Central, for visitors in Chicago, Tokyo and Auckland: the day fell away for all three at once, a time picked before and sent after was refused, and holds made before were confirmed and corrected after.
+
 The owner's screen and tools need a caller with the owner's email address, which the sandbox's own token does not have. The app's socket takes the caller from the headers nginx would set, so ask there, `<port>` from `sandbox ls`:
 
 ```
@@ -310,13 +320,16 @@ Seen with real events on 2026-12-29:
 - A patch repeated with the same request id keeps the event's link. One with a new request id replaces it, so an event that has a link is never asked for another.
 - An edit without `conferenceDataVersion` keeps the link, and so does moving the event.
 - The `createRequest` can be missing from an event that has its link, so the link itself is what counts.
+- A patch that asks for a link and sets `location` to null does both, and repeated it keeps the link.
+- A deleted event can still be read, with the status `cancelled` and its old link.
+- Meet's page for someone signed out says that Gemini will analyze the conversation unless the host turns that off. That is a setting of the owner's Google account, not of the scheduler.
 
 From Google's documentation, read on 2026-12-29, and not from a test of ours:
 
 - An insert or a patch without `conferenceDataVersion=1` ignores what it says of a conference.
 - A conference may be made only after the answer: its status is pending, then success or failure. A request with the id of the one before it is ignored, so after a failure a new id is needed.
-- A patch leaves a field it does not name as it is and deletes one set to null.
-- A deleted event can still be read, with the status `cancelled`, and its id still answers 409.
+- A patch leaves a field it does not name as it is.
+- The id of a deleted event still answers 409.
 
 ### Replacing the key
 

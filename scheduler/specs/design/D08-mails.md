@@ -10,7 +10,7 @@ The event's title and description are two templates of one text file, `event.txt
 
 Every link to a page leads to the owner's own site, at the address the setting `SCHEDULER_SITE_URL` gives, with the booking's secret after the `#`, which a browser sends to no website: the site's page reads it there and gives it to the scheduler alone (`D14-visitor-calls`). The Meet link and the Google and Outlook links below are the only others. Since an email is written when it is sent, one still waiting when a release changes has the links of the release that sends it, and either kind works: an old one is forwarded (`D09-pages`), and the site's pages need only the calls.
 
-The Meet link a visitor is given, in the emails and in the entry, is the call's own when it has one and the owner's standing link when it has none. Every call gets its own when it is confirmed (`D07-calls`); only one scheduled by a release that made none lacks it, and that call keeps the standing link in everything the visitor is sent.
+The Meet link a visitor is given, in the emails and in the entry, is the call's own when it has one and the owner's standing link when it has none. Every call gets its own when it is confirmed (`D07-calls`); only one scheduled by a release that made none lacks it, and that call keeps the standing link in everything the visitor is sent. It is not given one afterwards, which would put two links in the visitor's hands.
 
 ## The visitor's own calendar
 

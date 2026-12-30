@@ -25,7 +25,7 @@ An event that an earlier try put there and the owner has deleted since is his an
 
 A visitor who leaves the page does not stop what they started: closing a tab must not lose a call Google has already put on the calendar, nor read as Google failing.
 
-One lock covers every change to the calendar, confirming and removing alike, so an event is never removed while it is being confirmed. The wait it can cause is one Confirm, of at most 50 seconds with the wait for a Meet link in it (`D06-google`), for an app whose calls are a handful a day. A cancellation does not wait for it: only the removal of its event does.
+One lock covers every change to the calendar, confirming and removing alike, so an event is never removed while it is being confirmed. The wait it can cause is one Confirm, of at most 50 seconds with the wait for a Meet link in it (`D06-google`), for an app whose calls are a handful a day. A cancellation does not wait for it: only the removal of its event does, and with it the emails due in the same errands (below).
 
 ## Cancelling
 
@@ -62,6 +62,7 @@ A message Gmail refuses for what it is, such as an address it will not take, is 
 - **A call gets its Meet link when it is confirmed, not while the time is only held.** Many holds are never confirmed, and a hold puts nothing on the owner's calendar until then.
 - **No link, no call.** Scheduling with the standing link instead would send the visitor another link than the one on the owner's calendar, and leave some calls sharing one. The hold stands, so pressing again is enough.
 - **An event with the standing link in its text and place loses it at Confirm.** The release before this one wrote such events; a hold it left with one is confirmed here with a link of its own, and with both on the event the owner could wait in the wrong place.
+- **An event can outlive its hold in one narrow case, which is left so.** When the answer to an insert is lost, the hold ends, its event is removed as not there, and only then Google applies the insert, the event stays on the owner's calendar with no booking behind it. He can delete it; no visitor is told anything wrong.
 - **A moved event keeps its link**, and so does its call: Google leaves the link alone when an event is moved, and the scheduler changes nothing of a scheduled call's event.
 - **An event the owner deleted before a second Confirm ends the hold** (a change: the call was scheduled and the next pass cancelled it). Google goes on refusing the id of a deleted event, so the booking cannot have an event again, and scheduling it would send the visitor an email with a link and then one that takes it back.
 - **Only the cancel link or the owner cancels a call.** What a visitor does in a calendar of their own cancels nothing.
