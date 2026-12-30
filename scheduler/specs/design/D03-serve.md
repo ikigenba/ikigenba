@@ -1,6 +1,6 @@
 # D03-serve
 
-The serve path: from `cli.Run` with no arguments to the process being gone, and the route table with the identity each route takes. It is sessions' serve path with a guest side, as campaigns', and one piece of background work, the pass (`D07-calls`).
+The serve path: from `cli.Run` with no arguments to the process being gone, and the route table with the identity each route takes. It is sessions' serve path with a guest side, as campaigns', and two pieces of background work, the pass and the starting run (`D07-calls`).
 
 ## The start
 
@@ -12,7 +12,7 @@ Every request goes through appkit's `telemetry.Middleware`. Then, by path alone:
 
 ## Stopping
 
-When the context is done `Run` stops accepting, lets requests in progress and the engine's exchange in progress finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`). A request to campaigns is cut off at once, since the next start sends it again (`D15-tracking`). A Confirm still waiting for its Meet link can be cut off too: its hold stands, and pressing Confirm again goes on from the event already there.
+When the context is done `Run` stops accepting, lets requests in progress and the engine's exchanges in progress, an email on its way to Gmail among them, finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`). A request to campaigns is cut off at once, since the next start sends it again (`D15-tracking`). A Confirm still waiting for its Meet link can be cut off too: its hold stands, and pressing Confirm again goes on from the event already there.
 
 ## Recorded decisions
 
