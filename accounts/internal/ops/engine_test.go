@@ -206,7 +206,7 @@ func cloudErr(class cloud.Class) error {
 	return &cloud.Error{Service: "ec2", Operation: "fixture", Code: "fixture-code", Class: class}
 }
 
-// R-MGI1-RGH5 R-MHPY-587U R-SE00-KES3 R-MIXU-IZYJ R-MK5Q-WRP8 R-UGS4-7D6X
+// R-MGI1-RGH5 R-XGEV-CC2C R-SE00-KES3 R-MIXU-IZYJ R-MK5Q-WRP8 R-UGS4-7D6X
 func TestOperationSurface(t *testing.T) {
 	got := []string{
 		ops.StepAddress, ops.StepLaunch, ops.StepWaitRunning, ops.StepVolume, ops.StepWaitVolume,
@@ -227,7 +227,7 @@ func TestOperationSurface(t *testing.T) {
 	equal(t, ops.RecordSettle, time.Minute)
 	equal(t, ops.MaxGenerations, 3)
 	equal(t, ops.DataDevice, "/dev/sdf")
-	equal(t, ops.RecordTTL, 300)
+	equal(t, ops.RecordTTL, 60)
 	reasons := map[string]bool{}
 	for _, value := range []string{
 		ops.ReasonTerminated, ops.ReasonTimedOut, ops.ReasonRecordConflict, ops.ReasonMissing,

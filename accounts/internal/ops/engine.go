@@ -24,8 +24,13 @@ const (
 	MaxBackoff        = 5 * time.Minute
 	MaxGenerations    = 3
 	DataDevice        = "/dev/sdf"
-	RecordTTL         = 300
-	RecordSettle      = time.Minute
+	// RecordTTL is in seconds. The owner's rule is 900 for a record at a zone's
+	// apex and 60 for one on a subdomain, and accounts writes only subdomain
+	// names. A minute bounds how long a resolver keeps a stale address. A delete
+	// uses the TTL read from the record, so records at another TTL still delete.
+	RecordTTL = 60
+	// RecordSettle is Route 53's propagation bound, not the TTL above.
+	RecordSettle = time.Minute
 )
 
 // Operation steps.
