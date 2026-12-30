@@ -33,6 +33,24 @@ func TestCleanArchivesAPI(t *testing.T) {
 	if err := backup.CleanArchives(t.Context(), client.env(), configuredFileStore(t, t.TempDir()), "crm", writtenArchive); err != nil {
 		t.Fatal(err)
 	}
+
+	// The context reaches both the listing and each deletion.
+	const key = "host/crm/2026-01-02T03:04:05Z.tar.zst"
+	for page, want := range map[int]string{-1: "s3://bucket/host/crm/: context canceled", 0: archiveURI(key) + ": context canceled"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		client := &archiveCloud{t: t, keys: []string{key}, pageSize: 1, onPage: func(int) error {
+			cancel()
+			return nil
+		}}
+		if page < 0 {
+			cancel()
+		}
+		err := backup.CleanArchives(ctx, client.env(), configuredFileStore(t, t.TempDir()), "crm", writtenArchive)
+		cancel()
+		if !errors.Is(err, context.Canceled) || err.Error() != want || len(client.keys) != 1 {
+			t.Errorf("canceled clean-up = %v, want %q; left %q", err, want, client.keys)
+		}
+	}
 }
 
 func TestCleanArchivesRecognizesOnlyExactArchiveNames(t *testing.T) {
@@ -175,6 +193,12 @@ func TestCleanArchivesDeletesExactlyTheOldArchives(t *testing.T) {
 					folder + stamp(31*day) + ".tar.zst",
 					folder + stamp(30*day+time.Nanosecond) + ".tar.zst",
 				}
+				// Ages past the range of a duration in nanoseconds count too.
+				farOlder := folder + written.AddDate(-400, 0, 0).Format(time.RFC3339Nano) + ".tar.zst"
+				farNewer := folder + written.AddDate(400, 0, 0).Format(time.RFC3339Nano) + ".tar.zst"
+				if year > 400 {
+					old = append(old, farOlder)
+				}
 				if year == 9998 {
 					old = append(old, folder+"0002-01-02T03:04:05Z.tar.zst")
 				}
@@ -203,6 +227,9 @@ func TestCleanArchivesDeletesExactlyTheOldArchives(t *testing.T) {
 					"my space/sbx-2/" + directory + "/" + ancient + ".tar.zst",
 					"sbx/" + directory + "/" + ancient + ".tar.zst",
 					directory + "/" + ancient + ".tar.zst",
+				}
+				if year < 9000 {
+					kept = append(kept, farNewer)
 				}
 				if year == 2 {
 					kept = append(kept, folder+"9998-01-02T03:04:05Z.tar.zst")
@@ -238,6 +265,44 @@ func TestCleanArchivesDeletesExactlyTheOldArchives(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestCleanArchivesTakesTheDirectoryLiterally(t *testing.T) {
+	// R-7CVO-AQZP R-3KOH-C227
+	const old = "/2026-01-02T03:04:05Z.tar.zst"
+	for directory, decoded := range map[string]string{"hos%74": "host", "snapshots%2Fcrm": "snapshots/crm", "a%20b": "a b"} {
+		for _, prefix := range []string{"s3://bucket/my space/s%62x", "s3://bucket/my%20space/sbx/"} {
+			for _, everything := range []bool{false, true} {
+				store := configuredFileStore(t, t.TempDir())
+				if err := store.Set("backup.s3_uri", prefix); err != nil {
+					t.Fatal(err)
+				}
+				other, literal := "my space/sbx/"+decoded+old, "my space/sbx/"+directory+old
+				client := &archiveCloud{t: t, keys: []string{other, literal}, everything: everything}
+				if err := backup.CleanArchives(t.Context(), client.env(), store, directory, writtenArchive); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{other, literal}
+				if everything {
+					want = []string{other}
+				}
+				if !reflect.DeepEqual(client.keys, want) {
+					t.Errorf("%s under %s deleted %q, left %q, want %q", directory, prefix, client.deletes, client.keys, want)
+				}
+				if listing := strings.TrimSuffix(prefix, "/") + "/" + directory + "/"; !reflect.DeepEqual(client.listings, []string{listing}) {
+					t.Errorf("%s listed %q, want %q", directory, client.listings, listing)
+				}
+			}
+		}
+	}
+	store := configuredFileStore(t, t.TempDir())
+	if err := store.Set("backup.s3_uri", "s3://bucket/my space/s%62x"); err != nil {
+		t.Fatal(err)
+	}
+	client := &archiveCloud{t: t, keys: []string{"my space/sbx/a b" + old}}
+	if err := backup.CleanArchives(t.Context(), client.env(), store, "a b", writtenArchive); err != nil || len(client.keys) != 0 {
+		t.Errorf("encoded prefix = %v, left %q", err, client.keys)
 	}
 }
 
@@ -382,8 +447,11 @@ func (client *archiveCloud) env() cloud.Env {
 	}}
 }
 
-func (client *archiveCloud) ListChildren(_ context.Context, prefix string, visit func(cloud.Object) error) error {
+func (client *archiveCloud) ListChildren(ctx context.Context, prefix string, visit func(cloud.Object) error) error {
 	client.listings = append(client.listings, prefix)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	parsed, err := url.Parse(prefix)
 	if err != nil || !strings.HasSuffix(prefix, "/") {
 		return fmt.Errorf("invalid prefix %q", prefix)
@@ -411,7 +479,10 @@ func (client *archiveCloud) ListChildren(_ context.Context, prefix string, visit
 	return nil
 }
 
-func (client *archiveCloud) DeleteObject(_ context.Context, uri string) error {
+func (client *archiveCloud) DeleteObject(ctx context.Context, uri string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if uri != client.visiting {
 		client.t.Errorf("deleted %q while visiting %q", uri, client.visiting)
 	}

@@ -31,10 +31,12 @@ func CleanArchives(ctx context.Context, cloudEnv cloud.Env, store config.Store, 
 		return fmt.Errorf("invalid archive name %q", written)
 	}
 	folder := strings.TrimSuffix(prefix, "/") + "/" + directory + "/"
-	parsedFolder, err := url.Parse(folder)
+	parsedPrefix, err := url.Parse(strings.TrimSuffix(prefix, "/") + "/")
 	if err != nil {
 		return err
 	}
+	// The directory is a literal name: "a%20b" must not reach the archives of "a b".
+	keyPath := parsedPrefix.Path + directory + "/"
 	if cloudEnv.Open == nil {
 		return errors.New("clean archives: cloud access is not configured")
 	}
@@ -47,10 +49,10 @@ func CleanArchives(ctx context.Context, cloudEnv cloud.Env, store config.Store, 
 	listErr := client.ListChildren(ctx, folder, func(object cloud.Object) error {
 		// The listing's URIs are canonical; the configured prefix need not be.
 		parsed, err := url.Parse(object.URI)
-		if err != nil || parsed.Host != parsedFolder.Host {
+		if err != nil || parsed.Host != parsedPrefix.Host {
 			return nil
 		}
-		name, below := strings.CutPrefix(parsed.Path, parsedFolder.Path)
+		name, below := strings.CutPrefix(parsed.Path, keyPath)
 		if !below {
 			return nil
 		}
