@@ -3,6 +3,7 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -52,6 +53,7 @@ func TestRegenerateRendersDiscoveredDatabases(t *testing.T) {
 		"sync-interval: 1s\n" +
 		"socket:\n  enabled: true\n  path: '" + filepath.ToSlash(filepath.Join(root, "var/run/litestream.sock")) + "'\n  permissions: 0600\n" +
 		"retention:\n  enabled: true\n" +
+		defaultCompaction +
 		"dbs:\n" +
 		"  - path: '" + filepath.ToSlash(filepath.Join(root, "var/opt/ikigenba/alpha/state/nested/alpha.db")) + "'\n" +
 		"    replica:\n      url: 's3://backups.example/hosts/example/alpha/'\n      force-path-style: true\n" +
@@ -78,9 +80,155 @@ func TestRegenerateEmptyDatabaseSequence(t *testing.T) {
 		"sync-interval: 5s\n" +
 		"socket:\n  enabled: true\n  path: '" + filepath.ToSlash(filepath.Join(root, "var/run/litestream.sock")) + "'\n  permissions: 0600\n" +
 		"retention:\n  enabled: true\n" +
+		defaultCompaction +
 		"dbs: []\n"
 	if got := readLitestream(t, root); got != want {
 		t.Fatalf("litestream.yml = %q, want %q", got, want)
+	}
+}
+
+// defaultCompaction is what the unset prune and merge periods generate.
+const defaultCompaction = "l0-retention-check-interval: 300s\nlevels:\n  - interval: 300s\n  - interval: 1800s\n  - interval: 10800s\n"
+
+func compactionFixture(t *testing.T, periods map[string]string) (string, config.Store) {
+	t.Helper()
+	root, store := regenerationFixture(t)
+	values := map[string]string{
+		"aws.region":                 "us-east-2",
+		"backup.s3_uri":              "s3://ikigenba.dev/sbx/",
+		"backup.service_db_seconds":  "86400",
+		"backup.service_wal_seconds": "300",
+	}
+	for key, value := range periods {
+		values[key] = value
+	}
+	for key, value := range values {
+		if err := store.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, store
+}
+
+func TestRegenerateWritesWholeFile(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		periods map[string]string
+		want    string
+	}{
+		{
+			// R-AWST-7UJY
+			name: "defaults",
+			want: "region: 'us-east-2'\nsnapshot:\n  interval: 86400s\n  retention: 216000s\nsync-interval: 300s\nsocket:\n  enabled: true\n  path: '<root>/var/run/litestream.sock'\n  permissions: 0600\nretention:\n  enabled: true\nl0-retention-check-interval: 300s\nlevels:\n  - interval: 300s\n  - interval: 1800s\n  - interval: 10800s\ndbs:\n  - path: '<root>/var/opt/ikigenba/crm/state/crm.db'\n    replica:\n      url: 's3://ikigenba.dev/sbx/crm/'\n      force-path-style: true\n",
+		},
+		{
+			// R-AY0P-LMAN
+			name: "configured",
+			periods: map[string]string{
+				"backup.service_db_seconds":        "3601",
+				"backup.service_wal_seconds":       "5",
+				"backup.service_wal_prune_seconds": "60",
+				"backup.service_wal_merge_seconds": "20,600",
+			},
+			want: "region: 'us-east-2'\nsnapshot:\n  interval: 3601s\n  retention: 9002.5s\nsync-interval: 5s\nsocket:\n  enabled: true\n  path: '<root>/var/run/litestream.sock'\n  permissions: 0600\nretention:\n  enabled: true\nl0-retention-check-interval: 60s\nlevels:\n  - interval: 20s\n  - interval: 600s\ndbs:\n  - path: '<root>/var/opt/ikigenba/crm/state/crm.db'\n    replica:\n      url: 's3://ikigenba.dev/sbx/crm/'\n      force-path-style: true\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, store := compactionFixture(t, test.periods)
+			writeService(t, root, "crm", "[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n")
+			if changed, err := backup.Regenerate(context.Background(), host.Env{Root: root}, store); err != nil || !changed {
+				t.Fatalf("Regenerate() = %v, %v, want true, nil", changed, err)
+			}
+			want := strings.ReplaceAll(test.want, "<root>", filepath.ToSlash(root))
+			if got := readLitestream(t, root); got != want {
+				t.Fatalf("litestream.yml =\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+func TestRegenerateCompactionPeriods(t *testing.T) {
+	// R-AT54-2JBV R-AUD0-GB2K
+	const (
+		defaultPrune = "l0-retention-check-interval: 300s\n"
+		defaultMerge = "levels:\n  - interval: 300s\n  - interval: 1800s\n  - interval: 10800s\n"
+	)
+	for _, test := range []struct {
+		name  string
+		prune *string
+		merge *string
+		want  string
+	}{
+		{name: "both absent", want: defaultPrune + defaultMerge},
+		{name: "both empty", prune: stringPointer(""), merge: stringPointer(""), want: defaultPrune + defaultMerge},
+		{name: "prune alone", prune: stringPointer("0060"), want: "l0-retention-check-interval: 60s\n" + defaultMerge},
+		{name: "merge alone", merge: stringPointer("0060,0600"), want: defaultPrune + "levels:\n  - interval: 60s\n  - interval: 600s\n"},
+		{name: "smallest", prune: stringPointer("1"), merge: stringPointer("1"), want: "l0-retention-check-interval: 1s\nlevels:\n  - interval: 1s\n"},
+		{name: "largest", prune: stringPointer("9223372036"), merge: stringPointer("9223372036"), want: "l0-retention-check-interval: 9223372036s\nlevels:\n  - interval: 9223372036s\n"},
+		{
+			name: "eight levels", merge: stringPointer("1,2,3,4,5,6,7,8"),
+			want: defaultPrune + "levels:\n  - interval: 1s\n  - interval: 2s\n  - interval: 3s\n  - interval: 4s\n  - interval: 5s\n  - interval: 6s\n  - interval: 7s\n  - interval: 8s\n",
+		},
+	} {
+		for _, database := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/database=%v", test.name, database), func(t *testing.T) {
+				periods := map[string]string{}
+				if test.prune != nil {
+					periods["backup.service_wal_prune_seconds"] = *test.prune
+				}
+				if test.merge != nil {
+					periods["backup.service_wal_merge_seconds"] = *test.merge
+				}
+				root, store := compactionFixture(t, periods)
+				if database {
+					writeService(t, root, "crm", "[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n")
+				}
+				if changed, err := backup.Regenerate(context.Background(), host.Env{Root: root}, store); err != nil || !changed {
+					t.Fatalf("Regenerate() = %v, %v, want true, nil", changed, err)
+				}
+				if got := readLitestream(t, root); !strings.Contains(got, "\n"+test.want+"dbs:") {
+					t.Fatalf("litestream.yml = %q; want %q before dbs", got, test.want)
+				}
+			})
+		}
+	}
+}
+
+func TestRegenerateRejectsCompactionPeriods(t *testing.T) {
+	// R-AUD0-GB2K
+	either := []string{"0", "-1", "+1", "1.5", "300s", "9223372037", "18446744073709551616", " 300", "1_0"}
+	for key, values := range map[string][]string{
+		"backup.service_wal_prune_seconds": append([]string{"300,1800"}, either...),
+		"backup.service_wal_merge_seconds": append([]string{
+			"300,", ",300", "300,,1800", "300, 1800", "300,300", "1800,300", "0,300", "1,2,3,4,5,6,7,8,9", "300,9223372037", ",",
+		}, either...),
+	} {
+		for _, value := range values {
+			for _, existing := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s=%s/existing=%v", key, value, existing), func(t *testing.T) {
+					root, store := compactionFixture(t, map[string]string{key: value})
+					file := filepath.Join(root, "etc/litestream.yml")
+					if existing {
+						if err := os.WriteFile(file, []byte("old configuration\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					changed, err := backup.Regenerate(context.Background(), host.Env{Root: root}, store)
+					if err == nil || changed || !strings.Contains(err.Error(), key) {
+						t.Fatalf("Regenerate() = %v, %v, want false and error naming %s", changed, err, key)
+					}
+					if !existing {
+						if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("litestream.yml was created: %v", err)
+						}
+						return
+					}
+					if got := readLitestream(t, root); got != "old configuration\n" {
+						t.Fatalf("configuration changed to %q", got)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -168,6 +316,7 @@ func TestRegenerateAcceptsBucketWithUserinfoOrPort(t *testing.T) {
 				"sync-interval: 5s\n" +
 				"socket:\n  enabled: true\n  path: '" + filepath.ToSlash(filepath.Join(root, "var/run/litestream.sock")) + "'\n  permissions: 0600\n" +
 				"retention:\n  enabled: true\n" +
+				defaultCompaction +
 				"dbs:\n" +
 				"  - path: '" + filepath.ToSlash(filepath.Join(root, "var/opt/ikigenba/notes/state/notes.db")) + "'\n" +
 				"    replica:\n      url: '" + prefix + "notes/'\n      force-path-style: true\n"

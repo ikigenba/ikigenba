@@ -37,6 +37,8 @@ type s3API interface {
 	GetObject(context.Context, *awss3.GetObjectInput, ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
 	PutObject(context.Context, *awss3.PutObjectInput, ...func(*awss3.Options)) (*awss3.PutObjectOutput, error)
 	ListObjectsV2(context.Context, *awss3.ListObjectsV2Input, ...func(*awss3.Options)) (*awss3.ListObjectsV2Output, error)
+	DeleteObject(context.Context, *awss3.DeleteObjectInput, ...func(*awss3.Options)) (*awss3.DeleteObjectOutput, error)
+	CopyObject(context.Context, *awss3.CopyObjectInput, ...func(*awss3.Options)) (*awss3.CopyObjectOutput, error)
 }
 
 type ssmAPI interface {
@@ -268,32 +270,137 @@ func (c *client) ListObjects(ctx context.Context, prefix string) ([]cloud.Object
 	}
 	var objects []cloud.Object
 	for {
-		output, listErr := c.s3.ListObjectsV2(ctx, input)
-		if listErr != nil {
-			return nil, &operationError{operation: "list S3 objects", cause: listErr}
+		page, next, err := c.listPage(ctx, input)
+		if err != nil {
+			return nil, err
 		}
-		if output == nil {
-			return nil, errors.New("list S3 objects: invalid response")
-		}
-		for _, object := range output.Contents {
-			if object.Key == nil || object.Size == nil || object.LastModified == nil {
-				return nil, errors.New("list S3 objects: invalid response")
-			}
-			objects = append(objects, cloud.Object{
-				URI:      canonicalS3URI(location.bucket, *object.Key),
-				Size:     *object.Size,
-				Modified: *object.LastModified,
-			})
-		}
-		if !awssdk.ToBool(output.IsTruncated) {
+		objects = append(objects, page...)
+		if next == nil {
 			return objects, nil
 		}
-		if output.NextContinuationToken == nil || *output.NextContinuationToken == "" ||
-			(input.ContinuationToken != nil && *output.NextContinuationToken == *input.ContinuationToken) {
-			return nil, errors.New("list S3 objects: invalid response")
-		}
-		input.ContinuationToken = output.NextContinuationToken
+		input.ContinuationToken = next
 	}
+}
+
+func (c *client) ListChildren(ctx context.Context, prefix string, visit func(cloud.Object) error) error {
+	location, err := parseS3URI(prefix, false)
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		return errors.New("invalid s3 URI: prefix does not end in /")
+	}
+	input := &awss3.ListObjectsV2Input{
+		Bucket:    awssdk.String(location.bucket),
+		Prefix:    awssdk.String(location.key),
+		Delimiter: awssdk.String("/"),
+	}
+	own := canonicalS3URI(location.bucket, location.key)
+	for {
+		page, next, err := c.listPage(ctx, input)
+		if err != nil {
+			return err
+		}
+		for _, object := range page {
+			if object.URI == own {
+				continue
+			}
+			if err := visit(object); err != nil {
+				return err
+			}
+		}
+		if next == nil {
+			return nil
+		}
+		input.ContinuationToken = next
+	}
+}
+
+// listPage returns one validated page and the token of the page after it,
+// which is nil when there is none.
+func (c *client) listPage(ctx context.Context, input *awss3.ListObjectsV2Input) ([]cloud.Object, *string, error) {
+	output, err := c.s3.ListObjectsV2(ctx, input)
+	if err != nil {
+		return nil, nil, &operationError{operation: "list S3 objects", cause: err}
+	}
+	if output == nil {
+		return nil, nil, errors.New("list S3 objects: invalid response")
+	}
+	objects := make([]cloud.Object, 0, len(output.Contents))
+	for _, object := range output.Contents {
+		if object.Key == nil || object.Size == nil || object.LastModified == nil {
+			return nil, nil, errors.New("list S3 objects: invalid response")
+		}
+		objects = append(objects, cloud.Object{
+			URI:      canonicalS3URI(awssdk.ToString(input.Bucket), *object.Key),
+			Size:     *object.Size,
+			Modified: *object.LastModified,
+		})
+	}
+	if !awssdk.ToBool(output.IsTruncated) {
+		return objects, nil, nil
+	}
+	next := awssdk.ToString(output.NextContinuationToken)
+	if next == "" || next == awssdk.ToString(input.ContinuationToken) {
+		return nil, nil, errors.New("list S3 objects: invalid response")
+	}
+	return objects, &next, nil
+}
+
+func (c *client) DeleteObject(ctx context.Context, uri string) error {
+	location, err := parseS3URI(uri, true)
+	if err != nil {
+		return err
+	}
+	if _, err := c.s3.DeleteObject(ctx, &awss3.DeleteObjectInput{
+		Bucket: awssdk.String(location.bucket),
+		Key:    awssdk.String(location.key),
+	}); err != nil {
+		return &operationError{operation: "delete S3 object", cause: err}
+	}
+	return nil
+}
+
+func (c *client) CopyObject(ctx context.Context, source, destination string) error {
+	from, err := parseS3URI(source, true)
+	if err != nil {
+		return err
+	}
+	to, err := parseS3URI(destination, true)
+	if err != nil {
+		return err
+	}
+	output, err := c.s3.CopyObject(ctx, &awss3.CopyObjectInput{
+		Bucket:     awssdk.String(to.bucket),
+		Key:        awssdk.String(to.key),
+		CopySource: awssdk.String(copySource(from)),
+	})
+	if err != nil {
+		var apiError interface{ ErrorCode() string }
+		if errors.As(err, &apiError) && apiError.ErrorCode() == "NoSuchKey" {
+			return &operationError{operation: "copy S3 object: not found", cause: err, sentinel: cloud.ErrNotFound}
+		}
+		return &operationError{operation: "copy S3 object", cause: err}
+	}
+	// The SDK takes an empty 200 answer for success; only an ETag proves a copy.
+	if output == nil || output.CopyObjectResult == nil || awssdk.ToString(output.CopyObjectResult.ETag) == "" {
+		return errors.New("copy S3 object: invalid response")
+	}
+	return nil
+}
+
+// copySource URL-encodes the source's name, which the SDK leaves to its caller.
+func copySource(source s3Location) string {
+	var encoded strings.Builder
+	encoded.WriteString(source.bucket + "/")
+	for _, b := range []byte(source.key) {
+		if 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || strings.IndexByte("-._~/", b) >= 0 {
+			encoded.WriteByte(b)
+		} else {
+			fmt.Fprintf(&encoded, "%%%02X", b)
+		}
+	}
+	return encoded.String()
 }
 
 func (c *client) ReadSecrets(ctx context.Context, parameter string) (map[string]string, error) {

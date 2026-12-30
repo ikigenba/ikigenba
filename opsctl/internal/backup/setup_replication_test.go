@@ -15,7 +15,7 @@ import (
 )
 
 func TestSetupReplicationAPIAndSharedService(t *testing.T) {
-	// R-JLOW-YJOY R-8QV7-053Z
+	// R-JLOW-YJOY R-ARX7-ORL6
 	requireSetupReplicationAPI(backup.SetupReplication)
 	root, store := regenerationFixture(t)
 	writeService(t, root, "alpha", "[database]\nengine = \"sqlite\"\npath = \"state/alpha.db\"\n")

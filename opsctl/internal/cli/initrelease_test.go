@@ -310,6 +310,15 @@ func (initSecretClient) PutObject(context.Context, string, io.Reader) error {
 func (initSecretClient) ListObjects(context.Context, string) ([]cloud.Object, error) {
 	return nil, errors.New("unexpected object list")
 }
+func (initSecretClient) ListChildren(context.Context, string, func(cloud.Object) error) error {
+	return errors.New("unexpected object list")
+}
+func (initSecretClient) DeleteObject(context.Context, string) error {
+	return errors.New("unexpected object delete")
+}
+func (initSecretClient) CopyObject(context.Context, string, string) error {
+	return errors.New("unexpected object copy")
+}
 
 func TestInitReleasedDisabledAndInactiveAppsAreNotRestarted(t *testing.T) {
 	// R-VDVO-T2OF

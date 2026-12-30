@@ -53,7 +53,7 @@ func TestPrepareAndPublishEnvironmentForDataOnlyService(t *testing.T) {
 	}
 }
 
-// R-T787-GQP5 R-T8G3-UIFU R-5RIZ-EOX9
+// R-T787-GQP5 R-T8G3-UIFU R-6Y8V-PI3D
 func TestPerAppEnvironmentSecretsAndValidation(t *testing.T) {
 	for _, test := range []struct {
 		name     string

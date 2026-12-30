@@ -33,6 +33,8 @@ type fakeS3 struct {
 	get      func(context.Context, *awss3.GetObjectInput) (*awss3.GetObjectOutput, error)
 	put      func(context.Context, *awss3.PutObjectInput) (*awss3.PutObjectOutput, error)
 	list     func(context.Context, *awss3.ListObjectsV2Input) (*awss3.ListObjectsV2Output, error)
+	delete   func(context.Context, *awss3.DeleteObjectInput) (*awss3.DeleteObjectOutput, error)
+	copy     func(context.Context, *awss3.CopyObjectInput) (*awss3.CopyObjectOutput, error)
 }
 
 func (fake *fakeS3) GetObject(ctx context.Context, input *awss3.GetObjectInput, _ ...func(*awss3.Options)) (*awss3.GetObjectOutput, error) {
@@ -54,6 +56,20 @@ func (fake *fakeS3) ListObjectsV2(ctx context.Context, input *awss3.ListObjectsV
 		panic("unexpected ListObjectsV2")
 	}
 	return fake.list(ctx, input)
+}
+
+func (fake *fakeS3) DeleteObject(ctx context.Context, input *awss3.DeleteObjectInput, _ ...func(*awss3.Options)) (*awss3.DeleteObjectOutput, error) {
+	if fake.delete == nil {
+		panic("unexpected DeleteObject")
+	}
+	return fake.delete(ctx, input)
+}
+
+func (fake *fakeS3) CopyObject(ctx context.Context, input *awss3.CopyObjectInput, _ ...func(*awss3.Options)) (*awss3.CopyObjectOutput, error) {
+	if fake.copy == nil {
+		panic("unexpected CopyObject")
+	}
+	return fake.copy(ctx, input)
 }
 
 func (fake *fakeS3) CreateMultipartUpload(ctx context.Context, in *awss3.CreateMultipartUploadInput, _ ...func(*awss3.Options)) (*awss3.CreateMultipartUploadOutput, error) {

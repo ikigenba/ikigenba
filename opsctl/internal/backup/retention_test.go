@@ -11,7 +11,7 @@ import (
 )
 
 func TestRegenerateSnapshotRetention(t *testing.T) {
-	// R-8QV7-053Z
+	// R-ARX7-ORL6
 	for _, test := range []struct {
 		name      string
 		period    *string
@@ -81,7 +81,7 @@ func TestRegenerateSnapshotRetention(t *testing.T) {
 				if !strings.Contains(configuration, "\nretention:\n  enabled: true\n") {
 					t.Fatalf("retention is not enabled: %s", configuration)
 				}
-				for _, forbidden := range []string{"l0-retention", "credential", "access-key", "secret-key"} {
+				for _, forbidden := range []string{"l0-retention:", "credential", "access-key", "secret-key"} {
 					if strings.Contains(configuration, forbidden) {
 						t.Fatalf("configuration contains %q: %s", forbidden, configuration)
 					}

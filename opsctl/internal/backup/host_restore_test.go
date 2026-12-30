@@ -637,6 +637,22 @@ func (client *restoreCloud) ListObjects(_ context.Context, prefix string) ([]clo
 	return append([]cloud.Object(nil), client.objects...), nil
 }
 
+func (client *restoreCloud) ListChildren(ctx context.Context, prefix string, visit func(cloud.Object) error) error {
+	objects, err := client.ListObjects(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	return visitChildren(objects, prefix, visit)
+}
+
+func (*restoreCloud) DeleteObject(context.Context, string) error {
+	panic("unexpected DeleteObject")
+}
+
+func (*restoreCloud) CopyObject(context.Context, string, string) error {
+	panic("unexpected CopyObject")
+}
+
 func (*restoreCloud) ReadSecrets(context.Context, string) (map[string]string, error) {
 	return nil, errors.New("unexpected secret read")
 }

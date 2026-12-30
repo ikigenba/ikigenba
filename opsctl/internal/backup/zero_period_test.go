@@ -12,13 +12,14 @@ import (
 )
 
 func TestZeroPeriodsConfigureReplicationWithoutRunningBackups(t *testing.T) {
-	// R-8TAZ-ROLD
+	// R-AZ8L-ZE1C
 	for _, test := range []struct {
-		name   string
-		period *string
+		name       string
+		period     *string
+		compaction *string
 	}{
 		{name: "absent"},
-		{name: "empty", period: stringPointer("")},
+		{name: "empty", period: stringPointer(""), compaction: stringPointer("")},
 		{name: "zero", period: stringPointer("0")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -41,6 +42,13 @@ func TestZeroPeriodsConfigureReplicationWithoutRunningBackups(t *testing.T) {
 					}
 				}
 			}
+			if test.compaction != nil {
+				for _, key := range []string{"backup.service_wal_prune_seconds", "backup.service_wal_merge_seconds"} {
+					if err := store.Set(key, *test.compaction); err != nil {
+						t.Fatalf("Set(%q): %v", key, err)
+					}
+				}
+			}
 			writeService(t, root, "notes", "app = \"notes\"\n")
 
 			changed, err := backup.Regenerate(context.Background(), host.Env{Root: root}, store)
@@ -50,6 +58,7 @@ func TestZeroPeriodsConfigureReplicationWithoutRunningBackups(t *testing.T) {
 			wantConfiguration := "region: 'us-west-2'\nsnapshot:\n  retention: 216000s\n" +
 				"socket:\n  enabled: true\n  path: '" + filepath.ToSlash(filepath.Join(root, "var/run/litestream.sock")) + "'\n  permissions: 0600\n" +
 				"retention:\n  enabled: true\n" +
+				"l0-retention-check-interval: 300s\nlevels:\n  - interval: 300s\n  - interval: 1800s\n  - interval: 10800s\n" +
 				"dbs: []\n"
 			if got := readLitestream(t, root); got != wantConfiguration {
 				t.Fatalf("litestream.yml = %q, want %q", got, wantConfiguration)

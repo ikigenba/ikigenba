@@ -27,6 +27,18 @@ func (minimalClient) ListObjects(_ context.Context, prefix string) ([]cloud.Obje
 	return []cloud.Object{{URI: prefix}}, nil
 }
 
+func (minimalClient) ListChildren(_ context.Context, prefix string, visit func(cloud.Object) error) error {
+	return visit(cloud.Object{URI: prefix + "child"})
+}
+
+func (minimalClient) DeleteObject(_ context.Context, uri string) error {
+	return errors.New("delete " + uri)
+}
+
+func (minimalClient) CopyObject(_ context.Context, source, destination string) error {
+	return errors.New("copy " + source + " to " + destination)
+}
+
 func (minimalClient) ReadSecrets(_ context.Context, parameter string) (map[string]string, error) {
 	return map[string]string{"parameter": parameter}, nil
 }
@@ -47,7 +59,7 @@ func TestEnvFields(t *testing.T) {
 }
 
 func TestClientMethods(t *testing.T) {
-	// R-5P36-N5FV
+	// R-6X0Z-BQCO
 	var client cloud.Client = minimalClient{}
 	ctx := context.Background()
 	reader, err := client.GetObject(ctx, "s3://bucket/key")
@@ -64,6 +76,20 @@ func TestClientMethods(t *testing.T) {
 	objects, err := client.ListObjects(ctx, "s3://bucket/")
 	if err != nil || len(objects) != 1 || objects[0].URI != "s3://bucket/" {
 		t.Fatalf("ListObjects = (%v, %v)", objects, err)
+	}
+	var children []string
+	err = client.ListChildren(ctx, "s3://bucket/", func(object cloud.Object) error {
+		children = append(children, object.URI)
+		return nil
+	})
+	if err != nil || len(children) != 1 || children[0] != "s3://bucket/child" {
+		t.Fatalf("ListChildren visited %v, err = %v", children, err)
+	}
+	if err := client.DeleteObject(ctx, "s3://bucket/key"); err == nil || err.Error() != "delete s3://bucket/key" {
+		t.Fatalf("DeleteObject = %v", err)
+	}
+	if err := client.CopyObject(ctx, "s3://bucket/from", "s3://bucket/to"); err == nil || err.Error() != "copy s3://bucket/from to s3://bucket/to" {
+		t.Fatalf("CopyObject = %v", err)
 	}
 	secrets, err := client.ReadSecrets(ctx, "/param")
 	if err != nil || secrets["parameter"] != "/param" {
@@ -84,7 +110,7 @@ func TestObjectFields(t *testing.T) {
 }
 
 func TestErrorSentinels(t *testing.T) {
-	// R-AOUN-W2JU
+	// R-6Y8V-PI3D R-AOUN-W2JU
 	missing := cloud.ErrNotFound
 	collision := cloud.ErrAlreadyExists
 	if missing == nil || collision == nil {

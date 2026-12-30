@@ -461,6 +461,42 @@ func (client *hostCLICloud) ListObjects(_ context.Context, prefix string) ([]clo
 	return objects, nil
 }
 
+func (client *hostCLICloud) ListChildren(ctx context.Context, prefix string, visit func(cloud.Object) error) error {
+	objects, err := client.ListObjects(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	return visitChildren(objects, prefix, visit)
+}
+
+func (client *hostCLICloud) DeleteObject(_ context.Context, uri string) error {
+	delete(client.objects, uri)
+	return nil
+}
+
+func (client *hostCLICloud) CopyObject(_ context.Context, source, destination string) error {
+	data, ok := client.objects[source]
+	if !ok {
+		return cloud.ErrNotFound
+	}
+	client.objects[destination] = data
+	return nil
+}
+
+// visitChildren visits, in order, the objects directly below prefix.
+func visitChildren(objects []cloud.Object, prefix string, visit func(cloud.Object) error) error {
+	for _, object := range objects {
+		name, below := strings.CutPrefix(object.URI, prefix)
+		if !below || name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		if err := visit(object); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (*hostCLICloud) ReadSecrets(context.Context, string) (map[string]string, error) {
 	panic("unexpected ReadSecrets")
 }

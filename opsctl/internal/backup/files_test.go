@@ -655,6 +655,49 @@ func (*fileCloud) ListObjects(context.Context, string) ([]cloud.Object, error) {
 	panic("unexpected ListObjects")
 }
 
+func (client *fileCloud) ListChildren(_ context.Context, prefix string, visit func(cloud.Object) error) error {
+	client.mu.Lock()
+	objects := make([]cloud.Object, 0, len(client.objects))
+	for uri, data := range client.objects {
+		objects = append(objects, cloud.Object{URI: uri, Size: int64(len(data))})
+	}
+	client.mu.Unlock()
+	sort.Slice(objects, func(i, j int) bool { return objects[i].URI < objects[j].URI })
+	return visitChildren(objects, prefix, visit)
+}
+
+func (client *fileCloud) DeleteObject(_ context.Context, uri string) error {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	delete(client.objects, uri)
+	return nil
+}
+
+func (client *fileCloud) CopyObject(_ context.Context, source, destination string) error {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	data, ok := client.objects[source]
+	if !ok {
+		return cloud.ErrNotFound
+	}
+	client.objects[destination] = data
+	return nil
+}
+
+// visitChildren visits, in order, the objects directly below prefix.
+func visitChildren(objects []cloud.Object, prefix string, visit func(cloud.Object) error) error {
+	for _, object := range objects {
+		name, below := strings.CutPrefix(object.URI, prefix)
+		if !below || name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		if err := visit(object); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (*fileCloud) ReadSecrets(context.Context, string) (map[string]string, error) {
 	panic("unexpected ReadSecrets")
 }

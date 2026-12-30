@@ -25,6 +25,10 @@ import (
 const (
 	litestreamPath = "etc/litestream.yml"
 	maximumSeconds = uint64(math.MaxInt64 / int64(time.Second))
+
+	defaultPruneSeconds = "300"
+	defaultMergeSeconds = "300,1800,10800"
+	maximumMergeLevels  = 8
 )
 
 type replicationSettings struct {
@@ -32,6 +36,8 @@ type replicationSettings struct {
 	prefix           string
 	databaseInterval string
 	walInterval      string
+	pruneInterval    string
+	mergeIntervals   []string
 }
 
 type databaseService struct {
@@ -176,6 +182,14 @@ func readReplicationSettings(store config.Store) (replicationSettings, error) {
 	if err != nil {
 		return replicationSettings{}, err
 	}
+	settings.pruneInterval, err = prunePeriod(store)
+	if err != nil {
+		return replicationSettings{}, err
+	}
+	settings.mergeIntervals, err = mergePeriods(store)
+	if err != nil {
+		return replicationSettings{}, err
+	}
 	return settings, nil
 }
 
@@ -193,31 +207,88 @@ func requiredSetting(store config.Store, key string) (string, error) {
 	return value, nil
 }
 
-func replicationPeriod(store config.Store, key string) (string, error) {
+// optionalSetting returns fallback when key is absent or empty.
+func optionalSetting(store config.Store, key, fallback string) (string, error) {
 	value, err := store.Get(key)
-	if err != nil {
-		if errors.Is(err, config.ErrNotSet) {
-			return "", nil
-		}
+	if err != nil && !errors.Is(err, config.ErrNotSet) {
 		return "", fmt.Errorf("read %s: %w", key, err)
 	}
-	if value == "" || value == "0" {
-		return "", nil
+	if value == "" {
+		return fallback, nil
 	}
-	seconds, err := strconv.ParseUint(value, 10, 64)
+	return value, nil
+}
+
+func replicationPeriod(store config.Store, key string) (string, error) {
+	value, err := optionalSetting(store, key, "0")
 	if err != nil {
-		if errors.Is(err, strconv.ErrRange) {
-			return "", fmt.Errorf("%s: must not exceed %d whole seconds", key, maximumSeconds)
-		}
-		return "", fmt.Errorf("%s: must be decimal whole seconds", key)
+		return "", err
+	}
+	seconds, err := wholeSeconds(key, value)
+	if err != nil || seconds == 0 {
+		return "", err
+	}
+	return litestreamDuration(seconds), nil
+}
+
+func prunePeriod(store config.Store) (string, error) {
+	const key = "backup.service_wal_prune_seconds"
+	value, err := optionalSetting(store, key, defaultPruneSeconds)
+	if err != nil {
+		return "", err
+	}
+	seconds, err := wholeSeconds(key, value)
+	if err != nil {
+		return "", err
 	}
 	if seconds == 0 {
-		return "", nil
+		return "", fmt.Errorf("%s: must be at least 1 whole second", key)
 	}
-	if seconds > maximumSeconds {
-		return "", fmt.Errorf("%s: must not exceed %d whole seconds", key, maximumSeconds)
+	return litestreamDuration(seconds), nil
+}
+
+// mergePeriods returns one period for each Litestream level from 1 up.
+func mergePeriods(store config.Store) ([]string, error) {
+	const key = "backup.service_wal_merge_seconds"
+	value, err := optionalSetting(store, key, defaultMergeSeconds)
+	if err != nil {
+		return nil, err
 	}
-	return strconv.FormatUint(seconds, 10) + "s", nil
+	entries := strings.Split(value, ",")
+	if len(entries) > maximumMergeLevels {
+		return nil, fmt.Errorf("%s: must not hold more than %d periods", key, maximumMergeLevels)
+	}
+	intervals := make([]string, 0, len(entries))
+	var previous uint64
+	for _, entry := range entries {
+		seconds, err := wholeSeconds(key, entry)
+		if err != nil {
+			return nil, err
+		}
+		if seconds <= previous {
+			return nil, fmt.Errorf("%s: each period must be positive and greater than the one before it", key)
+		}
+		intervals = append(intervals, litestreamDuration(seconds))
+		previous = seconds
+	}
+	return intervals, nil
+}
+
+func wholeSeconds(key, value string) (uint64, error) {
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, fmt.Errorf("%s: must be decimal whole seconds", key)
+	}
+	if err != nil || seconds > maximumSeconds {
+		return 0, fmt.Errorf("%s: must not exceed %d whole seconds", key, maximumSeconds)
+	}
+	return seconds, nil
+}
+
+// litestreamDuration carries the unit because Litestream reads a bare number
+// as nanoseconds.
+func litestreamDuration(seconds uint64) string {
+	return strconv.FormatUint(seconds, 10) + "s"
 }
 
 func validateS3Prefix(prefix string) error {
@@ -281,6 +352,10 @@ func renderConfiguration(root string, settings replicationSettings, services []d
 	configuration.WriteString(yamlString(path.Join(root, "/var/run/litestream.sock")))
 	configuration.WriteString("\n  permissions: 0600\n")
 	configuration.WriteString("retention:\n  enabled: true\n")
+	configuration.WriteString("l0-retention-check-interval: " + settings.pruneInterval + "\nlevels:\n")
+	for _, interval := range settings.mergeIntervals {
+		configuration.WriteString("  - interval: " + interval + "\n")
+	}
 	if len(services) == 0 {
 		configuration.WriteString("dbs: []\n")
 		return []byte(configuration.String())

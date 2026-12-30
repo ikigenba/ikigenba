@@ -338,6 +338,18 @@ func (*backupCLICloud) ListObjects(context.Context, string) ([]cloud.Object, err
 	panic("unexpected ListObjects")
 }
 
+func (*backupCLICloud) ListChildren(context.Context, string, func(cloud.Object) error) error {
+	panic("unexpected ListChildren")
+}
+
+func (*backupCLICloud) DeleteObject(context.Context, string) error {
+	panic("unexpected DeleteObject")
+}
+
+func (*backupCLICloud) CopyObject(context.Context, string, string) error {
+	panic("unexpected CopyObject")
+}
+
 func (*backupCLICloud) ReadSecrets(context.Context, string) (map[string]string, error) {
 	panic("unexpected ReadSecrets")
 }

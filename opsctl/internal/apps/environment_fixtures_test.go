@@ -22,6 +22,18 @@ func (*installCloudClient) ListObjects(context.Context, string) ([]cloud.Object,
 	panic("unexpected ListObjects")
 }
 
+func (*installCloudClient) ListChildren(context.Context, string, func(cloud.Object) error) error {
+	panic("unexpected ListChildren")
+}
+
+func (*installCloudClient) DeleteObject(context.Context, string) error {
+	panic("unexpected DeleteObject")
+}
+
+func (*installCloudClient) CopyObject(context.Context, string, string) error {
+	panic("unexpected CopyObject")
+}
+
 func (client *installCloudClient) ReadSecrets(ctx context.Context, parameter string) (map[string]string, error) {
 	if client.readSecrets == nil {
 		panic("unexpected ReadSecrets")

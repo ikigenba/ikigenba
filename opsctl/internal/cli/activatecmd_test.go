@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -221,6 +222,26 @@ func (c *transitionCloud) PutObject(_ context.Context, key string, r io.Reader) 
 }
 func (c *transitionCloud) ListObjects(context.Context, string) ([]cloud.Object, error) {
 	return nil, nil
+}
+func (c *transitionCloud) ListChildren(_ context.Context, prefix string, visit func(cloud.Object) error) error {
+	objects := make([]cloud.Object, 0, len(c.objects))
+	for uri, data := range c.objects {
+		objects = append(objects, cloud.Object{URI: uri, Size: int64(len(data))})
+	}
+	sort.Slice(objects, func(i, j int) bool { return objects[i].URI < objects[j].URI })
+	return visitChildren(objects, prefix, visit)
+}
+func (c *transitionCloud) DeleteObject(_ context.Context, uri string) error {
+	delete(c.objects, uri)
+	return nil
+}
+func (c *transitionCloud) CopyObject(_ context.Context, source, destination string) error {
+	data, ok := c.objects[source]
+	if !ok {
+		return cloud.ErrNotFound
+	}
+	c.objects[destination] = data
+	return nil
 }
 func (c *transitionCloud) ReadSecrets(_ context.Context, name string) (map[string]string, error) {
 	c.f.secretsCalls++
@@ -714,7 +735,7 @@ func TestActivateGeneratedConfigurationsAndReloads(t *testing.T) {
 		if servicesBytes != wantServices {
 			t.Fatalf("services %q", servicesBytes)
 		}
-		wantLitestream := "region: 'region'\nsnapshot:\n  retention: 216000s\nsocket:\n  enabled: true\n  path: '" + filepath.Join(f.root, "var/run/litestream.sock") + "'\n  permissions: 0600\nretention:\n  enabled: true\ndbs: []\n"
+		wantLitestream := "region: 'region'\nsnapshot:\n  retention: 216000s\nsocket:\n  enabled: true\n  path: '" + filepath.Join(f.root, "var/run/litestream.sock") + "'\n  permissions: 0600\nretention:\n  enabled: true\nl0-retention-check-interval: 300s\nlevels:\n  - interval: 300s\n  - interval: 1800s\n  - interval: 10800s\ndbs: []\n"
 		if got := f.read("etc/litestream.yml"); got != wantLitestream {
 			t.Fatalf("litestream %q want %q", got, wantLitestream)
 		}
