@@ -138,12 +138,12 @@ Since each call has a Meet link of its own:
 - A call scheduled before keeps the standing link on its event. Passed on 2026-12-29: the event of a call still to come was the same after the deploy of release-130 as before it.
 - A call's event the owner moves keeps its link. To be tested.
 - Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. On 2026-12-29 it did on a computer, with the link of a test event made with the scheduler's access before any release made one, while a made-up link did not. A call's own did too, on a computer, the same day on release-130. No phone has been tried.
-- The owner books a call, joins it from the Join button of its event in his calendar, and lets in someone signed out of Google. To be tested, by the owner.
+- The owner books a call, joins it from the Join button of its event in his calendar, and lets in someone signed out of Google. On 2026-12-30 he held a test call, joined from his phone as the host and from another laptop as the guest, and reported that it worked; he did not say whether the guest was signed out, or that he used the Join button.
 
 Since a call keeps the tracking link it came from, with a test id of campaigns' and an address the owner controls:
 
-- A call scheduled from a browser that opened the id's link shows against the id once confirmed, and as cancelled once cancelled, and `list_times` names the id. To be tested.
-- A call scheduled without a code goes as before, and campaigns hears nothing of it. To be tested.
+- A call scheduled from a browser that opened the id's link shows against the id once confirmed, and as cancelled once cancelled, and `list_times` names the id. Passed on 2026-12-30 on release-133, a correction of the details before confirming included.
+- A call scheduled without a code goes as before, and campaigns hears nothing of it. Passed on 2026-12-30 on release-133.
 
 To see the signed-out visitor reach the Join page without troubling the owner, open the link in ordinary Chrome with a new, empty profile, on a virtual display (Xvfb); Meet refuses headless Chrome. Reaching that page is the proof. Never press Ask to join: it rings the owner. Never put the link on a command line that is logged, or in a report.
 
