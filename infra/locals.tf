@@ -6,10 +6,12 @@ locals {
   # The AMI is the newest AL2023 arm64 (Graviton) image, read from AWS's
   # public SSM parameter at plan time (launch.tf), so an apply after AWS
   # publishes a new image moves the template to it.
-  ami_parameter      = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
-  instance_type      = "t4g.medium"
-  root_volume_gb     = 80
-  backup_expiry_days = 30
+  ami_parameter  = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+  instance_type  = "t4g.medium"
+  root_volume_gb = 80
+  # A multipart upload to the backup bucket left unfinished is aborted after
+  # this many days. Nothing there expires by age (backups.tf).
+  backup_abort_days = 7
   # The monthly cost budget only notifies; it never stops or changes anything.
   budget_monthly_usd = 125
   budget_email       = "mgreenly+295229566359@gmail.com"

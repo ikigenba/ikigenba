@@ -53,17 +53,21 @@ resource "aws_s3_bucket_policy" "backups" {
   })
 }
 
+# No rule deletes an object, by age or otherwise: a database that has not
+# changed for a month has one snapshot, and an age rule would delete it.
+# litestream and opsctl delete their own old backups. Only the parts of
+# uploads that never finished, which no listing shows, are cleared here.
 resource "aws_s3_bucket_lifecycle_configuration" "backups" {
   bucket = aws_s3_bucket.backups.id
 
   rule {
-    id     = "expire"
+    id     = "abort-unfinished-uploads"
     status = "Enabled"
 
     filter {}
 
-    expiration {
-      days = local.backup_expiry_days
+    abort_incomplete_multipart_upload {
+      days_after_initiation = local.backup_abort_days
     }
   }
 }
