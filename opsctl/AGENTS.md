@@ -30,6 +30,8 @@ opsctl runs on a space's host, as root, from the release it belongs to: `/opt/ik
 
 **Never run `litestream reset` and never delete a `.<db>-litestream` directory on a host**, except in "Starting a replica afresh" below, where the replica is empty first. litestream then takes its place from level 0 of the replica alone. When level 0 ends below another level, new changes get numbers an older snapshot already covers, and a later restore silently returns old data. litestream's own log line advises exactly this, "Run 'litestream reset <db>' or delete the .sqlite-litestream directory and restart": do not follow it. `opsctl restore` also replaces that directory, but first brings level 0 up to the newest number or refuses.
 
+**Never run `litestream sync` by hand on a host whose apps are running.** In litestream 0.5.17, a sync request that waits or has a timeout can drop the lock that protects changes not yet shipped. The next change can then be missing from the replica until the next daily snapshot, and a restore in between succeeds without it. Nothing is logged. `opsctl retire` runs it only after stopping the apps, with litestream stopped right after.
+
 **Repairing a database that logs "LTX file is missing".** Its replica has lost the level-0 files litestream resumes from, so nothing new is shipped. The repair puts one file back, with litestream running and nothing restarted. The example is `crm`, whose database is `state/crm.db`, on a space whose `backup.s3_uri` is `s3://ikigenba.dev/sbx/`; `opsctl config get backup.s3_uri` and `opsctl config get aws.region` give the host's values.
 
 1. Find the databases that log it; `db=` names each. Repair one at a time.
