@@ -6,6 +6,8 @@ opsctl has no version of its own: it belongs to the suite release it was unpacke
 
 A command the host's state refuses, such as removing a group that still has members, exits 4 with one line naming the case and no usage hint. Only the group, user and domain commands refuse this way (D20, D21, D23), all through the one refusal type D20 declares; `cli` recognizes the refusal by its type and nothing else.
 
+A command that succeeds is silent on stderr. The exception is a diagnostic another requirement gives it, for a lesser failure that leaves its product whole: a backup that was written still succeeds when old archives could not be deleted, and says so in one line (D12, D13).
+
 ## REQUIREMENTS
 
 - R-N211-TYS0: The top-level grammar MUST be `opsctl [options] <command> [arguments]`, accepting exactly the options `-h`/`--help` and `-V`/`--version` before the command and no other top-level options.
@@ -19,7 +21,7 @@ A command the host's state refuses, such as removing a group that still has memb
 - R-ENLY-EGT2: Any invocation that would dispatch to a command's action with `Deps.EUID` not equal to 0 MUST write the single line `opsctl: must run as root` to stderr, write nothing to stdout, and exit 3 without reading or writing any host file, invoking an external command, or making a network request; help and version are exempt.
 - R-ND05-9WG9: `--help`, `-h`, `--version`, `-V`, `version`, and `<command> --help` MUST succeed with `Deps.EUID` not equal to 0.
 - R-EQ1R-60AG: The first line of every diagnostic `opsctl` writes to stderr MUST begin with `opsctl: `; any further detail MUST follow exactly one empty line, with output from another program quoted by prefixing every line with `> ` and opsctl-authored detail unprefixed; usage text MUST never be written to stderr.
-- R-NGNU-F7OC: On success a command MUST write nothing to stderr.
+- R-4PE3-GW8W: A command that exits 0 MUST write nothing to stderr, except the exact diagnostic another requirement prescribes for a command that succeeds, as D12 R-7HR9-TTYH and D13 R-9961-PWIL do for a failed clean-up of old archives; a successful command for which no requirement prescribes one MUST leave stderr empty.
 - R-CS9P-PFDI: When the action of a `group`, `user` or `domain` command (D20, D21, D23) returns an error that `errors.As` matches as `*accounts.RefusedError` (D20), `Run` MUST write exactly `opsctl: `, that `RefusedError`'s `Reason`, and LF to stderr, write nothing to stdout, and return 4; this requirement governs such an error in place of R-VW8X-AM1W, so no `host.CommandError` detail is written even when the error also contains one. An error from any other command's action, even one that `errors.As` matches as `*accounts.RefusedError`, MUST NOT be handled by this requirement; it keeps that command's own error contract. `Run` MUST return 4 in no other case than a refusal from a `group`, `user` or `domain` action.
 
 - R-ER9N-JS15: Command stdout MUST contain only the command product (values, lists, or reports), without decoration, colour, or progress output; report findings, including unsuccessful findings, MUST remain on stdout, while an operation failure MUST explain its reason on stderr without copying report findings.
