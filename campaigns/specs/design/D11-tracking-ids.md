@@ -59,6 +59,7 @@ While the previous release runs, an id no piece points at leads to the homepage 
 - **A visit is kept when its campaign is deleted**, and the member's first one is told then too. It used to be refused.
 - **Marks are not carried over as told.** Members already marked are told once more by the first sweep, which repairs any event lost before.
 - **Departure from the repository's rule that callers use an addition in the next release.** candidates' `tracking_id.opened` and merged ids, campaigns' use of both, and the scheduler's calls to campaigns ship in one release. Every mix of old and new works: an older candidates ignores the event, which is then not sent again, and answers without merged ids, an older campaigns leaves the scheduler's calls waiting, and an older scheduler calls nobody.
+- **What a later release removes.** The route `/t/` (`D06-links`), once the owner's site will not go back to the page that forwards there. The column `pieces.token`, once nobody will go back to a release from before `0004_tracking_ids.sql`: campaigns still writes it and reads it, for the merge list and in `Reconcile`, so one release stops that and the next drops the column.
 - **Departure from `shape/`, Bounded work:** `Reconcile` looks over the campaigns for a destination without a page row in one statement. Campaigns are made by hand, a few a year.
 
 ## REQUIREMENTS

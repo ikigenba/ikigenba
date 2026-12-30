@@ -53,7 +53,7 @@ The tracking page of the owner's site tells a visit itself and goes where the an
 
 ## Unknown codes
 
-A code that matches nothing is kept (`D11-tracking-ids`), so that a misprinted letter shows. Anyone can send one, so writing them is limited in memory before the store is asked to: 20 an hour from one address, a /64 counting as one, and 500 an hour in all. The limiter so holds at most 500 addresses. Past a limit the visitor's answer is the same and nothing is written. A real code is never limited, since every visit counts. A restart begins a new hour.
+A code that matches nothing is kept (`D11-tracking-ids`), so that a misprinted letter shows. Anyone can send one, so writing them is limited in memory before the store is asked to: 20 an hour from one address, a /64 counting as one, and 500 an hour in all. The limiter so holds at most 500 addresses. Past a limit the visitor's answer is the same and nothing is written. A real code is never limited, since every visit counts. A restart begins a new hour. The limit is on the database alone: each request is still recorded in the trail, so a flood can fill the writer's queue, and what finds it full goes to standard error, a line each, instead of to telemetry. That is accepted: no line holds a code or an address, and in the sandbox such a flood lost no visit.
 
 ## What a request holds
 

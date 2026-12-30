@@ -30,6 +30,7 @@ One window of ids, visits, calls or codes; the ids merged into one business, as 
 - **Visits and calls are tools of their own**, since an answer pages one list (`shape/`, Listing).
 - **One shape for an id wherever it is answered**, so a list needs no second call to see where a link leads.
 - **An id that names a deleted campaign's piece is answered, and so is a list of that campaign's ids.** The other tools answer a deleted campaign as one that never was.
+- **An id with neither a candidate nor a label is refused with the general sentence of `invalid`**, which doesn't say what is missing. Accepted, since the tool's description does.
 - **Agents see visitors' addresses here, as in `engagement`.** Codes, addresses and referring pages are product, given to a signed-in caller, and stay out of the trail (`D09-trail`).
 
 ## REQUIREMENTS

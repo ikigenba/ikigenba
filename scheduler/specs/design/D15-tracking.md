@@ -31,6 +31,7 @@ A telling run holds one telling and one answer. A lookup holds at most the codes
 
 - **A plain call over the socket, not a tool of campaigns' and not the bus.** A tool needs a signed-in user, which a visitor is not. The bus drops an event it can't deliver for some minutes and doesn't say so, and a call lost that way would never be counted.
 - **The scheduler uses campaigns' two calls in the release that brings them** (departure from the repository's rule that callers use an addition in the next release). Every mix works: an older campaigns has no such call, so the calls wait untold until it does, and an older scheduler sends nothing. Nothing a visitor meets depends on either.
+- **Some calls are not counted, and that is accepted.** The site's page remembers a code for 90 days, in the visitor's browser alone. Safari may forget it after about 7 days without a visit to the site, and a visitor who schedules in another browser brings none. Such a call goes as any other, without a code.
 - **The telling is a run of its own**, beside the pass and the errands, so a campaigns that hangs holds up no email and no removal of an event.
 - **A failure ends only that call's turn.** One that campaigns can't take must not keep the others from being told.
 - **A stop doesn't wait for campaigns.** The call stays untold and the next start tells it, so a restart is no slower for it.
