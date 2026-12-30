@@ -33,7 +33,7 @@ func TestRestoreSourceContracts(t *testing.T) {
 		t.Fatalf("RestoreStep = %+v", step)
 	}
 
-	// R-7SGY-55MP
+	// R-FD65-SYZ1
 	report := backup.RestoreReport{Steps: []backup.RestoreStep{step}}
 	steps := append([]backup.RestoreStep(nil), report.Steps...)
 	if len(steps) != 1 || steps[0].Name != "source" {
@@ -139,7 +139,7 @@ func TestRestoreNewestSourceWhenAtIsNil(t *testing.T) {
 }
 
 func TestRestorePreworkflowValidationHasNoSourceStepOrEffects(t *testing.T) {
-	// R-1YID-WH7A R-7SGY-55MP R-G7FZ-2AO2 R-DK7F-CAV0
+	// R-1YID-WH7A R-FD65-SYZ1 R-G7FZ-2AO2 R-DK7F-CAV0
 	tests := []struct {
 		name    string
 		service string
@@ -263,7 +263,7 @@ func TestRestoreMissingSourceReportsOneFailedStepWithoutMutation(t *testing.T) {
 }
 
 func TestRestoreRejectsInvalidSourceBeforeHostChanges(t *testing.T) {
-	// R-0RN4-UC7N R-D97F-184Q R-G7FZ-2AO2 R-7SGY-55MP
+	// R-0RN4-UC7N R-D97F-184Q R-G7FZ-2AO2 R-FD65-SYZ1
 	tests := []struct {
 		name       string
 		members    []restoreMember

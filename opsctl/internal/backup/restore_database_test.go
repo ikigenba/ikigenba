@@ -53,7 +53,7 @@ func TestRestoreDatabaseRequiresRegionBeforeHostOrCloudAccess(t *testing.T) {
 }
 
 func TestRestoreDatabaseLifecycleUsesIndependentHistoryAndOrdersStarts(t *testing.T) {
-	// R-7Q15-DM5B R-G3DH-43HI R-FZPR-YS9F R-G4LD-HV87 R-G564-8MHS R-7IPR-2ZP5 R-D97F-184Q
+	// R-FLPG-HD5W R-G3DH-43HI R-FZPR-YS9F R-G4LD-HV87 R-G564-8MHS R-FPD5-MODZ R-D97F-184Q
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	writeFile(t, root, "opt/notes/etc/manifest.toml", "app = \"notes\"\n[database]\nengine = \"sqlite\"\npath = \"state/nested/app.db\"\n", 0600)
@@ -111,6 +111,7 @@ func TestRestoreDatabaseLifecycleUsesIndependentHistoryAndOrdersStarts(t *testin
 	replica := "s3://bucket/host/notes/?region=eu-west-1"
 	destination := filepath.Join(root, "var/opt/ikigenba/notes/state/nested/app.db")
 	wantEvents := []string{
+		"litestream ltx -level all -json " + replica,
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
@@ -132,7 +133,7 @@ func TestRestoreDatabaseLifecycleUsesIndependentHistoryAndOrdersStarts(t *testin
 }
 
 func TestRestoreDatabaseAtRequestsInstantAndReportsRequestedTime(t *testing.T) {
-	// R-7Q15-DM5B
+	// R-FLPG-HD5W
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -173,6 +174,7 @@ func TestRestoreDatabaseStartsLitestreamWhenConfigurationUnchanged(t *testing.T)
 		return nil
 	})
 	wantEvents := []string{
+		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
@@ -194,7 +196,7 @@ func TestRestoreDatabaseStartsLitestreamWhenConfigurationUnchanged(t *testing.T)
 }
 
 func TestRestoreDatabaseRemovesStaleSidecarsBeforeLitestream(t *testing.T) {
-	// R-7Q15-DM5B
+	// R-FLPG-HD5W
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -218,7 +220,7 @@ func TestRestoreDatabaseRemovesStaleSidecarsBeforeLitestream(t *testing.T) {
 }
 
 func TestRestoreDatabaseMissingSnapshotStopsAtFailedDatabaseStep(t *testing.T) {
-	// R-7OT8-ZUEM R-G7FZ-2AO2 R-7SGY-55MP
+	// R-FMXC-V4WL R-G7FZ-2AO2 R-FD65-SYZ1
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -276,7 +278,7 @@ func TestRestoreDatabaseRejectsNonSQLiteBeforeRegenerationOrStarts(t *testing.T)
 }
 
 func TestRestoreDatabaseOwnershipFailurePreventsLaterLifecycle(t *testing.T) {
-	// R-7IPR-2ZP5
+	// R-FPD5-MODZ
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -293,7 +295,7 @@ func TestRestoreDatabaseOwnershipFailurePreventsLaterLifecycle(t *testing.T) {
 }
 
 func TestRestoreDatabaseOwnershipUsesSymbolicArchiveMemberWithoutManifestApp(t *testing.T) {
-	// R-7IPR-2ZP5
+	// R-FPD5-MODZ
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {

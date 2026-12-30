@@ -84,7 +84,7 @@ func assertServiceStageGone(t *testing.T, root string) {
 	}
 }
 func TestServiceRestoreStreamsAndPublishesSameFiles(t *testing.T) {
-	// R-92IH-604Y R-0YYJ-4YNT R-94Y9-XJMC R-11EB-WI57 R-99TV-GML4 R-12M8-A9VW
+	// R-FT0U-RZM2 R-0YYJ-4YNT R-94Y9-XJMC R-11EB-WI57 R-99TV-GML4 R-12M8-A9VW
 	for _, snapshot := range []bool{false, true} {
 		t.Run(fmt.Sprint(snapshot), func(t *testing.T) {
 			root := t.TempDir()
@@ -305,7 +305,7 @@ type serviceHeaderCapture struct{ header *[512]byte }
 func (w *serviceHeaderCapture) Write(p []byte) (int, error) { copy(w.header[:], p); return len(p), nil }
 
 func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
-	// R-0YYJ-4YNT R-11EB-WI57 R-99TV-GML4 R-92IH-604Y
+	// R-0YYJ-4YNT R-11EB-WI57 R-99TV-GML4 R-FT0U-RZM2
 	for _, kind := range []string{"stage creation", "stage write", "cancellation", "zstd start", "zstd exit", "secrets", "activation marker", "stop", "replica", "files", "environment", "db", "litestream", "start", "callback"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
@@ -325,7 +325,7 @@ func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
 			case "stop":
 				base.failCommand = "systemctl stop ikigenba-notes.socket"
 			case "replica":
-				base.failCommand = "litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"
+				base.failErr = errors.New("injected replica failure")
 			case "db":
 				base.failCommand = "litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + " s3://bucket/host/notes/?region=us-east-2"
 			case "start":
@@ -358,7 +358,14 @@ func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
 			}
 			before := restoreTreeSnapshot(t, root)
 			var executed, returned bool
+			listings := 0
 			report, err := backup.Restore(ctx, host.Env{Root: root, Execute: func(ctx context.Context, c host.Command) (host.Result, error) {
+				if kind == "replica" && c.Name == "litestream" {
+					// The first listing passes; the one after the stop fails.
+					if listings++; listings == 2 {
+						base.failCommand = restoreCommandText(c)
+					}
+				}
 				if c.Name != "zstd" {
 					return base.execute(ctx, c)
 				}

@@ -47,7 +47,7 @@ func restoreReleaseFixture(t *testing.T, root string, released, database bool) r
 }
 
 func TestRestoreReleaseEnvironmentAndFreshUnitLifecycle(t *testing.T) {
-	// R-GSZD-5A23 R-D7ZI-NGE1 R-JN5C-EV22 R-JOD8-SMSR R-FZPR-YS9F R-G4LD-HV87 R-G5T9-VMYW R-G3DH-43HI R-GAOV-EPXO R-7NLC-M2NX R-TLV0-1ZLH
+	// R-GSZD-5A23 R-D7ZI-NGE1 R-JN5C-EV22 R-JOD8-SMSR R-FZPR-YS9F R-G4LD-HV87 R-G5T9-VMYW R-G3DH-43HI R-GAOV-EPXO R-FO59-8WNA R-TLV0-1ZLH
 	for _, released := range []bool{false, true} {
 		for _, database := range []bool{false, true} {
 			t.Run(map[bool]string{false: "fresh", true: "released"}[released]+map[bool]string{false: "opaque", true: "database"}[database], func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestRestoreReleaseEnvironmentAndFreshUnitLifecycle(t *testing.T) {
 						if got := string(readHostRestoreFile(t, root, "etc/litestream.yml")); got != "prior configuration\n" {
 							t.Fatalf("configuration changed before recovery: %q", got)
 						}
-						if !stopped {
+						if command.Args[0] == "restore" && !stopped {
 							t.Fatal("recovery while Litestream running")
 						}
 					}
@@ -410,7 +410,7 @@ func TestRestoreReleaseSettingsFailuresPrecedeUnits(t *testing.T) {
 }
 
 func TestRestoreFreshSnapshotIncludesDatabaseWithoutReplica(t *testing.T) {
-	// R-FTMA-1XJY R-G3DH-43HI R-GGSD-BKN5 R-G4LD-HV87 R-TLV0-1ZLH R-7MDG-8AX8
+	// R-FTMA-1XJY R-G3DH-43HI R-GGSD-BKN5 R-G4LD-HV87 R-TLV0-1ZLH R-FRSY-E7VD
 	for _, validDB := range []bool{true, false} {
 		t.Run(map[bool]string{true: "database", false: "invalid database"}[validDB], func(t *testing.T) {
 			root := t.TempDir()
@@ -467,7 +467,7 @@ func TestRestoreFreshSnapshotIncludesDatabaseWithoutReplica(t *testing.T) {
 			if report.Steps[4].Detail != "/var/opt/ikigenba/notes/state/app.db, from snapshot" || report.Steps[5].Name != "litestream" || report.Steps[6].Detail != "litestream.service" || !started {
 				t.Fatalf("report=%+v started=%v", report, started)
 			}
-			assertOnlyReplicaListing(t, executor.events)
+			assertOnlyReplicaListings(t, executor.events)
 			for _, event := range executor.events {
 				if strings.Contains(event, "ikigenba-notes.") {
 					t.Fatalf("fresh snapshot command=%s", event)

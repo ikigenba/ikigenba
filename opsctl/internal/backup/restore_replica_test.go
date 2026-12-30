@@ -1,16 +1,21 @@
 package backup_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/opsctl/internal/backup"
@@ -25,14 +30,63 @@ const (
 	replicaLevelOne    = `{"level":1,"min_txid":"0000000000000008","max_txid":"000000000000000a","size":958,"timestamp":"2026-07-28T02:00:01Z"}`
 	replicaSnapshot    = `{"level":9,"min_txid":"0000000000000001","max_txid":"000000000000000a","size":4894,"timestamp":"2026-07-28T02:00:04Z"}`
 	replicaCopied      = `{"level":0,"min_txid":"000000000000000a","max_txid":"000000000000000a","size":4894,"timestamp":"2026-07-28T03:00:00Z"}`
-	replicaDamage      = `{"level":0,"min_txid":"0000000000000002","max_txid":"0000000000000002","size":431,"timestamp":"2026-07-28T03:10:00Z"}`
+	replicaZeroObject  = "s3://ikigenba.dev/sbx/crm/0000/0000000000000007-0000000000000007.ltx"
 	replicaSource      = "s3://ikigenba.dev/sbx/crm/0009/0000000000000001-000000000000000a.ltx"
 	replicaDestination = "s3://ikigenba.dev/sbx/crm/0000/000000000000000a-000000000000000a.ltx"
 	replicaArchive     = "s3://ikigenba.dev/sbx/crm/2026-06-01T00:00:00Z.tar.zst"
 	replicaFrom        = "s3://ikigenba.dev/sbx/snapshots/crm/2026-07-01T00:00:00Z.tar.zst"
 	replicaURL         = "s3://ikigenba.dev/sbx/crm/?region=us-east-2"
 	replicaListCommand = "litestream ltx -level all -json " + replicaURL
+	replicaDamaged     = "crm: the replica is damaged: level 0 is newer than the snapshot above it"
 )
+
+var replicaLayouts = []string{"per app", "released", "fresh"}
+
+type replicaMode struct {
+	name string
+	at   string
+	from string
+}
+
+// replicaModes are the forms of a restore, with a moment on either side of
+// the fixture's snapshot.
+var replicaModes = []replicaMode{
+	{name: "newest"},
+	{name: "at before the snapshot", at: "2026-07-28T02:00:03Z"},
+	{name: "at after the snapshot", at: "2026-08-01T00:00:00Z"},
+	{name: "from", from: replicaFrom},
+}
+
+func (mode replicaMode) moment(t *testing.T) *time.Time {
+	t.Helper()
+	if mode.at == "" {
+		return nil
+	}
+	return restoreIntegrationTime(t, mode.at)
+}
+
+// ltxFile is an LTX file made at a time in milliseconds since the Unix epoch.
+// Every header byte that does not say so would spoil a time read from it.
+func ltxFile(t *testing.T, made int64) []byte {
+	t.Helper()
+	header := bytes.Repeat([]byte{0xa5}, 100)
+	copy(header, "LTX1")
+	if _, err := binary.Encode(header[32:40], binary.BigEndian, made); err != nil {
+		t.Fatal(err)
+	}
+	return header
+}
+
+func ltxFileMade(t *testing.T, made string) []byte {
+	t.Helper()
+	return ltxFile(t, restoreIntegrationTime(t, made).UnixMilli())
+}
+
+// replicaReads is what a restore fetches when both of its listings are the
+// fixture's: the two headers for each, and the object it restores from.
+func replicaReads(object string) []string {
+	return []string{replicaZeroObject, replicaSource, object, replicaZeroObject, replicaSource}
+}
 
 func replicaListing(files ...string) string { return "[" + strings.Join(files, ",") + "]" }
 
@@ -45,9 +99,13 @@ type replicaHost struct {
 	client  *snapshotRestoreCloud
 	own     *release.Release
 	listing string
-	active  map[string]bool
-	mu      sync.Mutex
-	events  []string
+	// relisting, when set, answers every listing after a restore's first.
+	relisting *string
+	listings  int
+	manifest  string
+	active    map[string]bool
+	mu        sync.Mutex
+	events    []string
 	// intercept may answer a command in place of the host.
 	intercept func(host.Command) (host.Result, error, bool)
 }
@@ -67,7 +125,8 @@ func newReplicaHost(t *testing.T, layout string) *replicaHost {
 		directory = "opt/ikigenba/releases/" + own.SHA + "/crm"
 	}
 	writeFile(t, root, directory+"/bin/crm", "binary", 0o700)
-	writeFile(t, root, directory+"/etc/manifest.toml", "app = \"crm\"\n[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n", 0o600)
+	h.manifest = directory + "/etc/manifest.toml"
+	writeFile(t, root, h.manifest, "app = \"crm\"\n[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n", 0o600)
 	writeFile(t, root, "etc/opt/ikigenba/crm/env", "OLD=value\n", 0o600)
 	writeFile(t, root, "etc/litestream.yml", "prior configuration\n", 0o600)
 	writeFile(t, root, "var/opt/ikigenba/crm/state/crm.db", "live database", 0o600)
@@ -79,9 +138,10 @@ func newReplicaHost(t *testing.T, layout string) *replicaHost {
 	h.client = &snapshotRestoreCloud{restoreCloud: &restoreCloud{
 		objects: []cloud.Object{{URI: replicaArchive}},
 		bodies: map[string][]byte{
-			replicaArchive: hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")}),
-			replicaFrom:    hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")}, restoreMember{name: "state/crm.db", data: database}),
-			replicaSource:  []byte("snapshot"),
+			replicaArchive:    hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")}),
+			replicaFrom:       hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")}, restoreMember{name: "state/crm.db", data: database}),
+			replicaZeroObject: ltxFileMade(t, "2026-07-28T01:50:00Z"),
+			replicaSource:     ltxFileMade(t, "2026-07-28T02:00:04Z"),
 		},
 	}}
 	return h
@@ -94,6 +154,9 @@ func (h *replicaHost) database() string {
 func (h *replicaHost) execute(_ context.Context, command host.Command) (host.Result, error) {
 	h.mu.Lock()
 	h.events = append(h.events, restoreCommandText(command))
+	if command.Name == "litestream" && command.Args[0] == "ltx" {
+		h.listings++
+	}
 	h.mu.Unlock()
 	if h.intercept != nil {
 		if result, err, ok := h.intercept(command); ok {
@@ -114,6 +177,9 @@ func (h *replicaHost) execute(_ context.Context, command host.Command) (host.Res
 		return host.Result{}, nil
 	case "litestream":
 		if command.Args[0] == "ltx" {
+			if h.listings > 1 && h.relisting != nil {
+				return host.Result{Stdout: []byte(*h.relisting)}, nil
+			}
 			return host.Result{Stdout: []byte(h.listing)}, nil
 		}
 		if destination := restoreOutput(command.Args); destination != "" {
@@ -125,7 +191,7 @@ func (h *replicaHost) execute(_ context.Context, command host.Command) (host.Res
 }
 
 func (h *replicaHost) restore(ctx context.Context, at *time.Time, from string) (backup.RestoreReport, error) {
-	h.events = nil
+	h.events, h.listings = nil, 0
 	return backup.Restore(ctx, host.Env{Root: h.root, Execute: h.execute}, cloud.Env{Open: h.client.open}, h.store, "crm", at, from, h.own, func(context.Context) error { return nil })
 }
 
@@ -167,40 +233,80 @@ func (h *replicaHost) assertReplicaRefusal(report backup.RestoreReport, err erro
 	}
 }
 
+// assertSourceRefusal checks a restore refused by its first look at the
+// replica: it ran the one listing, after the dry run of a moment, and nothing
+// else, and left the whole host as before.
+func (h *replicaHost) assertSourceRefusal(mode replicaMode, report backup.RestoreReport, err error, before []string) {
+	h.t.Helper()
+	var failure *backup.RestoreError
+	if !errors.As(err, &failure) || failure.Service != "crm" || failure.Stage != "source" || len(failure.Stopped) != 0 {
+		h.t.Fatalf("Restore() error = %#v, want stage source with nothing stopped", err)
+	}
+	if len(report.Steps) != 1 || report.Steps[0].Name != "source" || report.Steps[0].Detail != "" || report.Steps[0].Err == nil {
+		h.t.Fatalf("report = %+v", report.Steps)
+	}
+	want := []string{replicaListCommand}
+	if mode.at != "" {
+		want = []string{"litestream restore -config <file> -dry-run -timestamp " + mode.at + " " + h.database(), replicaListCommand}
+	}
+	if !reflect.DeepEqual(h.events, want) {
+		h.t.Fatalf("commands = %v, want %v", h.events, want)
+	}
+	if containsString(h.client.got, replicaArchive) || containsString(h.client.got, replicaFrom) || len(h.client.copies) != 0 || h.client.puts != 0 || len(h.client.parameters) != 0 {
+		h.t.Fatalf("cloud effects after refusal: %+v", h.client)
+	}
+	for _, reader := range h.client.readers {
+		if !reader.closed {
+			h.t.Fatal("refusal left an object open")
+		}
+	}
+	if after := fileTreeSnapshot(h.t, h.root); !reflect.DeepEqual(before, after) {
+		h.t.Fatalf("refusal changed files:\nbefore %v\nafter %v", before, after)
+	}
+	if _, err := os.Lstat(filepath.Join(h.root, "run/opsctl/restore/crm.active")); !errors.Is(err, os.ErrNotExist) {
+		h.t.Fatalf("activation marker: %v", err)
+	}
+}
+
+// declareSecret makes a restore that gets as far as its secrets read one.
+func (h *replicaHost) declareSecret() {
+	h.t.Helper()
+	h.client.secrets = map[string]string{"TOKEN": "value"}
+	writeFile(h.t, h.root, h.manifest, "app = \"crm\"\nsecrets = [\"TOKEN\"]\n[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n", 0o600)
+}
+
 func TestRestoreRepairsLevelZeroBeforeTouchingTheService(t *testing.T) {
-	// R-7TOU-IXDE R-7SGY-55MP R-7NLC-M2NX
-	late := restoreIntegrationTime(t, "2026-08-01T00:00:00Z")
+	// R-FFLY-KIGF R-FI1R-C1XT R-FD65-SYZ1 R-FO59-8WNA R-FT0U-RZM2 R-FQL2-0G4O
 	stopDetails := map[string]string{
 		"per app":  "ikigenba-crm.socket, ikigenba-crm.service, litestream.service",
 		"released": "ikigenba-crm.socket, ikigenba-crm.service, litestream.service",
 		"fresh":    "litestream.service",
 	}
-	for _, layout := range []string{"per app", "released", "fresh"} {
+	for _, layout := range replicaLayouts {
 		for _, prefix := range []string{"s3://ikigenba.dev/sbx", "s3://ikigenba.dev/sbx/"} {
-			for _, mode := range []struct {
-				name string
-				at   *time.Time
-				from string
-			}{{name: "newest"}, {name: "at", at: late}, {name: "from", from: replicaFrom}} {
+			for _, mode := range replicaModes {
 				t.Run(layout+" "+prefix+" "+mode.name, func(t *testing.T) {
 					h := newReplicaHost(t, layout)
 					if err := h.store.Set("backup.s3_uri", prefix); err != nil {
 						t.Fatal(err)
 					}
 					before := h.serviceFiles()
-					untouched := func(when string) {
-						if h.active["litestream.service"] || !reflect.DeepEqual(before, h.serviceFiles()) {
+					untouched := func(when string, running bool) {
+						if h.active["litestream.service"] != running || !reflect.DeepEqual(before, h.serviceFiles()) {
 							t.Fatalf("%s: litestream active %v or service files changed", when, h.active["litestream.service"])
 						}
 					}
 					h.intercept = func(command host.Command) (host.Result, error, bool) {
 						if command.Name == "litestream" && command.Args[0] == "ltx" {
-							untouched("listing")
+							untouched("listing", h.listings == 1)
+							if h.listings == 1 && len(h.client.got) != 0 {
+								t.Fatalf("fetched before the first listing: %v", h.client.got)
+							}
 						}
 						return host.Result{}, nil, false
 					}
-					h.client.copyHook = func() { untouched("copy") }
-					report, err := h.restore(context.Background(), mode.at, mode.from)
+					h.client.copyHook = func() { untouched("copy", false) }
+					report, err := h.restore(context.Background(), mode.moment(t), mode.from)
 					if err != nil || len(report.Steps) != 7 {
 						t.Fatalf("Restore() = %+v, %v", report, err)
 					}
@@ -210,17 +316,25 @@ func TestRestoreRepairsLevelZeroBeforeTouchingTheService(t *testing.T) {
 					if !reflect.DeepEqual(h.client.copies, [][2]string{{replicaSource, replicaDestination}}) || h.client.puts != 0 {
 						t.Fatalf("copies = %v, puts = %d", h.client.copies, h.client.puts)
 					}
-					listings := 0
+					object := replicaArchive
+					if mode.from != "" {
+						object = mode.from
+					}
+					if !reflect.DeepEqual(h.client.got, replicaReads(object)) || mode.from != "" && len(h.client.listed) != 0 {
+						t.Fatalf("fetched %v, listed %v", h.client.got, h.client.listed)
+					}
+					first := 0
+					if mode.at != "" {
+						first = 1 // the dry run comes before
+					}
+					var listings []int
 					for i, event := range h.events {
 						if strings.HasPrefix(event, "litestream ltx") {
-							listings++
-							if event != replicaListCommand || h.events[i-1] != "systemctl stop litestream.service" {
-								t.Fatalf("listing %q after %q", event, h.events[i-1])
-							}
+							listings = append(listings, i)
 						}
 					}
-					if listings != 1 {
-						t.Fatalf("listed %d times: %v", listings, h.events)
+					if len(listings) != 2 || listings[0] != first || h.events[first] != replicaListCommand || h.events[listings[1]] != replicaListCommand || h.events[listings[1]-1] != "systemctl stop litestream.service" {
+						t.Fatalf("listings at %v of %v", listings, h.events)
 					}
 				})
 			}
@@ -229,7 +343,7 @@ func TestRestoreRepairsLevelZeroBeforeTouchingTheService(t *testing.T) {
 }
 
 func TestRestoreCopiesOnlyWhenLevelZeroFallsShort(t *testing.T) {
-	// R-7TOU-IXDE
+	// R-FFLY-KIGF
 	const (
 		zeroHigh     = `{"level":0,"min_txid":"8000000000000000","max_txid":"8000000000000000","size":1,"timestamp":"2026-07-28T01:00:00Z"}`
 		snapshotLow  = `{"level":9,"min_txid":"0000000000000001","max_txid":"7fffffffffffffff","size":1,"timestamp":"2026-07-28T01:00:00Z"}`
@@ -253,9 +367,8 @@ func TestRestoreCopiesOnlyWhenLevelZeroFallsShort(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			h := newReplicaHost(t, "per app")
 			h.listing = test.listing
-			for _, copied := range test.want {
-				h.client.bodies[copied[0]] = []byte("snapshot")
-			}
+			h.client.bodies["s3://ikigenba.dev/sbx/crm/0000/0000000000000009-0000000000000099.ltx"] = ltxFileMade(t, "2026-07-28T01:00:00Z")
+			h.client.bodies["s3://ikigenba.dev/sbx/crm/0009/0000000000000001-00000000000000a0.ltx"] = ltxFileMade(t, "2026-07-28T01:00:00Z")
 			if report, err := h.restore(context.Background(), nil, test.from); err != nil {
 				t.Fatalf("Restore() = %+v, %v", report, err)
 			}
@@ -266,8 +379,40 @@ func TestRestoreCopiesOnlyWhenLevelZeroFallsShort(t *testing.T) {
 	}
 }
 
+func TestRestoreCopiesByTheListingAfterTheStop(t *testing.T) {
+	// R-FFLY-KIGF R-FLPG-HD5W
+	const laterSnapshot = `{"level":9,"min_txid":"0000000000000001","max_txid":"000000000000000b","size":4894,"timestamp":"2026-07-28T02:30:00Z"}`
+	repaired := [][2]string{{replicaSource, replicaDestination}}
+	behind := replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot)
+	for _, test := range []struct {
+		name, first, second, newest string
+		want                        [][2]string
+	}{
+		{name: "newer snapshot", first: behind, second: replicaListing(replicaLevelZero, replicaSnapshot, laterSnapshot), newest: "2026-07-28T02:30:00Z", want: [][2]string{{
+			"s3://ikigenba.dev/sbx/crm/0009/0000000000000001-000000000000000b.ltx",
+			"s3://ikigenba.dev/sbx/crm/0000/000000000000000b-000000000000000b.ltx",
+		}}},
+		{name: "level 0 caught up", first: behind, second: replicaListing(replicaLevelZero, replicaCopied, replicaSnapshot), newest: "2026-07-28T02:00:04Z"},
+		{name: "level 0 fell behind", first: replicaListing(replicaLevelZero), second: behind, newest: "2026-07-28T02:00:01Z", want: repaired},
+		{name: "snapshot came", first: replicaListing(replicaLevelZero, replicaLevelOne), second: behind, newest: "2026-07-28T02:00:01Z", want: repaired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newReplicaHost(t, "per app")
+			h.client.bodies["s3://ikigenba.dev/sbx/crm/0009/0000000000000001-000000000000000b.ltx"] = ltxFileMade(t, "2026-07-28T02:30:00Z")
+			h.listing, h.relisting = test.first, &test.second
+			report, err := h.restore(context.Background(), nil, "")
+			if err != nil || h.listings != 2 || !reflect.DeepEqual(h.client.copies, test.want) {
+				t.Fatalf("Restore() = %+v, %v; %d listings, copies %v, want %v", report, err, h.listings, h.client.copies, test.want)
+			}
+			if want := "/var/opt/ikigenba/crm/state/crm.db, newest " + test.newest; report.Steps[4].Detail != want {
+				t.Fatalf("db detail = %q, want %q", report.Steps[4].Detail, want)
+			}
+		})
+	}
+}
+
 func TestRestoreRunAgainAfterTheCopyCopiesNothing(t *testing.T) {
-	// R-7TOU-IXDE R-7Q15-DM5B
+	// R-FFLY-KIGF R-FLPG-HD5W
 	h := newReplicaHost(t, "per app")
 	h.intercept = func(command host.Command) (host.Result, error, bool) {
 		return host.Result{ExitCode: 1}, nil, command.Name == "getent"
@@ -293,13 +438,15 @@ func TestRestoreRunAgainAfterTheCopyCopiesNothing(t *testing.T) {
 }
 
 func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
-	// R-7R91-RDW0 R-7SGY-55MP
+	// R-FGTU-YA74 R-FD65-SYZ1
 	entry := func(level, minimum, maximum, timestamp string) string {
 		return "[{\"level\":" + level + ",\"min_txid\":\"" + minimum + "\",\"max_txid\":\"" + maximum + "\",\"size\":1,\"timestamp\":\"" + timestamp + "\"}]"
 	}
 	const id, stamp = "0000000000000001", "2026-07-28T02:00:04Z"
 	levelTwo := strings.Replace(replicaLevelOne, `"level":1`, `"level":2`, 1)
 	copyFailure := errors.New("copy denied")
+	objectFailure := errors.New("object denied")
+	behind := replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot)
 	start := errors.New("litestream cannot start")
 	for _, test := range []struct {
 		name, listing string
@@ -307,6 +454,8 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 		startErr      error
 		copyErr       error
 		want          string
+		objectErr     error
+		body          []byte
 		command       bool
 		copies        int
 	}{
@@ -315,7 +464,10 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 		{name: "older snapshot", listing: replicaListing(strings.ReplaceAll(replicaSnapshot, "0a", "06"), levelTwo), want: "crm: the replica's newest changes are at level 2 only; level 0 cannot be repaired from it"},
 		{name: "cannot start", startErr: start, command: true},
 		{name: "nonzero exit", result: &host.Result{ExitCode: 1, Stderr: []byte("denied\n")}, command: true},
-		{name: "copy", listing: replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot), copyErr: copyFailure, copies: 1},
+		{name: "unreadable header", listing: behind, objectErr: objectFailure},
+		{name: "short header", listing: behind, body: ltxFile(t, 0)[:39]},
+		{name: "not an LTX file", listing: behind, body: bytes.Repeat([]byte("x"), 100)},
+		{name: "copy", listing: behind, copyErr: copyFailure, copies: 1},
 		{name: "no output", listing: ""},
 		{name: "not JSON", listing: "level 9"},
 		{name: "null", listing: "null"},
@@ -334,10 +486,17 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := newReplicaHost(t, "per app")
-			h.listing = test.listing
+			// Nothing is wrong yet at the first listing.
+			h.listing, h.relisting = replicaListing(replicaLevelZero), &test.listing
 			h.client.copyErr = test.copyErr
-			h.intercept = func(command host.Command) (host.Result, error, bool) {
-				if command.Name != "litestream" {
+			if test.body != nil {
+				h.client.bodies[replicaZeroObject] = test.body
+			}
+			h.client.getHook = func(uri string) (io.ReadCloser, error, bool) {
+				return nil, test.objectErr, test.objectErr != nil && uri == replicaZeroObject
+			}
+			h.intercept = func(host.Command) (host.Result, error, bool) {
+				if h.listings < 2 {
 					return host.Result{}, nil, false
 				}
 				if test.result != nil {
@@ -355,7 +514,10 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 			if errors.As(err, &commandErr) != test.command {
 				t.Fatalf("command error in %v = %v, want %v", err, commandErr, test.command)
 			}
-			if test.copyErr != nil && !errors.Is(err, test.copyErr) || test.startErr != nil && !errors.Is(err, test.startErr) {
+			if h.listings != 2 {
+				t.Fatalf("listed %d times: %v", h.listings, h.events)
+			}
+			if test.objectErr != nil && !errors.Is(err, test.objectErr) || test.copyErr != nil && !errors.Is(err, test.copyErr) || test.startErr != nil && !errors.Is(err, test.startErr) {
 				t.Fatalf("error %v lost its cause", err)
 			}
 			if len(h.client.copies) != test.copies {
@@ -366,7 +528,7 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 }
 
 func TestRestoreReplicaFailureNamesOnlyUnitsItStopped(t *testing.T) {
-	// R-7R91-RDW0
+	// R-FGTU-YA74
 	const socket, service, litestream = "ikigenba-crm.socket", "ikigenba-crm.service", "litestream.service"
 	for _, test := range []struct {
 		name             string
@@ -401,54 +563,261 @@ func TestRestoreReplicaFailureNamesOnlyUnitsItStopped(t *testing.T) {
 	}
 }
 
-func TestRestoreRefusesReplicaWhoseLevelZeroIsNewer(t *testing.T) {
-	// R-7UWQ-WP43
-	const (
-		plain = "crm: level 0 is newer than the snapshot above it; a plain restore may return old data"
-		later = "crm: level 0 is newer than the snapshot above it; --at 2026-07-28T02:00:04Z or later may return old data"
-	)
-	damaged := replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot, replicaDamage)
-	equal := replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot, strings.Replace(replicaDamage, "03:10:00Z", "02:00:04Z", 1))
-	offset := strings.Replace(damaged, "2026-07-28T02:00:04Z", "2026-07-28T04:00:04.25+02:00", 1)
-	for _, test := range []struct {
-		name, listing, at, from, want string
-	}{
-		{name: "plain", listing: damaged, want: plain},
-		{name: "at the snapshot", listing: damaged, at: "2026-07-28T02:00:04Z", want: later},
-		{name: "after the snapshot", listing: damaged, at: "2026-08-01T00:00:00Z", want: later},
-		{name: "same instant in another zone", listing: damaged, at: "2026-07-28T04:00:04+02:00", want: later},
-		{name: "snapshot time in another zone", listing: offset, at: "2026-07-28T02:00:05Z", want: strings.Replace(later, "04Z", "04.25Z", 1)},
-		{name: "before the snapshot", listing: damaged, at: "2026-07-28T02:00:03Z"},
-		{name: "from a snapshot", listing: damaged, from: replicaFrom},
-		{name: "equal timestamps", listing: equal},
-		{name: "newer level 1", listing: replicaListing(replicaLevelZero, strings.Replace(replicaLevelOne, "02:00:01Z", "03:00:00Z", 1), replicaSnapshot)},
-		{name: "equal timestamps at", listing: equal, at: "2026-08-01T00:00:00Z"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			h := newReplicaHost(t, "per app")
-			h.listing = test.listing
-			var at *time.Time
-			if test.at != "" {
-				at = restoreIntegrationTime(t, test.at)
-			}
-			before := h.serviceFiles()
-			report, err := h.restore(context.Background(), at, test.from)
-			if test.want == "" {
-				if err != nil || !reflect.DeepEqual(h.client.copies, [][2]string{{replicaSource, replicaDestination}}) {
-					t.Fatalf("Restore() = %+v, %v; copies %v", report, err, h.client.copies)
+func TestRestoreRefusesADamagedReplicaBeforeChangingAnything(t *testing.T) {
+	// R-FI1R-C1XT R-FD65-SYZ1
+	for _, layout := range replicaLayouts {
+		for _, mode := range replicaModes {
+			t.Run(layout+" "+mode.name, func(t *testing.T) {
+				h := newReplicaHost(t, layout)
+				h.declareSecret()
+				h.client.bodies[replicaZeroObject] = ltxFileMade(t, "2026-07-28T03:10:00Z")
+				before := fileTreeSnapshot(t, h.root)
+				report, err := h.restore(context.Background(), mode.moment(t), mode.from)
+				h.assertSourceRefusal(mode, report, err, before)
+				if got := report.Steps[0].Err.Error(); got != replicaDamaged {
+					t.Fatalf("cause = %q, want %q", got, replicaDamaged)
 				}
-				return
+			})
+		}
+	}
+}
+
+func TestRestoreRefusesAReplicaItCannotJudge(t *testing.T) {
+	// R-FI1R-C1XT
+	start := errors.New("litestream cannot start")
+	denied := errors.New("object denied")
+	for _, test := range []struct {
+		name    string
+		listing string
+		result  *host.Result
+		err     error
+		// object answers a GetObject of the level 0 file, then of the level 9 file.
+		object  func() (io.ReadCloser, error)
+		command bool
+	}{
+		{name: "cannot start", result: &host.Result{}, err: start, command: true},
+		{name: "nonzero exit", result: &host.Result{ExitCode: 1, Stderr: []byte("denied\n")}, command: true},
+		{name: "no output", result: &host.Result{}},
+		{name: "not JSON", listing: "level 9"},
+		{name: "null", listing: "null"},
+		{name: "object", listing: "{}"},
+		{name: "missing fields", listing: `[{"timestamp":"2026-07-28T02:00:04Z"}]`},
+		{name: "fetch error", err: denied, object: func() (io.ReadCloser, error) { return nil, denied }},
+		{name: "missing object", err: cloud.ErrNotFound, object: func() (io.ReadCloser, error) { return nil, cloud.ErrNotFound }},
+		{name: "reader error", err: denied, object: func() (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(bytes.NewReader(ltxFile(t, 0)[:39]), iotest.ErrReader(denied))), nil
+		}},
+		{name: "empty object", object: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }},
+		{name: "short object", object: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(ltxFile(t, 0)[:39])), nil }},
+		{name: "wrong magic", object: func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(append([]byte("LTX2"), ltxFile(t, 0)[4:]...))), nil
+		}},
+	} {
+		objects := []string{""}
+		if test.object != nil {
+			objects = []string{replicaZeroObject, replicaSource}
+		}
+		for _, object := range objects {
+			for _, mode := range replicaModes {
+				t.Run(test.name+" "+filepath.Base(object)+" "+mode.name, func(t *testing.T) {
+					h := newReplicaHost(t, "per app")
+					h.declareSecret()
+					if test.listing != "" {
+						h.listing = test.listing
+					}
+					h.intercept = func(command host.Command) (host.Result, error, bool) {
+						if test.result == nil || command.Name != "litestream" || command.Args[0] != "ltx" {
+							return host.Result{}, nil, false
+						}
+						return *test.result, test.err, true
+					}
+					h.client.getHook = func(uri string) (io.ReadCloser, error, bool) {
+						if test.object == nil || uri != object {
+							return nil, nil, false
+						}
+						reader, err := test.object()
+						return reader, err, true
+					}
+					before := fileTreeSnapshot(t, h.root)
+					report, err := h.restore(context.Background(), mode.moment(t), mode.from)
+					h.assertSourceRefusal(mode, report, err, before)
+					var commandErr *host.CommandError
+					if errors.As(err, &commandErr) != test.command || test.err != nil && !errors.Is(err, test.err) {
+						t.Fatalf("cause = %#v, want command error %v and %v", report.Steps[0].Err, test.command, test.err)
+					}
+				})
 			}
-			h.assertReplicaRefusal(report, err, before, []string{"ikigenba-crm.socket", "ikigenba-crm.service", "litestream.service"})
-			if report.Steps[2].Err.Error() != test.want || len(h.client.copies) != 0 {
-				t.Fatalf("cause = %q, want %q; copies %v", report.Steps[2].Err, test.want, h.client.copies)
-			}
-		})
+		}
+	}
+}
+
+func TestRestoreListsNoReplicaWithoutADatabase(t *testing.T) {
+	// R-FI1R-C1XT
+	for _, layout := range replicaLayouts {
+		for _, mode := range replicaModes {
+			t.Run(layout+" "+mode.name, func(t *testing.T) {
+				h := newReplicaHost(t, layout)
+				writeFile(t, h.root, h.manifest, "app = \"crm\"\n", 0o600)
+				report, err := h.restore(context.Background(), mode.moment(t), mode.from)
+				if err != nil || len(h.litestreamCommands()) != 0 || len(h.client.got) != 1 {
+					t.Fatalf("Restore() = %+v, %v; events %v, fetched %v", report, err, h.events, h.client.got)
+				}
+			})
+		}
+	}
+}
+
+func TestRestoreRefusesDamageSeenOnlyAfterTheStop(t *testing.T) {
+	// R-FVGN-JJ3G R-FGTU-YA74 R-FD65-SYZ1
+	const (
+		shipped       = `{"level":0,"min_txid":"0000000000000008","max_txid":"0000000000000008","size":431,"timestamp":"2026-07-28T03:10:00Z"}`
+		shippedObject = "s3://ikigenba.dev/sbx/crm/0000/0000000000000008-0000000000000008.ltx"
+	)
+	for _, layout := range replicaLayouts {
+		for _, mode := range replicaModes {
+			t.Run(layout+" "+mode.name, func(t *testing.T) {
+				h := newReplicaHost(t, layout)
+				// Litestream ships one more change as it stops.
+				second := replicaListing(replicaLevelZero, shipped, replicaLevelOne, replicaSnapshot)
+				h.relisting = &second
+				h.client.bodies[shippedObject] = ltxFileMade(t, "2026-07-28T03:10:00Z")
+				before := h.serviceFiles()
+				report, err := h.restore(context.Background(), mode.moment(t), mode.from)
+				stopped := []string{"ikigenba-crm.socket", "ikigenba-crm.service", "litestream.service"}
+				if layout == "fresh" {
+					stopped = stopped[2:]
+				}
+				h.assertReplicaRefusal(report, err, before, stopped)
+				if got := report.Steps[2].Err.Error(); got != replicaDamaged || h.listings != 2 || len(h.client.copies) != 0 {
+					t.Fatalf("cause = %q, want %q; %d listings, copies %v", got, replicaDamaged, h.listings, h.client.copies)
+				}
+			})
+		}
+	}
+}
+
+// countedObject records how much of a long object a restore reads.
+type countedObject struct {
+	io.Reader
+	read   int
+	closed bool
+}
+
+func (object *countedObject) Read(p []byte) (int, error) {
+	n, err := object.Reader.Read(p)
+	object.read += n
+	return n, err
+}
+
+func (object *countedObject) Close() error {
+	object.closed = true
+	return nil
+}
+
+func TestRestoreJudgesDamageByWhenFilesWereMade(t *testing.T) {
+	// R-FU8R-5RCR
+	type replicaFile struct {
+		level            int
+		minimum, maximum uint64
+		made             int64
+		shipped          string
+	}
+	at := func(value string) int64 { return restoreIntegrationTime(t, value).UnixMilli() }
+	const early, late = "2026-07-28T01:50:00Z", "2026-07-28T03:10:00Z"
+	const levelOneOnly = "crm: the replica's newest changes are at level 1 only; level 0 cannot be repaired from it"
+	snapshotMade := at("2026-07-28T02:00:04Z")
+	snapshot := replicaFile{level: 9, minimum: 1, maximum: 10, made: snapshotMade}
+	const zeroRead, snapshotRead = "0000/0000000000000007-0000000000000007", "0009/0000000000000001-000000000000000a"
+	both := []string{zeroRead, snapshotRead}
+	for _, test := range []struct {
+		name  string
+		files []replicaFile
+		want  string   // why the restore fails, if it does
+		reads []string // the headers read for each listing
+	}{
+		{name: "made later", files: []replicaFile{{0, 7, 7, at(late), late}, snapshot}, want: replicaDamaged, reads: both},
+		{name: "made later by a millisecond, shipped before", files: []replicaFile{{0, 7, 7, snapshotMade + 1, early}, snapshot}, want: replicaDamaged, reads: both},
+		{name: "made at the same time, shipped later", files: []replicaFile{{0, 7, 7, snapshotMade, late}, snapshot}, reads: both},
+		{name: "made earlier, shipped later", files: []replicaFile{{0, 7, 7, at(early), late}, snapshot}, reads: both},
+		{name: "lower number made later", files: []replicaFile{{0, 2, 2, at(late), late}, {0, 7, 7, at(early), early}, snapshot}, reads: both},
+		{name: "highest number made later, lower earlier", files: []replicaFile{{0, 2, 2, at(early), early}, {0, 7, 7, at(late), late}, snapshot}, want: replicaDamaged, reads: both},
+		{
+			name:  "hexadecimal numbers",
+			files: []replicaFile{{0, 0x99, 0x99, at(early), early}, {0, 0x9a, 0x9a, at(late), late}, {9, 1, 0xa0, snapshotMade, ""}},
+			want:  replicaDamaged, reads: []string{"0000/000000000000009a-000000000000009a", "0009/0000000000000001-00000000000000a0"},
+		},
+		{
+			name:  "unsigned numbers",
+			files: []replicaFile{{0, 1<<63 - 1, 1<<63 - 1, at(early), early}, {0, 1 << 63, 1 << 63, at(late), late}, {9, 1, 1<<64 - 1, snapshotMade, ""}},
+			want:  replicaDamaged, reads: []string{"0000/8000000000000000-8000000000000000", "0009/0000000000000001-ffffffffffffffff"},
+		},
+		{name: "older snapshot below", files: []replicaFile{{0, 7, 7, at(early), early}, {9, 1, 6, at(early) - 1, ""}, snapshot}, reads: both},
+		{name: "level 1 made later", files: []replicaFile{{0, 7, 7, at(early), early}, {1, 8, 10, at(late), late}, snapshot}, reads: both},
+		{name: "times before 1970", files: []replicaFile{{0, 7, 7, -1, early}, {9, 1, 10, 0, ""}}, reads: both},
+		{name: "later than a time before 1970", files: []replicaFile{{0, 7, 7, 1, early}, {9, 1, 10, -1, ""}}, want: replicaDamaged, reads: both},
+		{name: "no level 0 file", files: []replicaFile{snapshot}},
+		{name: "level 0 holds the highest number", files: []replicaFile{{0, 7, 7, at(late), late}, {0, 10, 10, at(late), late}, snapshot}},
+		{name: "level 0 beyond the snapshot", files: []replicaFile{{0, 11, 11, at(late), late}, snapshot}},
+		{name: "highest number at level 1 only", files: []replicaFile{{0, 7, 7, at(late), late}, {1, 8, 11, at(late), late}, snapshot}, want: levelOneOnly},
+		{name: "empty replica", want: "no snapshot under the prefix"},
+	} {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprint(test.name, " reversed ", reversed), func(t *testing.T) {
+				h := newReplicaHost(t, "per app")
+				files := slices.Clone(test.files)
+				if reversed {
+					slices.Reverse(files)
+				}
+				var entries []string
+				made := map[string]int64{}
+				for _, file := range files {
+					shipped := file.shipped
+					if shipped == "" {
+						shipped = "2026-07-28T02:00:04Z"
+					}
+					entries = append(entries, fmt.Sprintf(`{"level":%d,"min_txid":"%016x","max_txid":"%016x","size":412,"timestamp":"%s"}`, file.level, file.minimum, file.maximum, shipped))
+					made[fmt.Sprintf("s3://ikigenba.dev/sbx/crm/%04d/%016x-%016x.ltx", file.level, file.minimum, file.maximum)] = file.made
+				}
+				h.listing = replicaListing(entries...)
+				var reads []string
+				var objects []*countedObject
+				h.client.getHook = func(uri string) (io.ReadCloser, error, bool) {
+					if !strings.HasSuffix(uri, ".ltx") {
+						return nil, nil, false
+					}
+					when, ok := made[uri]
+					if !ok {
+						return nil, cloud.ErrNotFound, true
+					}
+					object := &countedObject{Reader: io.MultiReader(bytes.NewReader(ltxFile(t, when)), io.LimitReader(serviceZeroReader{}, 1<<20))}
+					reads = append(reads, strings.TrimSuffix(strings.TrimPrefix(uri, "s3://ikigenba.dev/sbx/crm/"), ".ltx"))
+					objects = append(objects, object)
+					return object, nil, true
+				}
+				report, err := h.restore(context.Background(), nil, "")
+				last := report.Steps[len(report.Steps)-1]
+				if (err != nil) != (test.want != "") || err != nil && last.Err.Error() != test.want {
+					t.Fatalf("Restore() = %+v, %v, want %q", report, err, test.want)
+				}
+				listings, wantReads := 2, slices.Repeat(test.reads, 2)
+				if test.want == replicaDamaged {
+					listings, wantReads = 1, test.reads
+				}
+				if h.listings != listings || !slices.Equal(slices.Sorted(slices.Values(reads)), slices.Sorted(slices.Values(wantReads))) {
+					t.Fatalf("%d listings and headers read %v, want %d and %v", h.listings, reads, listings, wantReads)
+				}
+				for i, object := range objects {
+					if object.read > 4096 || !object.closed {
+						t.Fatalf("%s: read %d bytes, closed %v", reads[i], object.read, object.closed)
+					}
+				}
+			})
+		}
 	}
 }
 
 func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
-	// R-7L5J-UJ6J R-7SGY-55MP
+	// R-FKHK-3LF7 R-FD65-SYZ1
 	const (
 		moment = "2026-07-01T00:00:00Z"
 		offset = "2026-07-01T02:00:00.5+02:00"
@@ -498,7 +867,7 @@ func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
 						dryRuns++
 					}
 				}
-				if err != nil || dryRuns != 1 || len(h.client.got) != 1 {
+				if err != nil || dryRuns != 1 || h.events[1] != replicaListCommand || !reflect.DeepEqual(h.client.got, replicaReads(replicaArchive)) {
 					t.Fatalf("Restore() = %+v, %v; events %v", report, err, h.events)
 				}
 				return
@@ -522,7 +891,7 @@ func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
 }
 
 func TestRestoreDryRunOnlyForAMomentOfADatabase(t *testing.T) {
-	// R-7L5J-UJ6J
+	// R-FKHK-3LF7
 	moment := restoreIntegrationTime(t, "2026-07-01T00:00:00Z")
 	early := restoreIntegrationTime(t, "2026-05-01T00:00:00Z")
 	for _, test := range []struct {
@@ -679,7 +1048,7 @@ func TestRestoreConfigurationWriteFailuresFailTheirStep(t *testing.T) {
 }
 
 func TestRestoreRequiresTheRebuiltDatabase(t *testing.T) {
-	// R-7Q15-DM5B
+	// R-FLPG-HD5W
 	for _, at := range []*time.Time{nil, restoreIntegrationTime(t, "2026-07-28T02:00:00Z")} {
 		t.Run(fmt.Sprint(at != nil), func(t *testing.T) {
 			h := newReplicaHost(t, "per app")
@@ -699,7 +1068,7 @@ func TestRestoreRequiresTheRebuiltDatabase(t *testing.T) {
 }
 
 func TestRestoreRebuildsDatabaseFromReplica(t *testing.T) {
-	// R-7Q15-DM5B
+	// R-FLPG-HD5W
 	offset := strings.Replace(replicaListing(replicaLevelZero, replicaLevelOne, replicaSnapshot), "2026-07-28T02:00:01Z", "2026-07-28T04:00:01.5+02:00", 1)
 	merged := replicaListing(
 		strings.Replace(replicaLevelZero, "01:50:00Z", "05:00:00Z", 1),
@@ -760,7 +1129,7 @@ func TestRestoreRebuildsDatabaseFromReplica(t *testing.T) {
 }
 
 func TestRestoreWithoutDatabaseHistoryStopsAtDatabase(t *testing.T) {
-	// R-7OT8-ZUEM
+	// R-FMXC-V4WL
 	const moment = "2026-07-28T02:00:00Z"
 	for _, test := range []struct {
 		name, listing, stderr string

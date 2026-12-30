@@ -84,7 +84,7 @@ func TestRestoreRunsNginxOnceAfterPublicationAndBeforeStarts(t *testing.T) {
 }
 
 func TestRestoreNginxFailurePreservesCauseAndStopsWorkflow(t *testing.T) {
-	// R-GAOV-EPXO R-G7FZ-2AO2 R-7SGY-55MP
+	// R-GAOV-EPXO R-G7FZ-2AO2 R-FD65-SYZ1
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {

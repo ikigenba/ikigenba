@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -565,6 +566,8 @@ func TestRestoreCommandRetainsDomainStopFailureEndToEnd(t *testing.T) {
 			return host.Result{}, nil
 		case command.Name == "systemctl" && reflect.DeepEqual(command.Args, []string{"stop", "litestream.service"}):
 			return host.Result{ExitCode: 1, Stdout: []byte("partial stop\n"), Stderr: []byte("bus secret\r\n")}, nil
+		case text == "litestream ltx -level all -json s3://backups.example/host/notes/?region=us-east-2":
+			return host.Result{Stdout: []byte("[]")}, nil
 		default:
 			return host.Result{}, fmt.Errorf("unexpected command %q", text)
 		}
@@ -581,6 +584,7 @@ func TestRestoreCommandRetainsDomainStopFailureEndToEnd(t *testing.T) {
 		t.Fatalf("restore stop failure = exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	wantCommands := []string{
+		"litestream ltx -level all -json s3://backups.example/host/notes/?region=us-east-2",
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket",
 		"systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
@@ -1052,35 +1056,50 @@ func TestRestoreCommandReportsReplicaRefusals(t *testing.T) {
 		levelZero = `{"level":0,"min_txid":"0000000000000007","max_txid":"0000000000000007","size":412,"timestamp":"2026-07-28T01:50:00Z"}`
 		levelOne  = `{"level":1,"min_txid":"0000000000000008","max_txid":"000000000000000a","size":958,"timestamp":"2026-07-28T02:00:01Z"}`
 		snapshot  = `{"level":9,"min_txid":"0000000000000001","max_txid":"000000000000000a","size":4894,"timestamp":"2026-07-28T02:00:04Z"}`
-		damage    = `{"level":0,"min_txid":"0000000000000002","max_txid":"0000000000000002","size":431,"timestamp":"2026-07-28T03:10:00Z"}`
+		shipped   = `{"level":0,"min_txid":"0000000000000008","max_txid":"0000000000000008","size":431,"timestamp":"2026-07-28T03:10:00Z"}`
+		damaged   = "crm: the replica is damaged: level 0 is newer than the snapshot above it\n"
 		stopped   = "\n\nikigenba-crm.socket, ikigenba-crm.service, and litestream.service were left stopped\n"
 	)
 	for _, test := range []struct {
-		name, listing, at, wantStep, wantErr string
+		name, listing, second, option, value string
+		wantStep, wantErr                    string
 		history                              bool
 	}{
 		{
-			// R-7L5J-UJ6J
-			name: "moment before the history", at: "2026-07-01T00:00:00Z",
+			// R-FKHK-3LF7
+			name: "moment before the history", option: "--at", value: "2026-07-01T00:00:00Z",
 			wantStep: "source: failed: crm: no database backup at or before 2026-07-01T00:00:00Z\n",
 			wantErr:  "opsctl: restore crm failed at source\n",
 		},
 		{
-			// R-7R91-RDW0
+			// R-FGTU-YA74
 			name: "merged changes only", history: true, listing: levelZero + "," + levelOne,
 			wantStep: "stop: failed: crm: the replica's newest changes are at level 1 only; level 0 cannot be repaired from it\n",
 			wantErr:  "opsctl: restore crm failed at stop" + stopped,
 		},
 		{
-			// R-7UWQ-WP43
-			name: "damaged replica", history: true, listing: levelZero + "," + levelOne + "," + snapshot + "," + damage,
-			wantStep: "stop: failed: crm: level 0 is newer than the snapshot above it; a plain restore may return old data\n",
-			wantErr:  "opsctl: restore crm failed at stop" + stopped,
+			// R-FI1R-C1XT
+			name: "damaged replica", history: true, listing: levelZero + "," + shipped + "," + levelOne + "," + snapshot,
+			wantStep: "source: failed: " + damaged,
+			wantErr:  "opsctl: restore crm failed at source\n",
 		},
 		{
-			// R-7UWQ-WP43
-			name: "damaged replica at a moment", history: true, listing: levelZero + "," + levelOne + "," + snapshot + "," + damage, at: "2026-07-28T02:00:04Z",
-			wantStep: "stop: failed: crm: level 0 is newer than the snapshot above it; --at 2026-07-28T02:00:04Z or later may return old data\n",
+			// R-FI1R-C1XT
+			name: "damaged replica at a moment", history: true, listing: levelZero + "," + shipped + "," + levelOne + "," + snapshot, option: "--at", value: "2026-07-28T02:00:03Z",
+			wantStep: "source: failed: " + damaged,
+			wantErr:  "opsctl: restore crm failed at source\n",
+		},
+		{
+			// R-FI1R-C1XT
+			name: "damaged replica from a snapshot", history: true, listing: levelZero + "," + shipped + "," + levelOne + "," + snapshot, option: "--from", value: "s3://ikigenba.dev/sbx/snapshots/crm/2026-07-01T00:00:00Z.tar.zst",
+			wantStep: "source: failed: " + damaged,
+			wantErr:  "opsctl: restore crm failed at source\n",
+		},
+		{
+			// R-FVGN-JJ3G
+			name: "damaged once stopped", history: true, listing: levelZero + "," + levelOne + "," + snapshot,
+			second:   levelZero + "," + shipped + "," + levelOne + "," + snapshot,
+			wantStep: "stop: failed: " + damaged,
 			wantErr:  "opsctl: restore crm failed at stop" + stopped,
 		},
 	} {
@@ -1106,8 +1125,25 @@ func TestRestoreCommandReportsReplicaRefusals(t *testing.T) {
 				}
 			}
 			client := newHostCLICloud()
+			for object, made := range map[string]string{
+				"0000/0000000000000007-0000000000000007": "2026-07-28T01:50:00Z",
+				"0000/0000000000000008-0000000000000008": "2026-07-28T03:10:00Z",
+				"0009/0000000000000001-000000000000000a": "2026-07-28T02:00:04Z",
+			} {
+				when, err := time.Parse(time.RFC3339, made)
+				if err != nil {
+					t.Fatal(err)
+				}
+				header := make([]byte, 100)
+				copy(header, "LTX1")
+				if _, err := binary.Encode(header[32:40], binary.BigEndian, when.UnixMilli()); err != nil {
+					t.Fatal(err)
+				}
+				client.objects["s3://ikigenba.dev/sbx/crm/"+object+".ltx"] = header
+			}
 			client.objects["s3://ikigenba.dev/sbx/crm/2026-06-01T00:00:00Z.tar.zst"] = append([]byte{0x28, 0xb5, 0x2f, 0xfd}, makeRestoreCLITar(t, "restored")...)
 			zstd := roundTripZstdExecute(nil)
+			listings := 0
 			execute := func(ctx context.Context, command host.Command) (host.Result, error) {
 				switch {
 				case command.Name == "zstd":
@@ -1117,6 +1153,9 @@ func TestRestoreCommandReportsReplicaRefusals(t *testing.T) {
 				case command.Name == "systemctl" && command.Args[0] == "stop":
 					return host.Result{}, nil
 				case command.Name == "litestream" && command.Args[0] == "ltx":
+					if listings++; listings > 1 && test.second != "" {
+						return host.Result{Stdout: []byte("[" + test.second + "]")}, nil
+					}
 					return host.Result{Stdout: []byte("[" + test.listing + "]")}, nil
 				case command.Name == "litestream" && test.history:
 					return host.Result{}, nil
@@ -1126,12 +1165,15 @@ func TestRestoreCommandReportsReplicaRefusals(t *testing.T) {
 				return host.Result{}, fmt.Errorf("unexpected command %s %v", command.Name, command.Args)
 			}
 			args := []string{"restore", "crm"}
-			if test.at != "" {
-				args = append(args, "--at", test.at)
+			if test.option != "" {
+				args = append(args, test.option, test.value)
 			}
 			stdout, stderr, code := invokeBackupCLI(args, hostCLIDeps(root, client, execute))
 			if code != 1 || !strings.HasSuffix("\n"+stdout, "\n"+test.wantStep) || stderr != test.wantErr {
 				t.Fatalf("restore = %d %q %q, want step %q and %q", code, stdout, stderr, test.wantStep, test.wantErr)
+			}
+			if strings.HasPrefix(test.wantStep, "source:") && stdout != test.wantStep {
+				t.Fatalf("stdout = %q, want %q alone", stdout, test.wantStep)
 			}
 		})
 	}

@@ -603,6 +603,8 @@ type restoreCloud struct {
 	copies   [][2]string
 	copyErr  error
 	copyHook func()
+	// getHook may answer a GetObject call in place of bodies.
+	getHook func(string) (io.ReadCloser, error, bool)
 }
 
 func (client *restoreCloud) open(_ context.Context, region string) (cloud.Client, error) {
@@ -615,6 +617,11 @@ func (client *restoreCloud) open(_ context.Context, region string) (cloud.Client
 
 func (client *restoreCloud) GetObject(_ context.Context, uri string) (io.ReadCloser, error) {
 	client.got = append(client.got, uri)
+	if client.getHook != nil {
+		if reader, err, ok := client.getHook(uri); ok {
+			return reader, err
+		}
+	}
 	body, ok := client.bodies[uri]
 	if !ok {
 		return nil, cloud.ErrNotFound

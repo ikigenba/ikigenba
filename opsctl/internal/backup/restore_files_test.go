@@ -63,6 +63,7 @@ func TestRestoreStopsOwnersAndReplacesCompleteTrees(t *testing.T) {
 		t.Fatalf("report = %+v, want %+v", report.Steps, want)
 	}
 	wantCommands := []string{
+		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
@@ -162,7 +163,7 @@ func TestRestoreAppGuardAndStopDetails(t *testing.T) {
 
 func TestRestoreStopFailuresPreserveCauseStoppedUnitsAndTargets(t *testing.T) {
 	// R-YBI2-GUY1
-	// R-RHQU-PDKL R-G7FZ-2AO2 R-7SGY-55MP
+	// R-RHQU-PDKL R-G7FZ-2AO2 R-FD65-SYZ1
 	transport := errors.New("system bus unavailable")
 	for _, test := range []struct {
 		name         string
@@ -175,19 +176,19 @@ func TestRestoreStopFailuresPreserveCauseStoppedUnitsAndTargets(t *testing.T) {
 		{
 			name: "unit inspection", failCommand: "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket",
 			failResult: host.Result{Stdout: []byte("partial state\n")}, wantStage: "unit inspection",
-			wantCommands: []string{"zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket"},
+			wantCommands: []string{"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2", "zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket"},
 		},
 		{
 			name: "active app stop", failCommand: "systemctl stop ikigenba-notes.service",
 			failResult: host.Result{Stderr: []byte("app refused stop\n")}, wantStage: "stop",
 			wantStopped:  []string{"ikigenba-notes.socket"},
-			wantCommands: []string{"zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket", "systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service"},
+			wantCommands: []string{"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2", "zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket", "systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service"},
 		},
 		{
 			name: "litestream stop", failCommand: "systemctl stop litestream.service",
 			failResult: host.Result{Stderr: []byte("replicator refused stop\n")}, wantStage: "stop",
 			wantStopped:  []string{"ikigenba-notes.socket", "ikigenba-notes.service"},
-			wantCommands: []string{"zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket", "systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service", "systemctl show --property=LoadState --property=ActiveState litestream.service", "systemctl stop litestream.service"},
+			wantCommands: []string{"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2", "zstd --quiet --decompress --stdout", "systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket", "systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service", "systemctl show --property=LoadState --property=ActiveState litestream.service", "systemctl stop litestream.service"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -327,7 +328,7 @@ func TestRestoreCreatesMissingAccountWithNoLoginAndNoHome(t *testing.T) {
 }
 
 func TestRestoreOwnershipApplicationFailurePreservesPublishedTrees(t *testing.T) {
-	// R-0QF8-GKGY R-G7FZ-2AO2 R-7SGY-55MP
+	// R-0QF8-GKGY R-G7FZ-2AO2 R-FD65-SYZ1
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {

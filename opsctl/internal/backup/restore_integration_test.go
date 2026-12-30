@@ -25,7 +25,7 @@ import (
 var _ func(context.Context, host.Env, cloud.Env, config.Store, string, *time.Time, string, *release.Release, backup.NginxRegenerator) (backup.RestoreReport, error) = backup.Restore
 
 func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
-	// R-FTMA-1XJY R-7SGY-55MP
+	// R-FTMA-1XJY R-FD65-SYZ1
 	const (
 		older  = "2026-09-16T10:00:00Z"
 		cutoff = "2026-09-16T10:30:00Z"
@@ -96,7 +96,7 @@ func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
 }
 
 func TestRestoreValidArchiveIgnoresArchivedDatabaseAndOtherServices(t *testing.T) {
-	// R-0RN4-UC7N R-D97F-184Q R-7NLC-M2NX R-GGSD-BKN5
+	// R-0RN4-UC7N R-D97F-184Q R-FO59-8WNA R-GGSD-BKN5
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -169,7 +169,7 @@ func TestRestoreValidArchiveIgnoresArchivedDatabaseAndOtherServices(t *testing.T
 }
 
 func TestRestoreDatabaseRetryUsesDurableActivationIntent(t *testing.T) {
-	// R-D4R8-7TVQ R-G4LD-HV87 R-G7FZ-2AO2 R-7SGY-55MP
+	// R-D4R8-7TVQ R-G4LD-HV87 R-G7FZ-2AO2 R-FD65-SYZ1
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -229,7 +229,7 @@ func TestRestoreDatabaseRetryUsesDurableActivationIntent(t *testing.T) {
 }
 
 func TestRestoreNoDatabaseRetryUsesMarkerWithoutLitestream(t *testing.T) {
-	// R-D4R8-7TVQ R-7NLC-M2NX
+	// R-D4R8-7TVQ R-FO59-8WNA
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -277,7 +277,7 @@ func TestRestoreNoDatabaseRetryUsesMarkerWithoutLitestream(t *testing.T) {
 }
 
 func TestRestoreWithoutDatabaseHonorsEveryUnitState(t *testing.T) {
-	// R-RHQU-PDKL R-7NLC-M2NX
+	// R-RHQU-PDKL R-FO59-8WNA
 	for _, test := range []struct {
 		name         string
 		service      string
@@ -343,7 +343,7 @@ func TestRestoreWithoutDatabaseHonorsEveryUnitState(t *testing.T) {
 }
 
 func TestRestoreStartFailuresRetainOnlyUnitsStillStopped(t *testing.T) {
-	// R-G4LD-HV87 R-G7FZ-2AO2 R-7SGY-55MP
+	// R-G4LD-HV87 R-G7FZ-2AO2 R-FD65-SYZ1
 	for _, test := range []struct {
 		name        string
 		failCommand string
@@ -387,7 +387,7 @@ func TestRestoreStartFailuresRetainOnlyUnitsStillStopped(t *testing.T) {
 }
 
 func TestRestoreCloudAndCancellationFailuresStopTheirStages(t *testing.T) {
-	// R-G7FZ-2AO2 R-7SGY-55MP
+	// R-G7FZ-2AO2 R-FD65-SYZ1
 	t.Run("cloud open is failed source", func(t *testing.T) {
 		root := t.TempDir()
 		restoreInstalled(t, root, false)
@@ -467,7 +467,7 @@ func TestRestoreCloudAndCancellationFailuresStopTheirStages(t *testing.T) {
 }
 
 func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testing.T) {
-	// R-D4R8-7TVQ R-G7FZ-2AO2 R-7SGY-55MP
+	// R-D4R8-7TVQ R-G7FZ-2AO2 R-FD65-SYZ1
 	body := hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")})
 
 	t.Run("lookup", func(t *testing.T) {
@@ -480,7 +480,7 @@ func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testi
 		if err := os.MkdirAll(marker, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true}
+		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, ltx: `[]`}
 		report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, restoreConfiguredStore(t, root), "notes", nil, "", nil, func(context.Context) error {
 			executor.events = append(executor.events, "unexpected nginx")
 			return nil
@@ -490,6 +490,7 @@ func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testi
 			t.Fatalf("report = %+v", report.Steps)
 		}
 		if !reflect.DeepEqual(executor.events, []string{
+			"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 			"zstd --quiet --decompress --stdout",
 			"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		}) {
@@ -513,7 +514,7 @@ func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testi
 		if err := os.WriteFile(marker, nil, 0o400); err != nil {
 			t.Fatal(err)
 		}
-		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true}
+		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[]`}
 		report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, restoreConfiguredStore(t, root), "notes", nil, "", nil, func(context.Context) error {
 			executor.events = append(executor.events, "unexpected nginx")
 			return nil
@@ -526,6 +527,7 @@ func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testi
 			t.Fatal("publication failure stopped the active app")
 		}
 		if !reflect.DeepEqual(executor.events, []string{
+			"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 			"zstd --quiet --decompress --stdout",
 			"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		}) {
@@ -602,6 +604,7 @@ func TestRestoreDatabaseLeavesInitiallyInactiveAppInactive(t *testing.T) {
 		t.Fatalf("report = %+v", report.Steps)
 	}
 	wantEvents := []string{
+		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
@@ -621,7 +624,7 @@ func TestRestoreDatabaseLeavesInitiallyInactiveAppInactive(t *testing.T) {
 }
 
 func TestRestoreDisabledAppNeverRestartsAndClearsMarker(t *testing.T) {
-	// R-RHQU-PDKL R-G5T9-VMYW R-7NLC-M2NX R-XKEE-4ZE8
+	// R-RHQU-PDKL R-G5T9-VMYW R-FO59-8WNA R-XKEE-4ZE8
 	for _, test := range []struct {
 		name, manifest, wantStop, wantStart string
 		wantSteps                           int
@@ -712,7 +715,7 @@ func TestRestoreFailuresBeforeRegenerationDoNotCallCallback(t *testing.T) {
 		wantStage       string
 		wantStep        string
 	}{
-		{name: "stop", failCommand: "systemctl stop ikigenba-notes.socket", wantStage: "stop", wantStep: "stop"},
+		{name: "stop", ltx: `[]`, failCommand: "systemctl stop ikigenba-notes.socket", wantStage: "stop", wantStep: "stop"},
 		{name: "files", ltx: `[]`, badOwnership: true, wantStage: "files", wantStep: "files"},
 		{name: "db", ltx: `[]`, wantStage: "litestream restore", wantStep: "db"},
 		{name: "litestream", ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`, invalidInterval: true, wantStage: "litestream regeneration", wantStep: "litestream"},
@@ -756,7 +759,7 @@ func TestRestoreFailuresBeforeRegenerationDoNotCallCallback(t *testing.T) {
 }
 
 func TestRestoreDatabaseDoesNotTouchOtherServiceOrCloud(t *testing.T) {
-	// R-7NLC-M2NX
+	// R-FO59-8WNA
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -792,6 +795,7 @@ func TestRestoreDatabaseDoesNotTouchOtherServiceOrCloud(t *testing.T) {
 		t.Fatalf("restore wrote %d cloud objects", client.puts)
 	}
 	wantEvents := []string{
+		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"zstd --quiet --decompress --stdout",
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",

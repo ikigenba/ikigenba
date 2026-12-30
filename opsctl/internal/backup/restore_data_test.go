@@ -74,7 +74,7 @@ func TestRestoreRefusesEveryLegacyStateEntryBeforeSecretsOrStops(t *testing.T) {
 }
 
 func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T) {
-	// R-7HHU-P7YG
+	// R-FJ9N-PTOI
 	for _, existing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new parents", true: "existing parents"}[existing], func(t *testing.T) {
 			root := t.TempDir()
@@ -145,7 +145,7 @@ func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T
 }
 
 func TestRestoreDataDirectoryOwnershipFailureStopsAtFiles(t *testing.T) {
-	// R-7HHU-P7YG
+	// R-FJ9N-PTOI
 	for owner, directory := range map[string]string{"root:ikigenba": "var/opt/ikigenba", "ikigenba:ikigenba": "var/opt/ikigenba/notes"} {
 		t.Run(owner, func(t *testing.T) {
 			root := t.TempDir()
@@ -165,7 +165,7 @@ func TestRestoreDataDirectoryOwnershipFailureStopsAtFiles(t *testing.T) {
 }
 
 func TestRestoreLeavesExistingDataRootOwnershipAlone(t *testing.T) {
-	// R-7HHU-P7YG
+	// R-FJ9N-PTOI
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	store := restoreConfiguredStore(t, root)
@@ -189,7 +189,7 @@ func TestRestoreLeavesExistingDataRootOwnershipAlone(t *testing.T) {
 }
 
 func TestRestoreNewDataAccountFailureHasOwnershipStage(t *testing.T) {
-	// R-7HHU-P7YG R-0QF8-GKGY
+	// R-FJ9N-PTOI R-0QF8-GKGY
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	store := restoreConfiguredStore(t, root)
@@ -230,7 +230,7 @@ func TestRestoreLegacyInspectionCannotFollowAncestorsOutsideRoot(t *testing.T) {
 }
 
 func TestRestoreKeepsNewDataPrivateAfterSuccessAndFailedHostTools(t *testing.T) {
-	// R-RQA5-DRRG R-RHQU-PDKL R-7HHU-P7YG R-0QF8-GKGY
+	// R-RQA5-DRRG R-RHQU-PDKL R-FJ9N-PTOI R-0QF8-GKGY
 	for _, failed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "tool failure"}[failed], func(t *testing.T) {
 			root := t.TempDir()
@@ -339,7 +339,7 @@ func TestRestoredArchiveSpecialBitsSurviveOwnershipMapping(t *testing.T) {
 }
 
 func TestRestoreModesIgnoreOwnerRestrictingUmask(t *testing.T) {
-	// R-TU9Y-IUQ1 R-0QF8-GKGY R-RQA5-DRRG R-7HHU-P7YG
+	// R-TU9Y-IUQ1 R-0QF8-GKGY R-RQA5-DRRG R-FJ9N-PTOI
 	for _, hostRestore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "service", true: "host"}[hostRestore], func(t *testing.T) {
 			root := t.TempDir()

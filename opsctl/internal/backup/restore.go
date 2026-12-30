@@ -157,7 +157,7 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 	if from == "" {
 		source, err = loadServiceRestoreSource(ctx, env, client, prefix, service, at, replica)
 	} else {
-		source, err = loadSnapshotRestoreSource(ctx, env, client, from, service)
+		source, err = loadSnapshotRestoreSource(ctx, env, client, from, service, replica)
 	}
 	if err != nil {
 		report.Steps = append(report.Steps, RestoreStep{Name: "source", Err: err})
@@ -235,7 +235,7 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 			stopped := restoreStoppedUnits(socket, serviceUnit, activationIntent, false)
 			return failRestoreStep(report, service, "stop", "stop", err, stopped)
 		}
-		newest, err = repairRestoreReplica(ctx, env, client, replica, at, from)
+		newest, err = repairRestoreReplica(ctx, env, client, replica)
 		if err != nil {
 			return failRestoreStep(report, service, "stop", "replica", err, restoreStoppedUnits(socket, serviceUnit, activationIntent, litestreamActive))
 		}
@@ -508,6 +508,11 @@ func loadServiceRestoreSource(ctx context.Context, env host.Env, client cloud.Cl
 	}
 	if at != nil && replica != nil {
 		if err := checkRestoreMoment(ctx, env, replica, *at); err != nil {
+			return serviceRestoreSource{}, err
+		}
+	}
+	if replica != nil {
+		if _, err := inspectRestoreReplica(ctx, env, client, replica); err != nil {
 			return serviceRestoreSource{}, err
 		}
 	}
@@ -830,7 +835,12 @@ func validServiceArchiveName(headerName string) (string, error) {
 	return name, nil
 }
 
-func loadSnapshotRestoreSource(ctx context.Context, env host.Env, client cloud.Client, from, service string) (serviceRestoreSource, error) {
+func loadSnapshotRestoreSource(ctx context.Context, env host.Env, client cloud.Client, from, service string, replica *restoreReplica) (serviceRestoreSource, error) {
+	if replica != nil {
+		if _, err := inspectRestoreReplica(ctx, env, client, replica); err != nil {
+			return serviceRestoreSource{}, err
+		}
+	}
 	return stageServiceRestoreSource(ctx, env, client, from, service, true)
 }
 

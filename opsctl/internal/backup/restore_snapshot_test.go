@@ -41,7 +41,7 @@ func snapshotRestoreExecute(t *testing.T, root string, events *[]string) func(co
 	}
 }
 func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing.T) {
-	// R-FTMA-1XJY R-7SGY-55MP R-D97F-184Q R-JOD8-SMSR R-1SCE-MUS8 R-JN5C-EV22 R-7MDG-8AX8
+	// R-FTMA-1XJY R-FD65-SYZ1 R-D97F-184Q R-JOD8-SMSR R-FQL2-0G4O R-JN5C-EV22 R-FRSY-E7VD
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -86,7 +86,7 @@ func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing
 	if !reflect.DeepEqual(client.got, []string{from}) || len(client.listed) != 0 || !reflect.DeepEqual(client.parameters, []string{"/host.example.com/notes"}) || client.puts != 0 {
 		t.Fatalf("cloud %+v", client)
 	}
-	assertOnlyReplicaListing(t, events)
+	assertOnlyReplicaListings(t, events)
 	envData := string(readHostRestoreFile(t, root, "etc/opt/ikigenba/notes/env"))
 	if !strings.Contains(envData, "TOKEN=\"new token\"\n") || !strings.Contains(envData, "PLAIN=\"hello world\"\n") || !strings.Contains(envData, "DRAIN_SECONDS=") || !strings.Contains(envData, "IKIGENBA_SERVICES=/var/lib/ikigenba/services.json\n") || strings.Contains(envData, "IGNORED") || strings.Contains(envData, "archived") {
 		t.Fatalf("environment unexpected %q", envData)
@@ -107,7 +107,7 @@ func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing
 		t.Fatal("binary changed")
 	}
 }
-func assertOnlyReplicaListing(t *testing.T, events []string) {
+func assertOnlyReplicaListings(t *testing.T, events []string) {
 	t.Helper()
 	var litestream []string
 	for _, event := range events {
@@ -115,13 +115,14 @@ func assertOnlyReplicaListing(t *testing.T, events []string) {
 			litestream = append(litestream, event)
 		}
 	}
-	if !reflect.DeepEqual(litestream, []string{"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"}) {
-		t.Fatalf("litestream commands = %v, want the listing alone", litestream)
+	const listing = "litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"
+	if !reflect.DeepEqual(litestream, []string{listing, listing}) {
+		t.Fatalf("litestream commands = %v, want the two listings alone", litestream)
 	}
 }
 
 func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
-	// R-GB9M-5H79 R-1SCE-MUS8 R-7SGY-55MP
+	// R-GB9M-5H79 R-FQL2-0G4O R-FD65-SYZ1
 	tests := []struct {
 		name, from, hostName string
 		at                   *time.Time
@@ -174,7 +175,8 @@ func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
 				t.Fatal("listed objects")
 			}
 			for _, event := range events {
-				if !strings.HasPrefix(event, "zstd ") {
+				listing := tc.name == "missing database" && event == "litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"
+				if !strings.HasPrefix(event, "zstd ") && !listing {
 					t.Fatalf("host action %s", event)
 				}
 			}
@@ -186,7 +188,7 @@ func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
 }
 
 func TestRestoreSnapshotSecretsFailuresStopBeforeUnits(t *testing.T) {
-	// R-JN5C-EV22 R-7SGY-55MP
+	// R-JN5C-EV22 R-FD65-SYZ1
 	for _, tc := range []struct {
 		name, manifest string
 		values         map[string]string
@@ -298,7 +300,7 @@ func TestRestoreSnapshotWithoutArchivedManifestRegeneratesEnvironment(t *testing
 }
 
 func TestRestoreSnapshotEnvironmentFailuresRemainAtFiles(t *testing.T) {
-	// R-JOD8-SMSR R-7SGY-55MP
+	// R-JOD8-SMSR R-FD65-SYZ1
 	for _, tc := range []struct{ name, failCommand, stage string }{
 		{name: "account", failCommand: "id --user ikigenba", stage: "ownership"},
 		{name: "publication", stage: "environment"},
@@ -353,7 +355,7 @@ func TestRestoreSnapshotEnvironmentFailuresRemainAtFiles(t *testing.T) {
 }
 
 func TestRestoreSnapshotMapsDatabaseOwnership(t *testing.T) {
-	// R-7MDG-8AX8 R-7IPR-2ZP5
+	// R-FRSY-E7VD R-FPD5-MODZ
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	writeFile(t, root, "opt/notes/etc/manifest.toml", "app = \"notes\"\n[database]\nengine = \"sqlite\"\npath = \"state/nested/app.db\"\n", 0600)
@@ -398,5 +400,5 @@ func TestRestoreSnapshotMapsDatabaseOwnership(t *testing.T) {
 	}
 	assertRestoreMetadata(t, root, "var/opt/ikigenba/notes/state", 0750, uid, gid)
 	assertRestoreMetadata(t, root, "var/opt/ikigenba/notes/state/nested", 0710, uid, gid)
-	assertOnlyReplicaListing(t, events)
+	assertOnlyReplicaListings(t, events)
 }

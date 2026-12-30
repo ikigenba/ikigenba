@@ -20,7 +20,7 @@ import (
 )
 
 func TestRestoreInstalledIdentityAndFaultPrecedeMigrationAndCloud(t *testing.T) {
-	// R-COH4-J4IX R-7SGY-55MP
+	// R-COH4-J4IX R-FD65-SYZ1
 	for _, tc := range []struct {
 		name, manifest       string
 		binary, manifestFile bool

@@ -3,9 +3,11 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -143,56 +145,106 @@ func parseTXID(value string) (uint64, error) {
 	return strconv.ParseUint(value, 16, 64)
 }
 
-// repairRestoreReplica makes level 0 reach the replica's highest number, from
-// which a Litestream without metadata continues, or refuses. It returns when
-// that number was first written, or nil for an empty replica.
-func repairRestoreReplica(ctx context.Context, env host.Env, client cloud.Client, replica *restoreReplica, at *time.Time, from string) (*time.Time, error) {
+// restoreReplicaState is what a listing says of a replica that is not damaged.
+type restoreReplicaState struct {
+	newest   *time.Time          // when the highest number was first written, nil for an empty replica
+	lowest   int                 // the lowest level that holds the highest number
+	snapshot *restoreReplicaFile // the level 9 file that holds it, if one does
+}
+
+// inspectRestoreReplica lists the replica and refuses a damaged one: level 0
+// ends below a snapshot made before its newest changes, so Litestream would
+// restore the older snapshot without an error.
+func inspectRestoreReplica(ctx context.Context, env host.Env, client cloud.Client, replica *restoreReplica) (restoreReplicaState, error) {
 	files, err := listRestoreReplica(ctx, env, replica)
-	if err != nil || len(files) == 0 {
-		return nil, err
+	if err != nil {
+		return restoreReplicaState{}, err
 	}
 	var highest uint64
 	for _, file := range files {
 		highest = max(highest, file.max)
 	}
-	var newest *time.Time
-	var snapshot *restoreReplicaFile
-	lowest := 9
+	state := restoreReplicaState{lowest: 9}
+	var levelZero *restoreReplicaFile
 	for i := range files {
 		file := &files[i]
+		if *file.Level == 0 && (levelZero == nil || file.max > levelZero.max) {
+			levelZero = file
+		}
 		if file.max != highest {
 			continue
 		}
-		if newest == nil || file.Timestamp.Before(*newest) {
-			newest = file.Timestamp
+		if state.newest == nil || file.Timestamp.Before(*state.newest) {
+			state.newest = file.Timestamp
 		}
-		lowest = min(lowest, *file.Level)
+		state.lowest = min(state.lowest, *file.Level)
 		if *file.Level == 9 {
-			snapshot = file
+			state.snapshot = file
 		}
 	}
-	if lowest == 0 {
-		return newest, nil
+	if levelZero == nil || state.lowest == 0 || state.snapshot == nil {
+		return state, nil
 	}
-	if snapshot == nil {
-		return nil, fmt.Errorf("%s: the replica's newest changes are at level %d only; level 0 cannot be repaired from it", replica.service, lowest)
+	changesMade, err := readRestoreReplicaMade(ctx, client, replica.object(levelZero))
+	if err != nil {
+		return restoreReplicaState{}, err
 	}
-	if from == "" && (at == nil || !at.Before(*snapshot.Timestamp)) {
-		for _, file := range files {
-			if *file.Level != 0 || !file.Timestamp.After(*snapshot.Timestamp) {
-				continue
-			}
-			reason := "a plain restore may return old data"
-			if at != nil {
-				reason = "--at " + snapshot.Timestamp.UTC().Format(time.RFC3339Nano) + " or later may return old data"
-			}
-			return nil, fmt.Errorf("%s: level 0 is newer than the snapshot above it; %s", replica.service, reason)
-		}
+	snapshotMade, err := readRestoreReplicaMade(ctx, client, replica.object(state.snapshot))
+	if err != nil {
+		return restoreReplicaState{}, err
 	}
-	source := replica.uri + "/0009/" + snapshot.MinTXID + "-" + snapshot.MaxTXID + ".ltx"
-	destination := replica.uri + "/0000/" + snapshot.MaxTXID + "-" + snapshot.MaxTXID + ".ltx"
-	if err := client.CopyObject(ctx, source, destination); err != nil {
+	if changesMade > snapshotMade {
+		return restoreReplicaState{}, fmt.Errorf("%s: the replica is damaged: level 0 is newer than the snapshot above it", replica.service)
+	}
+	return state, nil
+}
+
+func (replica *restoreReplica) object(file *restoreReplicaFile) string {
+	return fmt.Sprintf("%s/%04d/%s-%s.ltx", replica.uri, *file.Level, file.MinTXID, file.MaxTXID)
+}
+
+// readRestoreReplicaMade returns when an LTX file was made, in milliseconds
+// since the Unix epoch, from its own header. The listing says only when the
+// file was shipped, which can be long after.
+func readRestoreReplicaMade(ctx context.Context, client cloud.Client, uri string) (int64, error) {
+	object, err := client.GetObject(ctx, uri)
+	if object != nil {
+		defer func() { _ = object.Close() }()
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the header of %q: %w", uri, err)
+	}
+	if object == nil {
+		return 0, fmt.Errorf("read the header of %q: object reader is not configured", uri)
+	}
+	var header [40]byte
+	if _, err := io.ReadFull(object, header[:]); err != nil {
+		return 0, fmt.Errorf("read the header of %q: %w", uri, err)
+	}
+	if string(header[:4]) != "LTX1" {
+		return 0, fmt.Errorf("read the header of %q: not an LTX file", uri)
+	}
+	var made int64
+	if _, err := binary.Decode(header[32:], binary.BigEndian, &made); err != nil {
+		return 0, fmt.Errorf("read the header of %q: %w", uri, err)
+	}
+	return made, nil
+}
+
+// repairRestoreReplica makes level 0 reach the replica's highest number, from
+// which a Litestream without metadata continues, or refuses. It returns when
+// that number was first written, or nil for an empty replica.
+func repairRestoreReplica(ctx context.Context, env host.Env, client cloud.Client, replica *restoreReplica) (*time.Time, error) {
+	state, err := inspectRestoreReplica(ctx, env, client, replica)
+	if err != nil || state.newest == nil || state.lowest == 0 {
+		return state.newest, err
+	}
+	if state.snapshot == nil {
+		return nil, fmt.Errorf("%s: the replica's newest changes are at level %d only; level 0 cannot be repaired from it", replica.service, state.lowest)
+	}
+	destination := replica.uri + "/0000/" + state.snapshot.MaxTXID + "-" + state.snapshot.MaxTXID + ".ltx"
+	if err := client.CopyObject(ctx, replica.object(state.snapshot), destination); err != nil {
 		return nil, fmt.Errorf("copy the newest snapshot to level 0: %w", err)
 	}
-	return newest, nil
+	return state.newest, nil
 }
