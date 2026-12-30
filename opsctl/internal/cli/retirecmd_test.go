@@ -77,7 +77,7 @@ func TestRetireGrammarAndRootRefusalPrecedeHostAccess(t *testing.T) {
 }
 
 func TestRetireRendersSynchronizedSuccessAndArchiveFindings(t *testing.T) {
-	// R-UYIN-5A6Y
+	// R-9BLU-HFZZ
 	result := backup.RetireResult{
 		Services:          []string{"alpha", "beta", "crm", "dashboard", "epsilon", "zeta"},
 		Disabled:          []string{"crm", "zeta"},
@@ -130,7 +130,7 @@ func TestRetireRendersSynchronizedSuccessAndArchiveFindings(t *testing.T) {
 }
 
 func TestRetireServiceReportKeepsAdjacentDisabledAppsSeparate(t *testing.T) {
-	// R-UYIN-5A6Y
+	// R-9BLU-HFZZ
 	result := backup.RetireResult{
 		Services:          []string{"alpha", "beta", "gamma", "delta"},
 		Disabled:          []string{"alpha", "beta"},

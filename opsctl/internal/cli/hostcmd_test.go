@@ -36,13 +36,16 @@ Subcommands:
 'opsctl init' writes the timer that runs the backup at
 backup.host_files_seconds.
 
+Once a backup is written, those older than 30 days are deleted. The newest is
+always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
 `
 
 func TestHostHelpIsExactAndHostIndependent(t *testing.T) {
-	// R-UTN1-M786
+	// R-9ADY-3O9A
 	for _, euid := range []int{0, 1000} {
 		for _, option := range []string{"--help", "-h"} {
 			deps, assertInert := inertHostCommandDeps(t, euid)
@@ -78,7 +81,7 @@ func TestHostDispatchErrorsAreExactAndHostIndependent(t *testing.T) {
 }
 
 func TestHostBackupCommandReportsResultAndOperationalErrors(t *testing.T) {
-	// R-UORG-349E
+	// R-97Y5-C4RW
 	t.Run("success", func(t *testing.T) {
 		root := configuredBackupRoot(t)
 		client := newHostCLICloud()
@@ -483,8 +486,12 @@ func (client *hostCLICloud) CopyObject(_ context.Context, source, destination st
 	return nil
 }
 
-// visitChildren visits, in order, the objects directly below prefix.
+// visitChildren visits, in order, the objects directly below prefix, which
+// must end in / as the real client requires.
 func visitChildren(objects []cloud.Object, prefix string, visit func(cloud.Object) error) error {
+	if !strings.HasSuffix(prefix, "/") {
+		return fmt.Errorf("prefix %q does not end in /", prefix)
+	}
 	for _, object := range objects {
 		name, below := strings.CutPrefix(object.URI, prefix)
 		if !below || name == "" || strings.Contains(name, "/") {

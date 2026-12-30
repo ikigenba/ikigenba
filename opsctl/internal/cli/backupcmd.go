@@ -33,6 +33,9 @@ declares its database with a [database] table in etc/manifest.toml naming its
 engine and its path. 'opsctl init' writes the timer that runs this at
 backup.service_files_seconds.
 
+Once a service's tarball is written, its tarballs older than 30 days are
+deleted. The newest is always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
@@ -77,10 +80,24 @@ func executeBackup(service string, stdout, stderr io.Writer, deps Deps) exitCode
 	if runErr != nil {
 		return writeBackupOperationalError(stderr, results, runErr)
 	}
+	for _, result := range results {
+		if result.Err == nil {
+			cleanArchives(stderr, deps, result.Service, result.Service, result.Object)
+		}
+	}
 	if !allOK {
 		return exitFail
 	}
 	return exitOK
+}
+
+// cleanArchives reports a failure on one line; the archive was written, so the
+// command still succeeds and the next run deletes what is left.
+func cleanArchives(stderr io.Writer, deps Deps, label, directory, written string) {
+	err := backup.CleanArchives(context.Background(), deps.Cloud, config.Store{Root: deps.Root}, directory, written)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "opsctl: %s: old archives not removed: %s\n", diagnosticArg(label), conciseCause(err))
+	}
 }
 
 func writeBackupOperationalError(stderr io.Writer, results []backup.FileResult, runErr error) exitCode {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestHostBackupReportsAccountsBeforeConfiguration(t *testing.T) {
-	// R-UORG-349E
+	// R-97Y5-C4RW
 	for _, test := range []struct {
 		name       string
 		result     backup.HostBackupResult
@@ -157,7 +157,7 @@ func TestRetireReportsAccountsFailuresOnceWithCommandDetail(t *testing.T) {
 }
 
 func TestRetireAccountsFindingUsesOnlyStdoutAndNoLaterSuccess(t *testing.T) {
-	// R-UYIN-5A6Y R-V0YF-WTOC
+	// R-9BLU-HFZZ R-V0YF-WTOC
 	result := backup.RetireResult{
 		ServicesStopped: true, LitestreamStopped: true,
 		Accounts: backup.FileResult{Service: "accounts", Err: errors.New("metadata unreadable")},

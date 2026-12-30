@@ -494,7 +494,7 @@ func TestStderrPrefix(t *testing.T) {
 }
 
 func TestSuccessWritesNoStderr(t *testing.T) {
-	// R-NGNU-F7OC
+	// R-4PE3-GW8W
 	root := depsAt(t, 0)
 
 	configCases := []struct {

@@ -684,8 +684,12 @@ func (client *fileCloud) CopyObject(_ context.Context, source, destination strin
 	return nil
 }
 
-// visitChildren visits, in order, the objects directly below prefix.
+// visitChildren visits, in order, the objects directly below prefix, which
+// must end in / as the real client requires.
 func visitChildren(objects []cloud.Object, prefix string, visit func(cloud.Object) error) error {
+	if !strings.HasSuffix(prefix, "/") {
+		return fmt.Errorf("prefix %q does not end in /", prefix)
+	}
 	for _, object := range objects {
 		name, below := strings.CutPrefix(object.URI, prefix)
 		if !below || name == "" || strings.Contains(name, "/") {

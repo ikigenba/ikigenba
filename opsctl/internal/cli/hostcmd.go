@@ -27,6 +27,9 @@ Subcommands:
 'opsctl init' writes the timer that runs the backup at
 backup.host_files_seconds.
 
+Once a backup is written, those older than 30 days are deleted. The newest is
+always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
@@ -73,7 +76,11 @@ func executeHostBackup(stdout, stderr io.Writer, deps Deps) exitCode {
 	result, runErr := backup.HostBackup(context.Background(), host.Env{
 		Root: deps.Root, Getenv: deps.Getenv, Execute: deps.Execute, Now: deps.Now,
 	}, deps.Cloud, config.Store{Root: deps.Root})
-	return renderHostBackupOutcome(stdout, stderr, result, runErr)
+	code := renderHostBackupOutcome(stdout, stderr, result, runErr)
+	if code == exitOK {
+		cleanArchives(stderr, deps, "host", "host", result.Host.Object)
+	}
+	return code
 }
 
 func renderHostBackupOutcome(stdout, stderr io.Writer, result backup.HostBackupResult, runErr error) exitCode {

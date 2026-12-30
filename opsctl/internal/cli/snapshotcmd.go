@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"sort"
 	"strings"
 
@@ -28,6 +29,9 @@ service's secrets among them; and the database's -wal and -shm and its
 litestream metadata directory.
 
 'opsctl restore SERVICE --from URI' puts a snapshot back.
+
+Once a service's snapshot is written, its snapshots older than 30 days are
+deleted. The newest is always kept.
 
 Configuration keys:
   aws.region      the region the backup bucket lives in
@@ -72,6 +76,11 @@ func executeSnapshot(service string, stdout, stderr io.Writer, deps Deps) exitCo
 	}
 	if runErr != nil {
 		return writeSnapshotOperationalError(stderr, results, runErr)
+	}
+	for _, result := range results {
+		if result.Err == nil {
+			cleanArchives(stderr, deps, result.Service, "snapshots/"+result.Service, path.Base(result.URI))
+		}
 	}
 	if !allOK {
 		return exitFail

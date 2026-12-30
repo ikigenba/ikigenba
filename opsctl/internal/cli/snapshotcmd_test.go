@@ -30,13 +30,16 @@ litestream metadata directory.
 
 'opsctl restore SERVICE --from URI' puts a snapshot back.
 
+Once a service's snapshot is written, its snapshots older than 30 days are
+deleted. The newest is always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
 `
 
 func TestSnapshotCommandReportsResultsAndOperationalInterruptions(t *testing.T) {
-	// R-1R6Z-LUR4
+	// R-7MMV-CWX9
 	t.Run("all services and named service", func(t *testing.T) {
 		root := configuredBackupRoot(t)
 		writeBackupServiceFile(t, root, "zeta", "zeta")
@@ -71,6 +74,16 @@ func TestSnapshotCommandReportsResultsAndOperationalInterruptions(t *testing.T) 
 		stdout, stderr, code := invokeBackupCLI([]string{"snapshot"}, Deps{Root: t.TempDir(), EUID: 0})
 		if code != 1 || stdout != "" || stderr != "opsctl: backup.s3_uri not set\n" {
 			t.Fatalf("preworkflow failure = exit %d stdout %q stderr %q", code, stdout, stderr)
+		}
+	})
+
+	t.Run("missing service keeps its reason", func(t *testing.T) {
+		root := configuredBackupRoot(t)
+		writeBackupServiceFile(t, root, "alpha", "alpha")
+		client := &backupCLICloud{}
+		stdout, stderr, code := invokeBackupCLI([]string{"snapshot", "notes"}, backupCLIDeps(root, client, successfulBackupExecute))
+		if code != 1 || stdout != "" || stderr != "opsctl: no service 'notes'\n" {
+			t.Fatalf("missing service = exit %d stdout %q stderr %q", code, stdout, stderr)
 		}
 	})
 
@@ -205,7 +218,7 @@ func TestSnapshotGrammarRejectsOptionsAndExcessOperandsBeforeHostAccess(t *testi
 }
 
 func TestSnapshotHelpIsExactAndHostIndependent(t *testing.T) {
-	// R-FL2Z-DJD3
+	// R-7NUR-QONY
 	for _, euid := range []int{0, 1000} {
 		for _, option := range []string{"--help", "-h"} {
 			root := filepath.Join(t.TempDir(), "not-a-directory")

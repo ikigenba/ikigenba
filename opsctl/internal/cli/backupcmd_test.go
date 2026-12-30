@@ -37,13 +37,16 @@ declares its database with a [database] table in etc/manifest.toml naming its
 engine and its path. 'opsctl init' writes the timer that runs this at
 backup.service_files_seconds.
 
+Once a service's tarball is written, its tarballs older than 30 days are
+deleted. The newest is always kept.
+
 Configuration keys:
   aws.region      the region the backup bucket lives in
   backup.s3_uri   the prefix this host backs up to
 `
 
 func TestBackupCommandReportsResultsAndOperationalInterruptions(t *testing.T) {
-	// R-I252-Y8ZD
+	// R-7K72-LDFV
 	t.Run("all services and named service", func(t *testing.T) {
 		root := configuredBackupRoot(t)
 		writeBackupServiceFile(t, root, "zeta", "zeta")
@@ -212,7 +215,7 @@ func TestBackupGrammarRejectsOptionsAndExcessOperandsBeforeHostAccess(t *testing
 }
 
 func TestBackupHelpIsExactAndHostIndependent(t *testing.T) {
-	// R-FJV2-ZRME
+	// R-7LEY-Z56K
 	for _, euid := range []int{0, 1000} {
 		for _, option := range []string{"--help", "-h"} {
 			root := filepath.Join(t.TempDir(), "not-a-directory")
@@ -338,8 +341,12 @@ func (*backupCLICloud) ListObjects(context.Context, string) ([]cloud.Object, err
 	panic("unexpected ListObjects")
 }
 
-func (*backupCLICloud) ListChildren(context.Context, string, func(cloud.Object) error) error {
-	panic("unexpected ListChildren")
+func (client *backupCLICloud) ListChildren(_ context.Context, prefix string, visit func(cloud.Object) error) error {
+	objects := make([]cloud.Object, 0, len(client.puts))
+	for _, uri := range client.puts {
+		objects = append(objects, cloud.Object{URI: uri})
+	}
+	return visitChildren(objects, prefix, visit)
 }
 
 func (*backupCLICloud) DeleteObject(context.Context, string) error {
