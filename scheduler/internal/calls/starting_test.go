@@ -75,7 +75,7 @@ func (w *world) startings() []telemetry.Attrs {
 }
 
 func TestStartingRunsBeginAndStop(t *testing.T) {
-	// R-CDF3-81Y5
+	// R-JIWK-5OTS
 	t.Run("one after another", func(t *testing.T) {
 		w := newWorld(t)
 		w.scheduled(hourAfter(1), "b@example.com")

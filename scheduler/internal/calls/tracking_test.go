@@ -557,7 +557,7 @@ func TestAStoreFailureEndsATellingRun(t *testing.T) {
 }
 
 func TestStopAbandonsATell(t *testing.T) {
-	// R-CDF3-81Y5 R-IF6V-YQZJ R-6FYH-VYBF
+	// R-JIWK-5OTS R-IF6V-YQZJ R-6FYH-VYBF
 	t.Run("alone", func(t *testing.T) {
 		w := newWorld(t)
 		c := w.withCampaigns(always(hangs))

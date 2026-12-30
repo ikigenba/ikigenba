@@ -84,7 +84,7 @@ func wantOpenStill(t *testing.T, stopped <-chan struct{}) {
 }
 
 func TestStartAndStop(t *testing.T) {
-	// R-CDF3-81Y5
+	// R-JIWK-5OTS
 	t.Run("passes", func(t *testing.T) {
 		w := newWorld(t)
 		gate := w.google.hold(t, opList)
