@@ -363,23 +363,28 @@ func TestStartingEmailSent(t *testing.T) {
 }
 
 // R-C3NW-5W0L: the owner cancels the call while its email is being sent.
-func TestStartingEmailSentOfACancelledCall(t *testing.T) {
-	f := newFixture(t)
-	b := f.movedCall("dana@example.com", noon)
-	untold := f.telling(b)
-	f.set(noon.Add(-store.StartingBefore))
-	f.takes(time.Time{}, b, 1)
-	b = must(f.s.Cancel(ctx, b.ID, true))(t)
-	untold.Cancelled = f.clock()
-	f.untold(untold)
-	ok(t, f.s.StartingDone(ctx, b.ID, true))
-	f.reopen()
-	eq(t, f.byID(b.ID), b)
-	f.untold(untold)
-	eq(t, f.drain(), []queued{
-		{store.MailConfirm, b.ID}, {store.MailOwnerScheduled, b.ID}, {store.MailOwnerMoved, b.ID},
-		{store.MailOwnerCancelled, b.ID}, {store.MailCancelled, b.ID},
-	})
+func TestStartingEmailOfACallCancelledMeanwhile(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		f := newFixture(t)
+		b := f.movedCall("dana@example.com", noon)
+		untold := f.telling(b)
+		f.set(noon.Add(-store.StartingBefore))
+		f.takes(time.Time{}, b, 1)
+		b = must(f.s.Cancel(ctx, b.ID, true))(t)
+		untold.Cancelled = f.clock()
+		f.untold(untold)
+		f.advance(time.Minute) // a time lost would be made up as another
+		ok(t, f.s.StartingDone(ctx, b.ID, sent))
+		f.reopen()
+		eq(t, f.byID(b.ID), b)
+		f.untold(untold)
+		want := []queued{{store.MailConfirm, b.ID}}
+		if !sent {
+			want = append(want, queued{store.MailScheduled, b.ID})
+		}
+		eq(t, f.drain(), append(want, queued{store.MailOwnerScheduled, b.ID}, queued{store.MailOwnerMoved, b.ID},
+			queued{store.MailOwnerCancelled, b.ID}, queued{store.MailCancelled, b.ID}))
+	}
 }
 
 // R-C3NW-5W0L

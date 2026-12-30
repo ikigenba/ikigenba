@@ -833,6 +833,19 @@ func TestReminders(t *testing.T) {
 		wantEqual(t, "later", reminders(w), 1)
 		wantEqual(t, "the last email", w.google.recipients(t)[len(w.google.recipients(t))-1], "dana@example.com")
 	})
+	t.Run("each one of tomorrow, whatever comes before it", func(t *testing.T) {
+		w := newWorldWith(t, 0)
+		w.clock.set(thursday.Add(-24 * time.Hour))
+		w.open(thursday.Add(-22 * time.Hour))
+		w.held(thursday.Add(-21*time.Hour), "held@example.com")
+		w.scheduled(thursday.Add(-20*time.Hour), "today@example.com")
+		w.scheduled(thursday.Add(-time.Hour), "first@example.com")
+		w.scheduled(thursday, "second@example.com")
+		w.drain()
+		w.start()
+		wantEqual(t, "emails", w.finished("sent"), []string{store.MailReminder, store.MailReminder})
+		wantEqual(t, "recipients", w.google.recipients(t), []string{"first@example.com", "second@example.com"})
+	})
 	// The visitor's zone is New York: its midnight is 05:00 UTC.
 	midnight := time.Date(2027, 1, 7, 5, 0, 0, 0, time.UTC)
 	for name, c := range map[string]struct {
