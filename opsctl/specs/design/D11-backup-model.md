@@ -21,7 +21,9 @@ Litestream's own 24-hour snapshot default when that is unset, and has no
 setting of its own. Litestream never deletes a database's newest snapshot,
 however old, so a database that stops changing, or a host that stops running,
 keeps one. A restore to a moment before everything Litestream still keeps is
-refused (D14).
+refused (D14). Two to three days of history is the owner's choice of
+2026-12-29: thirty days, as the archives have, would have taken the bucket from
+about 12 GB to about 117 GB.
 
 Between snapshots Litestream ships changes as small files at level 0 and merges
 them into larger ones, level by level, from level 1 up to at most level 8;

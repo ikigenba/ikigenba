@@ -79,6 +79,10 @@ many there are. `Files` and `Snapshot` delete nothing themselves, so
 `retire` and activate's cutover, which call them directly, delete nothing. A
 clean-up that fails is one line on stderr and changes neither the rows nor the
 exit status, since the archive was written; the next run deletes what is left.
+Two ways to leave this to the bucket were rejected. Tagging archives for a
+bucket rule needs another right in a permissions boundary that is at its size
+limit, and every existing archive tagged again; a rule for each app makes every
+new app a Terraform change.
 
 ## REQUIREMENTS
 
