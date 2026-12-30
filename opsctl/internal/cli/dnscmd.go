@@ -28,7 +28,8 @@ Subcommands:
 
 Options (add, remove, acme-auth, acme-cleanup):
   --timeout DURATION  how long to wait for the change to be live (default 2m)
-  --ttl SECONDS       TTL when add creates a record (default 300; acme-auth uses 60)
+  --ttl SECONDS       TTL when add creates a record (default 900 when NAME is
+                      a zone's own name, 60 below it; acme-auth uses 60)
 
 Configuration keys:
   dns.provider  the active provider; only 'route53' is supported
@@ -259,12 +260,29 @@ func (v *dnsTimeout) Set(raw string) error {
 	return nil
 }
 
+// The TTLs a new record gets, by the owner's rule for every record in our
+// zones, whichever program writes it: one for a zone's own name, one for any
+// name below it, a wildcard included. dns add follows it because other programs
+// write into the same zones.
+const (
+	dnsApexTTL  = 900
+	dnsBelowTTL = 60
+)
+
+func defaultDNSTTL(zone dns.Zone, name string) int {
+	if normaliseInitName(name) == zone.Name {
+		return dnsApexTTL
+	}
+	return dnsBelowTTL
+}
+
 type dnsChangeRequest struct {
-	name    string
-	typ     string
-	value   string
-	ttl     int
-	timeout dnsTimeout
+	name     string
+	typ      string
+	value    string
+	ttl      int
+	ttlGiven bool
+	timeout  dnsTimeout
 }
 
 func parseDNSChange(args []string, stderr io.Writer, add bool) (dnsChangeRequest, exitCode) {
@@ -276,12 +294,13 @@ func parseDNSChange(args []string, stderr io.Writer, add bool) (dnsChangeRequest
 	fs.SetOutput(io.Discard)
 	timeout := dnsTimeout{duration: 2 * time.Minute, label: "2m"}
 	fs.Var(&timeout, "timeout", "")
-	ttl := 300
-	fs.IntVar(&ttl, "ttl", 300, "")
+	var ttl int
+	fs.IntVar(&ttl, "ttl", 0, "")
 	if err := fs.Parse(args); err != nil {
 		return dnsChangeRequest{}, writeDNSUsageError(stderr, "invalid dns "+name+" options")
 	}
-	if !validDNSTTL(ttl) {
+	ttlGiven := dnsFlagGiven(fs, "ttl")
+	if ttlGiven && ttl <= 0 {
 		return dnsChangeRequest{}, writeDNSUsageError(stderr, "--ttl must be a positive integer")
 	}
 	positionals := fs.Args()
@@ -289,27 +308,39 @@ func parseDNSChange(args []string, stderr io.Writer, add bool) (dnsChangeRequest
 		return dnsChangeRequest{}, writeDNSUsageError(stderr, "dns "+name+" requires NAME TYPE VALUE")
 	}
 	return dnsChangeRequest{
-		name: positionals[0], typ: positionals[1], value: positionals[2], ttl: ttl, timeout: timeout,
+		name: positionals[0], typ: positionals[1], value: positionals[2],
+		ttl: ttl, ttlGiven: ttlGiven, timeout: timeout,
 	}, exitOK
 }
 
-func validDNSTTL(ttl int) bool {
-	return ttl > 0
+func dnsFlagGiven(fs *flag.FlagSet, name string) bool {
+	given := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			given = true
+		}
+	})
+	return given
 }
 
-func checkDNSZone(stderr io.Writer, client *dns.Client, name string) exitCode {
-	if _, err := client.ZoneFor(name); err != nil {
+func selectDNSZone(stderr io.Writer, client *dns.Client, name string) (dns.Zone, exitCode) {
+	zone, err := client.ZoneFor(name)
+	if err != nil {
 		if errors.Is(err, dns.ErrNoZone) {
-			return dnsNoZone(stderr, name, client.Zones)
+			return dns.Zone{}, dnsNoZone(stderr, name, client.Zones)
 		}
-		return dnsError(stderr, err)
+		return dns.Zone{}, dnsError(stderr, err)
 	}
-	return exitOK
+	return zone, exitOK
 }
 
 func executeDNSChange(stderr io.Writer, client *dns.Client, request dnsChangeRequest, add bool) exitCode {
-	if code := checkDNSZone(stderr, client, request.name); code != exitOK {
+	zone, code := selectDNSZone(stderr, client, request.name)
+	if code != exitOK {
 		return code
+	}
+	if !request.ttlGiven {
+		request.ttl = defaultDNSTTL(zone, request.name)
 	}
 	return applyDNSChange(stderr, client, request, add)
 }
@@ -387,12 +418,12 @@ func parseDNSACME(args []string, stderr io.Writer, deps Deps, auth bool) (dnsACM
 	fs.SetOutput(io.Discard)
 	timeout := dnsTimeout{duration: 2 * time.Minute, label: "2m"}
 	fs.Var(&timeout, "timeout", "")
-	ttl := 300
-	fs.IntVar(&ttl, "ttl", 300, "")
+	var ttl int
+	fs.IntVar(&ttl, "ttl", 0, "")
 	if err := fs.Parse(args); err != nil {
 		return dnsACMERequest{}, writeDNSUsageError(stderr, "invalid dns "+subcommand+" options")
 	}
-	if !validDNSTTL(ttl) {
+	if dnsFlagGiven(fs, "ttl") && ttl <= 0 {
 		return dnsACMERequest{}, writeDNSUsageError(stderr, "--ttl must be a positive integer")
 	}
 	if len(fs.Args()) != 0 {
@@ -414,7 +445,8 @@ func applyDNSACME(stderr io.Writer, client *dns.Client, request dnsACMERequest, 
 	defer cancel()
 	var err error
 	if auth {
-		err = client.Add(ctx, request.name, "TXT", 60, request.validation)
+		// A challenge name is always below its zone's name, even one proving the apex.
+		err = client.Add(ctx, request.name, "TXT", dnsBelowTTL, request.validation)
 	} else {
 		err = client.Remove(ctx, request.name, "TXT", request.validation)
 	}
@@ -422,7 +454,7 @@ func applyDNSACME(stderr io.Writer, client *dns.Client, request dnsACMERequest, 
 }
 
 func executeDNSACME(stderr io.Writer, client *dns.Client, request dnsACMERequest, auth bool) exitCode {
-	if code := checkDNSZone(stderr, client, request.name); code != exitOK {
+	if _, code := selectDNSZone(stderr, client, request.name); code != exitOK {
 		return code
 	}
 	return applyDNSACME(stderr, client, request, auth)

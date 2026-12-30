@@ -27,7 +27,8 @@ Subcommands:
 
 Options (add, remove, acme-auth, acme-cleanup):
   --timeout DURATION  how long to wait for the change to be live (default 2m)
-  --ttl SECONDS       TTL when add creates a record (default 300; acme-auth uses 60)
+  --ttl SECONDS       TTL when add creates a record (default 900 when NAME is
+                      a zone's own name, 60 below it; acme-auth uses 60)
 
 Configuration keys:
   dns.provider  the active provider; only 'route53' is supported
@@ -87,7 +88,7 @@ func (p *fakeDNSProvider) Remove(ctx context.Context, zoneID, name, typ, value s
 }
 
 func TestDNSHelp(t *testing.T) {
-	// R-F1NZ-332Y
+	// R-9GLN-ZF0K
 	for _, uid := range []int{0, 1000} {
 		for _, help := range []string{"--help", "-h"} {
 			deps, assertNoAccess := inertDeps(t, uid)
@@ -292,7 +293,6 @@ func TestDNSList(t *testing.T) {
 }
 
 func TestDNSAddAndRemove(t *testing.T) {
-	// R-LMHO-CTE8
 	// R-FTPN-VT4X
 	provider := &fakeDNSProvider{}
 	deps := configuredDNSDeps(t, provider, "example.com")
@@ -319,7 +319,70 @@ func TestDNSAddAndRemove(t *testing.T) {
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("default add: exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	assertDNSCall(t, defaultProvider.adds, "default.example.com", 300, "value", start.Add(2*time.Minute))
+	assertDNSCall(t, defaultProvider.adds, "default.example.com", 60, "value", start.Add(2*time.Minute))
+}
+
+func TestDNSAddTTLAndDeadlines(t *testing.T) {
+	// R-9HTK-D6R9
+	for _, tc := range []struct {
+		label    string
+		options  []string
+		name     string
+		zoneID   string
+		wantName string
+		wantTTL  int
+		timeout  time.Duration
+	}{
+		{"apex", nil, "example.com", "ZONE", "example.com", 900, 2 * time.Minute},
+		{"apex mixed case and dot", nil, "Example.COM.", "ZONE", "example.com", 900, 2 * time.Minute},
+		{"below", nil, "www.example.com", "ZONE", "www.example.com", 60, 2 * time.Minute},
+		{"wildcard", nil, "*.example.com", "ZONE", "*.example.com", 60, 2 * time.Minute},
+		{"nested apex", nil, "dev.example.com", "ZONE2", "dev.example.com", 900, 2 * time.Minute},
+		{"below nested", nil, "www.dev.example.com", "ZONE2", "www.dev.example.com", 60, 2 * time.Minute},
+		{"apex given 300", []string{"--ttl", "300"}, "example.com", "ZONE", "example.com", 300, 2 * time.Minute},
+		{"apex given 60", []string{"--ttl", "60"}, "example.com", "ZONE", "example.com", 60, 2 * time.Minute},
+		{"below given 300", []string{"--ttl", "300"}, "www.example.com", "ZONE", "www.example.com", 300, 2 * time.Minute},
+		{"given timeout", []string{"--timeout", "7s"}, "example.com", "ZONE", "example.com", 900, 7 * time.Second},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			provider := &fakeDNSProvider{}
+			deps := configuredDNSDeps(t, provider, "example.com", "dev.example.com")
+			args := append([]string{"dns", "add"}, tc.options...)
+			start := time.Now()
+			stdout, stderr, code := invoke(append(args, tc.name, "TXT", "value"), deps)
+			if code != 0 || stdout != "" || stderr != "" {
+				t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+			}
+			assertDNSCallInZone(t, provider.adds, tc.zoneID, tc.wantName, tc.wantTTL, "value", start.Add(tc.timeout))
+			if len(provider.removes) != 0 {
+				t.Errorf("removes = %#v, want none", provider.removes)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		label   string
+		options []string
+		timeout time.Duration
+	}{
+		{"remove default timeout", nil, 2 * time.Minute},
+		{"remove given timeout", []string{"--timeout", "7s"}, 7 * time.Second},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			provider := &fakeDNSProvider{}
+			deps := configuredDNSDeps(t, provider, "example.com", "dev.example.com")
+			args := append([]string{"dns", "remove"}, tc.options...)
+			start := time.Now()
+			stdout, stderr, code := invoke(append(args, "www.dev.example.com", "TXT", "value"), deps)
+			if code != 0 || stdout != "" || stderr != "" {
+				t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+			}
+			assertDNSCallInZone(t, provider.removes, "ZONE2", "www.dev.example.com", 0, "value", start.Add(tc.timeout))
+			if len(provider.adds) != 0 {
+				t.Errorf("adds = %#v, want none", provider.adds)
+			}
+		})
+	}
 }
 
 func TestDNSChangeUsageAndZoneErrors(t *testing.T) {
@@ -776,12 +839,17 @@ func configuredDNSDeps(t *testing.T, provider dns.Provider, zones ...string) cli
 
 func assertDNSCall(t *testing.T, calls []dnsCall, name string, ttl int, value string, wantDeadline time.Time) {
 	t.Helper()
+	assertDNSCallInZone(t, calls, "ZONE", name, ttl, value, wantDeadline)
+}
+
+func assertDNSCallInZone(t *testing.T, calls []dnsCall, zoneID, name string, ttl int, value string, wantDeadline time.Time) {
+	t.Helper()
 	if len(calls) != 1 {
 		t.Fatalf("calls = %#v, want one", calls)
 	}
 	call := calls[0]
-	if call.zoneID != "ZONE" || call.name != name || call.typ != "TXT" || call.ttl != ttl || call.value != value {
-		t.Errorf("call = %#v, want zone %q name %q type %q ttl %d value %q", call, "ZONE", name, "TXT", ttl, value)
+	if call.zoneID != zoneID || call.name != name || call.typ != "TXT" || call.ttl != ttl || call.value != value {
+		t.Errorf("call = %#v, want zone %q name %q type %q ttl %d value %q", call, zoneID, name, "TXT", ttl, value)
 	}
 	if call.deadline.IsZero() || call.deadline.Sub(wantDeadline) > time.Second || wantDeadline.Sub(call.deadline) > time.Second {
 		t.Errorf("deadline = %v, want near %v", call.deadline, wantDeadline)
