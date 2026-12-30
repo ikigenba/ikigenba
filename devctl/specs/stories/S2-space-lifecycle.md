@@ -826,7 +826,7 @@ Postconditions:
   restore was run for it and it started over empty state.
 - `sudo systemd-run --quiet --wait --pipe --collect /opt/ikigenba/releases/4b22285f0c1d9e2a7b6c5d4e3f2a1b0c9d8e7f6a/opsctl/bin/opsctl activate 4b22285f0c1d9e2a7b6c5d4e3f2a1b0c9d8e7f6a release-87`
   then exited 0, and `space status` shows every app as above.
-- After activate, the zone's `A` record `ikigenba.dev`, TTL 60, holds
+- After activate, the zone's `A` record `ikigenba.dev`, TTL 900, holds
   `3.144.201.17` and the change is `INSYNC`; no other space held the apex, so
   none was cleared. `space list` marks `staging.ikigenba.dev` with `apex`.
 - The new instance has a new id and a newly allocated address, `3.144.201.17`,
@@ -904,7 +904,7 @@ Postconditions:
   certificate `init` obtained covers `sbx1.ikigenba.dev`,
   `*.sbx1.ikigenba.dev`, and `ikigenba.dev`, and nginx serves the root from
   `dummy`'s block.
-- After activate, the zone's `A` record `ikigenba.dev`, TTL 60, holds
+- After activate, the zone's `A` record `ikigenba.dev`, TTL 900, holds
   `18.118.7.42` and the change is `INSYNC`. `space list` marks
   `sbx1.ikigenba.dev` with `apex`.
 - Last, `sbx2.ikigenba.dev` was cleared as `apex set` clears the space that
@@ -2636,8 +2636,8 @@ Postconditions:
 
 The root's `A` record points at this space's address, and an address about
 to be released must not be pointed at. So the record goes first, as its own
-step, before anything else; the apex then resolves to nothing until `apex
-set` names another app (see `S7-apex.md`). Nothing is done on the host about
+step, before anything else; the root then has no record until `apex set`
+names another app (see `S7-apex.md`). Nothing is done on the host about
 it: the host, its store, its certificate, and its role are all about to go.
 A space that does not hold the apex has no `apex` line.
 

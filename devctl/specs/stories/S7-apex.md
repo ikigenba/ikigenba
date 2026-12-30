@@ -24,8 +24,11 @@ chosen independently of the manifest's `default`: one app may answer at the
 space's name and another at the root, or the same app at both.
 
 Answering at the root takes three things on the host, and `apex set` does
-them in an order that never lets the root resolve to a host that would refuse
-the handshake. The host's role must be allowed to write the `TXT` record at
+them in an order that never writes the record to point at a host that would
+refuse the handshake. Resolvers cache the record, so for a while after a move
+some visitors still reach the old holder, which refuses them; "Moving the
+root" in devctl's `AGENTS.md` says for how long and how to plan for it. The
+host's role must be allowed to write the `TXT` record at
 `_acme-challenge.ikigenba.dev`, a name outside its own subtree that only the
 holder may prove. The host's certificate must carry the root as a third name,
 which `opsctl cert obtain` does when `host.apex` is set, reissuing whether or
@@ -99,7 +102,8 @@ host.apex`, `cert obtain`, which reissues with two names, and `nginx apply`.
 Every step runs every time, whether or not the target already holds the
 apex: re-putting the same policy, re-obtaining a certificate whose names
 already match, and upserting a record to its own value all change nothing,
-and the output has one shape.
+and the output has one shape. A root record at another TTL gets 900 back,
+even when its address stays the same.
 
 Command:
 
@@ -146,7 +150,7 @@ Postconditions:
   `/etc/letsencrypt/live/sbx1.ikigenba.dev/` covers `sbx1.ikigenba.dev`,
   `*.sbx1.ikigenba.dev`, and `ikigenba.dev`, and nginx serves the root from
   `crm`'s block, or from the 404 block if `crm` is not installed.
-- The zone's `A` record `ikigenba.dev`, TTL 60, holds `18.118.7.42` and the
+- The zone's `A` record `ikigenba.dev`, TTL 900, holds `18.118.7.42` and the
   change is `INSYNC`. `space list` marks `sbx1.ikigenba.dev` with `apex`.
 - The inline policy on `sbx2.ikigenba.dev`'s role no longer allows
   `_acme-challenge.ikigenba.dev`; on its host `host.apex` is not set, the
@@ -365,8 +369,8 @@ Preconditions:
 
 Postconditions:
 
-- The steps that printed `ok` hold; the root resolves to `sbx1` and `crm`
-  answers there.
+- The steps that printed `ok` hold; the root's record points at `sbx1` and
+  `crm` answers there.
 - `sbx2`'s policy no longer allows the challenge record; on its host
   `host.apex` is still set and its certificate still carries the root.
   `certbot renew` there will fail until this is finished.
@@ -494,8 +498,9 @@ Postconditions:
 
 ## A developer takes the root away
 
-The reverse of `set`, in the reverse order: the record goes first, so the
-root stops resolving to the host before the host stops carrying the name;
+The reverse of `set`, in the reverse order: the record goes first, so no
+record points at the host when it stops carrying the name, though a visitor
+whose resolver cached the old answer still reaches the host and is refused;
 then the role is narrowed; then the host drops the key, reissues its
 certificate with two names, and applies nginx. Nothing points at the root
 afterwards, and the holder's host answers only at its own names.
