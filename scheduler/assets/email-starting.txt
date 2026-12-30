@@ -1,0 +1,15 @@
+{{/* The plain text and the subject of email-starting. Data:
+     email-starting.html. */}}
+{{define "email-starting-subject"}}Your video call starts at {{.When.Start}} {{.When.Zone}}{{end}}
+{{define "email-starting"}}Your video call with {{.Owner.Name}} starts soon
+
+{{.When.Time}} {{.When.Zone}}
+
+Click here to join:
+{{.MeetURL}}
+
+Click here if you need to cancel:
+{{.ManageURL}}
+
+{{.Owner.Email}} | {{.Owner.Phone}}
+{{end}}

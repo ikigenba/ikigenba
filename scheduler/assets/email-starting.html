@@ -1,0 +1,24 @@
+{{/* The email a visitor gets 15 minutes before the call, or later when it
+     couldn't be sent at once, so it doesn't say how long is left. It is about
+     today, so its row with the time leaves out the date and is its own, not
+     email-when.
+     Data: .Owner (layout.html); .When (email-layout.html; .Date is not used);
+     and .MeetURL, .MeetText and .ManageURL (strings, as
+     email-scheduled.html's). */}}
+{{define "email-starting"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>Your video call starts at {{.When.Start}} {{.When.Zone}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} starts soon</td></tr>
+<tr><td style="{{template "email-row"}}"><strong style="font-size:20px;line-height:1.4;color:#1B2433;">{{.When.Time}} {{.When.Zone}}</strong></td></tr>
+<tr><td style="{{template "email-row"}}">Click here to join: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
+<tr><td style="{{template "email-row-small"}}"><a href="{{.ManageURL}}" style="{{template "email-link"}}">Click here if you need to cancel</a></td></tr>
+{{template "email-contact" .Owner}}
+</table>
+</body>
+</html>
+{{end}}
