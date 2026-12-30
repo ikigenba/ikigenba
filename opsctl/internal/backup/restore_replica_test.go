@@ -324,8 +324,8 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 		{name: "missing fields", listing: `[{"timestamp":"2026-07-28T02:00:04Z"}]`},
 		{name: "missing level", listing: strings.Replace(entry("9", id, id, stamp), `"level":9,`, "", 1)},
 		{name: "missing timestamp", listing: strings.Replace(entry("9", id, id, stamp), `,"timestamp":"`+stamp+`"`, "", 1)},
-		{name: "level above 9", listing: entry("10", id, id, stamp)},
-		{name: "negative level", listing: entry("-1", id, id, stamp)},
+		{name: "level above 9", listing: replicaListing(replicaCopied, strings.Trim(entry("10", id, id, stamp), "[]"))},
+		{name: "negative level", listing: replicaListing(replicaCopied, strings.Trim(entry("-1", id, id, stamp), "[]"))},
 		{name: "short maximum", listing: entry("9", id, "a", stamp)},
 		{name: "short minimum", listing: entry("9", "1", id, stamp)},
 		{name: "not hexadecimal", listing: entry("9", id, "000000000000000g", stamp)},
@@ -367,12 +367,38 @@ func TestRestoreReplicaFailuresLeaveTheServiceAlone(t *testing.T) {
 
 func TestRestoreReplicaFailureNamesOnlyUnitsItStopped(t *testing.T) {
 	// R-7R91-RDW0
-	h := newReplicaHost(t, "per app")
-	h.active = map[string]bool{"litestream.service": true}
-	h.listing = replicaListing(replicaLevelOne)
-	before := h.serviceFiles()
-	report, err := h.restore(context.Background(), nil, "")
-	h.assertReplicaRefusal(report, err, before, []string{"litestream.service"})
+	const socket, service, litestream = "ikigenba-crm.socket", "ikigenba-crm.service", "litestream.service"
+	for _, test := range []struct {
+		name             string
+		active           []string
+		marker, disabled bool
+		want             []string
+	}{
+		{name: "inactive app", active: []string{litestream}, want: []string{litestream}},
+		{name: "litestream already stopped", active: []string{socket, service}, want: []string{socket, service}},
+		{name: "stopped by an earlier restore", marker: true, want: []string{socket, service}},
+		{name: "nothing was running"},
+		{name: "disabled app", active: []string{socket, service}, marker: true, disabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newReplicaHost(t, "per app")
+			h.active = map[string]bool{}
+			for _, unit := range test.active {
+				h.active[unit] = true
+			}
+			if test.marker {
+				writeFile(t, h.root, "run/opsctl/restore/crm.active", "", 0o600)
+			}
+			h.intercept = func(command host.Command) (host.Result, error, bool) {
+				disabled := test.disabled && containsString(command.Args, "--property=UnitFileState")
+				return host.Result{Stdout: []byte("LoadState=loaded\nUnitFileState=disabled\n")}, nil, disabled
+			}
+			h.listing = replicaListing(replicaLevelOne)
+			before := h.serviceFiles()
+			report, err := h.restore(context.Background(), nil, "")
+			h.assertReplicaRefusal(report, err, before, test.want)
+		})
+	}
 }
 
 func TestRestoreRefusesReplicaWhoseLevelZeroIsNewer(t *testing.T) {
@@ -395,6 +421,7 @@ func TestRestoreRefusesReplicaWhoseLevelZeroIsNewer(t *testing.T) {
 		{name: "before the snapshot", listing: damaged, at: "2026-07-28T02:00:03Z"},
 		{name: "from a snapshot", listing: damaged, from: replicaFrom},
 		{name: "equal timestamps", listing: equal},
+		{name: "newer level 1", listing: replicaListing(replicaLevelZero, strings.Replace(replicaLevelOne, "02:00:01Z", "03:00:00Z", 1), replicaSnapshot)},
 		{name: "equal timestamps at", listing: equal, at: "2026-08-01T00:00:00Z"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -422,14 +449,19 @@ func TestRestoreRefusesReplicaWhoseLevelZeroIsNewer(t *testing.T) {
 
 func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
 	// R-7L5J-UJ6J R-7SGY-55MP
-	const moment = "2026-07-01T00:00:00Z"
+	const (
+		moment = "2026-07-01T00:00:00Z"
+		offset = "2026-07-01T02:00:00.5+02:00"
+	)
 	start := errors.New("litestream cannot start")
 	for _, test := range []struct {
 		name   string
+		at     string
 		result host.Result
 		err    error
 		want   string
 	}{
+		{name: "another zone", at: offset, result: host.Result{ExitCode: 1, Stderr: []byte("Error: no matching backup files available\n")}, want: "crm: no database backup at or before " + offset},
 		{name: "reaches back"},
 		{name: "no matching files", result: host.Result{ExitCode: 1, Stderr: []byte("Error: no matching backup files available\n")}, want: "crm: no database backup at or before " + moment},
 		{name: "no backups", result: host.Result{ExitCode: 1, Stderr: []byte("Error: no backups found\n")}, want: "crm: no database backup at or before " + moment},
@@ -437,10 +469,14 @@ func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
 		{name: "cannot start", err: start},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			at := moment
+			if test.at != "" {
+				at = test.at
+			}
 			h := newReplicaHost(t, "per app")
 			h.client.secrets = map[string]string{"TOKEN": "value"}
 			writeFile(t, h.root, "opt/crm/etc/manifest.toml", "app = \"crm\"\nsecrets = [\"TOKEN\"]\n[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n", 0o600)
-			command := "litestream restore -config <file> -dry-run -timestamp " + moment + " " + h.database()
+			command := "litestream restore -config <file> -dry-run -timestamp " + at + " " + h.database()
 			before := h.serviceFiles()
 			h.intercept = func(got host.Command) (host.Result, error, bool) {
 				if restoreCommandText(got) != command {
@@ -451,7 +487,7 @@ func TestRestoreAtAsksTheReplicaBeforeFetching(t *testing.T) {
 				}
 				return test.result, test.err, true
 			}
-			report, err := h.restore(context.Background(), restoreIntegrationTime(t, moment), "")
+			report, err := h.restore(context.Background(), restoreIntegrationTime(t, at), "")
 			if h.events[0] != command {
 				t.Fatalf("events = %v, want first %q", h.events, command)
 			}
@@ -637,6 +673,26 @@ func TestRestoreConfigurationWriteFailuresFailTheirStep(t *testing.T) {
 			}
 			if containsEventFragment(h.events, " -o ") || step == "source" && len(h.events) != 0 {
 				t.Fatalf("litestream ran without its configuration: %v", h.events)
+			}
+		})
+	}
+}
+
+func TestRestoreRequiresTheRebuiltDatabase(t *testing.T) {
+	// R-7Q15-DM5B
+	for _, at := range []*time.Time{nil, restoreIntegrationTime(t, "2026-07-28T02:00:00Z")} {
+		t.Run(fmt.Sprint(at != nil), func(t *testing.T) {
+			h := newReplicaHost(t, "per app")
+			h.intercept = func(command host.Command) (host.Result, error, bool) {
+				return host.Result{}, nil, command.Name == "litestream" && command.Args[0] == "restore"
+			}
+			report, err := h.restore(context.Background(), at, "")
+			var failure *backup.RestoreError
+			if !errors.As(err, &failure) || failure.Stage != "litestream restore" || !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Restore() error = %#v", err)
+			}
+			if len(report.Steps) != 5 || report.Steps[4].Name != "db" || report.Steps[4].Err == nil {
+				t.Fatalf("report = %+v", report.Steps)
 			}
 		})
 	}
