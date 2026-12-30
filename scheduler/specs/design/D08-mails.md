@@ -22,6 +22,7 @@ The scheduled email offers three ways to add the call, and a visitor who presses
 
 ## Recorded decisions
 
+- **The email 15 minutes before a call goes to the visitor alone.** The owner asked for the visitor's only (2026-12-30).
 - **Outlook's link is the one of `outlook.office.com`, not `outlook.live.com`.** Microsoft documents neither. Opened signed out on 2026-12-27, the first went on to `outlook.cloud.microsoft` with every parameter kept and asked for a sign-in at the authority that takes work and personal accounts alike; the second asks at the one for personal accounts only, which turns every work account away. A personal account may land on its calendar without the entry filled in, as one user reported on Microsoft's forum in 2025; the file serves them.
 - **The file has no `METHOD`, no organizer and no attendee.** RFC 5546 makes a method an exchange between an organizer and attendees, and `PUBLISH` requires an organizer. Without them a calendar has nothing to ask an answer to.
 - **The entry's `UID` is the booking's id**, so adding the file twice leaves one entry.

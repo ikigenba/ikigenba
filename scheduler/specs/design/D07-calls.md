@@ -45,17 +45,17 @@ An event of the scheduler's own never blocks an hour; its booking does.
 
 ## The email before a call
 
-Fifteen minutes before a call the visitor gets the link once more, the starting email. The pass can't be relied on for it: it comes round every two minutes at best, waits for Google's calendar, and puts a failed email off for up to an hour. So this email has a run of its own, at the start and then every 30 seconds, which waits for nothing else and which nothing else waits for. It asks the store which of these emails are due (`D04-store`) and sends them, one at a time. The calendar has no part in it, so an event the owner deleted in the last two minutes may still bring its visitor the email: asking first would make the email depend on the calendar answering.
+Fifteen minutes before a call the visitor gets the link once more, the starting email. It is to go out within a minute of that mark, so that it is there when the visitor looks for the link, and the pass can't be relied on for that: it comes round every two minutes at best, waits for Google's calendar, and puts a failed email off for up to an hour. So this email has a run of its own, at the start and then every 30 seconds, which waits for nothing else and which nothing else waits for. It asks the store which of these emails are due (`D04-store`) and sends them, one at a time. The calendar has no part in it, so an event the owner deleted in the last two minutes may still bring its visitor the email: asking first would make the email depend on the calendar answering.
 
 What becomes of an attempt decides about the next:
 
 - **Sent**: that is the end of it, and of the scheduled email and the reminder if one was still waiting.
-- **Not sent**: Gmail refused it, was not reached, or gave no token. The next run tries again, without a growing delay, until the call starts.
+- **Not sent**: Gmail refused it, was not reached, or gave no token. The next run tries again, without a growing delay, until the call starts. A late one serves as well, since its words don't say how long is left; one after the start would not.
 - **Not known**: the message went out and no answer came (`D06-google`). It is tried once more, and after a second time like that never again.
 
 A refusal of this email for what it is does not set the mark that the visitor was not sent the link. That mark tells of the scheduled email alone.
 
-When the scheduler stops, an email already taken up is sent to the end and its outcome kept, so an ordinary restart sends none twice. Only one the drain cuts off, or a crash, leaves its outcome unknown.
+When the scheduler stops, an email already taken up is sent to the end and its outcome kept, so an ordinary restart sends none twice. Only one the drain cuts off, or a crash, leaves its outcome unknown. If that was the first such attempt and the call is still to come, the next start of the scheduler tries it once more, so the visitor may get two. So may one whose sent email the store failed to record, and failed again as the scheduler stopped.
 
 ## When Google refuses
 
