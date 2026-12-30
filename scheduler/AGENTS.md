@@ -2,7 +2,7 @@
 
 An app of the Ikigenba platform: someone who visits the owner's site schedules a video call with him, at `scheduler.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/scheduler.sock` on a host), behind the host's nginx. The owner opens hours on his screen or through an agent; a visitor picks one, gives a name and an email address, and confirms from an email within two hours; the call then goes on the owner's Google Calendar, the visitor gets an email with the link and a reminder the day before, and either side can cancel. The visitor is no guest on the owner's event, and Google sends them nothing; the scheduled email has links that add the call to a calendar of their own. Two people never get the same hour, which the database itself enforces.
 
-A visitor can book an open hour only when its date in the owner's zone, Central, is at least `SCHEDULER_NOTICE_DAYS` after today's there. That is 2, so never today or tomorrow, whatever zone the visitor is in. The rule applies when an hour is picked and when the details are sent; a hold made in time can still be confirmed and corrected after midnight, so that midnight takes nothing from a visitor halfway through. A visitor is shown only the hours that can be booked, while the owner's screen and the tools show every hour and its state.
+A visitor can book an open hour only when its date in the owner's zone, Central, is at least `SCHEDULER_NOTICE_DAYS` after today's there. That is 2, so never today or tomorrow in Central time. The rule applies when an hour is picked and when the details are sent; a hold made in time can still be confirmed and corrected after midnight, so that midnight takes nothing from a visitor halfway through. A visitor is shown only the hours that can be booked, while the owner's screen and the tools show every hour and its state.
 
 It is unlike the other apps in three ways. Its visitors are strangers with no credential: the manifest sets `guests = true`, and the calls under `/visitor/`, which the pages on the owner's own site make, are theirs, as are the old addresses that forward to those pages. Its owner's screen and tools are for one person, named by a setting, not for every signed-in user. And its pages wear the owner's own site's look, not the suite's style or chrome, so it has no banner, tools page or about screen.
 
@@ -12,7 +12,7 @@ It calls no sibling but telemetry, and outside the suite only Google: the owner'
 
 **The emails go out with nobody approving each one.** This is the owner's deliberate exception to the rule campaigns states, and it covers the seven emails design names and no other: to the visitor, the one that asks them to confirm, the scheduled one, the reminder and the one for a call the owner cancelled; and to the owner, his notices of a call scheduled, moved and cancelled. The first two go again to an address that asks for another time. No test or fixture sends an email or writes to a calendar: tests reach a fake Google only. A check by hand with the real Google uses only addresses the owner controls.
 
-**No Meet link ever appears in this repository, which is public, in a log or in a report**: a link lets anyone ask to join the owner's calls. That goes for the standing one, the secret `SCHEDULER_MEET_URL`, and as much for a call's own, which `bookings.meet_url` holds; empty there means the call has the standing one. This release reads a call's own link and does not make one yet. Design, tests and fixtures use made-up ones, such as `https://meet.example.com/abc-defg-hij`.
+**No Meet link ever appears in this repository, which is public, in a log or in a report**: a link lets anyone ask to join the owner's calls. That goes for the standing one, the secret `SCHEDULER_MEET_URL`, and as much for a call's own, which Google makes when the call is confirmed and `bookings.meet_url` keeps. The owner sees a call's own link only as the Join button of its event, never in the event's text or place. `SCHEDULER_MEET_URL` serves only the calls whose `bookings.meet_url` is empty, those made before each call got its own or while that change was undone, and it can go in a later release once the last of them is over and nobody will go back to a release that still requires it. Design, tests and fixtures use made-up ones, such as `https://meet.example.com/abc-defg-hij`.
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/` (`0001_scheduler.sql`, `0002_drop_accounts.sql`, `0003_own_email.sql`, `0004_time_taken.sql`, `0005_fix.sql` and `0006_meet_link.sql`; the first five have run on the owner's space and are frozen), which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories. See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
@@ -59,7 +59,7 @@ These rules govern the unit tests: everything `go test ./...` runs.
 - No fixed ports: a test binds `127.0.0.1:0` or a Unix socket in a temporary directory.
 - Isolated: a test touches only its own temporary directory, never the developer's home, config, or real state.
 
-**Google is faked, never called.** No test reaches Google. A test hands `cli.Process.HTTP`, or `google.Config.HTTP`, a client whose transport answers every request as a fake Google does: a calendar that keeps the events inserted, answers 409 to an id it has and 404 to one it has not, and answers a get with the event's conference where the test gave it one, its link there, still pending or failed, and with the status `cancelled` for an event the owner deleted, a Gmail that keeps each message sent, and a token endpoint that checks the signed statement and gives a token, or refuses. The fake records every request it receives, so a test proves a call, or its absence, by them, and a sent email by reading the message. It can be told to fail, to lose an answer after acting, or to hold one until the test lets it go.
+**Google is faked, never called.** No test reaches Google. A test hands `cli.Process.HTTP`, or `google.Config.HTTP`, a client whose transport answers every request as a fake Google does: a calendar that keeps the events inserted, answers 409 to an id it has and 404 to one it has not, makes a conference when an insert or a patch asks for one, with a different link for each event and request id, answers a patch, and answers a get with the event as it is, its status `cancelled` when the owner deleted it; a Gmail that keeps each message sent; and a token endpoint that checks the signed statement and gives a token, or refuses. The fake records every request it receives, so a test proves a call, or its absence, by them, and a sent email by reading the message. It can be told to fail, to lose an answer after acting, to hold one until the test lets it go, or to leave a conference pending, have it fail or make none.
 
 **The real transport is replaced, never used.** The test that proves which Google a run without `HTTP` reaches puts its own transport in place of `http.DefaultTransport` and restores it when it ends. No other test leaves `cli.Process.HTTP` nil in a run that serves without `IKIGENBA_SANDBOX`.
 
@@ -69,11 +69,11 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 **Two at once is proved with two at once.** A test of two people wanting one hour, or two presses of Confirm, runs the calls in goroutines it starts together and asserts what is left, with `-race`; it also proves the schema refuses the double booking by writing it through `DB.Write`, as design says.
 
-**The run seam carries the process.** scheduler binds nothing itself; it serves on the listener it is passed. Arguments, environment lookup and removal, the pid, the inherited listener, the output streams, the clock, the pause between delivery attempts, the timer of the background pass, the HTTP client for Google, the random source and the working directory come in through the run seam design declares (`cli.Run` with `cli.Process`), and tests inject them. A `Run`-level test sets the version string to one of its own and `Dir` to a temporary directory of its own, so the database lands there and never in the checkout. A test never reads or changes the real environment, clock, or randomness, and never leaves the inherited-listener step unset, since that would take the test process's real descriptor 3. The one exception is the working directory: a test that proves what an empty `Dir`, or the root package's `Assets`, `Etc` or `Migrations` does whatever the working directory is may `t.Chdir` into a temporary directory of its own, and such a test does not call `t.Parallel`. A test learns that the server is ready the way systemd does: it binds a Unix datagram socket in a short temporary directory (`os.MkdirTemp("", ...)`, since a Unix socket path is limited to 108 bytes and `t.TempDir()` can exceed it), names it in `NOTIFY_SOCKET`, and waits for `READY=1` with a deadline that fails the test. A test waits on the clock in one place only, because there the deadline is the behavior: a drain test, which keeps that wait to a few seconds. The gates run offline as an ordinary user, with no systemd.
+**The run seam carries the process.** scheduler binds nothing itself; it serves on the listener it is passed. Arguments, environment lookup and removal, the pid, the inherited listener, the output streams, the clock, the pause between delivery attempts, the timer of the background pass and of the wait for a call's Meet link, the HTTP client for Google, the random source and the working directory come in through the run seam design declares (`cli.Run` with `cli.Process`), and tests inject them. A `Run`-level test sets the version string to one of its own and `Dir` to a temporary directory of its own, so the database lands there and never in the checkout. A test never reads or changes the real environment, clock, or randomness, and never leaves the inherited-listener step unset, since that would take the test process's real descriptor 3. The one exception is the working directory: a test that proves what an empty `Dir`, or the root package's `Assets`, `Etc` or `Migrations` does whatever the working directory is may `t.Chdir` into a temporary directory of its own, and such a test does not call `t.Parallel`. A test learns that the server is ready the way systemd does: it binds a Unix datagram socket in a short temporary directory (`os.MkdirTemp("", ...)`, since a Unix socket path is limited to 108 bytes and `t.TempDir()` can exceed it), names it in `NOTIFY_SOCKET`, and waits for `READY=1` with a deadline that fails the test. A test waits on the clock in one place only, because there the deadline is the behavior: a drain test, which keeps that wait to a few seconds. The gates run offline as an ordinary user, with no systemd.
 
 **The state is an isolated directory.** Each test gives scheduler a working directory inside a test-owned temporary directory, so the database is the test's own. A test that needs a store opens its own database with appkit's `db.Open` at a path in its own temporary directory, with the root package's `Migrations()` and a clock it controls, closes the handle when it ends, and builds the store over that handle with `store.New`. The one test that proves the records outlive a change of schema first opens its database with a file system of its own holding only the earlier migrations. Tests may create filesystem fixtures inside that temporary tree (a regular file named `state`, a file at `state/scheduler.db` that is not a database, a database a test's own `db.Open` made and then changed through `DB.Write`, hours and bookings a test's own store recorded); nothing touches `/var/opt/ikigenba/scheduler`, the checkout's `state/` or a shared file. A database failure is provoked with `SetFailing(true)` on the handle the store the test handed the server or handler was built over, or by closing that handle, as design names, never by corrupting the file or removing permissions. Tests prove scheduler's use of the database, its schema, its store and its wiring, never SQLite's own guarantees (atomicity, durability, locking) and never appkit's `db` contract (opening, migrations, transactions, `db status`), which appkit's own tests prove; they prove what a store holds by reopening its path, never by reading tables. The one exception is the write design names to prove the unique indexes.
 
-**Time is driven, not waited out.** Every time scheduler keeps or compares comes from the injected `Now`: a test advances the clock it handed in to end a hold, bring a reminder due or age a count, and fires the timer it handed in as `After` to run a pass. A test that sleeps is a bug. A test waits for something it started to finish (an email reaching the fake, an event reaching a capture) with a deadline that fails the test. A test of zones and daylight saving names its dates and zones; none depends on the machine's zone.
+**Time is driven, not waited out.** Every time scheduler keeps or compares comes from the injected `Now`: a test advances the clock it handed in to end a hold, bring a reminder due or age a count, and fires the timer it handed in as `After` to run a pass. The wait for a call's Meet link uses `After` too, and a test's delivers that one at once; where one `After` serves both, it tells them apart by the duration. A test that sleeps is a bug. A test waits for something it started to finish (an email reaching the fake, an event reaching a capture) with a deadline that fails the test. A test of zones and daylight saving names its dates and zones; none depends on the machine's zone.
 
 **Events come from the test's own sink.** Where a test observes the events scheduler records, it hands scheduler's writer appkit's `telemetry.Capture`, or a services file whose `telemetry` entry names a Unix socket the test holds, as design names. Every test builds its own database; no test depends on state another test made or on the order the tests run in.
 
@@ -121,6 +121,16 @@ Since the emails link to the owner's site:
 - A secret of 4,000 characters, at `/confirm` and at `/visitor/video-call.ics`, leads there too and not to nginx's error page. Passed on 2026-12-29.
 
 Two requests still get nginx's bare 502, and are left so: a `POST` of about 64 KB or more to an old address, sometimes, and a signed-out `/owner` address of about 4,000 characters or more. Neither changes anything, and no page or email leads to either.
+
+Since each call has a Meet link of its own:
+
+- Two calls get two different links, and each call's is the same in its event's Join button, the scheduled email, the reminder and the calendar entries. To be tested.
+- The event holds no link in its text or its place. To be tested.
+- A hold whose event an earlier release made, with the standing link in its text and place, is confirmed with a link of its own, and the event loses the standing one from both. To be tested.
+- A call's event the owner moves keeps its link. To be tested.
+- Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. To be tested.
+
+To see that last one without troubling the owner, open the link in ordinary Chrome with a new, empty profile, on a virtual display (Xvfb); Meet refuses headless Chrome. Reaching that page is the proof. Never press Ask to join: it rings the owner. Never put the link on a command line that is logged, or in a report.
 
 Remove the test bookings, events and hours afterwards, and only those: the hours the owner opened for himself stay.
 
@@ -189,6 +199,8 @@ scheduler ships in the suite release: `devctl build <sha|tag>` builds it with ev
 
 **Never go back past the release that brings `bookings.meet_url`** (`0006_meet_link.sql`) while a call with a link of its own, or a hold whose event has one, is still to come. An older release runs on the database as it is, but does not know the column and sends every call the standing link, so that visitor would get another link than the one on the owner's calendar. This holds for every release below, whatever else it needs.
 
+**Undoing the release that first makes a link for each call** goes to the one before it and no further. That one runs on the database as it is, reads a call's own link and makes none, so every call already scheduled keeps its link, and the calls it schedules itself get the standing link, which they keep once the later release runs again. One case is to be looked at afterwards: a hold whose event the later release put on the calendar but Google gave no link. The earlier release schedules it with the standing link, which the owner's event then does not show.
+
 **Going back to release-127**, the last that drew visitor pages, needs nothing more than that: it has the calls under `/visitor/`, runs on the database as it is, and its emails link to the site as this one's do. No link that was sent breaks, and a hold is corrected there as here.
 
 **Going back to release-126**, the one before the emails linked to the owner's site, needs nothing more than that either, as long as that release has the calls under `/visitor/`: the site's pages go on working, so every link already sent does. An email still waiting goes out with that release's links, which work there and are forwarded later. A browser keeps no forward.
@@ -232,9 +244,27 @@ The stand-in is the folder `~/.local/state/ikigenba/sandbox/<name>/apps/schedule
   jq '.start.dateTime = "2027-01-07T18:00:00Z" | .end.dateTime = "2027-01-07T19:00:00Z"' events/<id>.json > moved.json && mv moved.json events/<id>.json
   ```
 
+- **Have Google give no Meet link**: put one word in the file `meet`. `pending` leaves the link in the making, `failed` has Google fail to make it, and `none` has it ignore that one was asked for. Confirm then says something went wrong, after a few seconds under `pending`, and the time stays held. After `rm meet` Confirm works, with one event and one link:
+
+  ```
+  echo pending > meet
+  ```
+
+- **Make the event an earlier release would have made for a hold**: before Confirm is pressed, write it under the held booking's id, with the hold's own hour and a made-up standing link. Confirm then gives it a link of its own and takes the standing one out of its text and place:
+
+  ```
+  echo '{"start": {"dateTime": "2027-01-07T16:00:00Z"}, "end": {"dateTime": "2027-01-07T17:00:00Z"}, "location": "https://meet.example.com/abc-defg-hij", "description": "Join: https://meet.example.com/abc-defg-hij"}' > events/<id>.json
+  ```
+
+- **Delete a hold's event as the owner would, before a second Confirm**: press Confirm once with `failed` in `meet`, which leaves the event without a link, then mark the event cancelled, as Google keeps a deleted one. The next Confirm says the time is taken. Removing the file instead lets the event be inserted again, which Google does not:
+
+  ```
+  jq '.status = "cancelled"' events/<id>.json > gone.json && mv gone.json events/<id>.json
+  ```
+
 - **Have Google refuse**: `echo token > refuse`, or `calendar`, `gmail` or `outage`, or several words. An email address there, `echo dana@example.com > refuse`, has Gmail refuse for good the messages to it and no other: written after the confirmation has arrived and before Confirm is pressed, it leaves the call marked as one whose link was not sent. `rm refuse` ends it.
 
-A change to the calendar or to `refuse` shows after the next pass, within two minutes, or at once in what asks Google itself, such as a request for a time or Confirm. `gmail` alone shows only once an email is due, so ask for a time after writing it. The newest 50 emails are kept, and at most 50 events. `sandbox wipe` removes it all.
+A change to the calendar or to `refuse` shows after the next pass, within two minutes, or at once in what asks Google itself, such as a request for a time or Confirm. `meet` counts at once, also in a Confirm that is still waiting for its link. `gmail` alone shows only once an email is due, so ask for a time after writing it. The newest 50 emails are kept, and at most 50 events. `sandbox wipe` removes it all.
 
 The owner's screen and tools need a caller with the owner's email address, which the sandbox's own token does not have. The app's socket takes the caller from the headers nginx would set, so ask there, `<port>` from `sandbox ls`:
 
@@ -270,6 +300,23 @@ Visitors see that something went wrong, in place of the calendar and the form an
 The state `working` does not prove that Gmail works. Only sending an email shows that Gmail refuses, so when the refused email is no longer wanted, as when its hold ends, the state goes back to `working` until the next email is refused. The trail keeps each refusal as a `google.called` with the operation `messages.send` and the status.
 
 The state `unavailable` is different: Google did not answer, or answered that it was asked too much. It usually passes by itself.
+
+### Meet links
+
+The two permissions are enough to make a Meet link for each call. When Google gives none, only that call is concerned: its visitor sees that something went wrong, the time stays held for them, Confirm can be pressed again, and the state stays `working`.
+
+Seen with real events on 2026-12-29:
+
+- A patch repeated with the same request id keeps the event's link. One with a new request id replaces it, so an event that has a link is never asked for another.
+- An edit without `conferenceDataVersion` keeps the link, and so does moving the event.
+- The `createRequest` can be missing from an event that has its link, so the link itself is what counts.
+
+From Google's documentation, read on 2026-12-29, and not from a test of ours:
+
+- An insert or a patch without `conferenceDataVersion=1` ignores what it says of a conference.
+- A conference may be made only after the answer: its status is pending, then success or failure. A request with the id of the one before it is ignored, so after a failure a new id is needed.
+- A patch leaves a field it does not name as it is and deletes one set to null.
+- A deleted event can still be read, with the status `cancelled`, and its id still answers 409.
 
 ### Replacing the key
 

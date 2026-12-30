@@ -2,7 +2,7 @@
 
 What scheduler records through appkit's telemetry writer beyond the pairs the middleware and the MCP server record. An event says what happened to which booking, by its id, and never who the person is: no event carries a visitor's name, email address, phone number, note, link or correcting secret, or a Meet link, the standing one or a call's own. A client address is not in one either.
 
-A change is recorded once it is in the store. What the pass does, it does for nobody, so its events carry no user. `account.changed` tells when Google starts and stops refusing the scheduler, with the request it refused and the status, never what Google said, which can quote a request.
+A change is recorded once it is in the store. What the pass does, it does for nobody, so its events carry no user. `account.changed` tells when Google starts and stops refusing the scheduler, with the request it refused and the status, never what Google said, which can quote a request. An event that gets no Meet link concerns one call and changes no such state; the requests made for it are in `google.called` (`D06-google`). A hold whose event the owner deleted before it was confirmed is cancelled by `calendar`, as a scheduled call is.
 
 Nothing is written to standard error while serving but what `D03-serve` states; a failure behind the scenes is an event.
 

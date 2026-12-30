@@ -12,7 +12,7 @@ Every request goes through appkit's `telemetry.Middleware`. Then, by path alone:
 
 ## Stopping
 
-When the context is done `Run` stops accepting, lets requests in progress and the engine's exchange in progress finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`).
+When the context is done `Run` stops accepting, lets requests in progress and the engine's exchange in progress finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`). A Confirm still waiting for its Meet link can be cut off too: its hold stands, and pressing Confirm again goes on from the event already there.
 
 ## Recorded decisions
 
@@ -39,4 +39,5 @@ When the context is done `Run` stops accepting, lets requests in progress and th
 - R-GVTM-TMWC: When `ctx` is done and every request and exchange in progress ends within `settings.Settings.Drain()`, `Run` MUST return `ExitSuccess`, having written nothing to `Stdout` or `Stderr`; when `k` requests are still being handled then, their contexts MUST be done and `Run` MUST write `"scheduler: "`, the text of `server.DrainError{Unfinished: k}` and a newline as its last line on `Stderr` and return `ExitServerFailed`; and when the listener fails before `ctx` is done `Run` MUST write one line beginning `scheduler: ` that holds the failure's text and return `ExitServerFailed`.
 - R-GX1J-7EN1: `Run` MUST start the engine (`D07-calls`) once it has sent `READY=1`, and MUST stop it once `ctx` is done, before the database is closed; so that, `After` returning a channel the test never fires, one background pass is made with no request sent, and none is begun after `ctx` is done.
 - R-51PX-EG1E: `Run` MUST reach Google as its settings say: every token request it makes is the one `D06-google` states for a `Key` of `Settings.GoogleKey`, an `Account` of `Settings.GoogleAccount` and the time `Now` returns; whoever's request led to it, a signed-in stranger's or the owner's.
+- R-V6A9-2JUS: `Run` MUST wait for a call's Meet link (`D06-google`) on the channel `After` returns for `google.LinkWait`; so that in a run whose `After` delivers at once for that duration and never for another, and whose Google answers the insert of a call's event with its conference pending and the get after it with a link, `POST /visitor/confirm` answers `visitor.StateScheduled` (`D14-visitor-calls`), `After` has been called with `google.LinkWait`, and the call's scheduled email holds that link.
 - R-52XT-S7S3: `Run` MUST make no request to the service its services file names `connections`; so that a listener on that entry's socket accepts no connection in a run in which a call is requested, confirmed, reminded and cancelled, nor in one in which Google refuses everything.

@@ -1,17 +1,15 @@
 {{/* The title and the description of the event on the owner's Google
      Calendar. It has no guests: the owner is its only reader, so it holds the
-     visitor's note, and it has no cancel link, which is the visitor's.
+     visitor's note, and it has no cancel link, which is the visitor's. Nor
+     does it have the Meet link: the event's own Join button is the one place
+     for that.
      Data: .Name (string, the visitor's full name); .Email (string); .Phone
-     (string, as they typed it; empty when they gave none); .Note (string,
-     empty when they gave none; it may hold line breaks); and .MeetURL
-     (string, as email-scheduled.html's).
+     (string, as they typed it; empty when they gave none); and .Note
+     (string, empty when they gave none; it may hold line breaks).
      Google reads a description as HTML and a title as plain text, so the
      description escapes each value and the title does not. */}}
 {{define "event-title"}}Video call with {{.Name}}{{end}}
-{{define "event"}}When it's time, open this link to join on Google Meet:
-{{html .MeetURL}}
-
-{{html .Name}}
+{{define "event"}}{{html .Name}}
 {{html .Email}}
 {{if .Phone}}{{html .Phone}}
 {{end}}{{if .Note}}
