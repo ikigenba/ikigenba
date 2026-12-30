@@ -69,8 +69,17 @@ func Wanted(kind string, b store.Booking, now time.Time) bool {
 	return false
 }
 
+// meetLink returns the link a visitor joins the call by: its own when it has
+// one, and otherwise the owner's standing one.
+func meetLink(s settings.Settings, b store.Booking) string {
+	if b.MeetURL != "" {
+		return b.MeetURL
+	}
+	return s.MeetURL
+}
+
 // Event returns the title and the description of a booking's event on the
-// owner's calendar.
+// owner's calendar. They always carry his standing link.
 func Event(s settings.Settings, b store.Booking) (title, description string) {
 	data := map[string]any{
 		"Name":    b.Name,
@@ -86,7 +95,7 @@ func Event(s settings.Settings, b store.Booking) (title, description string) {
 func Entry(s settings.Settings, b store.Booking) entry.Entry {
 	data := map[string]any{
 		"Owner":   s.Owner(),
-		"MeetURL": s.MeetURL,
+		"MeetURL": meetLink(s, b),
 	}
 	return entry.Entry{
 		UID:         b.ID,
@@ -177,8 +186,9 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 		data["Left"] = when.LeftUntil(b.HoldEnds, now)
 	case store.MailScheduled, store.MailAlready, store.MailReminder:
 		data["ManageURL"] = urls.SiteCancel(s.SiteURL, b.Link)
-		data["MeetURL"] = s.MeetURL
-		data["MeetText"] = strings.TrimPrefix(s.MeetURL, "https://")
+		link := meetLink(s, b)
+		data["MeetURL"] = link
+		data["MeetText"] = strings.TrimPrefix(link, "https://")
 	case store.MailCancelled:
 		data["CalendarURL"] = urls.SiteCalendar(s.SiteURL, b.Zone)
 	}

@@ -51,6 +51,7 @@ import (
 const (
 	siteOrigin    = "https://example.com" // of SCHEDULER_SITE_URL
 	meetURL       = "https://meet.example.com/abc-defg-hij"
+	ownMeetURL    = "https://meet.example.com/own-link-xyz" // of an event or a call
 	ownerEmail    = "owner@example.test"
 	account       = "account@example.test"
 	signer        = "signer@example.test"
@@ -354,6 +355,21 @@ func (g *fakeGoogle) sent() [][]byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.messages)
+}
+
+// put puts an event of an hour with a Meet link of its own on the calendar.
+func (g *fakeGoogle) put(t *testing.T, id string, start time.Time) {
+	t.Helper()
+	at := func(moment time.Time) map[string]string {
+		return map[string]string{"dateTime": moment.Format(time.RFC3339)}
+	}
+	event, err := json.Marshal(map[string]any{"id": id, "status": "confirmed", "start": at(start), "end": at(start.Add(time.Hour)), "hangoutLink": ownMeetURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.events[id] = event
 }
 
 func (g *fakeGoogle) held() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.events) }

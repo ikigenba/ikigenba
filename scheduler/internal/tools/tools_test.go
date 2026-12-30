@@ -247,7 +247,7 @@ func TestListTimes(t *testing.T) {
 	gone := r.hold(t, at(14, 9), "gone")
 	for _, step := range []func() error{
 		func() error { _, err := r.store.Mark(context.Background(), gone.ID); return err },
-		func() error { _, err := r.store.Schedule(context.Background(), gone.ID); return err },
+		func() error { _, err := r.store.Schedule(context.Background(), gone.ID, ""); return err },
 		func() error { _, err := r.store.Cancel(context.Background(), gone.ID, false); return err },
 	} {
 		if err := step(); err != nil {

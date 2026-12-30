@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +16,9 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
+	"github.com/ikigenba/ikigenba/scheduler/internal/standin"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
 
@@ -325,7 +330,7 @@ func together(n int, call func(i int) error) []error {
 }
 
 func TestConfirm(t *testing.T) {
-	// R-W9L5-DPZY
+	// R-FK7N-8XGL
 	confirm := func(w *world, b store.Booking) (store.Booking, error) { return w.engine.Confirm(w.t.Context(), b.Link) }
 	t.Run("not held", func(t *testing.T) {
 		w := newWorld(t)
@@ -363,6 +368,16 @@ func TestConfirm(t *testing.T) {
 		wantEqual(t, "from", parse(t, listed["timeMin"][0]), thursday)
 		wantEqual(t, "to", parse(t, listed["timeMax"][0]), thursday.Add(time.Hour))
 		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+	})
+	t.Run("held, its event there already", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.google.put(b.ID, thursday, thursday.Add(time.Hour))
+		w.google.tell(b.ID, event{"hangoutLink": ownLink})
+		got, err := confirm(w, b)
+		w.must(err)
+		wantEqual(t, "booking", got, w.booking(b.ID))
+		wantEqual(t, "state and link", []string{got.State, got.MeetURL}, []string{store.Scheduled, ownLink})
 	})
 	t.Run("blocked", func(t *testing.T) {
 		w := newWorld(t)
@@ -459,6 +474,160 @@ func TestConfirm(t *testing.T) {
 		w.start()
 		wantEqual(t, "calendar after a pass", w.google.ids(), []string{})
 	})
+}
+
+// ownLink is a made-up Meet link of a call's own; ownCode and standingCode are
+// what tells it and the owner's standing one apart, however they are spelled.
+const (
+	ownCode      = "own-link-xyz"
+	ownLink      = "https://meet.example.com/" + ownCode
+	standingCode = "abc-defg-hij"
+)
+
+func TestConfirmTakesTheEventsLink(t *testing.T) {
+	// R-09M1-X5O6
+	video := event{"entryPointType": "video", "uri": ownLink}
+	for name, c := range map[string]struct {
+		event event
+		link  string
+	}{
+		"a link":                         {event{"hangoutLink": ownLink}, ownLink},
+		"an entry point":                 {conference("success", video), ownLink},
+		"no conference":                  {event{}, ""},
+		"a conference that was not made": {conference("failure"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			w.open(thursday.Add(time.Hour))
+			w.google.put(b.ID, thursday, thursday.Add(time.Hour))
+			w.google.tell(b.ID, c.event)
+			got, err := w.engine.Confirm(t.Context(), b.Link)
+			w.must(err)
+			wantEqual(t, "state and link", []string{got.State, got.MeetURL}, []string{store.Scheduled, c.link})
+			wantEqual(t, "booking", got, w.booking(b.ID))
+			w.pass()
+			_, err = w.engine.Request(t.Context(), client, ask(thursday.Add(time.Hour), b.Email))
+			wantErr(t, err, store.ErrAlready)
+			w.pass()
+			w.clock.set(thursday.Add(-calls.RemindBefore))
+			w.pass()
+
+			wantEqual(t, "emails", w.finished("sent"), []string{store.MailScheduled, store.MailOwnerScheduled, store.MailAlready, store.MailReminder})
+			has, not := ownCode, standingCode
+			if c.link == "" {
+				has, not = not, has
+			}
+			sent := w.google.messages()
+			for _, i := range []int{0, 2, 3} {
+				if said := texts(t, sent[i]); !strings.Contains(said, "https://meet.example.com/"+has) || strings.Contains(said, not) {
+					t.Errorf("email %d has the wrong link:\n%s", i, said)
+				}
+			}
+		})
+	}
+}
+
+func TestConfirmWhoseEventIsGone(t *testing.T) {
+	// R-BKFJ-HWR7
+	for name, gone := range map[string]func(w *world, b store.Booking){
+		"404": func(w *world, _ store.Booking) { w.google.fail(opInsert, 409) },
+		"410": func(w *world, _ store.Booking) {
+			w.google.fail(opInsert, 409)
+			w.google.fail(opGet, 410)
+		},
+		"cancelled": func(w *world, b store.Booking) {
+			w.google.put(b.ID, thursday, thursday.Add(time.Hour))
+			w.google.tell(b.ID, event{"status": "cancelled", "hangoutLink": ownLink})
+		},
+		"cancelled while its link was made": func(w *world, b store.Booking) {
+			w.google.put(b.ID, thursday, thursday.Add(time.Hour))
+			w.google.tell(b.ID, conference("pending"))
+			w.google.tell(b.ID, event{"status": "cancelled"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			gone(w, b)
+			got, err := w.engine.Confirm(t.Context(), b.Link)
+			w.must(err)
+			wantEqual(t, "state and link", []string{got.State, got.MeetURL}, []string{store.Scheduled, ""})
+			wantEqual(t, "booking", got, w.booking(b.ID))
+			w.pass()
+			wantEqual(t, "state after a pass", w.booking(b.ID).State, store.Cancelled)
+			w.wantRecorded("booking.cancelled", telemetry.Attrs{"booking": b.ID, "start": "2027-01-07T16:00:00Z", "by": "calendar"})
+			told := slices.DeleteFunc(w.finished("sent"), func(kind string) bool { return kind != store.MailCancelled })
+			wantEqual(t, "the visitor told", told, []string{store.MailCancelled})
+			if sent := w.google.messages(); !slices.Contains(sent, w.built(store.MailCancelled, w.booking(b.ID))) {
+				t.Errorf("sent %q", sent)
+			}
+		})
+	}
+}
+
+func TestConfirmWhoseEventIsNotRead(t *testing.T) {
+	// R-0ATY-AXEV
+	failing := func(v verdict) func(w *world, id string) {
+		return func(w *world, _ string) {
+			w.google.on(opGet, func(context.Context, request) verdict { return v })
+		}
+	}
+	pending := func(w *world, id string) { w.google.tell(id, conference("pending")) }
+	for name, c := range map[string]struct {
+		before func(w *world, id string)
+		event  event // what the event tells once Google answers
+		link   string
+	}{
+		"failed, then a link":                 {failing(verdict{status: 500}), event{"hangoutLink": ownLink}, ownLink},
+		"denied, then a link":                 {failing(verdict{status: 403}), event{"hangoutLink": ownLink}, ownLink},
+		"refused, then a link":                {failing(verdict{status: 400}), event{"hangoutLink": ownLink}, ownLink},
+		"no answer, then no conference":       {failing(verdict{lost: true}), event{}, ""},
+		"pending, then a link":                {pending, event{"hangoutLink": ownLink}, ownLink},
+		"pending, then an entry point":        {pending, conference("success", event{"entryPointType": "video", "uri": ownLink}), ownLink},
+		"pending, then one that was not made": {pending, conference("failure"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			w.google.put(b.ID, thursday, thursday.Add(time.Hour))
+			c.before(w, b.ID)
+			for range 2 {
+				_, err := w.engine.Confirm(t.Context(), b.Link)
+				wantErr(t, err, calls.ErrUnavailable)
+				held := b
+				held.Event = true
+				wantEqual(t, "the hold", w.booking(b.ID), held)
+				wantEqual(t, "emails", w.drain(), []string{})
+			}
+			w.google.on(opGet, nil)
+			w.google.tell(b.ID, c.event)
+			got, err := w.engine.Confirm(t.Context(), b.Link)
+			w.must(err)
+			wantEqual(t, "state and link", []string{got.State, got.MeetURL}, []string{store.Scheduled, c.link})
+			wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+		})
+	}
+}
+
+func TestConfirmOverTheStandIn(t *testing.T) {
+	// R-92VL-HQEX
+	w := newWorld(t)
+	dir := t.TempDir()
+	w.cfg.Google = google.New(google.Config{
+		HTTP: standin.Client(dir), Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
+		Account: account, Telemetry: w.writer, Now: w.clock.Now,
+	})
+	b := w.held(thursday, "dana@example.com")
+	w.must(os.Mkdir(filepath.Join(dir, "events"), 0o700))
+	w.must(os.WriteFile(filepath.Join(dir, "events", b.ID+".json"),
+		[]byte(`{"start":{"dateTime":"2027-01-07T16:00:00Z"},"end":{"dateTime":"2027-01-07T17:00:00Z"},"hangoutLink":"https://meet.example.com/abc-defg-hij"}`), 0o600))
+	got, err := w.newEngine().Confirm(t.Context(), b.Link)
+	w.must(err)
+	wantEqual(t, "state and link", []string{got.State, got.MeetURL}, []string{store.Scheduled, "https://meet.example.com/abc-defg-hij"})
 }
 
 func TestCorrection(t *testing.T) {
@@ -979,7 +1148,7 @@ func TestBookingEvents(t *testing.T) {
 		w.wantRecorded("booking.scheduled")
 	})
 	t.Run("cancelled while its conflict is read", func(t *testing.T) {
-		// R-W9L5-DPZY
+		// R-FK7N-8XGL
 		w := newWorld(t)
 		b := w.held(thursday, "dana@example.com")
 		w.google.put("theirs", thursday, hour(1))
@@ -1001,7 +1170,7 @@ func TestBookingEvents(t *testing.T) {
 		w.wantRecorded("booking.cancelled", by(b, at0, "visitor"))
 	})
 	t.Run("a conflict that several presses at once meet", func(t *testing.T) {
-		// R-W9L5-DPZY
+		// R-FK7N-8XGL
 		w := newWorld(t)
 		b := w.held(thursday, "dana@example.com")
 		w.google.put("theirs", thursday, hour(1))

@@ -267,7 +267,10 @@ func methods() []method {
 			_, _, err := c.Stands(ctx, eventID, time.UTC)
 			return err
 		}},
-		{"events.insert", 200, `{}`, func(c *google.Client) error { return c.Insert(ctx, call) }},
+		{"events.insert", 200, `{}`, func(c *google.Client) error {
+			_, err := c.Insert(ctx, call)
+			return err
+		}},
 		{"events.delete", 204, ``, func(c *google.Client) error { return c.Delete(ctx, eventID) }},
 		{"messages.send", 200, `{}`, func(c *google.Client) error { return c.Send(ctx, rawMail) }},
 	}

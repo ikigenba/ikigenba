@@ -447,6 +447,28 @@ func TestEvents(t *testing.T) {
 	}
 }
 
+func TestEventsShowTheirLinks(t *testing.T) {
+	// R-92VL-HQEX
+	const (
+		link       = `"hangoutLink":"https://meet.example.com/abc-defg-hij"`
+		conference = `"conferenceData":{"createRequest":{"requestId":"made-up","status":{"statusCode":"success"}},"entryPoints":[{"entryPointType":"video","uri":"https://meet.example.com/abc-defg-hij?a=1&b=<2>"},{"entryPointType":"phone","uri":"tel:+1-218-555-0100"}],"unknown":[1,null]}`
+	)
+	r := newRig(t)
+	for _, told := range []string{link, conference, link + "," + conference} {
+		var want map[string]any
+		if err := json.Unmarshal([]byte("{"+told+"}"), &want); err != nil {
+			t.Fatal(err)
+		}
+		r.write("events/"+id+".json", "{"+hour+","+told+"}")
+		got := r.want(200, http.MethodGet, events+"/"+id, "")
+		for _, name := range []string{"hangoutLink", "conferenceData"} {
+			if !reflect.DeepEqual(got[name], want[name]) {
+				t.Errorf("%s: %v, want %v", name, got[name], want[name])
+			}
+		}
+	}
+}
+
 func TestInsertLimits(t *testing.T) {
 	// R-V7M9-R9F1
 	r := newRig(t)

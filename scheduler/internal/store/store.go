@@ -79,8 +79,9 @@ func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 // the secret its emails carry, Fix the one its browser is given to correct it
 // and nothing else, empty when a release that had none stored the booking.
 // Taken tells a hold whose time the calendar took before it was confirmed,
-// NotSent that Gmail refused the email with the call's link, and Moved where the
-// call's event starts when that is not Start.
+// NotSent that Gmail refused the email with the call's link, Moved where the
+// call's event starts when that is not Start, and MeetURL the call's own Meet
+// link, empty when it has the owner's standing one.
 type Booking struct {
 	ID, Link, Fix                  string
 	Start                          time.Time
@@ -89,6 +90,7 @@ type Booking struct {
 	Name, Email, Phone, Note, Zone string
 	Event, Taken, NotSent          bool
 	Moved                          time.Time
+	MeetURL                        string
 }
 
 // Request asks to hold an hour; Fix is that of the hold it corrects.

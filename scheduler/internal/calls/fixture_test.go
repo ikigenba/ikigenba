@@ -13,6 +13,8 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -142,6 +144,18 @@ func (g *fakeGoogle) put(id string, start, end time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.events[id] = event{"id": id, "status": "confirmed", "start": at(start), "end": at(end)}
+}
+
+// tell has the event with that id show those members as well.
+func (g *fakeGoogle) tell(id string, members event) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.Copy(g.events[id], members)
+}
+
+// conference is what an event tells of one with that status and entry points.
+func conference(status string, points ...event) event {
+	return event{"conferenceData": event{"createRequest": event{"status": event{"statusCode": status}}, "entryPoints": points}}
 }
 
 // free marks an event as one that takes no time.
@@ -648,7 +662,7 @@ func (w *world) scheduled(start time.Time, email string) store.Booking {
 	b := w.held(start, email)
 	_, err := w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID)
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "")
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b
@@ -782,6 +796,32 @@ func (w *world) built(kind string, b store.Booking) string {
 	raw, err := mails.Build(w.settings, kind, b, w.clock.Now())
 	w.must(err)
 	return string(raw)
+}
+
+// texts returns the two texts of a sent email, decoded, one after the other.
+func texts(t *testing.T, raw string) string {
+	t.Helper()
+	m, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for parts := multipart.NewReader(m.Body, params["boundary"]); ; {
+		part, err := parts.NextPart()
+		if errors.Is(err, io.EOF) {
+			return all.String()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(&all, part); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // putOff has the email due now wait for its next attempt, none of the engine's

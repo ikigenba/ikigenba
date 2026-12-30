@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,7 +26,12 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-const site = "https://example.com/schedule/"
+const (
+	site = "https://example.com/schedule/"
+	// standing is the owner's Meet link, and own one of a call's own.
+	standing = "https://meet.example.com/abc-defg-hij"
+	own      = "https://meet.example.com/own-link-xyz"
+)
 
 var (
 	now      = time.Date(2027, 1, 1, 15, 4, 5, 0, time.UTC)
@@ -37,7 +43,7 @@ var (
 func ownersSettings() settings.Settings {
 	return settings.Settings{
 		OwnerName: "Sam Öwner", OwnerEmail: "sam@example.com", OwnerPhone: "(218) 555-0100",
-		MeetURL: "https://meet.example.com/abc-defg-hij", TimeZone: "America/Chicago",
+		MeetURL: standing, TimeZone: "America/Chicago",
 		GoogleAccount: "account@example.com", SiteURL: site,
 	}
 }
@@ -233,16 +239,38 @@ func TestEvent(t *testing.T) {
 	}
 }
 
-// R-WAT1-RHQN
+// R-9QC4-3PL1
+func TestEventKeepsTheStandingLink(t *testing.T) {
+	s, b := ownersSettings(), booking()
+	title, description := mails.Event(s, b)
+	b.MeetURL = own
+	gotTitle, got := mails.Event(s, b)
+	if gotTitle != title || got != description {
+		t.Errorf("%q %q, want %q %q", gotTitle, got, title, description)
+	}
+	if !strings.Contains(got, standing) || strings.Contains(gotTitle+got, own) {
+		t.Errorf("the wrong link: %q %q", gotTitle, got)
+	}
+}
+
+// R-EAS5-SBEF R-8Z7W-CF6U
 func TestEntry(t *testing.T) {
+	t.Run("standing link", func(t *testing.T) { provesEntry(t, "", standing, own) })
+	t.Run("own link", func(t *testing.T) { provesEntry(t, own, own, standing) })
+}
+
+// provesEntry holds the entry of a booking with that MeetURL to its templates,
+// and all that is made of it to the link want and never the link not.
+func provesEntry(t *testing.T, meetURL, want, not string) {
+	t.Helper()
 	s, set, b := ownersSettings(), texts(t), booking()
-	s.OwnerName = "Sam <Öwner> & Co"
+	s.OwnerName, b.MeetURL = "Sam <Öwner> & Co", meetURL
 	data := struct {
 		Owner   settings.Owner
 		MeetURL string
 	}{
 		Owner:   settings.Owner{Name: s.OwnerName, Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
-		MeetURL: s.MeetURL,
+		MeetURL: want,
 	}
 	got := mails.Entry(s, b)
 	if !got.Start.Equal(b.Start) || !got.End.Equal(b.Start.Add(time.Hour)) {
@@ -258,6 +286,23 @@ func TestEntry(t *testing.T) {
 			t.Errorf("%q, want %q", text.got, text.want)
 		}
 	}
+	file := strings.ReplaceAll(string(entry.File(got, now)), "\r\n ", "")
+	for name, made := range map[string]string{"Google": query(t, entry.Google(got)), "Outlook": query(t, entry.Outlook(got)), "the file": file} {
+		if !strings.Contains(made, want) || strings.Contains(made, not) {
+			t.Errorf("%s has the wrong link: %q", name, made)
+		}
+	}
+}
+
+// query returns the query of a link, decoded.
+func query(t *testing.T, link string) string {
+	t.Helper()
+	_, encoded, _ := strings.Cut(link, "?")
+	decoded, err := url.QueryUnescape(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
 }
 
 // R-WC0Y-59HC
@@ -454,17 +499,25 @@ func TestScheduledEmailAgain(t *testing.T) {
 	}
 }
 
-// R-3AKW-G1U1 R-WD8U-J181
+// R-91NP-3YO8 R-8Z7W-CF6U R-WD8U-J181
 func TestVisitorData(t *testing.T) {
+	t.Run("standing link", func(t *testing.T) { provesVisitorData(t, "", standing, "meet.example.com/abc-defg-hij") })
+	t.Run("own link", func(t *testing.T) { provesVisitorData(t, own, own, "meet.example.com/own-link-xyz") })
+}
+
+// provesVisitorData holds the emails about a booking with that MeetURL to the
+// data they are to have.
+func provesVisitorData(t *testing.T, meetURL, link, linkText string) {
+	t.Helper()
 	s, b := ownersSettings(), booking()
+	b.MeetURL = meetURL
 	common := visitorData{
 		Owner: settings.Owner{Name: "Sam Öwner", Email: "sam@example.com", Phone: "(218) 555-0100", PhoneDial: "+12185550100"},
 		When:  when.Moment{Date: "Monday, January 4", Time: "9:00–10:00 PM", Start: "9:00 PM", Zone: "Phoenix" + when.CityTime},
 	}
 	reminder, cancelled := common, common
 	reminder.ManageURL = site + "cancel/#k=some%26link"
-	reminder.MeetURL = "https://meet.example.com/abc-defg-hij"
-	reminder.MeetText = "meet.example.com/abc-defg-hij"
+	reminder.MeetURL, reminder.MeetText = link, linkText
 	scheduled := reminder
 	call := mails.Entry(s, b)
 	scheduled.GoogleURL, scheduled.OutlookURL = entry.Google(call), entry.Outlook(call)

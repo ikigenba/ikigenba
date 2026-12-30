@@ -320,7 +320,7 @@ func (r *rig) hold(t *testing.T, start time.Time, name string) store.Booking {
 
 func (r *rig) schedule(t *testing.T, start time.Time, name string) store.Booking {
 	t.Helper()
-	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name).ID)
+	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name).ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

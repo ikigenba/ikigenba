@@ -143,38 +143,92 @@ func (c *Client) Stands(ctx context.Context, id string, zone *time.Location) (st
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	response, err := c.exchange(ctx, token, opGet, http.MethodGet, eventURL(id), nil)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	defer func() { _ = response.Body.Close() }()
-	switch response.StatusCode {
-	case http.StatusNotFound, http.StatusGone:
-		return time.Time{}, false, nil
-	case http.StatusOK:
-	default:
-		return time.Time{}, false, c.refusal(opGet, token, response)
-	}
-	var answer struct {
+	var event struct {
 		Status string `json:"status"`
 		Start  moment `json:"start"`
 	}
-	if err := decode(opGet, response.Body, MaxAnswer, &answer); err != nil {
+	there, err := c.get(ctx, token, id, &event)
+	if err != nil || !there || event.Status == cancelled {
 		return time.Time{}, false, err
 	}
-	if answer.Status == cancelled {
-		return time.Time{}, false, nil
-	}
-	start, err = answer.Start.in(zone)
+	start, err = event.Start.in(zone)
 	if err != nil {
 		return time.Time{}, false, unavailable(opGet, "unreadable answer")
 	}
 	return start, true, nil
 }
 
-// Insert puts e on the calendar, with no guest and nobody told. An event
-// already there under e's id is an earlier attempt that succeeded.
-func (c *Client) Insert(ctx context.Context, e Event) error {
+// get reads the event id into v and reports whether there is one, which may be
+// a cancelled one.
+func (c *Client) get(ctx context.Context, token, id string, v any) (there bool, err error) {
+	response, err := c.exchange(ctx, token, opGet, http.MethodGet, eventURL(id), nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusNotFound, http.StatusGone:
+		return false, nil
+	case http.StatusOK:
+		err = decode(opGet, response.Body, MaxAnswer, v)
+		return err == nil, err
+	}
+	return false, c.refusal(opGet, token, response)
+}
+
+// met is an event as far as it tells of its Meet link.
+type met struct {
+	Status         string `json:"status"`
+	HangoutLink    string `json:"hangoutLink"`
+	ConferenceData struct {
+		EntryPoints []struct {
+			Type string `json:"entryPointType"`
+			URI  string `json:"uri"`
+		} `json:"entryPoints"`
+		CreateRequest struct {
+			Status struct {
+				Code string `json:"statusCode"`
+			} `json:"status"`
+		} `json:"createRequest"`
+	} `json:"conferenceData"`
+}
+
+// link is the event's own Meet link, empty when it has none.
+func (m met) link() string {
+	if m.HangoutLink != "" {
+		return m.HangoutLink
+	}
+	for _, entry := range m.ConferenceData.EntryPoints {
+		if entry.Type == "video" {
+			return entry.URI
+		}
+	}
+	return ""
+}
+
+// ownLink returns the Meet link the event id has of its own, empty when it has
+// none or is gone. One Google is still making is no answer yet.
+func (c *Client) ownLink(ctx context.Context, token, id string) (string, error) {
+	var event met
+	there, err := c.get(ctx, token, id, &event)
+	if err != nil || !there || event.Status == cancelled {
+		return "", err
+	}
+	link := event.link()
+	if link == "" && event.ConferenceData.CreateRequest.Status.Code == "pending" {
+		return "", unavailable(opGet, "conference still pending")
+	}
+	return link, nil
+}
+
+// Insert puts e on the calendar, with no guest, no conference and nobody told.
+// An event already there under e's id is an earlier attempt that succeeded, and
+// link is the Meet link that one has of its own, empty when it has none.
+func (c *Client) Insert(ctx context.Context, e Event) (link string, err error) {
+	token, err := c.token(ctx)
+	if err != nil {
+		return "", err
+	}
 	type at struct {
 		DateTime string `json:"dateTime"`
 	}
@@ -190,9 +244,18 @@ func (c *Client) Insert(ctx context.Context, e Event) error {
 		Start: at{e.Start.UTC().Format(time.RFC3339)},
 		End:   at{e.End.UTC().Format(time.RFC3339)},
 	}
-	return c.act(ctx, opInsert, http.MethodPost, eventsURL+"?sendUpdates=none", body, func(status int) bool {
-		return status == http.StatusOK || status == http.StatusConflict
-	})
+	response, err := c.exchange(ctx, token, opInsert, http.MethodPost, eventsURL+"?sendUpdates=none", body)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusOK:
+		return "", nil
+	case http.StatusConflict:
+		return c.ownLink(ctx, token, e.ID)
+	}
+	return "", c.refusal(opInsert, token, response)
 }
 
 // Delete takes the event id off the calendar and has Google tell the guest an

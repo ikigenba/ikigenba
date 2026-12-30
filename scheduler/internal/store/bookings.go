@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved FROM bookings "
+const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved, coalesce(meet_url, '') FROM bookings "
 
 // byFix finds a booking by the secret that corrects it. One stored without it
 // has NULL there, which equals nothing.
@@ -28,7 +28,7 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 	var b Booking
 	var start, ends int64
 	var moved sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved); err != nil {
+	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved, &b.MeetURL); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
@@ -284,14 +284,15 @@ func (s *Store) Unmark(ctx context.Context, id string) error {
 	})
 }
 
-// Schedule turns a booking still held into a call and tells both sides.
-func (s *Store) Schedule(ctx context.Context, id string) (Booking, error) {
+// Schedule turns a booking still held into a call, with meetURL as its own Meet
+// link, empty for none, and tells both sides.
+func (s *Store) Schedule(ctx context.Context, id, meetURL string) (Booking, error) {
 	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Held {
 			return nil
 		}
-		b.State = Scheduled
-		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled' WHERE id = ?", id); err != nil {
+		b.State, b.MeetURL = Scheduled, meetURL
+		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled', meet_url = ? WHERE id = ?", meetURL, id); err != nil {
 			return err
 		}
 		if err := queue(ctx, tx, now, MailScheduled, id); err != nil {

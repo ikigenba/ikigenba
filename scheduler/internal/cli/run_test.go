@@ -1232,7 +1232,7 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 		t.Fatal("no statement was signed")
 	}
 	shown = strings.ToLower(shown)
-	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij"}, minted...)
+	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij", "own-link-xyz"}, minted...)
 	private = append(private, secrets(r)...)
 	for _, text := range private {
 		for _, spelled := range []string{text, url.QueryEscape(text)} {
@@ -1271,7 +1271,7 @@ func visitOldAddresses(t *testing.T, r *rig, link, fix string) {
 	}
 }
 
-// R-7LHO-S3XO R-62AW-VKA8 R-52XT-S7S3
+// R-FQB5-5S62 R-62AW-VKA8 R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
@@ -1326,19 +1326,38 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	for _, secret := range []string{dead, fix} {
 		r.file(t, secret)
 	}
+	// Another call's event is on the calendar before it is confirmed, with a
+	// Meet link of its own.
+	another := callStart.Add(time.Hour)
+	other := typed()
+	other["email"] = "other." + visitor.email
+	otherFix := ask(another, other, "")
+	r.holds(t, another, store.Held)
+	otherLink := linkIn(t, r.sentTo(t, 7)[6])
+	held := r.sink.named("booking.held")
+	id, _ := held[len(held)-1].Attrs["booking"].(string)
+	r.google.put(t, id, another)
+	r.press(t, "/visitor/confirm", otherLink)
+	r.holds(t, another, store.Scheduled)
+	if scheduled := strings.Join(partsOf(t, r.sentTo(t, 9)[7]), "\n"); !strings.Contains(scheduled, ownMeetURL) {
+		t.Fatalf("the call has not its event's link:\n%s", scheduled)
+	}
+	if status := r.file(t, otherLink); status != http.StatusOK {
+		t.Fatalf("the calendar file answers %d", status)
+	}
 	r.do(t, http.MethodGet, "/owner", nil, owner)
 	r.clock(callStart.Add(-calls.RemindBefore))
 	r.pass(t)
-	r.sentTo(t, 7)
+	r.sentTo(t, 10)
 	r.press(t, "/visitor/cancel", link)
 	r.holds(t, callStart, "")
-	r.sentTo(t, 8)
+	r.sentTo(t, 11)
 	visitOldAddresses(t, r, dead, first)
-	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
+	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 1 })
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
-	for name, n := range map[string]int{"booking.held": 2, "booking.scheduled": 1, "booking.cancelled": 2, "mail.finished": 8} {
+	for name, n := range map[string]int{"booking.held": 3, "booking.scheduled": 2, "booking.cancelled": 2, "mail.finished": 11} {
 		if got := len(r.sink.named(name)); got != n {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}
@@ -1348,7 +1367,16 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 			t.Fatalf("no %s event", name)
 		}
 	}
-	assertNothingShown(t, r, link, dead, first, fix)
+	var asked []any
+	for _, e := range r.sink.named("google.called") {
+		if e.Attrs["operation"] == "events.insert" || e.Attrs["operation"] == "events.get" {
+			asked = append(asked, e.Attrs["operation"], e.Attrs["status"])
+		}
+	}
+	if want := []any{"events.insert", int64(200), "events.insert", int64(409), "events.get", int64(200)}; !slices.Equal(asked, want) {
+		t.Fatalf("Google was asked %v; want %v", asked, want)
+	}
+	assertNothingShown(t, r, link, dead, first, fix, otherLink, otherFix)
 }
 
 // R-AEFO-ESC0
@@ -1430,7 +1458,7 @@ func TestRunCleansNoPath(t *testing.T) {
 	}
 }
 
-// R-7LHO-S3XO R-52XT-S7S3
+// R-FQB5-5S62 R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -1438,7 +1466,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 		if json.Unmarshal(body, &sent) == nil {
 			text += string(sent.Raw)
 		}
-		return text + visitor.name + meetURL
+		return text + visitor.name + meetURL + ownMeetURL
 	}
 	type answering func(*http.Request, []byte) (*http.Response, error)
 	// status quotes the request wherever Google says something.
@@ -1484,6 +1512,8 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 		cases = append(cases, quoting{tc.name + " after the token", spare(tc.answer, isToken), all})
 	}
 	cases = append(cases, quoting{"refused after the list", spare(status(http.StatusBadRequest), isToken, isList), []string{"events.delete", "events.insert", "events.list", "messages.send", "token"}})
+	// The event is there already, and what Google says of it is refused too.
+	cases = append(cases, quoting{"conflicting after the list", spare(status(http.StatusConflict), isToken, isList), []string{"events.delete", "events.get", "events.insert", "events.list", "messages.send", "token"}})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1504,7 +1534,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 					return err
 				}
 				_, marked := s.Mark(ctx, gone.ID)
-				_, scheduled := s.Schedule(ctx, gone.ID)
+				_, scheduled := s.Schedule(ctx, gone.ID, ownMeetURL)
 				_, cancelled := s.Cancel(ctx, gone.ID, true)
 				return errors.Join(marked, scheduled, cancelled)
 			})

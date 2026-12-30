@@ -85,11 +85,11 @@ func TestDeclarations(t *testing.T) {
 }
 
 func TestMethods(t *testing.T) {
-	// R-CXC3-IF8D
+	// R-8UCA-TC82
 	var client interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
 		Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error)
-		Insert(ctx context.Context, e google.Event) error
+		Insert(ctx context.Context, e google.Event) (link string, err error)
 		Delete(ctx context.Context, id string) error
 		Send(ctx context.Context, raw []byte) error
 	} = newRig(t, answer(200, `{}`)).client

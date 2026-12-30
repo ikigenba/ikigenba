@@ -792,7 +792,7 @@ func TestMail(t *testing.T) {
 			wantEqual(t, "tried", tried, 3)
 			sent := w.google.recipients(t)
 			wantEqual(t, "the last two sent", sent[len(sent)-2:], []string{"b@example.com", "a@example.com"})
-			// R-3AKW-G1U1: it says how long is left now, not when the hold was made.
+			// R-91NP-3YO8: it says how long is left now, not when the hold was made.
 			messages := w.google.messages()
 			wantEqual(t, "the email sent again", messages[len(messages)-1], w.built(store.MailConfirm, a))
 		})

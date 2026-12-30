@@ -144,19 +144,19 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		return marked, nil
 	}
 	title, description := mails.Event(e.cfg.Settings, b)
-	err = e.reached(ctx, e.cfg.Google.Insert(ctx, google.Event{
+	meetURL, err := e.cfg.Google.Insert(ctx, google.Event{
 		ID:          b.ID,
 		Summary:     title,
 		Description: description,
 		Location:    e.cfg.Settings.MeetURL,
 		Start:       b.Start,
 		End:         b.Start.Add(slot),
-	}))
-	if err != nil {
+	})
+	if e.reached(ctx, err) != nil {
 		return marked, ErrUnavailable
 	}
 
-	scheduled, err := e.schedule(ctx, b.ID)
+	scheduled, err := e.schedule(ctx, b.ID, meetURL)
 	if err != nil {
 		return marked, err
 	}
@@ -166,12 +166,12 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	return scheduled, nil
 }
 
-// schedule turns a hold that Confirm found into a call and records it, unless
-// it has ended. Only Confirm schedules, one at a time.
-func (e *Engine) schedule(ctx context.Context, id string) (store.Booking, error) {
+// schedule turns a hold that Confirm found into a call, with the Meet link its
+// event has of its own, and records it, unless it has ended. Only Confirm schedules, one at a time.
+func (e *Engine) schedule(ctx context.Context, id, meetURL string) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
-	b, err := e.cfg.Store.Schedule(ctx, id)
+	b, err := e.cfg.Store.Schedule(ctx, id, meetURL)
 	if err == nil && b.State == store.Scheduled {
 		e.record(ctx, trail.BookingScheduled, b)
 	}

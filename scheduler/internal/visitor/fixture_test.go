@@ -187,7 +187,7 @@ func (f *fixture) schedule(start time.Time, name string) store.Booking {
 	if _, err := f.store.Mark(context.Background(), b.ID); err != nil {
 		f.t.Fatal(err)
 	}
-	b, err := f.store.Schedule(context.Background(), b.ID)
+	b, err := f.store.Schedule(context.Background(), b.ID, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}
