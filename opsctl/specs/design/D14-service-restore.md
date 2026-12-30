@@ -144,7 +144,8 @@ a clock set back between the two by more than their distance could mislead it.
 
 Damage whose new numbers have since reached the snapshot's cannot be told from
 the listing and is not refused; it lasts until a newer snapshot covers it. Nor
-can damage be told once a snapshot has been copied to level 0 by hand. After
+can damage be told when level 0 has since been emptied, which Litestream's own
+pruning never does, or once a snapshot has been copied to level 0 by hand. After
 such a repair `--at` a moment when the later changes were live returns the
 snapshot's data, because Litestream restores by number and those changes are
 out of its reach. The way out that leaves neither trap, moving the replica

@@ -2166,7 +2166,8 @@ leaves a healthy replica and is not refused.
 
 Not every damage is caught. Once the new numbers have passed the old snapshot's,
 the replica looks like any other, and a restore can return old data until a
-newer snapshot covers it. And once a damaged replica has been repaired by copying
+newer snapshot covers it. The same holds when `0000/` has been emptied from
+outside, which litestream never does. And once a damaged replica has been repaired by copying
 the snapshot to level 0 by hand, `--at` a moment when the later changes were live
 returns the snapshot's data.
 
