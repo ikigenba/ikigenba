@@ -26,9 +26,9 @@ opsctl runs on a space's host, as root, from the release it belongs to: `/opt/ik
 
 ## Backups on a host
 
-**Who deletes what.** litestream prunes its replicas, keeping two to three days of history and always a database's newest snapshot, however old. opsctl deletes its own archives 30 days older than the one it just wrote, never the newest. The bucket deletes no backup by age; it may clear the parts of unfinished uploads. A removed service's leftovers, under its own name and under `snapshots/<service>/`, are deleted by hand; a destroyed space's by `devctl space destroy --delete-backups`.
+**Who deletes what.** litestream prunes its replicas, keeping two to three days of history and always a database's newest snapshot, however old. opsctl deletes its own archives 30 days older than the one it just wrote, never the newest. The bucket deletes no backup by age; it may clear the parts of unfinished uploads. A removed service's leftovers, under its own name and under `snapshots/<service>/`, and a replica moved aside to `damaged/`, are deleted by hand; a destroyed space's by `devctl space destroy --delete-backups`.
 
-**Never run `litestream reset` and never delete a `.<db>-litestream` directory on a host**, but for the one case below. litestream then takes its place from level 0 of the replica alone. When level 0 ends below another level, new changes get numbers an older snapshot already covers, and a later restore silently returns old data. litestream's own log line advises exactly this, "Run 'litestream reset <db>' or delete the .sqlite-litestream directory and restart": do not follow it. `opsctl restore` also replaces that directory, but first repairs level 0 or refuses.
+**Never run `litestream reset` and never delete a `.<db>-litestream` directory on a host**, except in "Starting a replica afresh" below, where the replica is empty first. litestream then takes its place from level 0 of the replica alone. When level 0 ends below another level, new changes get numbers an older snapshot already covers, and a later restore silently returns old data. litestream's own log line advises exactly this, "Run 'litestream reset <db>' or delete the .sqlite-litestream directory and restart": do not follow it. `opsctl restore` also replaces that directory, but first brings level 0 up to the newest number or refuses.
 
 **Repairing a database that logs "LTX file is missing".** Its replica has lost the level-0 files litestream resumes from, so nothing new is shipped. The repair puts one file back, with litestream running and nothing restarted. The example is `crm`, whose database is `state/crm.db`, on a space whose `backup.s3_uri` is `s3://ikigenba.dev/sbx/`; `opsctl config get backup.s3_uri` and `opsctl config get aws.region` give the host's values.
 
@@ -45,7 +45,7 @@ opsctl runs on a space's host, as root, from the release it belongs to: `/opt/ik
    sudo litestream ltx -level all /var/opt/ikigenba/crm/state/crm.db
    ```
 
-   A file is named `<min>-<max>.ltx`, 16 hexadecimal digits each. Take the unbroken run that ends at the highest local number, each file starting one above the end of the file before, and from it the first, lowest file. That file must start no more than one above the highest number the replica holds at any level. If it starts later, stop: changes are missing between the two and this repair does not apply. The highest local number must also be no lower than the highest the replica holds at any level. If it is lower, stop: the local files carry numbers an older snapshot already covers, and copying one would leave a later restore returning old data.
+   A file is named `<min>-<max>.ltx`, 16 hexadecimal digits each. Take the unbroken run that ends at the highest local number, each file starting one above the end of the file before, and from it the first, lowest file. That file must start no more than one above the highest number the replica holds at any level. If it starts later, stop: changes are missing between the two and this repair does not apply; start the replica afresh, as below. The highest local number must also be no lower than the highest the replica holds at any level. If it is lower, stop: the local files carry numbers an older snapshot already covers, and copying one would leave a later restore returning old data. Start the replica afresh, as below.
 
 3. Copy that one file to level 0 of the replica under the same name.
 
@@ -72,21 +72,80 @@ To undo it, delete the object copied in step 3, and only that one. Do so only wh
 sudo aws s3 rm --region us-east-2 s3://ikigenba.dev/sbx/crm/0000/<file>
 ```
 
-**When a restore is refused with "level 0 is newer than the snapshot above it".** An earlier restore may have numbered its changes under an older snapshot, or the host crashed while shipping a backlog; the listing cannot tell which. The refusal changed nothing. `opsctl snapshot` reads the same replica, so it can carry the same old data and is no check of it.
+**When a restore is refused with "the replica is damaged".** An earlier restore, or a reset made by hand, numbered its changes under an older snapshot, and any restore of this replica could bring that snapshot back over newer data. Every form of `opsctl restore` is refused. Refused at `source`, nothing was stopped or changed. Refused at `stop`, the data is as it was but the units it names were left stopped; once the replica is afresh, run `sudo opsctl restart crm`. Do not wait and try again: once the new changes pass the snapshot's number the refusal ends, but the damage does not, and a restore then returns old data. The refusal "the replica's newest changes are at level <n> only" comes at `stop` and has the same way out. `opsctl snapshot` reads the same replica, so it can carry the same old data and is no check of it.
 
-- **The database is still on the host.** Do not restore; the live database is the good copy. To run as before, start the units again: `sudo systemctl start litestream.service` and `sudo opsctl restart crm`. To repair the replica, do this in order, `<min>-<max>.ltx` being the level 9 file with the highest number in `sudo litestream ltx -level all /var/opt/ikigenba/crm/state/crm.db`:
+- **The database is still on the host.** It is the good copy. Start the replica afresh.
+- **The database is gone.** Get the state you want into a snapshot first: one `opsctl snapshot` wrote before the damage, or one made by hand from an earlier moment, both below. Then do steps 1 to 3 of starting afresh and run `sudo opsctl restore crm --from <uri>`, which works on the empty replica and starts `litestream.service`. Later changes are lost.
 
-  ```
-  sudo systemctl stop litestream.service
-  sudo aws s3 cp --region us-east-2 s3://ikigenba.dev/sbx/crm/0009/<min>-<max>.ltx s3://ikigenba.dev/sbx/crm/0000/<max>-<max>.ltx
-  sudo litestream reset /var/opt/ikigenba/crm/state/crm.db
-  sudo systemctl start litestream.service
-  sudo opsctl restart crm
-  ```
+Do not repair it by copying the snapshot to level 0. Until litestream has shipped again a plain restore would then silently return the snapshot's data, and `--at` a moment when the later changes were live returns the snapshot's data for as long as that history is kept.
 
-  Go on to the reset only when the copy succeeded. This is the one safe use of `reset`: level 0 already holds the highest number, so litestream continues above it with a whole copy of the database. Every database on the host is unreplicated while litestream is stopped. Then compare a restore to a scratch file with the live database, as in step 4 above.
-- **The database is gone.** Restore `--at` a moment before the snapshot's time, or `--from` a snapshot known to be good. Later changes are lost.
-- **It is known to be a crash and not damage.** Make the `aws s3 cp` copy above by hand, with litestream stopped, then run the plain restore. On a damaged replica this returns the old data, so do it only when sure.
+**Starting a replica afresh.** The old replica moves to a prefix nothing restores from, and litestream begins again at number 1 with a whole copy of the live database. The app keeps running; every database on the host is unreplicated while litestream is stopped. Until step 5 has passed, run no `opsctl restore` or `opsctl activate` of anything: a restore of `crm` can fail after it has removed the live database, and either can start litestream too early. Broken off, go on from the step that was not finished; if litestream has started before step 4, by a reboot for instance, begin again at step 1 with the same `<date>`.
+
+1. Stop litestream.
+
+   ```
+   sudo systemctl stop litestream.service
+   ```
+
+2. Move the replica aside, the snapshots at `0009/` first, to a prefix of its own named after today. The service's archives stay where they are. `--copy-props metadata-directive` keeps the time each file was made and asks for no permission the host lacks.
+
+   ```
+   sudo aws s3 mv --region us-east-2 --copy-props metadata-directive --recursive s3://ikigenba.dev/sbx/crm/0009/ s3://ikigenba.dev/sbx/damaged/crm/<date>/0009/
+   sudo aws s3 mv --region us-east-2 --copy-props metadata-directive --recursive --exclude '*' --include '000?/*' s3://ikigenba.dev/sbx/crm/ s3://ikigenba.dev/sbx/damaged/crm/<date>/
+   ```
+
+3. See that the replica is empty. The listing must print its heading and nothing else; if it names a file, run step 2 again. Never go on with a file left.
+
+   ```
+   sudo litestream ltx -level all 's3://ikigenba.dev/sbx/crm/?region=us-east-2'
+   ```
+
+4. Clear litestream's place and start it.
+
+   ```
+   sudo litestream reset /var/opt/ikigenba/crm/state/crm.db
+   sudo systemctl start litestream.service
+   ```
+
+5. Within one `backup.service_wal_seconds` period the listing of step 3 shows a level 0 file that starts at 1. Then compare a restore to a scratch file with the live database, as in step 4 of the repair above.
+
+`--at` a moment before the move is refused from now on; the files moved aside still hold it, as below. Nothing deletes them: remove them by hand once no earlier moment is wanted, or `devctl space destroy --delete-backups` does with the space.
+
+```
+sudo aws s3 rm --region us-east-2 --recursive s3://ikigenba.dev/sbx/damaged/crm/<date>/
+```
+
+**Getting an earlier moment into a separate file.** This only reads the replica, damaged or not, and the live database is not touched.
+
+```
+sudo mktemp -d /var/tmp/crm-earlier.XXXXXX
+sudo litestream restore -o <directory>/crm.db -timestamp <moment> /var/opt/ikigenba/crm/state/crm.db
+```
+
+On a damaged replica this is right for a moment before the damage. For a later one it returns, without a word, the data of the level 9 file with the highest number; what was written after the damage is only in the live database. For a replica moved aside, or on a host whose `/etc/litestream.yml` does not name the database, write `<directory>/litestream.yml` and put `-config <directory>/litestream.yml` straight after `litestream restore`. Naming the replica by its URL instead is refused for a moment before the move.
+
+```
+dbs:
+  - path: /var/opt/ikigenba/crm/state/crm.db
+    replica:
+      url: s3://ikigenba.dev/sbx/damaged/crm/<date>/
+      region: us-east-2
+      force-path-style: true
+```
+
+To put such a file back as the service's database, make it a snapshot with the files of an archive, `<archive>` being one from `sudo aws s3 ls --region us-east-2 s3://ikigenba.dev/sbx/crm/` and `<now>` a time spelt as the archives are, and restore `--from` that. A damaged replica must be moved aside first.
+
+```
+sudo aws s3 cp --region us-east-2 s3://ikigenba.dev/sbx/crm/<archive> <directory>/files.tar.zst
+sudo tar --zstd -xpf <directory>/files.tar.zst -C <directory>
+sudo mv <directory>/crm.db <directory>/state/crm.db
+sudo chown --reference=<directory>/state <directory>/state/crm.db
+sudo chmod 600 <directory>/state/crm.db
+sudo tar --zstd -cf <directory>/snapshot.tar.zst -C <directory> state
+sudo aws s3 cp --region us-east-2 <directory>/snapshot.tar.zst s3://ikigenba.dev/sbx/snapshots/crm/<now>.tar.zst
+```
+
+Delete the scratch directory afterwards by its literal path.
 
 ## Test files
 

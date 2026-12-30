@@ -153,14 +153,16 @@ and deletes the small files once they are merged, so level 0 can end below the
 newest change the replica holds. litestream would then give the restored
 database's changes numbers an older snapshot already covers, and a later
 restore would return old data without a word. **So every restore of a service
-with a database, plain, `--at` or `--from`, looks at the replica first**, once
-litestream is stopped and before anything of the service is changed. When
-level 0 is behind, it copies the newest snapshot to level 0 under its highest
-number, and litestream carries on above that with a whole copy of the restored
-database. When level 0 is behind and yet holds a file newer than that snapshot,
-a restore without this look may already have done the damage, and the restore
-refuses where it might return old data. When no snapshot holds the newest changes, level 0 cannot be
-repaired that way and the restore refuses, with the service's data as it was.
+with a database, plain, `--at` or `--from`, looks at the replica first.** When
+level 0 is behind and yet holds a change made after that snapshot, the damage is
+already done, and the restore refuses in every form, before it stops anything.
+Otherwise it looks again once litestream is stopped and before anything of the
+service is changed. When level 0 is behind, it copies the newest snapshot to
+level 0 under its highest number, and litestream carries on above that with a
+whole copy of the restored database. Damage seen only at that second look is
+refused there, the data untouched and the units left stopped. When no snapshot
+holds the newest changes, level 0 cannot be repaired that way and the restore
+refuses, with the service's data as it was.
 
 Until litestream has shipped the restored database, at most one
 `backup.service_wal_seconds` period after it starts, the replica still ends at
@@ -2084,7 +2086,9 @@ Preconditions:
 - As for the ordinary restore, except that the highest number under
   `<backup.s3_uri>crm/` is `0000000000000a3f`, the snapshot
   `0009/0000000000000001-0000000000000a3f.ltx` ends at it, and `0000/` holds
-  nothing or ends lower, with no file newer than that snapshot.
+  nothing or ends lower, with no change made after that snapshot. A file that
+  only reached the bucket after it, because litestream shipped it late, does not
+  count.
 
 Postconditions:
 
@@ -2121,8 +2125,9 @@ exit 1
 ```
 
 Exits 1. The step lines are on stdout; the diagnostic is on stderr. The level
-is the lowest that holds the newest change. A replica that cannot be listed,
-or a copy S3 refuses, fails the same step with its own reason.
+is the lowest that holds the newest change. A replica that can no
+longer be listed by then, or a copy S3 refuses, fails the same step with its own
+reason.
 
 Preconditions:
 
@@ -2141,22 +2146,29 @@ Postconditions:
   that was there.
 - No object under `<backup.s3_uri>` was written or deleted.
 
-## An operator restores over a replica that may already be damaged
+## An operator restores over a damaged replica
 
-A restore that did not look at the replica first may have left its changes
-numbered under an older snapshot. Level 0 then ends below the snapshot yet
-holds files written after it, and litestream would return the snapshot's old
-data without a word. So a plain restore is refused, before anything of the
-service is changed. `--at` the snapshot's own time or later is refused too, with
-its own text; an earlier `--at`, and `--from`, still give the right data, so
-they go ahead and repair the replica as in "An operator restores over a replica
-whose level 0 is behind".
+A restore that did not look at the replica first, or a litestream reset made by
+hand, may have left changes numbered under an older snapshot. Level 0 then ends
+below the snapshot yet holds changes made after it, and litestream would return
+the snapshot's old data without a word. So the restore is refused, before
+anything is stopped or changed, and the service runs on. `--at` any moment the
+replica reaches back to and `--from` any snapshot are refused with the same
+line: they could still give the
+right data themselves, but would leave a replica from which the next plain
+restore silently brings the old snapshot back. How the replica is made good
+again, and how an earlier moment's data is got out of it meanwhile, is in
+opsctl's `AGENTS.md`.
 
-The refusal is no proof of damage: a host that crashed while it was still
-shipping a backlog can leave a replica that looks the same. Nor is every damage
-caught: once the new numbers have passed the old snapshot's, the replica looks
-like any other, and a restore can return old data until a newer snapshot covers
-it.
+What counts is when a change was made, not when it reached the bucket: a host
+that is still shipping a backlog under a snapshot, or was lost while doing so,
+leaves a healthy replica and is not refused.
+
+Not every damage is caught. Once the new numbers have passed the old snapshot's,
+the replica looks like any other, and a restore can return old data until a
+newer snapshot covers it. And once a damaged replica has been repaired by copying
+the snapshot to level 0 by hand, `--at` a moment when the later changes were live
+returns the snapshot's data.
 
 Command:
 
@@ -2164,39 +2176,41 @@ Command:
 $ sudo opsctl restore crm; echo "exit $?"
 ```
 
+```
+$ sudo opsctl restore crm --at 2026-09-12T02:00:00Z; echo "exit $?"
+```
+
+```
+$ sudo opsctl restore crm --from s3://ikigenba.dev/sbx/snapshots/crm/2026-09-11T14:22:51Z.tar.zst; echo "exit $?"
+```
+
 Output:
 
 ```
-source: ok (crm/2026-09-12T03:00:04Z.tar.zst, 1.2 MiB)
-secrets: ok (3 keys)
-stop: failed: crm: level 0 is newer than the snapshot above it; a plain restore may return old data
-opsctl: restore crm failed at stop
-
-ikigenba-crm.socket, ikigenba-crm.service, and litestream.service were left stopped
+source: failed: crm: the replica is damaged: level 0 is newer than the snapshot above it
+opsctl: restore crm failed at source
 exit 1
 ```
 
-Exits 1. The step lines are on stdout; the diagnostic is on stderr. With `--at
-2026-09-12T04:00:00Z` or later, the third line is `stop: failed: crm: level 0 is
-newer than the snapshot above it; --at 2026-09-12T04:00:00Z or later may return
-old data`, on one line, naming the snapshot's time.
+Exits 1. The step line is on stdout; the diagnostic is on stderr. A replica that
+cannot be listed, or a file of it that cannot be read, fails the same step with
+its own reason. Damage that shows only once litestream is stopped is refused with
+the same reason at the `stop` step, and that refusal leaves the units stopped.
 
 Preconditions:
 
-- `ikigenba-crm.socket` is listening.
+- `ikigenba-crm.socket` is listening and `litestream.service` is running.
 - The highest number under `<backup.s3_uri>crm/` is that of a snapshot in
-  `0009/` from `2026-09-12T04:00:00Z`. `0000/` ends lower and holds a file from
-  `2026-09-12T09:07:11Z`.
+  `0009/` made at `2026-09-12T04:00:00Z`. `0000/` ends lower, and its last file
+  was made at `2026-09-12T09:07:11Z`.
 
 Postconditions:
 
-- `/var/opt/ikigenba/crm/state/`, its database and litestream's metadata
-  included, and `/etc/opt/ikigenba/crm/env` are as they were.
-- `ikigenba-crm.socket`, `ikigenba-crm.service`, and `litestream.service` are
-  stopped, and none was enabled or disabled. `systemctl start
-  litestream.service` and `opsctl restart crm` bring them back on the data that
-  was there.
-- No object under `<backup.s3_uri>` was written or deleted.
+- Nothing has changed. No unit was stopped, no parameter was read, and nothing
+  under `/opt/ikigenba/`, `/etc/opt/ikigenba/crm/`, or
+  `/var/opt/ikigenba/crm/` was written.
+- No object under `<backup.s3_uri>` was written or deleted, so the same restore
+  is refused again, and so is any other.
 
 ## An operator puts back a service that keeps no database
 
@@ -2800,8 +2814,8 @@ this space's own prefix, at `seed/<service>/`, because the host can read
 nothing outside it. Everything comes from that one object: the files and the
 database are one moment, the moment the snapshot was taken, and nothing is taken from this
 space's backups or its replica. The replica is only looked at, as in every
-restore, so that litestream can carry on in it. Otherwise the restore is the
-ordinary one, step for step: `crm` is in this host's current release, its
+restore, so that litestream can carry on in it, and a damaged one is refused.
+Otherwise the restore is the ordinary one, step for step: `crm` is in this host's current release, its
 manifest there says what it declares, and the `secrets` step reads this host's own parameter
 for it before anything is stopped, so the `files` step writes the environment
 file from this host's values. The source space's secrets never reach this
