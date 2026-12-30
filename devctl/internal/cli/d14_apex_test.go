@@ -20,6 +20,7 @@ type apexHostFixture struct {
 	cloud.STS
 	clear     bool
 	changes   int
+	changed   []cloud.RecordChange
 	remote    [][]string
 	instances []cloud.Instance
 	addresses []cloud.Address
@@ -61,8 +62,9 @@ func (f *apexHostFixture) FindRecord(context.Context, string, string, string) (c
 	return cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: 60, Values: []string{"18.118.7.42"}}, true, nil
 }
 
-func (f *apexHostFixture) ChangeRecords(context.Context, string, []cloud.RecordChange) (string, error) {
+func (f *apexHostFixture) ChangeRecords(_ context.Context, _ string, changes []cloud.RecordChange) (string, error) {
 	f.changes++
+	f.changed = append(f.changed, changes...)
 	return "CHANGE1", f.changeErr
 }
 
@@ -401,6 +403,21 @@ func TestApexSetCloudFailuresAndPreviousThroughCLI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApexSetRewritesRecordTTLThroughCLI(t *testing.T) {
+	// R-RG50-YJMM
+	for _, ttl := range []int64{60, 900} {
+		f := &apexHostFixture{record: &cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: ttl, Values: []string{"18.118.7.42"}}}
+		got := invokeWithDeps(apexCommandDeps(t, f, nil), "apex", "set", "crm.sbx1")
+		if got.code != 0 {
+			t.Fatalf("stored TTL %d: %#v", ttl, got)
+		}
+		want := []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: 900, Values: []string{"18.118.7.42"}}}}
+		if !reflect.DeepEqual(f.changed, want) {
+			t.Fatalf("stored TTL %d: changes=%#v, want %#v", ttl, f.changed, want)
+		}
 	}
 }
 

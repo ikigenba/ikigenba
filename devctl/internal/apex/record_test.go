@@ -46,7 +46,10 @@ func (f *recordRoute) ChangeStatus(_ context.Context, id string) (cloud.ChangeSt
 	return cloud.ChangeInsync, nil
 }
 func TestPutRootRecord(t *testing.T) {
-	// R-F2VH-ZFD3 R-F8YZ-WA2K
+	// R-F2VH-ZFD3 R-RDP8-7058 R-REX4-KRVX
+	if apex.RecordTTL != 900 {
+		t.Errorf("RecordTTL = %d, want 900", apex.RecordTTL)
+	}
 	cause := &cloud.Error{Service: "route53", Operation: "ChangeResourceRecordSets", Code: "Throttling"}
 	for _, stage := range []string{"", "change", "status"} {
 		f := &recordRoute{t: t}
@@ -67,7 +70,7 @@ func TestPutRootRecord(t *testing.T) {
 		}}
 		var out bytes.Buffer
 		err := apex.PointRoot(t.Context(), &out, deps, f, cloud.Zone{ID: "Z09565073GHK8BYWQ1A78"}, "ikigenba.dev", "18.118.7.42")
-		want := []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: space.RecordTTL, Values: []string{"18.118.7.42"}}}}
+		want := []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: 900, Values: []string{"18.118.7.42"}}}}
 		if !reflect.DeepEqual(f.changes, want) {
 			t.Fatal(f.changes)
 		}

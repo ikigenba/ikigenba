@@ -386,7 +386,7 @@ func TestSetFailureBoundariesAndExactCalls(t *testing.T) {
 		f.changeErr = want
 		var stdout bytes.Buffer
 		err := apex.Run(context.Background(), []string{"set", "crm.sbx1"}, &stdout, testDeps(t, f))
-		wantRecord := cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: space.RecordTTL, Values: []string{"18.118.7.42"}}
+		wantRecord := cloud.Record{Name: "ikigenba.dev", Type: "A", TTL: apex.RecordTTL, Values: []string{"18.118.7.42"}}
 		if !errors.Is(err, want) || errors.Unwrap(err) != nil || stdout.String() != spaceLine+roleLine+hostLine || !reflect.DeepEqual(f.changeZones, []string{"ZONE1"}) || len(f.changes) != 1 || !reflect.DeepEqual(f.changes[0], []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: wantRecord}}) || f.changeStatusCalls != 0 || len(f.policies) != 1 {
 			t.Fatalf("err=%v stdout=%q zones=%v changes=%#v status=%d policies=%v", err, stdout.String(), f.changeZones, f.changes, f.changeStatusCalls, f.policies)
 		}

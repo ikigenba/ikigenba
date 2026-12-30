@@ -15,7 +15,7 @@ import (
 const (
 	// PolicyName is the name of the inline policy attached to a space role.
 	PolicyName = "space"
-	// RecordTTL is the lifetime of space address records, in seconds.
+	// RecordTTL is the lifetime of a space's own (subdomain) records, in seconds.
 	RecordTTL = 60
 	// PollInterval is the delay between cloud state polls.
 	PollInterval = 5 * time.Second

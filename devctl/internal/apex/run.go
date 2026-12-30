@@ -17,6 +17,11 @@ import (
 
 const helpCommand = "devctl apex --help"
 
+// RecordTTL is the lifetime of the root's A record, in seconds. A record at a
+// zone's apex has 900 and a subdomain's has 60; see "Moving the root" in
+// devctl's AGENTS.md.
+const RecordTTL = 900
+
 const usageText = `Usage: devctl apex <subcommand> [arguments]
 
 Point the root domain at one app on one space, say where it points, or take
@@ -302,7 +307,7 @@ func GrantApex(ctx context.Context, w io.Writer, iam cloud.IAM, root string, zon
 
 // PointRoot points the root A record at address and reports propagation.
 func PointRoot(ctx context.Context, w io.Writer, deps seam.Deps, route53 cloud.Route53, zone cloud.Zone, root, address string) error {
-	id, err := route53.ChangeRecords(ctx, zone.ID, []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: cloud.Record{Name: root, Type: "A", TTL: space.RecordTTL, Values: []string{address}}}})
+	id, err := route53.ChangeRecords(ctx, zone.ID, []cloud.RecordChange{{Action: cloud.ChangeUpsert, Record: cloud.Record{Name: root, Type: "A", TTL: RecordTTL, Values: []string{address}}}})
 	if err != nil {
 		return err
 	}
