@@ -1,0 +1,51 @@
+# D15-tracking
+
+What ties a call to the tracking link that brought the visitor. A tracking link stands for something the owner put out, a letter, an email or an ad, and campaigns keeps what each stands for. The scheduler keeps the link's code with the booking (`D04-store`), tells campaigns what becomes of the call, and shows the owner's agents where a call came from (`D10-tools`).
+
+It never gets in the way of scheduling. Nothing a visitor does waits for campaigns or can fail because of it, and neither does an email or the calendar.
+
+## What campaigns is told
+
+A call counts once it is confirmed. Campaigns is then told its booking's id, the code, when the call is for and when it was confirmed; again when the owner has moved its event, with the new start; and again when it is cancelled, by anyone, with when. Each time it is told the whole, so the last word is enough and saying it twice does no harm. It is never told who the visitor is. A time only held is nothing to campaigns.
+
+Campaigns answers whether it knows the code. When it doesn't, that call is never told again: codes are neither changed nor given out twice, so an unknown one stays unknown. Any other outcome, no answer included, leaves the call untold, and every pass tries again until campaigns answers, after the call has taken place too. Two minutes are the only delay between tries, since a handful of small requests costs nothing.
+
+## Asking what a code stands for
+
+`list_times` and `cancel_call` ask for the codes they show, all at once, and give campaigns two seconds. The hours of three weeks bound how many there are.
+
+## The two calls
+
+| call | body | answer |
+| --- | --- | --- |
+| `POST /calls` | `call`, `code`, `start`, `confirmed`, `cancelled` | `known` |
+| `POST /tracking` | `codes` | `tracking`, one object with `code`, `id`, `candidate` and `label` for each code that is known |
+
+Both go over campaigns' socket on the host, as connectors ask connections for a token, and no address outside reaches them.
+
+## Memory
+
+A telling run holds one telling and one answer. A lookup holds at most the codes and answers of the bookings to come in the three weeks that can be opened, and one answer of campaigns' at a time, of at most 1 MiB.
+
+## Recorded decisions
+
+- **A plain call over the socket, not a tool of campaigns' and not the bus.** A tool needs a signed-in user, which a visitor is not. The bus drops an event it can't deliver for some minutes and doesn't say so, and a call lost that way would never be counted.
+- **The scheduler uses campaigns' two calls in the release that brings them** (departure from the repository's rule that callers use an addition in the next release). Every mix works: an older campaigns has no such call, so the calls wait untold until it does, and an older scheduler sends nothing. Nothing a visitor meets depends on either.
+- **The telling is a run of its own**, beside the pass and the errands, so a campaigns that hangs holds up no email and no removal of an event.
+- **A failure ends only that call's turn.** One that campaigns can't take must not keep the others from being told.
+- **A stop doesn't wait for campaigns.** The call stays untold and the next start tells it, so a restart is no slower for it.
+- **The services file is read for each use**, as the pages read it, so an entry that comes later is found without a restart.
+- **A code campaigns once did not know is not asked about again to tell it**, even if a restored database of campaigns' would know it later. `list_times` does ask, and shows what it then knows.
+
+## REQUIREMENTS
+
+- R-I5FO-WL1Z: The `internal/campaigns` package MUST export `type Config struct { ServicesPath string; Telemetry *telemetry.Writer; After func(d time.Duration) <-chan time.Time }`, `type Client`, `func New(cfg Config) *Client` and `type Tracking struct { ID, Candidate, Label string }`, each struct with exactly these fields in this order; the methods `Tell(ctx context.Context, t store.Telling) (known bool, err error)` and `Find(ctx context.Context, codes []string) (map[string]Tracking, error)` of `*Client`, `store` being `internal/store` (`D04-store`); the constants `TellWithin = 10 * time.Second`, `FindWithin = 2 * time.Second`, `MaxCodes = 100` and `MaxAnswer = 1 << 20`; and the non-nil error `ErrUnavailable`.
+- R-I6NL-ACSO: Every request of the client MUST be a `POST` over HTTP to the Unix socket that the entry `campaigns` of the services file at `ServicesPath` names when the method is called, sent through appkit's `telemetry.SiblingClient` for the target `campaigns`, with the `Content-Type` `application/json` and a body that is one JSON object; so that each is one `sibling.called` whose `path` is `/calls` or `/tracking`. A redirect MUST NOT be followed, and once a method has returned the client MUST hold no connection open.
+- R-I7VH-O4JD: `Tell` MUST send one request, to `/calls`, whose object has exactly the members `call`, the telling's `Booking`; `code`, its `Code`; and `start`, `confirmed` and `cancelled`, its times of those names in UTC in the layout `time.RFC3339`, `cancelled` being null when it is the zero time; so that a call confirmed at 15:04:05 UTC on 2027-01-04 for 16:00 UTC on 2027-01-07 is sent with `"start":"2027-01-07T16:00:00Z"`, `"confirmed":"2027-01-04T15:04:05Z"` and `"cancelled":null`.
+- R-6H6E-9Q24: `Find` MUST ask about each different non-empty text of `codes` once, in requests to `/tracking`, one at a time, whose object has exactly the member `codes`, an array of 1 to `MaxCodes` of them, and return one entry, under the code asked about, for each that an answer's member `tracking`, an array of objects, holds one for, that object's string members being `code`, `id`, `candidate` and `label`: the code, and the fields of the `Tracking`, `candidate` and `label` empty when absent or no string; a member of another name and an object for a code not asked about being ignored. With no code to ask about it MUST return an empty map and no error, sending nothing.
+- R-IABA-FO0R: An answer is **usable** when its status is 200 and its body at most `MaxAnswer` bytes and one JSON object, holding for `/calls` a member `known` that is `true` or `false`, which is what `Tell` returns, and for `/tracking` the array `tracking`, each of whose objects has a non-empty `id` and `code`. When the services file can't be read or has no entry `campaigns` with a socket, when no usable answer has been read whole before the channel `After(TellWithin)`, or `After(FindWithin)`, called once for each `Tell` or `Find` that sends a request, delivers, or before `ctx` is done, the method MUST return an error matching `ErrUnavailable`, `Find` with a nil map, reading at most `MaxAnswer` + 1 bytes of any body; so that a 404, a 503, a 302, a page of HTML, `{}` and `{"known": "yes"}` are each no answer.
+- R-IBJ6-TFRG: `Engine.Trackings` MUST return what `campaigns.Client.Find` returns, waiting for no other work of the engine's and ending when its `ctx` does. An engine whose `Config.Campaigns` is nil MUST act as one whose services file has no entry `campaigns`.
+- R-6FYH-VYBF: Scheduler's design defines a **telling run** as handing `campaigns.Client.Tell` each untold telling (`D04-store`) once, in the order of `Store.NextTelling`, one at a time and whatever became of the one before, and `Store.Told` each for which `Tell` returned no error, with the `known` it returned; a store failure ends the run. The engine MUST make one with every pass, without waiting for any answer of Google's, and one more, without waiting for `After(Every)`, after each `Confirm` that scheduled a call, each cancellation of a call, by whomever, and each pass that stored a move; however many are asked for while one is under way, exactly one MUST follow it, no two `Tell` calls MUST overlap, none MUST begin once `Stop` is called, and no request to `/calls` MUST carry an `X-User-Id` or an `X-User-Email`, whoever's change it tells, the owner's `cancel_call` (`D10-tools`) among them; so that a call confirmed, moved by the owner or cancelled is told each time within seconds of the scheduler knowing it, once; one that campaigns answered nothing usable about is told at the first pass after it answers again, in the state it then has, also after a restart, while a call told after it in the same run is not kept waiting for that; one whose answer was lost is told again, the same; one whose code campaigns doesn't know is told once and never again; and nothing is sent about a hold.
+- R-IF6V-YQZJ: No `Request`, `Confirm`, `CancelLink`, `CancelCall`, `Find`, `FindFix` or `Hours` of the engine, no step of a pass and none of the errands MUST wait for a `Tell`, and what they do and return MUST be the same whatever campaigns answers; so that with a campaigns that takes every request and answers none, `After` never delivering for `campaigns.TellWithin`, calls with a tracking code are requested, corrected, confirmed and cancelled, each of their emails is sent, their events are put on the calendar and taken off, and pass after pass is made, and `Stop` still returns at once when nothing else is in progress.
+- R-IGES-CIQ8: `Run` MUST reach campaigns by the services file at the path `LookupEnv` returns for `IKIGENBA_SERVICES`, and give the client `After` as it gives it to the engine; so that a `POST` of `/visitor/hold` with a `tracking` that is a tracking code in upper case, its confirmation by the link of its email and its cancellation bring the socket of that file's `campaigns` entry two requests to `/calls` with the booking's id and the code in lower case, neither with an `X-User-Id`, an `X-User-Email` or anything the visitor typed, and `list_times`, called between the two, one to `/tracking`; and in a run whose services file has no such entry, or that has none, the same calls get the same answers and the same emails go out.
+- R-IHMO-QAGX: No email, no event on the owner's calendar, no entry for the visitor's own, no page of `D09-pages` and no answer of `D14-visitor-calls` MUST hold a booking's `Tracking` or anything campaigns answered; so that `mails.Build` of every kind, `mails.Event` and `mails.Entry` (`D08-mails`) give the same for two bookings that differ in `Tracking` alone, and `GET /owner` shows the owner the same page for them.

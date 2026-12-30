@@ -12,7 +12,7 @@ Every request goes through appkit's `telemetry.Middleware`. Then, by path alone:
 
 ## Stopping
 
-When the context is done `Run` stops accepting, lets requests in progress and the engine's exchange in progress finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`). A Confirm still waiting for its Meet link can be cut off too: its hold stands, and pressing Confirm again goes on from the event already there.
+When the context is done `Run` stops accepting, lets requests in progress and the engine's exchange in progress finish within `DRAIN_SECONDS`, shuts the writer down and closes the database. What a cut-off exchange leaves behind the next start settles (`D07-calls`). A request to campaigns is cut off at once, since the next start sends it again (`D15-tracking`). A Confirm still waiting for its Meet link can be cut off too: its hold stands, and pressing Confirm again goes on from the event already there.
 
 ## Recorded decisions
 
