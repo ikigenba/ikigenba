@@ -95,15 +95,27 @@ func malformed(t *testing.T, err error) {
 const minimalBusiness = `{"id":"id","status":"active","name":"business"}`
 
 func output(operation string) string {
-	if operation != "candidate" {
+	switch operation {
+	case "candidate":
+		return `{"candidate":` + minimalBusiness + `}`
+	case "merged_ids":
+		return `{"merged_ids":["one","two"],"merged_more":true}`
+	default:
 		return `{"members":[{"candidate":` + minimalBusiness + `}]}`
 	}
-	return `{"candidate":` + minimalBusiness + `}`
 }
 
-// R-E0UX-P1YN R-E3AQ-GLG1 R-P8BX-VFU8 R-P9JU-97KX R-PARQ-MZBM R-PBZN-0R2B R-PD7J-EIT0 R-PEFF-SAJP
+// tool is the tool an operation of transportCall calls, which its argument is named for.
+func tool(operation string) string {
+	if operation == "merged_ids" {
+		return "candidate"
+	}
+	return operation
+}
+
+// R-E0UX-P1YN R-EHAG-TRC5 R-47HF-UFLZ R-P8BX-VFU8 R-P9JU-97KX R-PARQ-MZBM R-PBZN-0R2B R-PD7J-EIT0 R-PEFF-SAJP
 func TestRequests(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, value := range []string{"", "a/b?% 日本\n\""} {
 			for _, caller := range []*identity.Caller{nil, {UserID: "user", Email: "email", RequestID: "request"}, {RequestID: "partial"}} {
 				{
@@ -115,7 +127,7 @@ func TestRequests(t *testing.T) {
 							if r.Method != "POST" || r.URL.Path != "/mcp" || r.URL.RawQuery != "" || r.Host != "candidates-42" {
 								t.Error("request", r)
 							}
-							for name, want := range map[string]string{"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": mcp.ProtocolVersion, "Mcp-Method": "tools/call", "Mcp-Name": operation} {
+							for name, want := range map[string]string{"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": mcp.ProtocolVersion, "Mcp-Method": "tools/call", "Mcp-Name": tool(operation)} {
 								if r.Header.Get(name) != want {
 									t.Error(name, r.Header.Values(name))
 								}
@@ -138,10 +150,10 @@ func TestRequests(t *testing.T) {
 							var name string
 							var args map[string]json.RawMessage
 							var meta map[string]json.RawMessage
-							if json.Unmarshal(params["name"], &name) != nil || name != operation || json.Unmarshal(params["arguments"], &args) != nil || json.Unmarshal(params["_meta"], &meta) != nil {
+							if json.Unmarshal(params["name"], &name) != nil || name != tool(operation) || json.Unmarshal(params["arguments"], &args) != nil || json.Unmarshal(params["_meta"], &meta) != nil {
 								t.Error("params", params)
 							}
-							expectedArgs := map[string]any{operation: value}
+							expectedArgs := map[string]any{tool(operation): value}
 							want, _ := json.Marshal(expectedArgs)
 							var a, b any
 							_ = json.Unmarshal(params["arguments"], &a)
@@ -192,7 +204,7 @@ func TestRequests(t *testing.T) {
 
 // R-PD7J-EIT0
 func TestTelemetryDuration(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, elapsed := range []time.Duration{789*time.Microsecond + 900*time.Nanosecond, -time.Microsecond} {
 			t.Run(operation+elapsed.String(), func(t *testing.T) {
 				start := time.Unix(100, 0)
@@ -262,9 +274,9 @@ func TestConstruction(t *testing.T) {
 	}
 }
 
-// R-PPEJ-887Y
+// R-ECEV-AODD R-SD9S-IYCA R-EHAG-TRC5
 func TestMalformedProtocolResponses(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, media := range []string{"application/json", "text/event-stream"} {
 			for _, mode := range []string{"wrong-id", "result-type", "non-object-result", "no-response", "invalid-event"} {
 				if media == "application/json" && (mode == "no-response" || mode == "invalid-event") {

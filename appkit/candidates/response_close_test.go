@@ -13,9 +13,9 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 )
 
-// R-PZ5Q-AE5I
+// R-PZ5Q-AE5I R-47HF-UFLZ
 func TestResponseBodyClosedBeforeReturn(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list", "fallback"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list", "fallback"} {
 		for _, outcome := range []string{"success", "refusal", "rpc-error", "protocol-error", "output-error"} {
 			t.Run(operation+"/"+outcome, func(t *testing.T) {
 				returned := make(chan struct{})
@@ -34,7 +34,7 @@ func TestResponseBodyClosedBeforeReturn(t *testing.T) {
 					case "protocol-error":
 						respond(w, req, `{"resultType":"unknown"}`)
 					case "output-error":
-						respond(w, req, `{"structuredContent":{}}`)
+						respond(w, req, `{"structuredContent":{"merged_ids":null}}`)
 					}
 					_, _ = io.WriteString(w, "\n\n")
 					controller := http.NewResponseController(w)

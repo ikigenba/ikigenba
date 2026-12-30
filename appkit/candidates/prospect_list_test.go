@@ -30,7 +30,7 @@ func unknownProspectList(w http.ResponseWriter, req map[string]json.RawMessage, 
 	}
 }
 
-// R-E22U-2TPC
+// R-EG2K-FZLG
 func TestProspectListFallback(t *testing.T) {
 	for _, media := range []string{"application/json", "text/event-stream"} {
 		for _, id := range []string{"pl_7", "coh_7", "pl_", "", "xpl_7", "pl_日本/\n\""} {
@@ -159,7 +159,7 @@ func TestProspectListFallback(t *testing.T) {
 	}
 }
 
-// R-E3AQ-GLG1
+// R-EHAG-TRC5
 func TestProspectListDoesNotRetryOtherRPCError(t *testing.T) {
 	for _, media := range []string{"application/json", "text/event-stream"} {
 		for _, rpc := range []struct {
@@ -181,7 +181,7 @@ func TestProspectListDoesNotRetryOtherRPCError(t *testing.T) {
 	}
 }
 
-// R-E22U-2TPC
+// R-EG2K-FZLG
 func fallbackServer(t *testing.T, operation string, handler http.HandlerFunc) services.Entry {
 	t.Helper()
 	return server(t, func(w http.ResponseWriter, r *http.Request) {

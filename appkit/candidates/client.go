@@ -119,11 +119,10 @@ func decodeMembers(ctx context.Context, fields map[string]json.RawMessage) ([]Me
 			return nil, outputError(ctx, err)
 		}
 		if raw, ok := entry["excluded"]; ok {
-			raw = bytes.TrimSpace(raw)
-			if !bytes.Equal(raw, []byte("true")) && !bytes.Equal(raw, []byte("false")) {
-				return nil, outputError(ctx, errors.New("invalid excluded"))
+			members[i].Excluded, err = boolean(raw)
+			if err != nil {
+				return nil, outputError(ctx, err)
 			}
-			members[i].Excluded = bytes.Equal(raw, []byte("true"))
 		}
 	}
 	return members, nil
@@ -140,6 +139,29 @@ func (c *Client) Candidate(ctx context.Context, candidate string) (Business, err
 		return Business{}, outputError(ctx, err)
 	}
 	return value, nil
+}
+
+// MergedIDs reads the ids merged into one business, and whether the service held more than it answered.
+func (c *Client) MergedIDs(ctx context.Context, candidate string) ([]string, bool, error) {
+	fields, err := c.call(ctx, "candidate", map[string]any{"candidate": candidate})
+	if err != nil {
+		return nil, false, err
+	}
+	ids := make([]string, 0)
+	if raw, ok := fields["merged_ids"]; ok {
+		ids, err = stringArray(raw)
+		if err != nil {
+			return nil, false, outputError(ctx, err)
+		}
+	}
+	more := false
+	if raw, ok := fields["merged_more"]; ok {
+		more, err = boolean(raw)
+		if err != nil {
+			return nil, false, outputError(ctx, err)
+		}
+	}
+	return ids, more, nil
 }
 
 func (c *Client) call(ctx context.Context, tool string, args map[string]any) (map[string]json.RawMessage, error) {
@@ -268,6 +290,30 @@ func array(raw []byte) ([]json.RawMessage, error) {
 	return elements, nil
 }
 
+func stringArray(raw []byte) ([]string, error) {
+	elements, err := array(raw)
+	if err != nil {
+		return nil, err
+	}
+	values := make([]string, len(elements))
+	for i, raw := range elements {
+		if !stringInto(raw, &values[i]) {
+			return nil, errors.New("expected string")
+		}
+	}
+	return values, nil
+}
+
+func boolean(raw []byte) (bool, error) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, errors.New("expected boolean")
+}
+
 func business(raw []byte) (Business, error) {
 	fields, err := object(raw)
 	if err != nil {
@@ -285,16 +331,9 @@ func business(raw []byte) (Business, error) {
 	b.Names = make([]string, 0)
 	b.People = make([]Person, 0)
 	if raw, ok := fields["names"]; ok {
-		names, err := array(raw)
+		b.Names, err = stringArray(raw)
 		if err != nil {
 			return Business{}, err
-		}
-		for _, raw := range names {
-			var name string
-			if !stringInto(raw, &name) {
-				return Business{}, errors.New("invalid name")
-			}
-			b.Names = append(b.Names, name)
 		}
 	}
 	if raw, ok := fields["people"]; ok {

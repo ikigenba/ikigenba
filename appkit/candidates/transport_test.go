@@ -23,9 +23,16 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/services"
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
 )
 
-// R-PVI1-52XF
+// mergedIDs holds the two values MergedIDs returns beside its error.
+type mergedIDs struct {
+	IDs  []string
+	More bool
+}
+
+// R-PVI1-52XF R-4B54-ZQU2
 func transportCall(ctx context.Context, t *testing.T, c *candidates.Client, operation string, value string) (any, error) {
 	t.Helper()
 	var got, zero any
@@ -40,6 +47,10 @@ func transportCall(ctx context.Context, t *testing.T, c *candidates.Client, oper
 	case "candidate":
 		got, err = c.Candidate(ctx, value)
 		zero = candidates.Business{}
+	case "merged_ids":
+		var ids mergedIDs
+		ids.IDs, ids.More, err = c.MergedIDs(ctx, value)
+		got, zero = ids, mergedIDs{}
 	default:
 		t.Fatalf("unknown operation %s", operation)
 	}
@@ -60,9 +71,9 @@ func transportError(t *testing.T, err error) {
 	}
 }
 
-// R-PRUB-ZRPC
+// R-PRUB-ZRPC R-47HF-UFLZ
 func TestRPCFailures(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, status := range []int{200, 201, 302, 400, 500} {
 			for _, media := range []string{"application/json", "text/plain", "text/event-stream"} {
 				if media == "text/event-stream" && status != 200 {
@@ -103,9 +114,9 @@ func TestRPCFailures(t *testing.T) {
 	}
 }
 
-// R-PT28-DJG1 R-PUA4-RB6Q R-P4O8-Q4M5 R-Q0DM-O5W7
+// R-PT28-DJG1 R-PUA4-RB6Q R-P4O8-Q4M5 R-Q0DM-O5W7 R-47HF-UFLZ
 func TestHTTPFailuresAndRedirects(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, status := range []int{200, 201, 300, 301, 302, 303, 304, 305, 307, 308, 400, 401, 404, 500, 503} {
 			for _, body := range []string{"", "plain response", `{"jsonrpc":"1.0","result":{}}`, `[]`, strings.Repeat("abcdef", 1000)} {
 				for _, location := range []string{"", "/redirected"} {
@@ -157,7 +168,7 @@ func TestHTTPFailuresAndRedirects(t *testing.T) {
 	}
 }
 
-// R-PWPX-IUO4 R-PD7J-EIT0
+// R-PWPX-IUO4 R-PD7J-EIT0 R-47HF-UFLZ R-EHAG-TRC5
 func TestTransportFailures(t *testing.T) {
 	tw, capture := writer(t)
 	c := candidates.NewClient(candidates.ClientConfig{Service: services.Entry{Name: "candidates", Socket: filepath.Join(t.TempDir(), "missing")}, Telemetry: tw})
@@ -166,7 +177,7 @@ func TestTransportFailures(t *testing.T) {
 	expired, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer stop()
 	for _, ctx := range []context.Context{context.Background(), canceled, expired} {
-		for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+		for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 			_, err := transportCall(ctx, t, c, operation, "id")
 			transportError(t, err)
 			if !strings.HasPrefix(err.Error(), "candidates: ") {
@@ -188,7 +199,7 @@ func TestTransportFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	trail := capture.Events()
-	if len(trail) != 9 {
+	if len(trail) != 12 {
 		t.Fatal(len(trail))
 	}
 	for _, e := range trail {
@@ -198,9 +209,9 @@ func TestTransportFailures(t *testing.T) {
 	}
 }
 
-// R-PXXT-WMET
+// R-EDMR-OG42 R-SD9S-IYCA R-EG2K-FZLG R-EHAG-TRC5
 func TestCancellationWhileReadingResponse(t *testing.T) {
-	for _, operation := range []string{"cohort", "candidate", "prospect_list", "fallback"} {
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list", "fallback"} {
 		for _, tc := range []struct {
 			status         int
 			media, partial string
@@ -240,7 +251,47 @@ func TestCancellationWhileReadingResponse(t *testing.T) {
 	}
 }
 
-// R-E4IM-UD6Q R-P9JU-97KX
+// R-EDMR-OG42 R-SD9S-IYCA
+func TestCancellationWithCompleteMalformedOutput(t *testing.T) {
+	// The clock is read when the response's headers arrive, so the context ends
+	// while the complete answer waits; whether or not its body is still read,
+	// the outcome is the same.
+	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
+		for _, media := range []string{"application/json", "text/event-stream"} {
+			for range 16 {
+				entry := server(t, func(w http.ResponseWriter, r *http.Request) {
+					req := request(t, r)
+					w.Header().Set("Content-Type", media)
+					if media == "text/event-stream" {
+						_, _ = io.WriteString(w, "data: ")
+					}
+					respond(w, req, `{"structuredContent":{"merged_ids":null}}`)
+					if media == "text/event-stream" {
+						_, _ = io.WriteString(w, "\n\n")
+					}
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				var readings atomic.Int32
+				tw := telemetry.New(telemetry.Config{Service: "reader", Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: func() time.Time {
+					if readings.Add(1) == 2 {
+						cancel()
+					}
+					return time.Unix(100, 0)
+				}, Rand: bytes.NewReader(make([]byte, 16)), Sleep: func(context.Context, time.Duration) { t.Error("unexpected retry") }})
+				c := candidates.NewClient(candidates.ClientConfig{Service: entry, Telemetry: tw})
+				_, err := transportCall(ctx, t, c, operation, "id")
+				cancel()
+				tw.Shutdown(context.Background(), "test done")
+				transportError(t, err)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s %s: %v", operation, media, err)
+				}
+			}
+		}
+	}
+}
+
+// R-4CD1-DIKR R-P9JU-97KX R-47HF-UFLZ
 func TestConcurrentCalls(t *testing.T) {
 	t.Run("direct", func(t *testing.T) { concurrentCalls(t, false) })
 	t.Run("fallback", func(t *testing.T) { concurrentCalls(t, true) })
@@ -281,7 +332,7 @@ func concurrentCalls(t *testing.T, fallback bool) {
 		}
 		encoded, _ := json.Marshal(id)
 		candidate := `{"id":` + string(encoded) + `,"name":"business","status":"active"}`
-		body := `{"candidate":` + candidate + `}`
+		body := `{"candidate":` + candidate + `,"merged_ids":[` + string(encoded) + `],"merged_more":true}`
 		if params.Name != "candidate" {
 			body = `{"members":[{"candidate":` + candidate + `}]}`
 		}
@@ -296,7 +347,7 @@ func concurrentCalls(t *testing.T, fallback bool) {
 		wg.Go(func() {
 			id := fmt.Sprint(i)
 			ctx := identity.NewContext(context.Background(), identity.Caller{UserID: id, RequestID: "request" + id})
-			for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+			for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 				value, err := transportCall(ctx, t, c, operation, id)
 				if err != nil {
 					t.Error(err)
@@ -306,6 +357,12 @@ func concurrentCalls(t *testing.T, fallback bool) {
 				switch v := value.(type) {
 				case candidates.Business:
 					got = v.ID
+				case mergedIDs:
+					if len(v.IDs) != 1 || !v.More {
+						t.Errorf("merged ids: %#v", v)
+						continue
+					}
+					got = v.IDs[0]
 				case []candidates.Member:
 					if len(v) != 1 {
 						t.Errorf("members: %#v", v)
@@ -321,9 +378,9 @@ func concurrentCalls(t *testing.T, fallback bool) {
 		})
 	}
 	wg.Wait()
-	expected := 96
+	expected := 128
 	if fallback {
-		expected = 128
+		expected = 160
 	}
 	mu.Lock()
 	if len(seen) != expected {
@@ -384,7 +441,7 @@ func TestProcessIndependence(t *testing.T) {
 			}()
 			candidates.NewClient(candidates.ClientConfig{})
 		}()
-		for _, operation := range []string{"cohort", "candidate", "prospect_list"} {
+		for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 			c := answer(t, 200, "application/json", `{"structuredContent":`+output(operation)+`}`)
 			value, err := transportCall(context.Background(), t, c, operation, "id")
 			if err != nil {

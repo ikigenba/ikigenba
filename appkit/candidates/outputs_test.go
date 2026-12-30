@@ -14,7 +14,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 )
 
-// R-DYF4-XIH9 R-P4O8-Q4M5 R-Q2TF-FPDL R-OUX1-NYOL R-OW4Y-1QFA R-OXCU-FI5Z R-OYKQ-T9WO R-OZSN-71ND R-P10J-KTE2 R-P3GC-CCVG
+// R-469J-GNVA R-DYF4-XIH9 R-P4O8-Q4M5 R-Q2TF-FPDL R-OUX1-NYOL R-OW4Y-1QFA R-OXCU-FI5Z R-OYKQ-T9WO R-OZSN-71ND R-P10J-KTE2 R-P3GC-CCVG
 func TestPublicTypes(t *testing.T) {
 	w, _ := writer(t)
 	constructors := []func(candidates.ClientConfig) *candidates.Client{candidates.NewClient}
@@ -26,6 +26,7 @@ func TestPublicTypes(t *testing.T) {
 	c := constructors[0](cfg)
 	members := []func(context.Context, string) ([]candidates.Member, error){c.Members, c.ProspectList}
 	candidate := []func(context.Context, string) (candidates.Business, error){c.Candidate}
+	mergedIDs := []func(context.Context, string) ([]string, bool, error){c.MergedIDs}
 	person := candidates.Person{"person", "role"}
 	var ps struct{ Name, Role string } = person
 	business := candidates.Business{"id", "status", "merged", "name", []string{"name"}, "street", "city", "state", "zip", "county", "phone", "email", []candidates.Person{person}}
@@ -50,7 +51,7 @@ func TestPublicTypes(t *testing.T) {
 	}
 	ref := candidates.Refusal{"text"}
 	var rs struct{ Text string } = ref
-	if config.Telemetry != w || c == nil || members[0] == nil || members[1] == nil || candidate[0] == nil || candidates.Person(ps) != person || !reflect.DeepEqual(candidates.Business(bs), business) || !reflect.DeepEqual(candidates.Member(ms), member) || rs.Text != "text" || ref.Error() == "" {
+	if config.Telemetry != w || c == nil || members[0] == nil || members[1] == nil || candidate[0] == nil || mergedIDs[0] == nil || candidates.Person(ps) != person || !reflect.DeepEqual(candidates.Business(bs), business) || !reflect.DeepEqual(candidates.Member(ms), member) || rs.Text != "text" || ref.Error() == "" {
 		t.Fatal("public types do not preserve their fields")
 	}
 }
@@ -75,7 +76,7 @@ func TestErrorValues(t *testing.T) {
 	}
 }
 
-// R-PFNC-62AE R-PGV8-JU13 R-PI34-XLRS R-PJB1-BDIH
+// R-E7J9-RLEL R-PGV8-JU13 R-E9Z2-J4VZ R-EB6Y-WWMO R-EHAG-TRC5
 func TestSuccess(t *testing.T) {
 	minimal := candidates.Business{ID: "id", Status: "active", Name: "business", Names: []string{}, People: []candidates.Person{}}
 	full := candidates.Business{
@@ -93,7 +94,7 @@ func TestSuccess(t *testing.T) {
 				{minimalBusiness, minimal}, {fullJSON, full},
 				{`{"id":"","status":"","name":"","names":[],"people":[]}`, candidates.Business{Names: []string{}, People: []candidates.Person{}}},
 			} {
-				body := `{"candidate":` + fixture.body + `,"future":null}`
+				body := `{"candidate":` + fixture.body + `,"merged_ids":1,"merged_more":"ignored","future":null}`
 				var want any = fixture.want
 				if op != "candidate" {
 					body = `{"members":[{"candidate":` + fixture.body + `,"excluded":true,"future":7},{"candidate":` + minimalBusiness + `},{"candidate":` + fixture.body + `,"excluded":false}],"rejects":null,"matching":"ignored","classified":false}`
@@ -135,7 +136,7 @@ func mutate(t *testing.T, body, key string, value json.RawMessage, remove bool) 
 	return string(raw)
 }
 
-// R-PPEJ-887Y R-PFNC-62AE R-PGV8-JU13
+// R-ECEV-AODD R-E7J9-RLEL R-PGV8-JU13 R-EHAG-TRC5
 func TestMalformedOutputs(t *testing.T) {
 	invalidCandidates := []string{"null", "[]", "true", "1", `"text"`, "{}"}
 	required := []string{"id", "status", "name"}
@@ -193,7 +194,68 @@ func TestMalformedOutputs(t *testing.T) {
 	}
 }
 
-// R-PKIX-P596 R-PLQU-2WZV R-PMYQ-GOQK
+// R-SC1W-56LL R-E7J9-RLEL
+func TestMergedIDs(t *testing.T) {
+	for _, media := range []string{"application/json", "text/event-stream"} {
+		for _, fixture := range []struct {
+			output string
+			want   mergedIDs
+		}{
+			{`{}`, mergedIDs{IDs: []string{}}},
+			{`{"candidate":` + minimalBusiness + `,"assessment":null,"links":[]}`, mergedIDs{IDs: []string{}}},
+			{`{"merged_ids":[],"merged_more":false}`, mergedIDs{IDs: []string{}}},
+			{`{"merged_more":true}`, mergedIDs{IDs: []string{}, More: true}},
+			{`{"merged_ids":["only"]}`, mergedIDs{IDs: []string{"only"}}},
+			{`{"candidate":null,"merged_ids":["z","a","a",""," 日本\n"],"merged_more":true,"future":1}`, mergedIDs{IDs: []string{"z", "a", "a", "", " 日本\n"}, More: true}},
+			{`{"merged_ids":null,"merged_ids":["last"],"merged_more":"text","merged_more":true}`, mergedIDs{IDs: []string{"last"}, More: true}},
+			{`{"Merged_ids":1,"MERGED_MORE":"text"}`, mergedIDs{IDs: []string{}}},
+			{`{"merged_ids":["exact"],"Merged_ids":["other"],"merged_more":false,"Merged_more":true}`, mergedIDs{IDs: []string{"exact"}}},
+		} {
+			for _, isError := range []string{"", `"isError":false,`, `"isError":null,`, `"isError":"true",`} {
+				result := `{` + isError + `"structuredContent":` + fixture.output + `,"content":[{"type":"text","text":"{\"merged_ids\":[\"ignored\"]}"}]}`
+				got, err := transportCall(context.Background(), t, answer(t, 200, media, result), "merged_ids", "id")
+				if err != nil || !reflect.DeepEqual(got, fixture.want) {
+					t.Fatalf("%s %s: got %#v want %#v: %v", media, result, got, fixture.want, err)
+				}
+			}
+		}
+	}
+}
+
+func malformedMergedIDs() []string {
+	results := []string{
+		`{}`,
+		`{"content":[{"type":"text","text":"{\"merged_ids\":[\"ignored\"]}"}]}`,
+		`{"isError":true,"isError":true}`,
+		`{"structuredContent":{},"structuredContent":{}}`,
+		`{"structuredContent":{"merged_ids":["ok"],"merged_ids":null}}`,
+		`{"structuredContent":{"merged_more":true,"merged_more":null}}`,
+	}
+	for _, bad := range []string{"null", "[]", "1", "true", `"text"`} {
+		results = append(results, `{"structuredContent":`+bad+`}`)
+	}
+	for _, bad := range []string{"null", `"text"`, "true", "1", "{}", "[1]", `["ok",1]`, "[null]", "[true]", "[[]]", "[{}]"} {
+		results = append(results, `{"structuredContent":{"merged_ids":`+bad+`,"merged_more":true}}`)
+	}
+	for _, bad := range []string{"null", `"true"`, "1", "[]", "{}"} {
+		results = append(results, `{"structuredContent":{"merged_ids":["ok"],"merged_more":`+bad+`}}`)
+	}
+	return results
+}
+
+// R-SD9S-IYCA
+func TestMalformedMergedIDs(t *testing.T) {
+	for _, media := range []string{"application/json", "text/event-stream"} {
+		for _, result := range malformedMergedIDs() {
+			t.Run(media+"/"+result, func(t *testing.T) {
+				_, err := transportCall(context.Background(), t, answer(t, 200, media, result), "merged_ids", "id")
+				malformed(t, err)
+			})
+		}
+	}
+}
+
+// R-PKIX-P596 R-PLQU-2WZV R-PMYQ-GOQK R-47HF-UFLZ
 func TestRefusals(t *testing.T) {
 	fixtures := []struct{ result, text string }{
 		{`{"isError":true}`, ""},
@@ -207,7 +269,7 @@ func TestRefusals(t *testing.T) {
 		fixtures = append(fixtures, struct{ result, text string }{`{"isError":true,"content":[{"type":"text","text":` + string(raw) + `}],"structuredContent":null}`, text})
 	}
 	for _, media := range []string{"application/json", "text/event-stream"} {
-		for _, op := range []string{"cohort", "candidate", "prospect_list"} {
+		for _, op := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 			for _, f := range fixtures {
 				_, err := transportCall(context.Background(), t, answer(t, 200, media, f.result), op, "id")
 				var want error
