@@ -440,7 +440,7 @@ func TestHoldWithProblems(t *testing.T) {
 // trackings is what a page may send as its tracking code, as it is sent, and
 // what a booking then keeps.
 var trackings = map[string]string{
-	"": "", "null": "", "5": "", "-1.5e3": "", "true": "", "false": "", `[]`: "", `["a"]`: "", `["` + madeUpCode + `"]`: "", `{}`: "", `{"a": 1}`: "", `{"tracking":"` + madeUpCode + `"}`: "",
+	"": "", "null": "", "5": "", strings.Repeat("2", 26): "", "-1.5e3": "", "true": "", "false": "", `[]`: "", `["a"]`: "", `["` + madeUpCode + `"]`: "", `{}`: "", `{"a": 1}`: "", `{"tracking":"` + madeUpCode + `"}`: "",
 	`""`: "", `"` + strings.Repeat("a", 1000) + `"`: "", `"` + madeUpCode[1:] + `"`: "", `" ` + madeUpCode + `"`: "",
 	`"` + madeUpCode + `"`: madeUpCode, `"` + strings.ToUpper(madeUpCode) + `"`: madeUpCode,
 }

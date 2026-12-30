@@ -163,13 +163,18 @@ func (c *fakeCampaigns) seen() []told {
 func (w *world) settled() {
 	w.t.Helper()
 	deadline := time.Now().Add(patience)
-	stacks := make([]byte, 1<<22)
-	for strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "calls.(*Engine).again") {
+	for again() {
 		if time.Now().After(deadline) {
 			w.t.Fatal("a telling run does not end")
 		}
 		runtime.Gosched()
 	}
+}
+
+// again says whether a goroutine of a telling run or of errands is there.
+func again() bool {
+	stacks := make([]byte, 1<<22)
+	return strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "calls.(*Engine).again")
 }
 
 // with holds an hour for somebody who came with the code, all by the engine.
@@ -392,6 +397,9 @@ func TestOneRunFollowsAnother(t *testing.T) {
 	w.call(thursday, "dana@example.com", tracking)
 	w.start()
 	gate.wait(t)
+	if !again() {
+		t.Fatal("settled does not see a telling run")
+	}
 	for n := range 3 {
 		b := w.call(hourAfter(n+1), []string{"a@example.com", "b@example.com", "c@example.com"}[n], "")
 		_, err := w.engine.CancelCall(t.Context(), b.ID)
@@ -560,6 +568,7 @@ func TestStopAbandonsATell(t *testing.T) {
 		receive(t, stop(context.Background(), t, w.engine), "Stop")
 		wantGone(t)
 		wantEqual(t, "requests", len(c.seen()), 1)
+		wantEqual(t, "requests begun", len(w.recorded("sibling.called")), 1)
 		wantEqual(t, "untold", w.untold(), slices.Sorted(slices.Values([]string{first.ID, second.ID})))
 		wantEqual(t, "failures told", len(w.recorded("work.failed")), 0)
 	})

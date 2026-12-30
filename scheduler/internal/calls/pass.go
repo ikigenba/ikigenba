@@ -31,10 +31,11 @@ const (
 	mailDropped = "dropped"
 )
 
-// pass has campaigns told, which nothing waits for, removes the old counts, reads
-// the calendar and runs the errands. The counts come first, so that the client addresses in them never wait on
-// Google. It is done for nobody, so it carries no caller. Once Stop is called
-// it ends after the exchange it is in, whose outcome is still recorded.
+// pass has campaigns told, which nothing waits for, removes the old counts,
+// reads the calendar and runs the errands. The counts come before Google, so
+// that the client addresses in them never wait on it. It is done for nobody, so
+// it carries no caller. Once Stop is called it ends after the exchange it is
+// in, whose outcome is still recorded.
 func (e *Engine) pass() {
 	if e.halted() {
 		return
