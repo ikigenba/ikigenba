@@ -1062,6 +1062,12 @@ func TestHoldKeepsItsHour(t *testing.T) {
 		_, err = correct(b, noon)
 		errIs(t, err, store.ErrTaken)
 	}
+	f.set(midnight.Add(-3 * time.Hour))
+	ended := f.hold("eve@example.com", noon)
+	f.set(midnight.Add(30 * time.Minute))
+	eq(t, f.byID(ended.ID).State, store.Expired)
+	_, err = correct(ended, noon)
+	errIs(t, err, store.ErrTaken)
 
 	// Even a minute before it starts.
 	f.notice(0)
