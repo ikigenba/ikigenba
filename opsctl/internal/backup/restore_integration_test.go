@@ -25,7 +25,7 @@ import (
 var _ func(context.Context, host.Env, cloud.Env, config.Store, string, *time.Time, string, *release.Release, backup.NginxRegenerator) (backup.RestoreReport, error) = backup.Restore
 
 func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
-	// R-FTMA-1XJY R-FMVM-I2DD
+	// R-FTMA-1XJY R-7SGY-55MP
 	const (
 		older  = "2026-09-16T10:00:00Z"
 		cutoff = "2026-09-16T10:30:00Z"
@@ -37,9 +37,8 @@ func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
 		wantArchive string
 		wantValue   string
 		wantDB      string
-		wantArg     string
 	}{
-		{name: "instant", at: restoreIntegrationTime(t, cutoff), wantArchive: older, wantValue: "older files", wantDB: "/var/opt/ikigenba/notes/state/app.db, at " + cutoff, wantArg: " -timestamp " + cutoff},
+		{name: "instant", at: restoreIntegrationTime(t, cutoff), wantArchive: older, wantValue: "older files", wantDB: "/var/opt/ikigenba/notes/state/app.db, at " + cutoff},
 		{name: "newest", wantArchive: newer, wantValue: "newer files", wantDB: "/var/opt/ikigenba/notes/state/app.db, newest 2026-09-16T12:00:00Z"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -57,7 +56,7 @@ func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
 				objects: []cloud.Object{{URI: olderURI}, {URI: newerURI}},
 				bodies:  map[string][]byte{olderURI: olderBody, newerURI: newerBody},
 			}
-			executor := &restoreIntegrationExecutor{t: t, root: root, ltx: `[{"timestamp":"2026-09-16T10:00:00Z"},{"timestamp":"2026-09-16T12:00:00Z"}]`}
+			executor := &restoreIntegrationExecutor{t: t, root: root, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T10:00:00Z"},{"level":0,"min_txid":"0000000000000002","max_txid":"0000000000000002","size":412,"timestamp":"2026-09-16T12:00:00Z"}]`}
 			report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: client.open}, store, "notes", test.at, "", &release.Release{SHA: strings.Repeat("a", 40), Label: "ignored"}, func(context.Context) error {
 				executor.events = append(executor.events, "nginx")
 				return nil
@@ -84,7 +83,11 @@ func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
 			if got := string(readHostRestoreFile(t, root, "var/opt/ikigenba/notes/state/value")); got != test.wantValue {
 				t.Fatalf("restored archive value = %q, want %q", got, test.wantValue)
 			}
-			restoreCommand := "litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + test.wantArg + " s3://bucket/host/notes/?region=us-east-2"
+			database := filepath.Join(root, "var/opt/ikigenba/notes/state/app.db")
+			restoreCommand := "litestream restore -o " + database + " s3://bucket/host/notes/?region=us-east-2"
+			if test.at != nil {
+				restoreCommand = "litestream restore -config <file> -timestamp " + cutoff + " -o " + database + " " + database
+			}
 			if !containsString(executor.events, restoreCommand) {
 				t.Fatalf("events = %v, want %q", executor.events, restoreCommand)
 			}
@@ -93,7 +96,7 @@ func TestRestoreAtControlsArchiveAndDatabaseTogether(t *testing.T) {
 }
 
 func TestRestoreValidArchiveIgnoresArchivedDatabaseAndOtherServices(t *testing.T) {
-	// R-0RN4-UC7N R-D97F-184Q R-LC1T-L8RR R-GGSD-BKN5
+	// R-0RN4-UC7N R-D97F-184Q R-7NLC-M2NX R-GGSD-BKN5
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -166,7 +169,7 @@ func TestRestoreValidArchiveIgnoresArchivedDatabaseAndOtherServices(t *testing.T
 }
 
 func TestRestoreDatabaseRetryUsesDurableActivationIntent(t *testing.T) {
-	// R-D4R8-7TVQ R-G4LD-HV87 R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-D4R8-7TVQ R-G4LD-HV87 R-G7FZ-2AO2 R-7SGY-55MP
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -196,7 +199,7 @@ func TestRestoreDatabaseRetryUsesDurableActivationIntent(t *testing.T) {
 		t.Fatalf("seed Regenerate() = %v, %v", changed, regenerateErr)
 	}
 	executor.events = nil
-	executor.ltx = `[{"timestamp":"2026-09-16T11:00:00Z"}]`
+	executor.ltx = `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`
 	report, err = backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: client.open}, store, "notes", nil, "", nil, func(context.Context) error {
 		executor.events = append(executor.events, "nginx")
 		return nil
@@ -226,7 +229,7 @@ func TestRestoreDatabaseRetryUsesDurableActivationIntent(t *testing.T) {
 }
 
 func TestRestoreNoDatabaseRetryUsesMarkerWithoutLitestream(t *testing.T) {
-	// R-D4R8-7TVQ R-LC1T-L8RR
+	// R-D4R8-7TVQ R-7NLC-M2NX
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -274,7 +277,7 @@ func TestRestoreNoDatabaseRetryUsesMarkerWithoutLitestream(t *testing.T) {
 }
 
 func TestRestoreWithoutDatabaseHonorsEveryUnitState(t *testing.T) {
-	// R-RHQU-PDKL R-LC1T-L8RR
+	// R-RHQU-PDKL R-7NLC-M2NX
 	for _, test := range []struct {
 		name         string
 		service      string
@@ -340,7 +343,7 @@ func TestRestoreWithoutDatabaseHonorsEveryUnitState(t *testing.T) {
 }
 
 func TestRestoreStartFailuresRetainOnlyUnitsStillStopped(t *testing.T) {
-	// R-G4LD-HV87 R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-G4LD-HV87 R-G7FZ-2AO2 R-7SGY-55MP
 	for _, test := range []struct {
 		name        string
 		failCommand string
@@ -358,7 +361,7 @@ func TestRestoreStartFailuresRetainOnlyUnitsStillStopped(t *testing.T) {
 			}
 			store := restoreConfiguredStore(t, root)
 			body := restoreIntegrationDatabaseArchive(t, "restored before restart failure")
-			executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`, failCommand: test.failCommand}
+			executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`, failCommand: test.failCommand}
 			report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, store, "notes", nil, "", nil, func(context.Context) error {
 				executor.events = append(executor.events, "nginx")
 				return nil
@@ -384,7 +387,7 @@ func TestRestoreStartFailuresRetainOnlyUnitsStillStopped(t *testing.T) {
 }
 
 func TestRestoreCloudAndCancellationFailuresStopTheirStages(t *testing.T) {
-	// R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-G7FZ-2AO2 R-7SGY-55MP
 	t.Run("cloud open is failed source", func(t *testing.T) {
 		root := t.TempDir()
 		restoreInstalled(t, root, false)
@@ -434,10 +437,10 @@ func TestRestoreCloudAndCancellationFailuresStopTheirStages(t *testing.T) {
 		}
 		store := restoreConfiguredStore(t, root)
 		body := restoreIntegrationDatabaseArchive(t, "published before cancellation")
-		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 		ctx, cancel := context.WithCancel(context.Background())
 		execute := func(commandContext context.Context, command host.Command) (host.Result, error) {
-			if command.Name == "litestream" && len(command.Args) > 0 && command.Args[0] == "ltx" {
+			if command.Name == "litestream" && command.Args[0] == "restore" {
 				text := strings.Join(append([]string{command.Name}, command.Args...), " ")
 				executor.events = append(executor.events, text)
 				cancel()
@@ -464,7 +467,7 @@ func TestRestoreCloudAndCancellationFailuresStopTheirStages(t *testing.T) {
 }
 
 func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testing.T) {
-	// R-D4R8-7TVQ R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-D4R8-7TVQ R-G7FZ-2AO2 R-7SGY-55MP
 	body := hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("restored")})
 
 	t.Run("lookup", func(t *testing.T) {
@@ -541,7 +544,7 @@ func TestRestoreActivationMarkerFailuresPreserveIntentWithoutReportRows(t *testi
 		}
 		store := restoreConfiguredStore(t, root)
 		databaseBody := restoreIntegrationDatabaseArchive(t, "restored before marker removal")
-		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+		executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 		markerDirectory := filepath.Join(root, "run/opsctl/restore")
 		rootFS, openErr := os.OpenRoot(root)
 		if openErr != nil {
@@ -587,7 +590,7 @@ func TestRestoreDatabaseLeavesInitiallyInactiveAppInactive(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := restoreIntegrationDatabaseArchive(t, "restored while inactive")
-	executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+	executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 	report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, restoreConfiguredStore(t, root), "notes", nil, "", nil, func(context.Context) error {
 		executor.events = append(executor.events, "nginx")
 		return nil
@@ -603,8 +606,8 @@ func TestRestoreDatabaseLeavesInitiallyInactiveAppInactive(t *testing.T) {
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
 		"systemctl show --property=LoadState --property=ActiveState litestream.service", "systemctl stop litestream.service",
-		"id --user ikigenba", "id --group --name ikigenba", "getent passwd ikigenba",
 		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
+		"id --user ikigenba", "id --group --name ikigenba", "getent passwd ikigenba",
 		"litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + " s3://bucket/host/notes/?region=us-east-2",
 		"nginx",
 		"systemctl start litestream.service",
@@ -618,7 +621,7 @@ func TestRestoreDatabaseLeavesInitiallyInactiveAppInactive(t *testing.T) {
 }
 
 func TestRestoreDisabledAppNeverRestartsAndClearsMarker(t *testing.T) {
-	// R-RHQU-PDKL R-G5T9-VMYW R-LC1T-L8RR R-XKEE-4ZE8
+	// R-RHQU-PDKL R-G5T9-VMYW R-7NLC-M2NX R-XKEE-4ZE8
 	for _, test := range []struct {
 		name, manifest, wantStop, wantStart string
 		wantSteps                           int
@@ -650,7 +653,7 @@ func TestRestoreDisabledAppNeverRestartsAndClearsMarker(t *testing.T) {
 			}
 			body := hostRestoreArchive(t, entries...)
 			writeFile(t, root, "run/opsctl/restore/notes.active", "", 0o600)
-			executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, disabled: true, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+			executor := &restoreIntegrationExecutor{t: t, root: root, installed: true, active: true, disabled: true, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 			report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, restoreConfiguredStore(t, root), "notes", nil, "", nil, func(context.Context) error { return nil })
 			if err != nil || len(report.Steps) != test.wantSteps || report.Steps[2].Detail != test.wantStop || report.Steps[len(report.Steps)-1].Detail != test.wantStart {
 				t.Fatalf("Restore() = %+v, %v", report, err)
@@ -710,9 +713,9 @@ func TestRestoreFailuresBeforeRegenerationDoNotCallCallback(t *testing.T) {
 		wantStep        string
 	}{
 		{name: "stop", failCommand: "systemctl stop ikigenba-notes.socket", wantStage: "stop", wantStep: "stop"},
-		{name: "files", badOwnership: true, wantStage: "files", wantStep: "files"},
+		{name: "files", ltx: `[]`, badOwnership: true, wantStage: "files", wantStep: "files"},
 		{name: "db", ltx: `[]`, wantStage: "litestream restore", wantStep: "db"},
-		{name: "litestream", ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`, invalidInterval: true, wantStage: "litestream regeneration", wantStep: "litestream"},
+		{name: "litestream", ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`, invalidInterval: true, wantStage: "litestream regeneration", wantStep: "litestream"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -753,7 +756,7 @@ func TestRestoreFailuresBeforeRegenerationDoNotCallCallback(t *testing.T) {
 }
 
 func TestRestoreDatabaseDoesNotTouchOtherServiceOrCloud(t *testing.T) {
-	// R-LC1T-L8RR
+	// R-7NLC-M2NX
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -768,7 +771,7 @@ func TestRestoreDatabaseDoesNotTouchOtherServiceOrCloud(t *testing.T) {
 	writeFile(t, root, "var/opt/ikigenba/other/state/private", otherSecret, 0o600)
 	body := restoreIntegrationDatabaseArchive(t, "database restore")
 	client := restoreClientFor(t, body)
-	executor := &restoreIntegrationExecutor{t: t, root: root, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+	executor := &restoreIntegrationExecutor{t: t, root: root, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 	report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: client.open}, store, "notes", nil, "", nil, func(context.Context) error {
 		executor.events = append(executor.events, "nginx")
 		return nil
@@ -793,8 +796,8 @@ func TestRestoreDatabaseDoesNotTouchOtherServiceOrCloud(t *testing.T) {
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
 		"systemctl show --property=LoadState --property=ActiveState litestream.service", "systemctl stop litestream.service",
-		"id --user ikigenba", "id --group --name ikigenba", "getent passwd ikigenba",
 		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
+		"id --user ikigenba", "id --group --name ikigenba", "getent passwd ikigenba",
 		"litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + " s3://bucket/host/notes/?region=us-east-2",
 		"nginx",
 		"systemctl start litestream.service",
@@ -838,7 +841,7 @@ type restoreIntegrationExecutor struct {
 func (executor *restoreIntegrationExecutor) execute(_ context.Context, command host.Command) (host.Result, error) {
 	executor.mu.Lock()
 	defer executor.mu.Unlock()
-	text := strings.Join(append([]string{command.Name}, command.Args...), " ")
+	text := restoreCommandText(command)
 	executor.events = append(executor.events, text)
 	if text == executor.failCommand {
 		return host.Result{ExitCode: 1, Stdout: []byte("partial\n"), Stderr: []byte("failure\n")}, nil
@@ -915,8 +918,10 @@ func (executor *restoreIntegrationExecutor) execute(_ context.Context, command h
 		if len(command.Args) == 5 && command.Args[0] == "ltx" {
 			return host.Result{Stdout: []byte(executor.ltx)}, nil
 		}
-		if len(command.Args) >= 4 && command.Args[0] == "restore" && command.Args[1] == "-o" {
-			writeRestoreSQLite(executor.t, command.Args[2])
+		if command.Args[0] == "restore" {
+			if destination := restoreOutput(command.Args); destination != "" {
+				writeRestoreSQLite(executor.t, destination)
+			}
 			return host.Result{}, nil
 		}
 	}

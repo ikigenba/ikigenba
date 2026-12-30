@@ -47,7 +47,7 @@ func restoreReleaseFixture(t *testing.T, root string, released, database bool) r
 }
 
 func TestRestoreReleaseEnvironmentAndFreshUnitLifecycle(t *testing.T) {
-	// R-GSZD-5A23 R-D7ZI-NGE1 R-JN5C-EV22 R-JOD8-SMSR R-FZPR-YS9F R-G4LD-HV87 R-G5T9-VMYW R-G3DH-43HI R-GAOV-EPXO R-LC1T-L8RR R-TLV0-1ZLH
+	// R-GSZD-5A23 R-D7ZI-NGE1 R-JN5C-EV22 R-JOD8-SMSR R-FZPR-YS9F R-G4LD-HV87 R-G5T9-VMYW R-G3DH-43HI R-GAOV-EPXO R-7NLC-M2NX R-TLV0-1ZLH
 	for _, released := range []bool{false, true} {
 		for _, database := range []bool{false, true} {
 			t.Run(map[bool]string{false: "fresh", true: "released"}[released]+map[bool]string{false: "opaque", true: "database"}[database], func(t *testing.T) {
@@ -76,7 +76,7 @@ func TestRestoreReleaseEnvironmentAndFreshUnitLifecycle(t *testing.T) {
 				before := fileTreeSnapshot(t, filepath.Join(root, "opt"))
 				body := hostRestoreArchive(t, restoreMember{name: "state", typeflag: tar.TypeDir, mode: 0750}, restoreMember{name: "state/value", data: []byte("restored")})
 				client := &snapshotRestoreCloud{restoreCloud: restoreClientFor(t, body)}
-				executor := &databaseRestoreExecutor{t: t, root: root, installed: released, active: released, ltx: `[{"timestamp":"2026-09-16T11:00:00Z"}]`}
+				executor := &databaseRestoreExecutor{t: t, root: root, installed: released, active: released, ltx: `[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`}
 				callbacks := 0
 				stopped, recovered := false, false
 				if database {
@@ -410,7 +410,7 @@ func TestRestoreReleaseSettingsFailuresPrecedeUnits(t *testing.T) {
 }
 
 func TestRestoreFreshSnapshotIncludesDatabaseWithoutReplica(t *testing.T) {
-	// R-FTMA-1XJY R-G3DH-43HI R-GGSD-BKN5 R-G4LD-HV87 R-TLV0-1ZLH
+	// R-FTMA-1XJY R-G3DH-43HI R-GGSD-BKN5 R-G4LD-HV87 R-TLV0-1ZLH R-7MDG-8AX8
 	for _, validDB := range []bool{true, false} {
 		t.Run(map[bool]string{true: "database", false: "invalid database"}[validDB], func(t *testing.T) {
 			root := t.TempDir()
@@ -424,7 +424,7 @@ func TestRestoreFreshSnapshotIncludesDatabaseWithoutReplica(t *testing.T) {
 			body := hostRestoreArchive(t, restoreMember{name: "state", typeflag: tar.TypeDir, mode: 0750}, restoreMember{name: "state/app.db", data: db, mode: 0600})
 			from := "s3://elsewhere/snapshot"
 			client := &restoreCloud{bodies: map[string][]byte{from: body}}
-			executor := &databaseRestoreExecutor{t: t, root: root}
+			executor := &databaseRestoreExecutor{t: t, root: root, ltx: `[]`}
 			writeFile(t, root, "etc/litestream.yml", "prior configuration\n", 0600)
 			stopped, started := false, false
 			execute := func(ctx context.Context, command host.Command) (host.Result, error) {
@@ -467,8 +467,9 @@ func TestRestoreFreshSnapshotIncludesDatabaseWithoutReplica(t *testing.T) {
 			if report.Steps[4].Detail != "/var/opt/ikigenba/notes/state/app.db, from snapshot" || report.Steps[5].Name != "litestream" || report.Steps[6].Detail != "litestream.service" || !started {
 				t.Fatalf("report=%+v started=%v", report, started)
 			}
+			assertOnlyReplicaListing(t, executor.events)
 			for _, event := range executor.events {
-				if strings.HasPrefix(event, "litestream ") || strings.Contains(event, "ikigenba-notes.") {
+				if strings.Contains(event, "ikigenba-notes.") {
 					t.Fatalf("fresh snapshot command=%s", event)
 				}
 			}

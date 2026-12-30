@@ -68,11 +68,12 @@ Options:
 --at governs both halves: the files come from the newest tarball written at or
 before that moment, and the database is rebuilt to the moment itself. The two
 are not the same instant, because the tarball is written on a timer and the
-database is replicated continuously.
+database is replicated continuously. A moment after the database's last change
+gives its newest state.
 
 --from takes state/ and the database from a snapshot 'opsctl snapshot' wrote,
-and reads neither the backups nor litestream's replica. It cannot be combined
-with --at.
+and takes nothing from the backups or litestream's replica. It cannot be
+combined with --at.
 
 Configuration keys:
   aws.region      the region the backup bucket lives in; passed to the app as AWS_REGION
@@ -81,6 +82,8 @@ Configuration keys:
   apps.drain_seconds  how long the app may drain when stopped (default 5)
   backup.service_db_seconds  how often a declared database is snapshotted whole
   backup.service_wal_seconds  how often a declared database's committed changes are shipped
+  backup.service_wal_prune_seconds  how often litestream looks for shipped changes to delete (default 300)
+  backup.service_wal_merge_seconds  how often shipped changes are merged, one period per level (default 300,1800,10800)
   hosts.domain    the domain hosts are named under; passed to the app
   hosts.zone_id   the hosted zone id of hosts.domain; passed to the app
   hosts.launch_template  the launch template hosts are launched from; passed to the app
@@ -88,7 +91,7 @@ Configuration keys:
 `
 
 func TestRestoreHelpIsExactAndInert(t *testing.T) {
-	// R-JLXG-13BD
+	// R-1PWL-VBAU
 	for _, euid := range []int{0, 1000} {
 		for _, option := range []string{"--help", "-h"} {
 			root := filepath.Join(t.TempDir(), "host-state")
@@ -959,11 +962,11 @@ func TestRestoreEarlyFailuresDoNotRegenerateServices(t *testing.T) {
 					}
 					return host.Result{}, nil
 				case "litestream":
-					if stage == "db" {
+					if stage == "db" && command.Args[0] == "restore" {
 						return host.Result{ExitCode: 1}, nil
 					}
 					if command.Args[0] == "ltx" {
-						return host.Result{Stdout: []byte(`[{"timestamp":"2026-09-16T10:00:00Z"}]`)}, nil
+						return host.Result{Stdout: []byte(`[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T10:00:00Z"}]`)}, nil
 					}
 					data := make([]byte, 100)
 					copy(data, "SQLite format 3\x00")
@@ -1041,5 +1044,95 @@ func TestRestoreCommandUsesOwnReleaseOnFreshHost(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRestoreCommandReportsReplicaRefusals(t *testing.T) {
+	const (
+		levelZero = `{"level":0,"min_txid":"0000000000000007","max_txid":"0000000000000007","size":412,"timestamp":"2026-07-28T01:50:00Z"}`
+		levelOne  = `{"level":1,"min_txid":"0000000000000008","max_txid":"000000000000000a","size":958,"timestamp":"2026-07-28T02:00:01Z"}`
+		snapshot  = `{"level":9,"min_txid":"0000000000000001","max_txid":"000000000000000a","size":4894,"timestamp":"2026-07-28T02:00:04Z"}`
+		damage    = `{"level":0,"min_txid":"0000000000000002","max_txid":"0000000000000002","size":431,"timestamp":"2026-07-28T03:10:00Z"}`
+		stopped   = "\n\nikigenba-crm.socket, ikigenba-crm.service, and litestream.service were left stopped\n"
+	)
+	for _, test := range []struct {
+		name, listing, at, wantStep, wantErr string
+		history                              bool
+	}{
+		{
+			// R-7L5J-UJ6J
+			name: "moment before the history", at: "2026-07-01T00:00:00Z",
+			wantStep: "source: failed: crm: no database backup at or before 2026-07-01T00:00:00Z\n",
+			wantErr:  "opsctl: restore crm failed at source\n",
+		},
+		{
+			// R-7R91-RDW0
+			name: "merged changes only", history: true, listing: levelZero + "," + levelOne,
+			wantStep: "stop: failed: crm: the replica's newest changes are at level 1 only; level 0 cannot be repaired from it\n",
+			wantErr:  "opsctl: restore crm failed at stop" + stopped,
+		},
+		{
+			// R-7UWQ-WP43
+			name: "damaged replica", history: true, listing: levelZero + "," + levelOne + "," + snapshot + "," + damage,
+			wantStep: "stop: failed: crm: level 0 is newer than the snapshot above it; a plain restore may return old data\n",
+			wantErr:  "opsctl: restore crm failed at stop" + stopped,
+		},
+		{
+			// R-7UWQ-WP43
+			name: "damaged replica at a moment", history: true, listing: levelZero + "," + levelOne + "," + snapshot + "," + damage, at: "2026-07-28T02:00:04Z",
+			wantStep: "stop: failed: crm: level 0 is newer than the snapshot above it; --at 2026-07-28T02:00:04Z or later may return old data\n",
+			wantErr:  "opsctl: restore crm failed at stop" + stopped,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			store := config.Store{Root: root}
+			for key, value := range map[string]string{"aws.region": "us-east-2", "backup.s3_uri": "s3://ikigenba.dev/sbx/", "host.name": "sbx.ikigenba.dev"} {
+				if err := store.Set(key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, content := range map[string]string{
+				"opt/crm/bin/crm":           "binary",
+				"opt/crm/etc/manifest.toml": "app = \"crm\"\n[database]\nengine = \"sqlite\"\npath = \"state/crm.db\"\n",
+				"etc/opt/ikigenba/crm/env":  "previous environment",
+			} {
+				full := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client := newHostCLICloud()
+			client.objects["s3://ikigenba.dev/sbx/crm/2026-06-01T00:00:00Z.tar.zst"] = append([]byte{0x28, 0xb5, 0x2f, 0xfd}, makeRestoreCLITar(t, "restored")...)
+			zstd := roundTripZstdExecute(nil)
+			execute := func(ctx context.Context, command host.Command) (host.Result, error) {
+				switch {
+				case command.Name == "zstd":
+					return zstd(ctx, command)
+				case command.Name == "systemctl" && command.Args[0] == "show":
+					return host.Result{Stdout: []byte("LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n")}, nil
+				case command.Name == "systemctl" && command.Args[0] == "stop":
+					return host.Result{}, nil
+				case command.Name == "litestream" && command.Args[0] == "ltx":
+					return host.Result{Stdout: []byte("[" + test.listing + "]")}, nil
+				case command.Name == "litestream" && test.history:
+					return host.Result{}, nil
+				case command.Name == "litestream":
+					return host.Result{ExitCode: 1, Stderr: []byte("Error: no matching backup files available\n")}, nil
+				}
+				return host.Result{}, fmt.Errorf("unexpected command %s %v", command.Name, command.Args)
+			}
+			args := []string{"restore", "crm"}
+			if test.at != "" {
+				args = append(args, "--at", test.at)
+			}
+			stdout, stderr, code := invokeBackupCLI(args, hostCLIDeps(root, client, execute))
+			if code != 1 || !strings.HasSuffix("\n"+stdout, "\n"+test.wantStep) || stderr != test.wantErr {
+				t.Fatalf("restore = %d %q %q, want step %q and %q", code, stdout, stderr, test.wantStep, test.wantErr)
+			}
+		})
 	}
 }

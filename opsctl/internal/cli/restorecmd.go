@@ -64,11 +64,12 @@ Options:
 --at governs both halves: the files come from the newest tarball written at or
 before that moment, and the database is rebuilt to the moment itself. The two
 are not the same instant, because the tarball is written on a timer and the
-database is replicated continuously.
+database is replicated continuously. A moment after the database's last change
+gives its newest state.
 
 --from takes state/ and the database from a snapshot 'opsctl snapshot' wrote,
-and reads neither the backups nor litestream's replica. It cannot be combined
-with --at.
+and takes nothing from the backups or litestream's replica. It cannot be
+combined with --at.
 
 Configuration keys:
   aws.region      the region the backup bucket lives in; passed to the app as AWS_REGION
@@ -77,6 +78,8 @@ Configuration keys:
   apps.drain_seconds  how long the app may drain when stopped (default 5)
   backup.service_db_seconds  how often a declared database is snapshotted whole
   backup.service_wal_seconds  how often a declared database's committed changes are shipped
+  backup.service_wal_prune_seconds  how often litestream looks for shipped changes to delete (default 300)
+  backup.service_wal_merge_seconds  how often shipped changes are merged, one period per level (default 300,1800,10800)
   hosts.domain    the domain hosts are named under; passed to the app
   hosts.zone_id   the hosted zone id of hosts.domain; passed to the app
   hosts.launch_template  the launch template hosts are launched from; passed to the app

@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -150,9 +149,13 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 		return failRestoreStep(report, service, "source", "source", err, nil)
 	}
 
+	var replica *restoreReplica
+	if manifest.Database != nil {
+		replica = newRestoreReplica(env.Root, prefix, region, service, *manifest.Database)
+	}
 	var source serviceRestoreSource
 	if from == "" {
-		source, err = loadServiceRestoreSource(ctx, env, client, prefix, service, at)
+		source, err = loadServiceRestoreSource(ctx, env, client, prefix, service, at, replica)
 	} else {
 		source, err = loadSnapshotRestoreSource(ctx, env, client, from, service)
 	}
@@ -222,6 +225,7 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 
 	databaseIncoming := manifest.Database != nil
 	litestreamActive := false
+	var newest *time.Time
 	if databaseIncoming {
 		litestreamActive, err = inspectRestoreUnit(ctx, env, "litestream.service")
 		if err != nil {
@@ -230,6 +234,10 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 		if err := runRestoreCommand(ctx, env, "stop litestream.service", "stop", "litestream.service"); err != nil {
 			stopped := restoreStoppedUnits(socket, serviceUnit, activationIntent, false)
 			return failRestoreStep(report, service, "stop", "stop", err, stopped)
+		}
+		newest, err = repairRestoreReplica(ctx, env, client, replica, at, from)
+		if err != nil {
+			return failRestoreStep(report, service, "stop", "replica", err, restoreStoppedUnits(socket, serviceUnit, activationIntent, litestreamActive))
 		}
 	}
 	stopDetail := restoreStopDetail(socket, serviceUnit, unitActive, unitDisabled, databaseIncoming)
@@ -266,13 +274,10 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 	})
 	if databaseIncoming {
 		database := *manifest.Database
-		var recovered string
-		var restoreErr error
 		if from == "" {
-			recovered, restoreErr = restoreServiceDatabase(ctx, env, prefix, region, service, database, at)
-		}
-		if restoreErr != nil {
-			return failRestoreStep(report, service, "db", "litestream restore", restoreErr, stopped)
+			if err := restoreServiceDatabase(ctx, env, replica, database.Path, at, newest); err != nil {
+				return failRestoreStep(report, service, "db", "litestream restore", err, stopped)
+			}
 		}
 		if walErr := setRestoredDatabaseWAL(env.Root, service, database.Path); walErr != nil {
 			return failRestoreStep(report, service, "db", "wal mode", walErr, stopped)
@@ -285,7 +290,7 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 		case from != "":
 			detail += ", from snapshot"
 		case at == nil:
-			detail += ", newest " + recovered
+			detail += ", newest " + newest.UTC().Format(time.RFC3339Nano)
 		default:
 			detail += ", at " + at.Format(time.RFC3339Nano)
 		}
@@ -347,52 +352,20 @@ func Restore(ctx context.Context, env host.Env, cloudEnv cloud.Env, store config
 	return report, nil
 }
 
-type restoreLTXFile struct {
-	Timestamp time.Time `json:"timestamp"`
-}
-
-func restoreServiceDatabase(ctx context.Context, env host.Env, prefix, region, service string, database apps.Database, at *time.Time) (string, error) {
-	if err := prepareRestoredDatabasePath(env.Root, service, database.Path); err != nil {
-		return "", err
+func restoreServiceDatabase(ctx context.Context, env host.Env, replica *restoreReplica, databasePath string, at, newest *time.Time) error {
+	if err := prepareRestoredDatabasePath(env.Root, replica.service, databasePath); err != nil {
+		return err
 	}
-	replica := strings.TrimSuffix(prefix, "/") + "/" + service + "/?region=" + region
-	result, err := env.Execute(ctx, host.Command{Name: "litestream", Args: []string{"ltx", "-level", "all", "-json", replica}})
-	if err != nil || result.ExitCode != 0 {
-		return "", restoreCommandError("list Litestream restore points", result, err)
+	if at == nil && newest == nil {
+		return errNoRestoreSnapshot
 	}
-	var files []restoreLTXFile
-	if err := json.Unmarshal(result.Stdout, &files); err != nil {
-		return "", fmt.Errorf("list Litestream restore points: invalid JSON: %w", err)
+	if err := rebuildRestoredDatabase(ctx, env, replica, at); err != nil {
+		return err
 	}
-	var recovered time.Time
-	for _, file := range files {
-		if file.Timestamp.IsZero() || at != nil && file.Timestamp.After(*at) {
-			continue
-		}
-		if recovered.IsZero() || file.Timestamp.After(recovered) {
-			recovered = file.Timestamp
-		}
+	if _, err := os.Lstat(replica.database); err != nil {
+		return fmt.Errorf("restore database with Litestream: %w", err)
 	}
-	if recovered.IsZero() {
-		return "", errors.New("no snapshot under the prefix")
-	}
-	destination := filepath.Join(env.Root, filepath.FromSlash(path.Join(strings.TrimPrefix(apps.DataRoot, "/"), service, database.Path)))
-	args := []string{"restore", "-o", destination}
-	if at != nil {
-		args = append(args, "-timestamp", at.Format(time.RFC3339Nano))
-	}
-	args = append(args, replica)
-	result, err = env.Execute(ctx, host.Command{Name: "litestream", Args: args})
-	if err != nil || result.ExitCode != 0 {
-		if bytes.Contains(result.Stderr, []byte("no matching backup files")) {
-			return "", errors.New("no snapshot under the prefix")
-		}
-		return "", restoreCommandError("restore database with Litestream", result, err)
-	}
-	if _, err := os.Lstat(destination); err != nil {
-		return "", fmt.Errorf("restore database with Litestream: %w", err)
-	}
-	return recovered.UTC().Format(time.RFC3339Nano), nil
+	return nil
 }
 
 func prepareRestoredDatabasePath(rootName, service, databasePath string) error {
@@ -517,7 +490,7 @@ func failRestoreStep(report RestoreReport, service, step, stage string, err erro
 	return report, &RestoreError{Service: service, Stage: stage, Err: err, Stopped: stopped}
 }
 
-func loadServiceRestoreSource(ctx context.Context, env host.Env, client cloud.Client, prefix, service string, at *time.Time) (serviceRestoreSource, error) {
+func loadServiceRestoreSource(ctx context.Context, env host.Env, client cloud.Client, prefix, service string, at *time.Time, replica *restoreReplica) (serviceRestoreSource, error) {
 	servicePrefix := strings.TrimSuffix(prefix, "/") + "/" + service + "/"
 	objects, err := client.ListObjects(ctx, servicePrefix)
 	if err != nil {
@@ -532,6 +505,11 @@ func loadServiceRestoreSource(ctx context.Context, env host.Env, client cloud.Cl
 	}
 	if !found {
 		return serviceRestoreSource{}, fmt.Errorf("%s: no backup at or before %s", service, at.Format(time.RFC3339Nano))
+	}
+	if at != nil && replica != nil {
+		if err := checkRestoreMoment(ctx, env, replica, *at); err != nil {
+			return serviceRestoreSource{}, err
+		}
 	}
 
 	source, err := stageServiceRestoreSource(ctx, env, client, selected.URI, service, false)

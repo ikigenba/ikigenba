@@ -74,7 +74,7 @@ func TestRestoreRefusesEveryLegacyStateEntryBeforeSecretsOrStops(t *testing.T) {
 }
 
 func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T) {
-	// R-0SV1-83YC
+	// R-7HHU-P7YG
 	for _, existing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new parents", true: "existing parents"}[existing], func(t *testing.T) {
 			root := t.TempDir()
@@ -112,7 +112,7 @@ func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T
 			}
 			chowns := []string{}
 			for _, command := range executor.commands {
-				if strings.HasPrefix(command, "chown ikigenba:ikigenba ") {
+				if strings.HasPrefix(command, "chown ") {
 					chowns = append(chowns, command)
 				}
 			}
@@ -124,7 +124,7 @@ func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T
 					t.Fatal(got)
 				}
 			} else {
-				if !reflect.DeepEqual(chowns, []string{"chown ikigenba:ikigenba " + filepath.Join(root, "var/opt/ikigenba/notes")}) {
+				if !reflect.DeepEqual(chowns, []string{"chown root:ikigenba " + filepath.Join(root, "var/opt/ikigenba"), "chown ikigenba:ikigenba " + filepath.Join(root, "var/opt/ikigenba/notes")}) {
 					t.Fatal(chowns)
 				}
 				for dir, want := range map[string]string{"var/opt/ikigenba/notes": "state"} {
@@ -145,27 +145,51 @@ func TestRestoreCreatesDataParentsAndPreservesCacheAndExistingModes(t *testing.T
 }
 
 func TestRestoreDataDirectoryOwnershipFailureStopsAtFiles(t *testing.T) {
-	// R-0SV1-83YC
+	// R-7HHU-P7YG
+	for owner, directory := range map[string]string{"root:ikigenba": "var/opt/ikigenba", "ikigenba:ikigenba": "var/opt/ikigenba/notes"} {
+		t.Run(owner, func(t *testing.T) {
+			root := t.TempDir()
+			restoreInstalled(t, root, false)
+			store := restoreConfiguredStore(t, root)
+			body := hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("new")})
+			executor := &restoreStageExecutor{t: t, root: root, failCommand: "chown " + owner + " " + filepath.Join(root, directory), failErr: errors.New("ownership unavailable")}
+			report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, store, "notes", nil, "", nil, func(context.Context) error { t.Fatal("callback called"); return nil })
+			if !errors.Is(err, executor.failErr) || len(report.Steps) != 4 || report.Steps[3].Name != "files" || report.Steps[3].Err == nil || report.Steps[3].Detail != "" {
+				t.Fatalf("Restore = %+v %v", report, err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "var/opt/ikigenba/notes/state")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("state published", err)
+			}
+		})
+	}
+}
+
+func TestRestoreLeavesExistingDataRootOwnershipAlone(t *testing.T) {
+	// R-7HHU-P7YG
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	store := restoreConfiguredStore(t, root)
-	writeFile(t, root, "opt/notes/etc/old", "old", 0600)
-	body := hostRestoreArchive(t, restoreMember{name: "etc/new", data: []byte("new")}, restoreMember{name: "state/value", data: []byte("new")})
-	executor := &restoreStageExecutor{t: t, root: root, failCommand: "chown ikigenba:ikigenba " + filepath.Join(root, "var/opt/ikigenba/notes"), failErr: errors.New("ownership unavailable")}
-	report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, store, "notes", nil, "", nil, func(context.Context) error { t.Fatal("callback called"); return nil })
-	if err == nil || len(report.Steps) != 4 || report.Steps[3].Name != "files" || report.Steps[3].Err == nil || report.Steps[3].Detail != "" {
+	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := hostRestoreArchive(t, restoreMember{name: "state/value", data: []byte("new")})
+	executor := &restoreStageExecutor{t: t, root: root}
+	if report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: executor.execute}, cloud.Env{Open: restoreClientFor(t, body).open}, store, "notes", nil, "", nil, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("Restore = %+v %v", report, err)
 	}
-	if got := string(readHostRestoreFile(t, root, "opt/notes/etc/old")); got != "old" {
-		t.Fatal(got)
+	var chowns []string
+	for _, command := range executor.commands {
+		if strings.HasPrefix(command, "chown ") {
+			chowns = append(chowns, command)
+		}
 	}
-	if _, err := os.Lstat(filepath.Join(root, "var/opt/ikigenba/notes/state")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("state published", err)
+	if want := []string{"chown ikigenba:ikigenba " + filepath.Join(root, "var/opt/ikigenba/notes")}; !reflect.DeepEqual(chowns, want) {
+		t.Fatalf("ownership commands = %v, want %v", chowns, want)
 	}
 }
 
 func TestRestoreNewDataAccountFailureHasOwnershipStage(t *testing.T) {
-	// R-0SV1-83YC R-0QF8-GKGY
+	// R-7HHU-P7YG R-0QF8-GKGY
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	store := restoreConfiguredStore(t, root)
@@ -206,7 +230,7 @@ func TestRestoreLegacyInspectionCannotFollowAncestorsOutsideRoot(t *testing.T) {
 }
 
 func TestRestoreKeepsNewDataPrivateAfterSuccessAndFailedHostTools(t *testing.T) {
-	// R-RQA5-DRRG R-RHQU-PDKL R-0SV1-83YC R-0QF8-GKGY
+	// R-RQA5-DRRG R-RHQU-PDKL R-7HHU-P7YG R-0QF8-GKGY
 	for _, failed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "tool failure"}[failed], func(t *testing.T) {
 			root := t.TempDir()
@@ -315,7 +339,7 @@ func TestRestoredArchiveSpecialBitsSurviveOwnershipMapping(t *testing.T) {
 }
 
 func TestRestoreModesIgnoreOwnerRestrictingUmask(t *testing.T) {
-	// R-TU9Y-IUQ1 R-0QF8-GKGY R-RQA5-DRRG
+	// R-TU9Y-IUQ1 R-0QF8-GKGY R-RQA5-DRRG R-7HHU-P7YG
 	for _, hostRestore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "service", true: "host"}[hostRestore], func(t *testing.T) {
 			root := t.TempDir()
@@ -350,7 +374,11 @@ func TestRestoreModesIgnoreOwnerRestrictingUmask(t *testing.T) {
 				base = "etc/ikigenba"
 				baseMode = 0o700
 			}
-			for name, want := range map[string]os.FileMode{base: baseMode, base + "/nested": 0o770, base + "/nested/value": 0o640, base + "/implied": 0o700, base + "/implied/value": 0o640} {
+			modes := map[string]os.FileMode{base: baseMode, base + "/nested": 0o770, base + "/nested/value": 0o640, base + "/implied": 0o700, base + "/implied/value": 0o640}
+			if !hostRestore {
+				modes["var/opt"], modes["var/opt/ikigenba"], modes["var/opt/ikigenba/notes"] = 0o755, 0o750, 0o750
+			}
+			for name, want := range modes {
 				info, err := os.Lstat(filepath.Join(root, name))
 				if err != nil || info.Mode().Perm() != want {
 					t.Fatalf("umask mode %s: %v %v", name, info, err)

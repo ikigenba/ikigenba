@@ -67,10 +67,10 @@ func TestRestoreStopsOwnersAndReplacesCompleteTrees(t *testing.T) {
 		"systemctl show --property=LoadState --property=ActiveState ikigenba-notes.socket", "systemctl show --property=LoadState --property=UnitFileState ikigenba-notes.socket",
 		"systemctl stop ikigenba-notes.socket", "systemctl stop ikigenba-notes.service",
 		"systemctl show --property=LoadState --property=ActiveState litestream.service", "systemctl stop litestream.service",
+		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"id --user ikigenba",
 		"id --group --name ikigenba",
 		"getent passwd ikigenba",
-		"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2",
 		"litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + " s3://bucket/host/notes/?region=us-east-2",
 		"systemctl start litestream.service",
 		"systemctl start ikigenba-notes.socket", "systemctl start ikigenba-notes.service",
@@ -162,7 +162,7 @@ func TestRestoreAppGuardAndStopDetails(t *testing.T) {
 
 func TestRestoreStopFailuresPreserveCauseStoppedUnitsAndTargets(t *testing.T) {
 	// R-YBI2-GUY1
-	// R-RHQU-PDKL R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-RHQU-PDKL R-G7FZ-2AO2 R-7SGY-55MP
 	transport := errors.New("system bus unavailable")
 	for _, test := range []struct {
 		name         string
@@ -327,7 +327,7 @@ func TestRestoreCreatesMissingAccountWithNoLoginAndNoHome(t *testing.T) {
 }
 
 func TestRestoreOwnershipApplicationFailurePreservesPublishedTrees(t *testing.T) {
-	// R-0QF8-GKGY R-G7FZ-2AO2 R-FMVM-I2DD
+	// R-0QF8-GKGY R-G7FZ-2AO2 R-7SGY-55MP
 	root := t.TempDir()
 	restoreInstalled(t, root, false)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -442,7 +442,7 @@ type restoreStageExecutor struct {
 func (executor *restoreStageExecutor) execute(_ context.Context, command host.Command) (host.Result, error) {
 	executor.mu.Lock()
 	defer executor.mu.Unlock()
-	text := strings.Join(append([]string{command.Name}, command.Args...), " ")
+	text := restoreCommandText(command)
 	executor.commands = append(executor.commands, text)
 	if text == executor.failCommand {
 		return executor.failResult, executor.failErr
@@ -501,10 +501,12 @@ func (executor *restoreStageExecutor) execute(_ context.Context, command host.Co
 		}
 	case "litestream":
 		if len(command.Args) == 5 && command.Args[0] == "ltx" {
-			return host.Result{Stdout: []byte(`[{"timestamp":"2026-09-16T10:00:00Z"},{"timestamp":"2026-09-16T11:00:00Z"}]`)}, nil
+			return host.Result{Stdout: []byte(`[{"level":0,"min_txid":"0000000000000001","max_txid":"0000000000000001","size":412,"timestamp":"2026-09-16T10:00:00Z"},{"level":0,"min_txid":"0000000000000002","max_txid":"0000000000000002","size":412,"timestamp":"2026-09-16T11:00:00Z"}]`)}, nil
 		}
-		if len(command.Args) >= 4 && command.Args[0] == "restore" && command.Args[1] == "-o" {
-			writeRestoreSQLite(executor.t, command.Args[2])
+		if command.Args[0] == "restore" {
+			if destination := restoreOutput(command.Args); destination != "" {
+				writeRestoreSQLite(executor.t, destination)
+			}
 			return host.Result{}, nil
 		}
 	case "getent":

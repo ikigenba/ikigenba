@@ -306,17 +306,17 @@ func (w *serviceHeaderCapture) Write(p []byte) (int, error) { copy(w.header[:], 
 
 func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
 	// R-0YYJ-4YNT R-11EB-WI57 R-99TV-GML4 R-92IH-604Y
-	for _, kind := range []string{"stage creation", "stage write", "cancellation", "zstd start", "zstd exit", "secrets", "activation marker", "stop", "files", "environment", "db", "litestream", "start", "callback"} {
+	for _, kind := range []string{"stage creation", "stage write", "cancellation", "zstd start", "zstd exit", "secrets", "activation marker", "stop", "replica", "files", "environment", "db", "litestream", "start", "callback"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
-			restoreInstalled(t, root, kind == "db" || kind == "litestream")
+			restoreInstalled(t, root, kind == "replica" || kind == "db" || kind == "litestream")
 			store := restoreConfiguredStore(t, root)
 			input := &serviceStreamInput{}
 			client := &serviceStreamCloud{restoreCloud: restoreClientFor(t, nil), object: input}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			base := &restoreStageExecutor{t: t, root: root, installed: true, active: kind == "start"}
-			expectedStep := map[string]string{"stop": "stop", "environment": "files", "db": "db", "litestream": "litestream", "start": "start"}[kind]
+			expectedStep := map[string]string{"stop": "stop", "replica": "stop", "environment": "files", "db": "db", "litestream": "litestream", "start": "start"}[kind]
 			switch kind {
 			case "activation marker":
 				if err := os.MkdirAll(filepath.Join(root, "run/opsctl/restore/notes.active"), 0700); err != nil {
@@ -324,8 +324,10 @@ func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
 				}
 			case "stop":
 				base.failCommand = "systemctl stop ikigenba-notes.socket"
-			case "db":
+			case "replica":
 				base.failCommand = "litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"
+			case "db":
+				base.failCommand = "litestream restore -o " + filepath.Join(root, "var/opt/ikigenba/notes/state/app.db") + " s3://bucket/host/notes/?region=us-east-2"
 			case "start":
 				base.failCommand = "systemctl start ikigenba-notes.socket"
 			case "litestream":
@@ -421,7 +423,7 @@ func TestServiceRestoreSourceFailureCleansStageAndJoinsExecutor(t *testing.T) {
 					t.Fatalf("%s did not reach its failure: %+v %v", kind, report, err)
 				}
 				var failure *backup.RestoreError
-				expectedStage := map[string]string{"stop": "stop", "environment": "environment", "db": "litestream restore", "litestream": "litestream regeneration", "start": "start"}[kind]
+				expectedStage := map[string]string{"stop": "stop", "replica": "replica", "environment": "environment", "db": "litestream restore", "litestream": "litestream regeneration", "start": "start"}[kind]
 				if !errors.As(err, &failure) || failure.Stage != expectedStage {
 					t.Fatalf("%s failed at wrong stage: %v", kind, err)
 				}

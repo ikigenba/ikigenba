@@ -41,7 +41,7 @@ func snapshotRestoreExecute(t *testing.T, root string, events *[]string) func(co
 	}
 }
 func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing.T) {
-	// R-FTMA-1XJY R-FMVM-I2DD R-D97F-184Q R-JOD8-SMSR R-0WIQ-DF6F R-JN5C-EV22 R-0XQM-R6X4
+	// R-FTMA-1XJY R-7SGY-55MP R-D97F-184Q R-JOD8-SMSR R-1SCE-MUS8 R-JN5C-EV22 R-7MDG-8AX8
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	if err := os.MkdirAll(filepath.Join(root, "var/opt/ikigenba/notes"), 0o750); err != nil {
@@ -86,11 +86,7 @@ func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing
 	if !reflect.DeepEqual(client.got, []string{from}) || len(client.listed) != 0 || !reflect.DeepEqual(client.parameters, []string{"/host.example.com/notes"}) || client.puts != 0 {
 		t.Fatalf("cloud %+v", client)
 	}
-	for _, event := range events {
-		if strings.HasPrefix(event, "litestream ") {
-			t.Fatalf("invoked replica command %s", event)
-		}
-	}
+	assertOnlyReplicaListing(t, events)
 	envData := string(readHostRestoreFile(t, root, "etc/opt/ikigenba/notes/env"))
 	if !strings.Contains(envData, "TOKEN=\"new token\"\n") || !strings.Contains(envData, "PLAIN=\"hello world\"\n") || !strings.Contains(envData, "DRAIN_SECONDS=") || !strings.Contains(envData, "IKIGENBA_SERVICES=/var/lib/ikigenba/services.json\n") || strings.Contains(envData, "IGNORED") || strings.Contains(envData, "archived") {
 		t.Fatalf("environment unexpected %q", envData)
@@ -111,8 +107,21 @@ func TestRestoreSnapshotRegeneratesEnvironmentAndUsesIncludedDatabase(t *testing
 		t.Fatal("binary changed")
 	}
 }
+func assertOnlyReplicaListing(t *testing.T, events []string) {
+	t.Helper()
+	var litestream []string
+	for _, event := range events {
+		if strings.HasPrefix(event, "litestream ") {
+			litestream = append(litestream, event)
+		}
+	}
+	if !reflect.DeepEqual(litestream, []string{"litestream ltx -level all -json s3://bucket/host/notes/?region=us-east-2"}) {
+		t.Fatalf("litestream commands = %v, want the listing alone", litestream)
+	}
+}
+
 func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
-	// R-GB9M-5H79 R-0WIQ-DF6F R-FMVM-I2DD
+	// R-GB9M-5H79 R-1SCE-MUS8 R-7SGY-55MP
 	tests := []struct {
 		name, from, hostName string
 		at                   *time.Time
@@ -146,13 +155,17 @@ func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
 				client.bodies[tc.from] = tc.body
 			}
 			var events []string
+			before := restoreTreeSnapshot(t, root)
 			report, err := backup.Restore(context.Background(), host.Env{Root: root, Execute: snapshotRestoreExecute(t, root, &events)}, cloud.Env{Open: client.open}, store, "notes", tc.at, tc.from, nil, func(context.Context) error { t.Fatal("callback invoked"); return nil })
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("report %+v error %v", report, err)
 			}
 			if tc.step {
-				if len(report.Steps) != 1 || report.Steps[0].Name != "source" || report.Steps[0].Detail != "" || report.Steps[0].Err == nil {
+				if len(report.Steps) != 1 || report.Steps[0].Name != "source" || report.Steps[0].Detail != "" || report.Steps[0].Err == nil || report.Steps[0].Err.Error() != tc.want {
 					t.Fatalf("steps %+v", report.Steps)
+				}
+				if !reflect.DeepEqual(client.got, []string{tc.from}) {
+					t.Fatalf("fetched %v", client.got)
 				}
 			} else if len(report.Steps) != 0 || len(client.got) != 0 {
 				t.Fatalf("preworkflow effects %+v %+v", report, client)
@@ -165,15 +178,15 @@ func TestRestoreSnapshotPreworkflowAndSourceFailures(t *testing.T) {
 					t.Fatalf("host action %s", event)
 				}
 			}
-			if data := string(readHostRestoreFile(t, root, "opt/notes/bin/notes")); data != "installed binary" {
-				t.Fatal("changed binary")
+			if !reflect.DeepEqual(before, restoreTreeSnapshot(t, root)) {
+				t.Fatal("source failure changed host files")
 			}
 		})
 	}
 }
 
 func TestRestoreSnapshotSecretsFailuresStopBeforeUnits(t *testing.T) {
-	// R-JN5C-EV22 R-FMVM-I2DD
+	// R-JN5C-EV22 R-7SGY-55MP
 	for _, tc := range []struct {
 		name, manifest string
 		values         map[string]string
@@ -285,7 +298,7 @@ func TestRestoreSnapshotWithoutArchivedManifestRegeneratesEnvironment(t *testing
 }
 
 func TestRestoreSnapshotEnvironmentFailuresRemainAtFiles(t *testing.T) {
-	// R-JOD8-SMSR R-FMVM-I2DD
+	// R-JOD8-SMSR R-7SGY-55MP
 	for _, tc := range []struct{ name, failCommand, stage string }{
 		{name: "account", failCommand: "id --user ikigenba", stage: "ownership"},
 		{name: "publication", stage: "environment"},
@@ -340,7 +353,7 @@ func TestRestoreSnapshotEnvironmentFailuresRemainAtFiles(t *testing.T) {
 }
 
 func TestRestoreSnapshotMapsDatabaseOwnership(t *testing.T) {
-	// R-0XQM-R6X4 R-0U2X-LVP1
+	// R-7MDG-8AX8 R-7IPR-2ZP5
 	root := t.TempDir()
 	restoreInstalled(t, root, true)
 	writeFile(t, root, "opt/notes/etc/manifest.toml", "app = \"notes\"\n[database]\nengine = \"sqlite\"\npath = \"state/nested/app.db\"\n", 0600)
@@ -385,9 +398,5 @@ func TestRestoreSnapshotMapsDatabaseOwnership(t *testing.T) {
 	}
 	assertRestoreMetadata(t, root, "var/opt/ikigenba/notes/state", 0750, uid, gid)
 	assertRestoreMetadata(t, root, "var/opt/ikigenba/notes/state/nested", 0710, uid, gid)
-	for _, event := range events {
-		if strings.HasPrefix(event, "litestream ") {
-			t.Fatalf("unexpected replica read %s", event)
-		}
-	}
+	assertOnlyReplicaListing(t, events)
 }

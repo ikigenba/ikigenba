@@ -600,6 +600,9 @@ type restoreCloud struct {
 	getErr   error
 	listErr  error
 	listHook func(string)
+	copies   [][2]string
+	copyErr  error
+	copyHook func()
 }
 
 func (client *restoreCloud) open(_ context.Context, region string) (cloud.Client, error) {
@@ -649,8 +652,20 @@ func (*restoreCloud) DeleteObject(context.Context, string) error {
 	panic("unexpected DeleteObject")
 }
 
-func (*restoreCloud) CopyObject(context.Context, string, string) error {
-	panic("unexpected CopyObject")
+func (client *restoreCloud) CopyObject(_ context.Context, source, destination string) error {
+	client.copies = append(client.copies, [2]string{source, destination})
+	if client.copyHook != nil {
+		client.copyHook()
+	}
+	if client.copyErr != nil {
+		return client.copyErr
+	}
+	body, ok := client.bodies[source]
+	if !ok {
+		return cloud.ErrNotFound
+	}
+	client.bodies[destination] = body
+	return nil
 }
 
 func (*restoreCloud) ReadSecrets(context.Context, string) (map[string]string, error) {
