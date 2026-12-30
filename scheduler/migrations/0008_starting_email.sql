@@ -1,0 +1,3 @@
+ALTER TABLE bookings ADD COLUMN starting_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN starting_unknown INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN starting_sent INTEGER NOT NULL DEFAULT 0 CHECK (starting_sent IN (0, 1));

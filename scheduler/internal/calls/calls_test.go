@@ -20,13 +20,13 @@ import (
 )
 
 func TestConstantsAndErrors(t *testing.T) {
-	// R-W8D8-ZY99
+	// R-CC76-UA7G
 	const (
-		every, fresh, remind                    time.Duration = calls.Every, calls.Fresh, calls.RemindBefore
+		every, starting, fresh, remind          time.Duration = calls.Every, calls.StartingEvery, calls.Fresh, calls.RemindBefore
 		open, soon, held, scheduled, blocked    string        = calls.Open, calls.Soon, calls.Held, calls.Scheduled, calls.Blocked
 		unknown, working, refusing, unavailable string        = calls.GoogleUnknown, calls.GoogleWorking, calls.GoogleRefusing, calls.GoogleUnavailable
 	)
-	wantEqual(t, "durations", []time.Duration{every, fresh, remind}, []time.Duration{2 * time.Minute, 10 * time.Minute, 24 * time.Hour})
+	wantEqual(t, "durations", []time.Duration{every, starting, fresh, remind}, []time.Duration{2 * time.Minute, 30 * time.Second, 10 * time.Minute, 24 * time.Hour})
 	wantEqual(t, "states", []string{open, soon, held, scheduled, blocked}, []string{"open", "soon", "held", "scheduled", "blocked"})
 	wantEqual(t, "states of Google", []string{unknown, working, refusing, unavailable}, []string{"unknown", "working", "refusing", "unavailable"})
 	if calls.ErrUnavailable == nil {
@@ -281,7 +281,7 @@ func describe(hours []calls.Hour) []described {
 }
 
 func TestGoogle(t *testing.T) {
-	// R-KVPR-0TZF R-5Q3X-1UVA
+	// R-CIAO-R4WX R-5Q3X-1UVA
 	// visit has a visitor ask Google about an hour that is taken, so that it
 	// makes one calendar contact and nothing else.
 	visit := func(w *world, address string) error {

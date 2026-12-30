@@ -670,6 +670,8 @@ type world struct {
 	engine   *calls.Engine
 	tick     chan time.Time     // delivers to After's channel
 	ended    chan time.Duration // what After was asked for, once a pass
+	runTick  chan time.Time     // delivers to After's channel for a starting run
+	runEnded chan struct{}      // receives once a starting run
 
 	mu     sync.Mutex
 	waited func() <-chan time.Time // the wait for a link, nil for none
@@ -677,10 +679,15 @@ type world struct {
 
 // after is the one timer of the engine and its client: it delivers a wait for a
 // link at once, unless waiting says otherwise, never one for an answer of
-// campaigns', and any other when the test does.
+// campaigns', and those of the passes and of the starting runs when the test
+// does.
 func (w *world) after(d time.Duration) <-chan time.Time {
 	if d == campaigns.TellWithin || d == campaigns.FindWithin {
 		return nil
+	}
+	if d == calls.StartingEvery {
+		w.runEnded <- struct{}{}
+		return w.runTick
 	}
 	if d != google.LinkWait {
 		w.ended <- d
@@ -728,6 +735,7 @@ func newWorldWith(t *testing.T, days int) *world {
 		t: t, clock: &clock{now: monday}, google: newGoogle(),
 		capture: &telemetry.Capture{},
 		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
+		runTick: make(chan time.Time), runEnded: make(chan struct{}, 100),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
@@ -787,11 +795,36 @@ func (w *world) must(err error) {
 	}
 }
 
-// start begins the engine and waits for its first pass to end.
+// start begins the engine and waits for its first pass and its first starting
+// run to end.
 func (w *world) start() {
 	w.t.Helper()
 	w.engine.Start(context.Background())
 	w.passed()
+	w.ran()
+}
+
+// ran waits for a starting run to end.
+func (w *world) ran() {
+	w.t.Helper()
+	receive(w.t, w.runEnded, "a starting run to end")
+}
+
+// beginRun has the timer of the starting runs deliver, which begins one.
+func (w *world) beginRun() {
+	w.t.Helper()
+	select {
+	case w.runTick <- w.clock.Now():
+	case <-time.After(patience):
+		w.t.Fatal("nothing waits for the timer of the starting runs")
+	}
+}
+
+// run runs one whole starting run.
+func (w *world) run() {
+	w.t.Helper()
+	w.beginRun()
+	w.ran()
 }
 
 func (w *world) passed() {
@@ -903,7 +936,7 @@ func (w *world) drain() []string {
 			return kinds
 		}
 		kinds = append(kinds, m.Kind)
-		w.must(w.store.MailDone(w.t.Context(), m.ID, false))
+		w.must(w.store.MailDone(w.t.Context(), m, false))
 	}
 }
 
@@ -1013,7 +1046,7 @@ func (w *world) putOff() {
 	m, due, err := w.store.NextMail(w.t.Context())
 	w.must(err)
 	wantEqual(w.t, "an email is due", due, true)
-	w.must(w.store.MailFailed(w.t.Context(), m.ID, false))
+	w.must(w.store.MailFailed(w.t.Context(), m, false))
 }
 
 func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {

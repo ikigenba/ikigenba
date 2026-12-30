@@ -21,6 +21,7 @@ const (
 	stepRemoval  = "removal"
 	stepReminder = "reminder"
 	stepMail     = "mail"
+	stepStarting = "starting"
 	stepTracking = "tracking"
 )
 
@@ -29,6 +30,7 @@ const (
 	mailSent    = "sent"
 	mailFailed  = "failed"
 	mailDropped = "dropped"
+	mailUnknown = "unknown"
 )
 
 // pass has campaigns told, which nothing waits for, removes the old counts,
@@ -301,7 +303,7 @@ func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err e
 	}
 	now := e.cfg.Now()
 	if err != nil || !mails.Wanted(m.Kind, b, now) {
-		if err := e.cfg.Store.MailDone(ctx, m.ID, false); err != nil {
+		if err := e.cfg.Store.MailDone(ctx, m, false); err != nil {
 			return false, err
 		}
 		e.recordMail(ctx, m, mailDropped, m.Attempts)
@@ -310,28 +312,28 @@ func (e *Engine) settle(ctx context.Context, m store.Mail) (refusing bool, err e
 
 	raw, err := mails.Build(e.cfg.Settings, m.Kind, b, now)
 	if err == nil {
-		if refusing, err = e.send(ctx, raw); refusing {
+		if refusing, err = e.send(ctx, raw, ""); refusing {
 			return true, nil
 		}
 	}
 	if err != nil {
 		e.recordMail(ctx, m, mailFailed, m.Attempts+1)
-		return false, e.cfg.Store.MailFailed(ctx, m.ID, errors.Is(err, google.ErrRefused))
+		return false, e.cfg.Store.MailFailed(ctx, m, errors.Is(err, google.ErrRefused))
 	}
 	e.recordMail(ctx, m, mailSent, m.Attempts+1)
-	e.sent = m.ID
+	e.sent = m
 	return false, e.removeSent(ctx)
 }
 
 // removeSent removes the email Gmail accepted last, if it is still there. Until
 // it is gone it must not be sent again, so no other is taken up before.
 func (e *Engine) removeSent(ctx context.Context) error {
-	if e.sent == 0 {
+	if e.sent == (store.Mail{}) {
 		return nil
 	}
 	err := e.cfg.Store.MailDone(ctx, e.sent, true)
 	if err == nil {
-		e.sent = 0 // the id may name another from now on
+		e.sent = store.Mail{}
 	}
 	return err
 }

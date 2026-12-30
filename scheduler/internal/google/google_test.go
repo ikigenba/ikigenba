@@ -53,8 +53,8 @@ func TestLinkConstants(t *testing.T) {
 }
 
 func TestDeclarations(t *testing.T) {
-	// R-38UN-9DLM
-	kinds := []error{google.ErrUnavailable, google.ErrRefused, google.ErrNoLink, google.ErrGone}
+	// R-C8JH-OYZD
+	kinds := []error{google.ErrUnavailable, google.ErrRefused, google.ErrNoLink, google.ErrGone, google.ErrMaybeSent}
 	for i, kind := range kinds {
 		if kind == nil {
 			t.Fatalf("error %d is nil", i)

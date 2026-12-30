@@ -121,7 +121,7 @@ func Build(s settings.Settings, kind string, b store.Booking, now time.Time) ([]
 	var toName, to string
 	var data map[string]any
 	switch kind {
-	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled:
+	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled:
 		toName, to, data = b.Name, b.Email, visitorData(s, kind, b, now)
 	case store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled:
 		to, data = s.OwnerEmail, ownerData(s, kind, b)
@@ -183,7 +183,7 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 	case store.MailConfirm:
 		data["ConfirmURL"] = urls.SiteConfirm(s.SiteURL, b.Link)
 		data["Left"] = when.LeftUntil(b.HoldEnds, now)
-	case store.MailScheduled, store.MailAlready, store.MailReminder:
+	case store.MailScheduled, store.MailAlready, store.MailReminder, store.MailStarting:
 		data["ManageURL"] = urls.SiteCancel(s.SiteURL, b.Link)
 		link := meetLink(s, b)
 		data["MeetURL"] = link

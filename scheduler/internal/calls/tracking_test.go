@@ -520,7 +520,7 @@ func TestTellingWaitsForNoGoogle(t *testing.T) {
 }
 
 func TestAStoreFailureEndsATellingRun(t *testing.T) {
-	// R-6FYH-VYBF R-HZC6-ZQCI
+	// R-6FYH-VYBF R-XO29-UBKF
 	steps := func(w *world) (n int) {
 		for _, e := range w.recorded("work.failed") {
 			if e.Attrs["step"] == "tracking" {
@@ -557,7 +557,7 @@ func TestAStoreFailureEndsATellingRun(t *testing.T) {
 }
 
 func TestStopAbandonsATell(t *testing.T) {
-	// R-HQSW-BC5N R-IF6V-YQZJ R-6FYH-VYBF
+	// R-CDF3-81Y5 R-IF6V-YQZJ R-6FYH-VYBF
 	t.Run("alone", func(t *testing.T) {
 		w := newWorld(t)
 		c := w.withCampaigns(always(hangs))

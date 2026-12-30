@@ -35,7 +35,7 @@ const (
 
 var (
 	now      = time.Date(2027, 1, 1, 15, 4, 5, 0, time.UTC)
-	visitor  = []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled}
+	visitor  = []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled}
 	owner    = []string{store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled}
 	allMails = append(slices.Clone(visitor), owner...)
 )
@@ -486,7 +486,7 @@ func TestScheduledEmailAgain(t *testing.T) {
 	}
 }
 
-// R-91NP-3YO8 R-8Z7W-CF6U R-WD8U-J181
+// R-CLYD-WG50 R-8Z7W-CF6U R-WD8U-J181
 func TestVisitorData(t *testing.T) {
 	t.Run("standing link", func(t *testing.T) { provesVisitorData(t, "", standing, "meet.example.com/abc-defg-hij") })
 	t.Run("own link", func(t *testing.T) { provesVisitorData(t, own, own, "meet.example.com/own-link-xyz") })
@@ -511,7 +511,7 @@ func provesVisitorData(t *testing.T, meetURL, link, linkText string) {
 	scheduled.AppleURL = site + "calendar/#k=some%26link"
 	cancelled.CalendarURL = site + "?zone=America%2FPhoenix"
 	for kind, data := range map[string]visitorData{
-		store.MailScheduled: scheduled, store.MailAlready: scheduled, store.MailReminder: reminder, store.MailCancelled: cancelled,
+		store.MailScheduled: scheduled, store.MailAlready: scheduled, store.MailReminder: reminder, store.MailStarting: reminder, store.MailCancelled: cancelled,
 	} {
 		proves(t, s, kind, b, now, data)
 	}

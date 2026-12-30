@@ -36,6 +36,11 @@ func unavailable(operation, why string) error {
 	return fmt.Errorf("%s: %s: %w", operation, why, ErrUnavailable)
 }
 
+// maybeSent is an unavailable that leaves open whether the message went out.
+func maybeSent(operation, why string) error {
+	return fmt.Errorf("%s: %s: %w: %w", operation, why, ErrMaybeSent, ErrUnavailable)
+}
+
 func statusError(operation string, status int, kind error) error {
 	return fmt.Errorf("%s: status %d: %w", operation, status, kind)
 }
@@ -52,11 +57,19 @@ func passing(status int) bool {
 	return status < 400 || status > 499 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 }
 
+// relayed reports whether a status is a gateway's that does not know what became
+// of the request.
+func relayed(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusGatewayTimeout
+}
+
 // refusal says what an unwanted answer to a request made with token means, and
 // throws the token away when it is denied.
 func (c *Client) refusal(operation, token string, response *http.Response) error {
 	status := response.StatusCode
 	switch {
+	case operation == opSend && relayed(status):
+		return maybeSent(operation, fmt.Sprintf("status %d", status))
 	case passing(status):
 		return statusError(operation, status, ErrUnavailable)
 	case status != http.StatusUnauthorized && status != http.StatusForbidden:

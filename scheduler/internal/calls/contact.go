@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -89,8 +90,9 @@ func (e *Engine) reached(ctx context.Context, err error) error {
 }
 
 // send sends one email. It says whether Gmail refuses the scheduler, and then
-// the email was not at fault and is to wait. No answer ends no refusal.
-func (e *Engine) send(ctx context.Context, raw []byte) (refusing bool, err error) {
+// the email was not at fault and is to wait. No answer ends no refusal. A
+// starting email names its booking, and any other none.
+func (e *Engine) send(ctx context.Context, raw []byte, starting string) (refusing bool, err error) {
 	err = e.cfg.Google.Send(ctx, raw)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -101,6 +103,9 @@ func (e *Engine) send(ctx context.Context, raw []byte) (refusing bool, err error
 			return true, err // abandoned, which tells nothing of Google
 		}
 		e.refusal = denied
+		if starting != "" {
+			e.refused[starting] = true
+		}
 	case err == nil || errors.Is(err, google.ErrRefused):
 		e.refusal = nil
 	}
@@ -108,12 +113,22 @@ func (e *Engine) send(ctx context.Context, raw []byte) (refusing bool, err error
 	return e.refusal != nil, err
 }
 
-// noMail ends a refusal of Gmail's: no email is due that would find its end.
+// noMail ends a refusal of Gmail's when no email is due that would find its end,
+// a starting email left refused being one.
 func (e *Engine) noMail(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.refusal = nil
+	if len(e.refused) == 0 {
+		e.refusal = nil
+	}
 	e.tell(ctx)
+}
+
+// stillDue keeps as left refused only the starting emails a run found due.
+func (e *Engine) stillDue(due map[string]bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	maps.DeleteFunc(e.refused, func(id string, _ bool) bool { return !due[id] })
 }
 
 // mailRefused says whether Gmail refuses the scheduler.

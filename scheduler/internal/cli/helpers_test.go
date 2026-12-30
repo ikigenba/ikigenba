@@ -39,6 +39,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
@@ -566,8 +567,9 @@ type rig struct {
 
 	mu     sync.Mutex
 	now    time.Time
-	asked  []time.Duration // of After
-	timers []chan time.Time
+	asked  []time.Duration  // of After
+	timers []chan time.Time // of the passes
+	runs   []chan time.Time // of the starting runs
 	keys   []string
 }
 
@@ -603,7 +605,7 @@ func newRig(t *testing.T) *rig {
 		Now:     func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Sleep:   func(context.Context, time.Duration) {},
 		// The wait for a Meet link is over at once, that for an answer of
-		// campaigns' never; a pass waits for fire.
+		// campaigns' never; a pass and a starting run wait for the test.
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
@@ -612,6 +614,8 @@ func newRig(t *testing.T) *rig {
 			case google.LinkWait:
 				timer <- r.now
 			case campaigns.TellWithin, campaigns.FindWithin:
+			case calls.StartingEvery:
+				r.runs = append(r.runs, timer)
 			default:
 				r.timers = append(r.timers, timer)
 			}
@@ -749,6 +753,23 @@ func (r *rig) pass(t *testing.T) {
 	n := r.passes()
 	r.fire()
 	r.passed(t, n+1)
+}
+
+// ran waits until n starting runs have ended, each telling by the timer it sets.
+func (r *rig) ran(t *testing.T, n int) {
+	t.Helper()
+	r.bell.wait(t, "the end of a starting run", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.runs) >= n })
+}
+
+// run fires the timer of the last starting run and waits for the end of the
+// next. The first must have ended.
+func (r *rig) run(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	n := len(r.runs)
+	r.runs[n-1] <- r.now
+	r.mu.Unlock()
+	r.ran(t, n+1)
 }
 
 func (r *rig) do(t *testing.T, method, path string, form url.Values, c identity.Caller) (int, string, http.Header) {
@@ -996,6 +1017,17 @@ func linkIn(t *testing.T, raw []byte) string {
 		t.Fatal("the message carries no link")
 	}
 	return found[1]
+}
+
+// finished returns how each attempt at an email of that kind ended.
+func (r *rig) finished(kind string) []string {
+	var results []string
+	for _, e := range r.sink.named(trail.MailFinished) {
+		if e.Attrs["kind"] == kind {
+			results = append(results, fmt.Sprint(e.Attrs["result"]))
+		}
+	}
+	return results
 }
 
 func (r *rig) sentTo(t *testing.T, n int) [][]byte {

@@ -95,52 +95,44 @@ func (s *Store) NextMail(ctx context.Context) (Mail, bool, error) {
 	return m, true, nil
 }
 
+// thisMail finds a queued email by its id, its kind and its booking, because the
+// id of one removed while it was being sent may be another's by now.
+const thisMail = "WHERE id = ? AND kind = ? AND booking = ?"
+
 // MailDone removes an email that was sent or is no longer wanted. One that was
 // sent and carries the call's link ends the booking's mark that it was not
 // sent. The scheduled email sent again takes the place of a first one still
 // queued, and a reminder that of one Gmail refused.
-func (s *Store) MailDone(ctx context.Context, id int64, sent bool) error {
+func (s *Store) MailDone(ctx context.Context, m Mail, sent bool) error {
 	return s.write(ctx, func(tx *sql.Tx, _ int64) error {
-		kind, booking, err := mailOf(ctx, tx, id)
+		removed, err := changed(ctx, tx, "DELETE FROM mails "+thisMail, m.ID, m.Kind, m.Booking)
 		if err != nil {
 			return err
 		}
-		if err := exec(ctx, tx, "DELETE FROM mails WHERE id = ?", id); err != nil {
-			return err
-		}
-		if !sent || kind != MailScheduled && kind != MailAlready && kind != MailReminder {
+		if !removed || !sent || m.Kind != MailScheduled && m.Kind != MailAlready && m.Kind != MailReminder {
 			return nil
 		}
-		if kind != MailScheduled {
-			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = (SELECT id FROM bookings WHERE id = ? AND (not_sent = 1 OR ?))", MailScheduled, booking, kind == MailAlready); err != nil {
+		if m.Kind != MailScheduled {
+			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = (SELECT id FROM bookings WHERE id = ? AND (not_sent = 1 OR ?))", MailScheduled, m.Booking, m.Kind == MailAlready); err != nil {
 				return err
 			}
 		}
-		return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", booking)
+		return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", m.Booking)
 	})
 }
 
 // MailFailed puts an email off: 2 minutes, doubled for each attempt before
 // this one, and never more than an hour. A scheduled email that Gmail refused
 // marks its booking as not sent.
-func (s *Store) MailFailed(ctx context.Context, id int64, refused bool) error {
+func (s *Store) MailFailed(ctx context.Context, m Mail, refused bool) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
-		if err := exec(ctx, tx, "UPDATE mails SET attempts = attempts + 1, due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END WHERE id = ?", now, id); err != nil {
+		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END "+thisMail, now, m.ID, m.Kind, m.Booking)
+		if err != nil {
 			return err
 		}
-		if !refused {
+		if !waits || !refused || m.Kind != MailScheduled {
 			return nil
 		}
-		return exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = (SELECT booking FROM mails WHERE id = ? AND kind = ?)", id, MailScheduled)
+		return exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = ?", m.Booking)
 	})
-}
-
-// mailOf returns the kind and the booking of a queued email, both empty when
-// there is none.
-func mailOf(ctx context.Context, tx *sql.Tx, id int64) (kind, booking string, err error) {
-	err = tx.QueryRowContext(ctx, "SELECT kind, booking FROM mails WHERE id = ?", id).Scan(&kind, &booking)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	}
-	return kind, booking, err
 }

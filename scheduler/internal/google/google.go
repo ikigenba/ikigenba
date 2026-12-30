@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptrace"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -91,13 +92,16 @@ func New(cfg Config) *Client {
 // unredirected takes the address off every answer, so that the client neither
 // follows a redirect, sending a token or a signed statement to a place this
 // package did not name, nor discards the answer because the address cannot be
-// read.
+// read. A request marked Close goes over a connection of its own.
 type unredirected struct{ base http.RoundTripper }
 
 func (u unredirected) RoundTrip(r *http.Request) (*http.Response, error) {
 	base := u.base
 	if base == nil {
 		base = http.DefaultTransport
+	}
+	if r.Close {
+		base = fresh(base)
 	}
 	response, err := base.RoundTrip(r)
 	if err != nil {
@@ -116,6 +120,8 @@ var (
 	ErrNoLink = errors.New("google: event has no meet link")
 	// ErrGone means the event was there and has been deleted.
 	ErrGone = errors.New("google: event deleted")
+	// ErrMaybeSent means nobody knows whether Gmail took the message.
+	ErrMaybeSent = errors.New("google: message may have been sent")
 )
 
 const called = "google.called"
@@ -123,6 +129,9 @@ const called = "google.called"
 // send makes one request and records it. Its error never wraps the transport's,
 // which quotes the address asked.
 func (c *Client) send(ctx context.Context, operation string, request *http.Request) (*http.Response, error) {
+	var tried attempt
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), tried.trace()))
+	request.Close = apart(operation)
 	start := c.telemetry.Now()
 	response, err := c.http.Do(request)
 	elapsed := max(c.telemetry.Now().Sub(start).Microseconds(), 0)
@@ -131,6 +140,9 @@ func (c *Client) send(ctx context.Context, operation string, request *http.Reque
 		status = response.StatusCode
 	}
 	c.telemetry.Emit(ctx, called, telemetry.Attrs{"operation": operation, "status": int64(status), "duration_us": elapsed})
+	if err != nil && operation == opSend && !tried.neverLeft(err) {
+		return nil, maybeSent(operation, "no answer")
+	}
 	if err != nil {
 		return nil, unavailable(operation, "no answer")
 	}

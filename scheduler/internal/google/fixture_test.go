@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ type reply struct {
 	quote  func(seen) string // makes the body from the request, when not nil
 	header http.Header
 	err    error
+	trace  func(*httptrace.ClientTrace) // tells of the request's connections, when not nil
 	gate   *gate
 }
 
@@ -135,6 +137,9 @@ func (f *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	got := seen{r.Method, r.URL.String(), r.Header.Clone(), body}
 	next := f.next(got)
+	if next.trace != nil {
+		next.trace(httptrace.ContextClientTrace(r.Context()))
+	}
 	if next.gate != nil {
 		close(next.gate.arrived)
 		<-next.gate.open

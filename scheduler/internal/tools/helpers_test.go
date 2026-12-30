@@ -212,7 +212,10 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 			Account: account, Telemetry: r.writer, Now: r.clock.now, After: atOnce,
 		}),
 		Settings: r.settings, Telemetry: r.writer, Now: r.clock.now,
-		After: func(time.Duration) <-chan time.Time {
+		After: func(d time.Duration) <-chan time.Time {
+			if d == calls.StartingEvery {
+				return nil
+			}
 			r.passed <- struct{}{}
 			return nil
 		},
@@ -350,12 +353,12 @@ func (r *rig) unsent(t *testing.T, b store.Booking) {
 			t.Fatalf("no email with the link of %s is queued: %v", b.Name, err)
 		}
 		if m.Booking == b.ID && m.Kind == store.MailScheduled {
-			if err := r.store.MailFailed(context.Background(), m.ID, true); err != nil {
+			if err := r.store.MailFailed(context.Background(), m, true); err != nil {
 				t.Fatal(err)
 			}
 			return
 		}
-		if err := r.store.MailDone(context.Background(), m.ID, true); err != nil {
+		if err := r.store.MailDone(context.Background(), m, true); err != nil {
 			t.Fatal(err)
 		}
 	}

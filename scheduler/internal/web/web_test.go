@@ -124,7 +124,10 @@ func newFixture(t *testing.T) *fixture {
 			Account: s.GoogleAccount, Telemetry: w, Now: now, After: atOnce,
 		}),
 		Settings: s, Telemetry: w, Now: now,
-		After: func(time.Duration) <-chan time.Time {
+		After: func(d time.Duration) <-chan time.Time {
+			if d == calls.StartingEvery {
+				return nil
+			}
 			f.passed <- struct{}{}
 			return nil
 		},

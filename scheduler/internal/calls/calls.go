@@ -1,5 +1,6 @@
 // Package calls is the engine: what holding, confirming and cancelling a call
-// do and in which order, and the pass that runs behind them.
+// do and in which order, the pass that runs behind them, and the run that sends
+// the email shortly before a call.
 package calls
 
 import (
@@ -21,6 +22,8 @@ import (
 const (
 	// Every is the wait between two passes.
 	Every = 2 * time.Minute
+	// StartingEvery is the wait between two starting runs.
+	StartingEvery = 30 * time.Second
 	// Fresh is how long the busy times a pass read are trusted.
 	Fresh = 10 * time.Minute
 	// RemindBefore is how long before a call its reminder may go out.
@@ -71,9 +74,9 @@ type Hour struct {
 	Booking *store.Booking
 }
 
-// Engine holds, confirms and cancels calls, and runs the pass behind them. It
-// is safe for concurrent use. Locks are taken in the order errand, calendar,
-// changes, mu.
+// Engine holds, confirms and cancels calls, and does the work behind them. It is
+// safe for concurrent use. Locks are taken in the order errand, calendar,
+// changes, mu; starting is taken with no other but mu.
 type Engine struct {
 	cfg  Config
 	zone *time.Location
@@ -91,9 +94,16 @@ type Engine struct {
 	// errand is held by the one run of the errands there is at a time, and
 	// while a pass tells the store where events start, so that no move comes in
 	// the middle of an email about one. It guards sent, the email Gmail
-	// accepted whose row could not be removed, 0 for none.
+	// accepted whose row could not be removed, empty for none.
 	errand sync.Mutex
-	sent   int64
+	sent   store.Mail
+
+	// starting is held by the one starting run there is at a time, and by Stop
+	// after it. Nothing else takes it, so that no such email waits for other work,
+	// nor other work for it. It guards owed, what became of a starting email when
+	// the store could not be told, empty for none.
+	starting sync.Mutex
+	owed     outcome
 
 	// calendar is held over every change to the calendar: a whole Confirm, and
 	// the removal of one event.
@@ -113,6 +123,7 @@ type Engine struct {
 	read    time.Time           // when it had, zero before the first
 	fault   error               // of the last calendar contact, nil when it succeeded
 	refusal *google.DeniedError // Gmail's, while a mail refusal stands
+	refused map[string]bool     // the bookings whose starting email is left refused
 	told    string              // the state the last account.changed told
 }
 
@@ -132,6 +143,7 @@ func New(cfg Config) *Engine {
 	}
 	return &Engine{
 		cfg:     cfg,
+		refused: map[string]bool{},
 		zone:    cfg.Settings.Location(),
 		life:    life,
 		abandon: abandon,
@@ -141,20 +153,28 @@ func New(cfg Config) *Engine {
 	}
 }
 
-// Start begins a pass, and another Every after each one's end, until ctx is
-// done or Stop is called.
+// Start begins a pass and a starting run, and another of each Every and
+// StartingEvery after the end of the one before, until ctx is done or Stop is
+// called.
 func (e *Engine) Start(ctx context.Context) {
+	e.repeat(ctx, Every, e.pass)
+	e.repeat(ctx, StartingEvery, e.sendStarting)
+}
+
+// repeat has run run in the background, and once more each time wait has gone by
+// since it ended.
+func (e *Engine) repeat(ctx context.Context, wait time.Duration, run func()) {
 	if !e.begin() {
 		return
 	}
 	go func() {
 		defer e.work.Done()
 		for ctx.Err() == nil && !e.halted() {
-			e.pass()
+			run()
 			select {
 			case <-ctx.Done():
 			case <-e.halt:
-			case <-e.cfg.After(Every):
+			case <-e.cfg.After(wait):
 			}
 		}
 	}()
@@ -162,7 +182,9 @@ func (e *Engine) Start(ctx context.Context) {
 
 // Stop begins nothing new, breaks off telling campaigns, which the next start
 // takes up again, lets what else is under way finish until ctx is done, then
-// abandons it, and returns when nothing of the engine runs any more.
+// abandons it, and returns when nothing of the engine runs any more. The store is
+// told once more what became of a starting email when it could not be told before,
+// so that the next start does not send it again.
 func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Lock()
 	if !e.stopped {
@@ -173,6 +195,9 @@ func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Unlock()
 
 	unhook := context.AfterFunc(ctx, e.abandon)
+	e.starting.Lock()
+	e.tellOwed(e.life)
+	e.starting.Unlock()
 	e.work.Wait()
 	unhook()
 	e.abandon()

@@ -23,19 +23,26 @@ const (
 	Expired   = "expired"
 )
 
-// The lengths of a hold and of the counting windows.
+// The lengths of a hold and of the counting windows, and how long before a call
+// its starting email is due.
 const (
-	HoldFor       = 2 * time.Hour
-	RequestWindow = time.Hour
-	EmailWindow   = 24 * time.Hour
+	HoldFor        = 2 * time.Hour
+	RequestWindow  = time.Hour
+	EmailWindow    = 24 * time.Hour
+	StartingBefore = 15 * time.Minute
 )
 
-// The kinds of email.
+// MaxUnknown is how many attempts at a call's starting email may end without
+// anybody knowing whether it went out; after them it is left.
+const MaxUnknown = 2
+
+// The kinds of email. All but the starting one are queued.
 const (
 	MailConfirm        = "confirm"
 	MailAlready        = "already-booked"
 	MailScheduled      = "scheduled"
 	MailReminder       = "reminder"
+	MailStarting       = "starting"
 	MailCancelled      = "cancelled"
 	MailOwnerScheduled = "owner-scheduled"
 	MailOwnerMoved     = "owner-moved"
@@ -115,6 +122,13 @@ type Mail struct {
 	Attempts      int
 }
 
+// Starting is a call whose starting email is to be sent, with the attempts made
+// at it so far, the one it was returned for among them.
+type Starting struct {
+	Booking  Booking
+	Attempts int
+}
+
 // Telling is what campaigns is told of a call that has a tracking code. Start
 // is where its event starts, and Cancelled is zero while it stands.
 type Telling struct {
@@ -149,6 +163,16 @@ func reached(err error) error {
 func exec(ctx context.Context, tx *sql.Tx, q string, args ...any) error {
 	_, err := tx.ExecContext(ctx, q, args...)
 	return err
+}
+
+// changed is exec that says whether any row was changed.
+func changed(ctx context.Context, tx *sql.Tx, q string, args ...any) (bool, error) {
+	res, err := tx.ExecContext(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func count(ctx context.Context, tx *sql.Tx, q string, args ...any) (int, error) {

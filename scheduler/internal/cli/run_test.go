@@ -851,7 +851,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-HAY7-CBIM
+// R-BTWP-3Q31
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -875,8 +875,8 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	}
 }
 
-// R-HAY7-CBIM
-func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
+// R-BTWP-3Q31
+func TestRunTimesItsWorkWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
 	r.start(t)
@@ -888,8 +888,16 @@ func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r.press(t, "/visitor/confirm", link)
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
+	r.ran(t, 1)
+	r.clock(callStart.Add(-store.StartingBefore))
+	r.run(t)
+	if n := len(r.google.sent()); n != 4 {
+		t.Errorf("%d emails once a starting run has ended; want 4", n)
+	}
 	r.stop(t)
-	if want := []time.Duration{calls.Every, calls.Every, google.LinkWait}; !slices.Equal(r.asked, want) {
+	// The passes and the starting runs are beside each other.
+	slices.Sort(r.asked)
+	if want := []time.Duration{google.LinkWait, calls.StartingEvery, calls.StartingEvery, calls.Every, calls.Every}; !slices.Equal(r.asked, want) {
 		t.Errorf("timers of %v; want %v", r.asked, want)
 	}
 	sent := r.google.count(anyRequest)
@@ -1304,7 +1312,7 @@ func visitOldAddresses(t *testing.T, r *rig, link, fix string) {
 	}
 }
 
-// R-I0K3-DI37 R-HY4A-LYLT R-52XT-S7S3
+// R-XPA6-83B4 R-HY4A-LYLT R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
 	c := r.withCampaigns(t, knowing)
@@ -1387,19 +1395,26 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r.clock(callStart.Add(-calls.RemindBefore))
 	r.pass(t)
 	r.sentTo(t, 10)
+	r.ran(t, 1)
+	r.clock(callStart.Add(-store.StartingBefore))
+	r.run(t)
+	r.sentTo(t, 11)
 	r.press(t, "/visitor/cancel", link)
 	r.holds(t, callStart, "")
-	r.sentTo(t, 11)
+	r.sentTo(t, 12)
 	visitOldAddresses(t, r, dead, first)
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 1 })
 	r.bell.wait(t, "campaigns told of the cancellation", func() bool { return len(c.told()) >= 3 })
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
-	for name, n := range map[string]int{"booking.held": 3, "booking.scheduled": 2, "booking.cancelled": 2, "mail.finished": 11} {
+	for name, n := range map[string]int{"booking.held": 3, "booking.scheduled": 2, "booking.cancelled": 2, "mail.finished": 12} {
 		if got := len(r.sink.named(name)); got != n {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}
+	}
+	if kinds := r.finished(store.MailStarting); !slices.Equal(kinds, []string{"sent"}) {
+		t.Fatalf("the starting email ended %v", kinds)
 	}
 	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "sibling.called", "times.changed"} {
 		if len(r.sink.named(name)) == 0 {
@@ -1497,7 +1512,7 @@ func TestRunCleansNoPath(t *testing.T) {
 	}
 }
 
-// R-I0K3-DI37 R-52XT-S7S3
+// R-XPA6-83B4 R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -1566,9 +1581,9 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			c := r.withCampaigns(t, siblings[i%len(siblings)])
-			var held, gone store.Booking
+			var held, gone, soon store.Booking
 			r.records(t, func(ctx context.Context, s *store.Store) error {
-				_, err := s.Open(ctx, []time.Time{callStart, callStart.Add(time.Hour), callStart.Add(2 * time.Hour)})
+				_, err := s.Open(ctx, []time.Time{callStart, callStart.Add(time.Hour), callStart.Add(2 * time.Hour), callStart.Add(3 * time.Hour)})
 				if err != nil {
 					return err
 				}
@@ -1585,7 +1600,13 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 				_, marked := s.Mark(ctx, gone.ID)
 				_, scheduled := s.Schedule(ctx, gone.ID, ownMeetURL)
 				_, cancelled := s.Cancel(ctx, gone.ID, true)
-				return errors.Join(marked, scheduled, cancelled)
+				// A third is a call, whose starting email is tried in the end.
+				request.Start, request.Email = callStart.Add(3*time.Hour), "soon."+visitor.email
+				if soon, err = s.Hold(ctx, request); err != nil {
+					return err
+				}
+				_, called := s.Schedule(ctx, soon.ID, ownMeetURL)
+				return errors.Join(marked, scheduled, cancelled, called)
 			})
 			r.google.set(tc.answer)
 			r.start(t)
@@ -1608,8 +1629,14 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			r.pass(t)
 			r.press(t, "/visitor/cancel", held.Link)
 			r.bell.wait(t, "campaigns asked", func() bool { return len(c.told()) > 0 && len(c.seen("/tracking")) > 0 })
+			r.ran(t, 1)
+			r.clock(soon.Start.Add(-store.StartingBefore))
+			r.run(t)
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
+			}
+			if ends := r.finished(store.MailStarting); len(ends) != 1 {
+				t.Fatalf("the starting email ended %v", ends)
 			}
 			operations := map[string]bool{}
 			for _, e := range r.sink.named("google.called") {
@@ -1618,7 +1645,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			if asked := slices.Sorted(maps.Keys(operations)); !slices.Equal(asked, tc.asked) {
 				t.Fatalf("Google was asked for %v; want %v", asked, tc.asked)
 			}
-			assertNothingShown(t, r, held.Link, held.Fix, gone.Link, gone.Fix)
+			assertNothingShown(t, r, held.Link, held.Fix, gone.Link, gone.Fix, soon.Link, soon.Fix)
 		})
 	}
 }

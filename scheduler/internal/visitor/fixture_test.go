@@ -112,7 +112,10 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
-		After: func(time.Duration) <-chan time.Time {
+		After: func(d time.Duration) <-chan time.Time {
+			if d == calls.StartingEvery {
+				return nil
+			}
 			f.passed <- struct{}{}
 			return f.tick
 		},

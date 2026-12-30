@@ -84,7 +84,7 @@ func wantOpenStill(t *testing.T, stopped <-chan struct{}) {
 }
 
 func TestStartAndStop(t *testing.T) {
-	// R-HQSW-BC5N
+	// R-CDF3-81Y5
 	t.Run("passes", func(t *testing.T) {
 		w := newWorld(t)
 		gate := w.google.hold(t, opList)
@@ -748,7 +748,7 @@ func TestAMovedCallKeepsItsLink(t *testing.T) {
 }
 
 func TestMovesAndMail(t *testing.T) {
-	// R-EDRR-YK48 R-HZC6-ZQCI
+	// R-EDRR-YK48 R-XO29-UBKF
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	about := func(w *world, b store.Booking, moved time.Time) string {
 		w.t.Helper()
@@ -806,7 +806,7 @@ func TestMovesAndMail(t *testing.T) {
 }
 
 func TestReminders(t *testing.T) {
-	// R-DAQZ-PWE0
+	// R-XQI2-LV1T
 	reminders := func(w *world) int {
 		n := 0
 		for _, e := range w.recorded("mail.finished") {
@@ -927,8 +927,7 @@ func TestMail(t *testing.T) {
 	for name, failure := range map[string]verdict{"refused for what it is": {status: 400}, "failed": {status: 503}, "with no answer": {lost: true}} {
 		t.Run("one "+name, func(t *testing.T) {
 			w := newWorld(t)
-			a := w.held(hour(0), "a@example.com")
-			w.held(hour(1), "b@example.com")
+			a, b := w.held(hour(0), "a@example.com"), w.held(hour(1), "b@example.com")
 			tried := 0
 			w.google.on(opSend, func(context.Context, request) verdict {
 				if tried++; tried == 1 {
@@ -937,7 +936,10 @@ func TestMail(t *testing.T) {
 				return verdict{}
 			})
 			w.start()
-			wantEqual(t, "sent", w.finished("sent"), []string{store.MailConfirm})
+			// R-XO29-UBKF: one that may have been sent has failed like any other.
+			w.wantRecorded("mail.finished",
+				telemetry.Attrs{"booking": a.ID, "kind": "confirm", "result": "failed", "attempts": int64(1)},
+				telemetry.Attrs{"booking": b.ID, "kind": "confirm", "result": "sent", "attempts": int64(1)})
 			wantEqual(t, "tried", tried, 2)
 			w.pass()
 			wantEqual(t, "tried at once", tried, 2)
@@ -946,7 +948,7 @@ func TestMail(t *testing.T) {
 			wantEqual(t, "tried", tried, 3)
 			sent := w.google.recipients(t)
 			wantEqual(t, "the last two sent", sent[len(sent)-2:], []string{"b@example.com", "a@example.com"})
-			// R-91NP-3YO8: it says how long is left now, not when the hold was made.
+			// R-CLYD-WG50: it says how long is left now, not when the hold was made.
 			messages := w.google.messages()
 			wantEqual(t, "the email sent again", messages[len(messages)-1], w.built(store.MailConfirm, a))
 		})
@@ -1055,7 +1057,7 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailWhileGmailRefuses(t *testing.T) {
-	// R-LMDS-T38Q R-HZC6-ZQCI
+	// R-LMDS-T38Q R-XO29-UBKF
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	// next is the email due now, none of the clock's doing.
 	next := func(w *world) store.Mail {
@@ -1130,7 +1132,7 @@ func TestMailWhileGmailRefuses(t *testing.T) {
 }
 
 func TestRefusalUndoesNothing(t *testing.T) {
-	// R-5W7E-YPKR
+	// R-CJIL-4WNM
 	calendarAndMail := []string{opList, opGet, opInsert, opPatch, opDelete, opSend}
 	for name, c := range map[string]struct {
 		ops    []string
@@ -1267,7 +1269,7 @@ func TestErrandsFollowACall(t *testing.T) {
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-HZC6-ZQCI
+	// R-XO29-UBKF
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -1349,13 +1351,17 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w.db.SetFailing(true)
 		w.start()
 		w.settled()
-		// A telling run is beside the pass, so its step is told at any point.
+		// A telling run and a starting run are beside the pass, so the step of
+		// each is told at any point.
 		told := steps(w)
-		beside := slices.Index(told, "tracking")
-		if beside < 0 {
-			t.Fatalf("steps %v", told)
+		for _, step := range []string{"tracking", "starting"} {
+			beside := slices.Index(told, step)
+			if beside < 0 {
+				t.Fatalf("steps %v", told)
+			}
+			told = slices.Delete(told, beside, beside+1)
 		}
-		wantEqual(t, "steps", slices.Delete(told, beside, beside+1), []string{"counts", "calendar", "removal", "reminder", "mail"})
+		wantEqual(t, "steps", told, []string{"counts", "calendar", "removal", "reminder", "mail"})
 		w.wantGoogle("after no contact", calls.GoogleUnknown)
 	})
 	t.Run("one write of a move", func(t *testing.T) {

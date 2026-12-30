@@ -194,7 +194,7 @@ func (f *fixture) drain() []queued {
 			return out
 		}
 		out = append(out, queued{m.Kind, m.Booking})
-		if err := f.s.MailDone(ctx, m.ID, true); err != nil {
+		if err := f.s.MailDone(ctx, m, true); err != nil {
 			f.t.Fatal(err)
 		}
 	}
@@ -281,17 +281,19 @@ func ok(t *testing.T, err error) {
 	}
 }
 
-// R-CBDW-MJVV
+// R-BV4L-HHTQ
 func TestConstants(t *testing.T) {
 	const (
 		_ string        = store.Held + store.Scheduled + store.Cancelled + store.Expired
-		_ string        = store.MailConfirm + store.MailAlready + store.MailScheduled + store.MailReminder + store.MailCancelled + store.MailOwnerScheduled + store.MailOwnerMoved + store.MailOwnerCancelled
-		_ time.Duration = store.HoldFor + store.RequestWindow + store.EmailWindow
+		_ string        = store.MailConfirm + store.MailAlready + store.MailScheduled + store.MailReminder + store.MailStarting + store.MailCancelled + store.MailOwnerScheduled + store.MailOwnerMoved + store.MailOwnerCancelled
+		_ time.Duration = store.HoldFor + store.RequestWindow + store.EmailWindow + store.StartingBefore
+		_ int           = store.MaxUnknown
 	)
 	eq(t, []string{store.Held, store.Scheduled, store.Cancelled, store.Expired}, []string{"held", "scheduled", "cancelled", "expired"})
-	eq(t, []time.Duration{store.HoldFor, store.RequestWindow, store.EmailWindow}, []time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour})
-	eq(t, []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled},
-		[]string{"confirm", "already-booked", "scheduled", "reminder", "cancelled", "owner-scheduled", "owner-moved", "owner-cancelled"})
+	eq(t, []time.Duration{store.HoldFor, store.RequestWindow, store.EmailWindow, store.StartingBefore}, []time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour, 15 * time.Minute})
+	eq(t, store.MaxUnknown, 2)
+	eq(t, []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled},
+		[]string{"confirm", "already-booked", "scheduled", "reminder", "starting", "cancelled", "owner-scheduled", "owner-moved", "owner-cancelled"})
 }
 
 // R-VSIK-0XM8
@@ -311,7 +313,7 @@ func TestErrorsAndCopy(t *testing.T) {
 	}
 }
 
-// R-6KU3-F1A7: each conversion compiles only for exactly these fields in this order.
+// R-BWCH-V9KF: each conversion compiles only for exactly these fields in this order.
 func TestTypes(t *testing.T) {
 	newStore := []func(*db.DB, store.Config) *store.Store{store.New}[0]
 	f := newFixture(t)
@@ -347,6 +349,10 @@ func TestTypes(t *testing.T) {
 		Kind, Booking string
 		Attempts      int
 	}{ID: 7}), store.Mail{ID: 7})
+	eq(t, store.Starting(struct {
+		Booking  store.Booking
+		Attempts int
+	}{Attempts: 1}), store.Starting{Attempts: 1})
 	eq(t, store.Telling(struct {
 		Booking, Code               string
 		Start, Confirmed, Cancelled time.Time
@@ -373,13 +379,15 @@ type methods interface {
 	Remind(ctx context.Context, id string) (bool, error)
 	Move(ctx context.Context, id string, start time.Time) error
 	NextMail(ctx context.Context) (store.Mail, bool, error)
-	MailDone(ctx context.Context, id int64, sent bool) error
-	MailFailed(ctx context.Context, id int64, refused bool) error
+	MailDone(ctx context.Context, m store.Mail, sent bool) error
+	MailFailed(ctx context.Context, m store.Mail, refused bool) error
+	TakeStarting(ctx context.Context, after time.Time) (store.Starting, bool, error)
+	StartingDone(ctx context.Context, id string, sent bool) error
 	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
 	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-HELW-HMQP R-H351-49CI: every method is called through the interface, over
+// R-BXKE-91B4 R-H351-49CI: every method is called through the interface, over
 // a failing handle, over a closed one, and then over a working one again.
 func TestEveryMethodUnreachable(t *testing.T) {
 	f := newFixture(t, 1, 100, 100)
@@ -430,8 +438,18 @@ func TestEveryMethodUnreachable(t *testing.T) {
 			"Remind":     func() error { _, err := s.Remind(ctx, called.ID); return err },
 			"Move":       func() error { return s.Move(ctx, called.ID, free) },
 			"NextMail":   func() error { _, _, err := s.NextMail(ctx); return err },
-			"MailDone":   func() error { return s.MailDone(ctx, mail.ID, true) },
-			"MailFailed": func() error { return s.MailFailed(ctx, mail.ID, true) },
+			"MailDone":   func() error { return s.MailDone(ctx, mail, true) },
+			"MailFailed": func() error { return s.MailFailed(ctx, mail, true) },
+			"TakeStarting": func() error {
+				now := f.clock()
+				f.set(called.Start.Add(-store.StartingBefore)) // when there is one to take
+				defer f.set(now)
+				taken, found, err := s.TakeStarting(ctx, time.Time{})
+				eq(t, taken, store.Starting{})
+				eq(t, found, false)
+				return err
+			},
+			"StartingDone": func() error { return s.StartingDone(ctx, called.ID, true) },
 			"NextTelling": func() error {
 				told, found, err := s.NextTelling(ctx, "")
 				eq(t, told, store.Telling{})
@@ -453,9 +471,12 @@ func TestEveryMethodUnreachable(t *testing.T) {
 	fails()
 	f.open()
 	eq(t, read(), before)
-	// Neither failed Admit was counted, and neither failed Remind recorded.
+	// Neither failed Admit was counted, and neither failed Remind recorded, nor
+	// was a starting email taken or sent.
 	ok(t, f.s.Admit(ctx, "192.0.2.1"))
 	eq(t, must(f.s.Remind(ctx, called.ID))(t), true)
+	f.set(called.Start.Add(-store.StartingBefore))
+	f.takes(time.Time{}, called, 1)
 }
 
 // R-H351-49CI: a hold whose write fails half way leaves the one it replaces.
@@ -476,7 +497,7 @@ func TestHoldFailingHalfWay(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS R-XGZW-XZGQ R-FAGG-6RJ1 R-HN57-60XK
+// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS R-XGZW-XZGQ R-FAGG-6RJ1 R-HN57-60XK R-C4VS-JNRA
 func TestMigrations(t *testing.T) {
 	want := strings.Join([]string{
 		`CREATE TABLE times (start INTEGER PRIMARY KEY);`,
@@ -508,6 +529,11 @@ func TestMigrations(t *testing.T) {
 		`ALTER TABLE bookings ADD COLUMN told_cancelled INTEGER NOT NULL DEFAULT 0 CHECK (told_cancelled IN (0, 1));`,
 		`ALTER TABLE bookings ADD COLUMN unknown_code INTEGER NOT NULL DEFAULT 0 CHECK (unknown_code IN (0, 1));`,
 		`CREATE INDEX bookings_untold ON bookings (id) WHERE tracking IS NOT NULL AND unknown_code = 0 AND (state = 'scheduled' OR was_scheduled = 1) AND (told_start IS NOT coalesce(moved, start) OR told_cancelled <> (state = 'cancelled'));`,
+	}, "\n")+"\n")
+	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0008_starting_email.sql"))(t)), strings.Join([]string{
+		`ALTER TABLE bookings ADD COLUMN starting_attempts INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE bookings ADD COLUMN starting_unknown INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE bookings ADD COLUMN starting_sent INTEGER NOT NULL DEFAULT 0 CHECK (starting_sent IN (0, 1));`,
 	}, "\n")+"\n")
 }
 
@@ -1722,12 +1748,12 @@ func TestRemindWaits(t *testing.T) {
 	}
 	waits, m := confirmed("waits@example.com", noon)
 	remind(waits, false)
-	ok(t, f.s.MailFailed(ctx, m.ID, false))
+	ok(t, f.s.MailFailed(ctx, m, false))
 	remind(waits, false)
 	eq(t, f.drain(), []queued{{store.MailOwnerScheduled, waits.ID}})
 
 	refused, m := confirmed("refused@example.com", noon.Add(time.Hour))
-	ok(t, f.s.MailFailed(ctx, m.ID, true))
+	ok(t, f.s.MailFailed(ctx, m, true))
 	remind(refused, true)
 	remind(refused, false)
 	eq(t, f.drain(), []queued{{store.MailOwnerScheduled, refused.ID}, {store.MailReminder, refused.ID}})
@@ -1744,7 +1770,7 @@ func TestRemindWaits(t *testing.T) {
 	eq(t, f.drain(), []queued{{store.MailReminder, waits.ID}})
 }
 
-// R-X0EX-SOB8
+// R-C183-ECJ7
 func TestNotSent(t *testing.T) {
 	kinds := []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled}
 	// refused returns a call whose scheduled email Gmail refused, with that
@@ -1755,7 +1781,7 @@ func TestNotSent(t *testing.T) {
 		eq(f.t, b.NotSent, false)
 		f.drain()
 		m := f.queue(store.MailScheduled, b.ID)
-		ok(f.t, f.s.MailFailed(ctx, m.ID, true))
+		ok(f.t, f.s.MailFailed(ctx, m, true))
 		b.NotSent = true
 		eq(f.t, f.byID(b.ID), b)
 		return b, m
@@ -1768,9 +1794,9 @@ func TestNotSent(t *testing.T) {
 		for _, kind := range kinds {
 			for _, refused := range []bool{false, true} {
 				m := f.queue(kind, b.ID)
-				ok(t, f.s.MailFailed(ctx, m.ID, refused))
+				ok(t, f.s.MailFailed(ctx, m, refused))
 				eq(t, f.byID(b.ID).NotSent, refused && kind == store.MailScheduled)
-				ok(t, f.s.MailDone(ctx, m.ID, kind == store.MailScheduled))
+				ok(t, f.s.MailDone(ctx, m, kind == store.MailScheduled))
 				eq(t, f.byID(b.ID).NotSent, false)
 			}
 		}
@@ -1782,7 +1808,7 @@ func TestNotSent(t *testing.T) {
 			for j, sent := range []bool{false, true} {
 				b, _ := refused(f, fmt.Sprint(i, j, "@example.com"), noon.Add(time.Duration(2*i+j)*time.Hour))
 				m := f.queue(kind, b.ID)
-				ok(t, f.s.MailDone(ctx, m.ID, sent))
+				ok(t, f.s.MailDone(ctx, m, sent))
 				f.reopen()
 				eq(t, f.byID(b.ID).NotSent, !sent || kind != store.MailScheduled && kind != store.MailAlready && kind != store.MailReminder)
 			}
@@ -1795,13 +1821,13 @@ func TestNotSent(t *testing.T) {
 			b, scheduled := refused(f, "dana@example.com", noon)
 			other, _ := refused(f, "other@example.com", noon.Add(time.Hour))
 			m := f.queue(kind, b.ID)
-			ok(t, f.s.MailFailed(ctx, m.ID, true))
+			ok(t, f.s.MailFailed(ctx, m, true))
 			eq(t, f.byID(b.ID).NotSent, true)
-			ok(t, f.s.MailDone(ctx, m.ID, true))
+			ok(t, f.s.MailDone(ctx, m, true))
 			eq(t, f.byID(b.ID).NotSent, false)
 			eq(t, f.byID(other.ID), other)
 			// Its scheduled email is gone, and with it what could mark it again.
-			ok(t, f.s.MailFailed(ctx, scheduled.ID, true))
+			ok(t, f.s.MailFailed(ctx, scheduled, true))
 			f.reopen()
 			eq(t, f.byID(b.ID).NotSent, false)
 			f.advance(time.Hour)
@@ -1825,7 +1851,7 @@ func TestNotSent(t *testing.T) {
 			f.queue(store.MailScheduled, other.ID)
 			f.queue(store.MailScheduled, b.ID)
 			m := f.queue(tc.kind, b.ID)
-			ok(t, f.s.MailDone(ctx, m.ID, tc.sent))
+			ok(t, f.s.MailDone(ctx, m, tc.sent))
 			want := []queued{{store.MailScheduled, other.ID}}
 			if tc.stays {
 				want = []queued{{store.MailScheduled, b.ID}, {store.MailScheduled, other.ID}}
@@ -1834,11 +1860,41 @@ func TestNotSent(t *testing.T) {
 		}
 	})
 
+	t.Run("changed by queued emails alone", func(t *testing.T) {
+		f := newFixture(t)
+		bare := f.call("bare@example.com", noon.Add(time.Hour))
+		f.drain()
+		gone := f.queue(store.MailScheduled, bare.ID)
+		ok(t, f.s.MailDone(ctx, gone, false))
+		ok(t, f.s.MailFailed(ctx, gone, true))
+		eq(t, f.byID(bare.ID).NotSent, false)
+		b, m := refused(f, "dana@example.com", noon)
+		for _, kind := range []string{store.MailScheduled, store.MailAlready, store.MailReminder} {
+			ok(t, f.s.MailDone(ctx, store.Mail{ID: m.ID + 1, Kind: kind, Booking: b.ID}, true))
+			eq(t, f.byID(b.ID).NotSent, true)
+		}
+		f.advance(time.Hour)
+		eq(t, f.next(store.MailScheduled, b.ID), store.Mail{ID: m.ID, Kind: m.Kind, Booking: m.Booking, Attempts: 1})
+	})
+
+	t.Run("ended by the starting email sent", func(t *testing.T) {
+		f := newFixture(t)
+		b, scheduled := refused(f, "dana@example.com", noon)
+		other, _ := refused(f, "other@example.com", noon.Add(time.Hour))
+		ok(t, f.s.StartingDone(ctx, b.ID, true))
+		b.NotSent = false
+		eq(t, f.byID(b.ID), b)
+		ok(t, f.s.MailFailed(ctx, scheduled, true))
+		f.reopen()
+		eq(t, f.byID(b.ID), b)
+		eq(t, f.byID(other.ID), other)
+	})
+
 	t.Run("kept by every other call", func(t *testing.T) {
 		f := newFixture(t)
 		b, m := refused(f, "dana@example.com", noon)
 		for _, call := range []func() error{
-			func() error { return f.s.MailFailed(ctx, m.ID, false) },
+			func() error { return f.s.MailFailed(ctx, m, false) },
 			func() error { _, err := f.s.Mark(ctx, b.ID); return err },
 			func() error { return f.s.Unmark(ctx, b.ID) },
 			func() error { _, err := f.s.Schedule(ctx, b.ID, ""); return err },
@@ -1850,6 +1906,12 @@ func TestNotSent(t *testing.T) {
 			func() error { return f.s.Forget(ctx) },
 			func() error { _, err := f.s.Close(ctx, []time.Time{noon}); return err },
 			func() error { f.hold("other@example.com", noon.Add(time.Hour)); return nil },
+			func() error {
+				f.set(noon.Add(-store.StartingBefore))
+				f.takes(time.Time{}, b, 1)
+				return nil
+			},
+			func() error { return f.s.StartingDone(ctx, b.ID, false) },
 		} {
 			ok(t, call())
 			eq(t, f.byID(b.ID).NotSent, true)
@@ -1931,7 +1993,7 @@ func TestMove(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-HQB4-DWFP
+// R-BYSA-MT1T
 func TestMailOrder(t *testing.T) {
 	f := newFixture(t)
 	next := func() store.Mail {
@@ -1954,7 +2016,7 @@ func TestMailOrder(t *testing.T) {
 	first := next()
 	eq(t, first, store.Mail{ID: first.ID, Kind: store.MailConfirm, Booking: a.ID})
 	eq(t, next(), first)
-	ok(t, f.s.MailFailed(ctx, first.ID, false)) // Due in two minutes.
+	ok(t, f.s.MailFailed(ctx, first, false)) // Due in two minutes.
 	second := next()
 	eq(t, second.Booking, b.ID)
 	eq(t, second.ID > first.ID, true)
@@ -1964,19 +2026,19 @@ func TestMailOrder(t *testing.T) {
 	for _, want := range []store.Booking{b, a, c} {
 		m := next()
 		eq(t, m.Booking, want.ID)
-		ok(t, f.s.MailDone(ctx, m.ID, true))
+		ok(t, f.s.MailDone(ctx, m, true))
 	}
 	none()
 }
 
-// R-HQB4-DWFP
+// R-BYSA-MT1T
 func TestMailFailures(t *testing.T) {
 	f := newFixture(t)
 	b := f.hold("dana@example.com", noon)
 	m, _, err := f.s.NextMail(ctx)
 	ok(t, err)
 	for i, minutes := range []int{2, 4, 8, 16, 32, 60, 60, 60} {
-		ok(t, f.s.MailFailed(ctx, m.ID, false))
+		ok(t, f.s.MailFailed(ctx, m, false))
 		f.reopen()
 		f.advance(time.Duration(minutes)*time.Minute - time.Millisecond)
 		_, found, err := f.s.NextMail(ctx)
@@ -1987,6 +2049,45 @@ func TestMailFailures(t *testing.T) {
 		ok(t, err)
 		eq(t, got, store.Mail{ID: m.ID, Kind: store.MailConfirm, Booking: b.ID, Attempts: i + 1})
 	}
+}
+
+// R-BYSA-MT1T: an email is settled only by its id, its kind and its booking
+// together.
+func TestMailSettledByWhatItIs(t *testing.T) {
+	f := newFixture(t)
+	b, other := f.call("dana@example.com", noon), f.call("other@example.com", noon.Add(time.Hour))
+	f.drain()
+	// settle settles m in every way, none of which finds it queued.
+	settle := func(m store.Mail) {
+		t.Helper()
+		for _, how := range []bool{false, true} {
+			ok(t, f.s.MailDone(ctx, m, how))
+			ok(t, f.s.MailFailed(ctx, m, how))
+		}
+	}
+	m := f.queue(store.MailScheduled, b.ID)
+	for _, wrong := range []store.Mail{
+		{ID: m.ID + 1, Kind: m.Kind, Booking: m.Booking},
+		{ID: m.ID, Kind: store.MailReminder, Booking: m.Booking},
+		{ID: m.ID, Kind: m.Kind, Booking: other.ID},
+	} {
+		settle(wrong)
+		eq(t, f.next(store.MailScheduled, b.ID), m)
+	}
+
+	// Removed while it was being sent, it leaves its id to another.
+	ok(t, f.s.StartingDone(ctx, b.ID, true))
+	settle(m)
+	for _, next := range []queued{{store.MailScheduled, other.ID}, {store.MailAlready, b.ID}} {
+		later := f.queue(next.kind, next.booking)
+		eq(t, later.ID, m.ID)
+		settle(m)
+		eq(t, f.next(next.kind, next.booking), later)
+		ok(t, f.s.MailDone(ctx, later, true))
+		eq(t, f.drain(), []queued{})
+	}
+	eq(t, f.byID(b.ID), b)
+	eq(t, f.byID(other.ID), other)
 }
 
 // R-HRJ0-RO6E
@@ -2022,6 +2123,9 @@ func TestLimitsStopNothingElse(t *testing.T) {
 	f.drain()
 	must(f.s.Remind(ctx, d.ID))(t)
 	ok(t, f.s.Move(ctx, d.ID, noon))
+	_, _, err := f.s.TakeStarting(ctx, time.Time{})
+	ok(t, err)
+	ok(t, f.s.StartingDone(ctx, d.ID, true))
 	must(f.s.Cancel(ctx, d.ID, true))(t)
 	must(f.s.ByLink(ctx, d.Link))(t)
 	must(f.s.ByID(ctx, d.ID))(t)
@@ -2030,8 +2134,8 @@ func TestLimitsStopNothingElse(t *testing.T) {
 	ok(t, f.s.Unmark(ctx, d.ID))
 	m, _, err := f.s.NextMail(ctx)
 	ok(t, err)
-	ok(t, f.s.MailFailed(ctx, m.ID, false))
-	ok(t, f.s.MailDone(ctx, m.ID, true))
+	ok(t, f.s.MailFailed(ctx, m, false))
+	ok(t, f.s.MailDone(ctx, m, true))
 	must(f.s.Close(ctx, []time.Time{noon}))(t)
 	ok(t, f.s.Admit(ctx, "192.0.2.1"))
 	f.hold("f@example.com", noon.Add(5*time.Hour))
@@ -2073,12 +2177,29 @@ func (f *fixture) earlier(migrations int) []store.Booking {
 		if migrations >= 5 && b.ID != "cancelled" {
 			b.Fix = "fix-" + b.ID
 		}
+		if migrations >= 7 && b.ID != "marked" && b.ID != "expired" {
+			b.Tracking = codeOne
+		}
 		// The held one has none yet, and the call the standing one.
 		if migrations >= 6 && b.ID != "held" && b.ID != "call" {
 			b.MeetURL = "https://meet.example.com/" + b.ID
 		}
 	}
 	return bookings
+}
+
+// earlierTellings is what the rows of insertEarlier leave untold: a call, and
+// the cancellation of one told as standing. The call reminded was told, and the
+// code of the one that started is unknown.
+func (f *fixture) earlierTellings(migrations int) []store.Telling {
+	if migrations < 7 {
+		return nil
+	}
+	now := f.clock()
+	return []store.Telling{
+		{Booking: "call", Code: codeOne, Start: noon.Add(4 * time.Hour), Confirmed: now.Add(-30 * time.Minute)},
+		{Booking: "cancelled", Code: codeOne, Start: noon.Add(6*time.Hour + 30*time.Minute), Confirmed: now.Add(-30 * time.Minute), Cancelled: now.Add(-20 * time.Minute)},
+	}
 }
 
 // insertEarlier writes the rows of earlier, with opened hours, emails and
@@ -2119,6 +2240,15 @@ func (f *fixture) insertEarlier(migrations int) {
 			columns += ", meet_url"
 			row = append(row, sql.NullString{String: b.MeetURL, Valid: b.MeetURL != ""})
 		}
+		if migrations >= 7 {
+			columns += ", tracking, confirmed, cancelled, told_start, told_cancelled, unknown_code"
+			called := b.State == store.Scheduled || b.ID == "cancelled"
+			row = append(row, sql.NullString{String: b.Tracking, Valid: b.Tracking != ""},
+				sql.NullInt64{Int64: now.Add(-30 * time.Minute).UnixMilli(), Valid: called},
+				sql.NullInt64{Int64: now.Add(-20 * time.Minute).UnixMilli(), Valid: b.State == store.Cancelled},
+				sql.NullInt64{Int64: b.Moved.UnixMilli(), Valid: b.ID == "reminded" || b.ID == "cancelled"},
+				false, b.ID == "started")
+		}
 		insert("INSERT INTO bookings ("+columns+") VALUES (?"+strings.Repeat(", ?", len(row)-1)+")", row...)
 	}
 	insert("INSERT INTO mails (id, kind, booking, attempts, due) VALUES (3, 'confirm', 'held', 0, ?), (4, 'owner-scheduled', 'call', 2, ?), (7, 'reminder', 'reminded', 5, ?)",
@@ -2144,7 +2274,7 @@ func (f *fixture) answersEarlier(migrations int) {
 		}
 	}
 	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{byID["marked"], byID["ended"], byID["expired"], byID["call"], byID["reminded"], byID["cancelled"]})
-	f.untold()
+	f.untold(f.earlierTellings(migrations)...)
 	hours := []store.Hour{}
 	for _, b := range bookings[:8] {
 		hours = append(hours, store.Hour{Start: b.Start, Opened: b.ID == "held", Booking: &b})
@@ -2161,19 +2291,21 @@ func (f *fixture) answersEarlier(migrations int) {
 		eq(t, m, want)
 	}
 	next(store.Mail{ID: 7, Kind: store.MailReminder, Booking: "reminded", Attempts: 5})
-	ok(t, f.s.MailDone(ctx, 7, true))
+	ok(t, f.s.MailDone(ctx, store.Mail{ID: 7, Kind: store.MailReminder, Booking: "reminded"}, true))
 	next(store.Mail{ID: 3, Kind: store.MailConfirm, Booking: "held"})
-	ok(t, f.s.MailDone(ctx, 3, true))
+	ok(t, f.s.MailDone(ctx, store.Mail{ID: 3, Kind: store.MailConfirm, Booking: "held"}, true))
 	f.set(start.Add(4*time.Minute - time.Millisecond))
 	next(store.Mail{})
 	f.set(start.Add(4 * time.Minute))
-	next(store.Mail{ID: 4, Kind: store.MailOwnerScheduled, Booking: "call", Attempts: 2})
-	ok(t, f.s.MailFailed(ctx, 4, false))
+	last := store.Mail{ID: 4, Kind: store.MailOwnerScheduled, Booking: "call", Attempts: 2}
+	next(last)
+	ok(t, f.s.MailFailed(ctx, last, false))
 	f.advance(8*time.Minute - time.Millisecond)
 	next(store.Mail{})
 	f.advance(time.Millisecond)
-	next(store.Mail{ID: 4, Kind: store.MailOwnerScheduled, Booking: "call", Attempts: 3})
-	ok(t, f.s.MailDone(ctx, 4, true))
+	last.Attempts = 3
+	next(last)
+	ok(t, f.s.MailDone(ctx, last, true))
 	f.set(noon.Add(-time.Hour))
 	next(store.Mail{})
 	f.set(start)
@@ -2198,11 +2330,20 @@ func (f *fixture) answersEarlier(migrations int) {
 		_, err := f.s.Hold(ctx, request("HELD@example.com", noon.Add(9*time.Hour)))
 		errIs(t, err, want)
 	}
+
+	// No attempt was made at the starting email of a call: it has them all.
+	for _, id := range []string{"call", "reminded"} {
+		b := f.byID(id)
+		f.set(b.Start.Add(-store.StartingBefore))
+		f.takes(time.Time{}, b, 1)
+		f.takes(time.Time{}, b, 2)
+		f.takesNone(time.Time{})
+	}
 }
 
-// R-HKPE-EHG6
+// R-C63O-XFHZ
 func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
-	files := []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql", "0005_fix.sql", "0006_meet_link.sql"}
+	files := []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql", "0005_fix.sql", "0006_meet_link.sql", "0007_tracking.sql"}
 	accounts := "INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')"
 	for name, tc := range map[string]struct {
 		migrations int
@@ -2215,6 +2356,7 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 		"time taken":         {4, nil},
 		"fix":                {5, nil},
 		"meet link":          {6, nil},
+		"tracking":           {7, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			earlier := fstest.MapFS{}
@@ -2233,18 +2375,19 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 	}
 }
 
-// R-6M1Z-ST0W: the releases before this one write on this schema.
+// R-C7BL-B78O: the releases before this one write on this schema.
 func TestTheReleasesBeforeWriteOnThisSchema(t *testing.T) {
-	for migrations := 1; migrations <= 6; migrations++ {
+	for migrations := 1; migrations <= 7; migrations++ {
 		f := newFixture(t, 2, 4, 4)
 		f.insertEarlier(migrations)
 		f.answersEarlier(migrations)
 	}
 }
 
-// R-H98J-141Z R-HFTS-VEHE R-F80N-F81N R-HMNF-8L7M R-VYM1-XSBP R-CL53-OPTF R-CMD0-2HK4: the database
-// starts to refuse transactions while a change is being made. One made in one
-// transaction is there whole or not at all, and says which.
+// R-H98J-141Z R-HFTS-VEHE R-F80N-F81N R-HMNF-8L7M R-VYM1-XSBP R-CL53-OPTF R-CMD0-2HK4
+// R-C2FZ-S49W R-C3NW-5W0L: the database starts to refuse transactions while a
+// change is being made. One made in one transaction is there whole or not at
+// all, and says which.
 func TestChangesAreWhole(t *testing.T) {
 	hours := []time.Time{noon, noon.Add(time.Hour), noon.Add(2 * time.Hour)}
 	open := func(f *fixture) int {
@@ -2354,6 +2497,37 @@ func TestChangesAreWhole(t *testing.T) {
 				eq(f.t, f.drain(), mails)
 				// It is recorded as reminded exactly when the email was queued.
 				eq(f.t, must(f.s.Remind(ctx, b.ID))(f.t), !made)
+			}
+		},
+		"take starting": func(f *fixture) (func() error, func(bool)) {
+			b := f.call("dana@example.com", noon)
+			f.set(noon.Add(-store.StartingBefore))
+			return func() error { _, _, err := f.s.TakeStarting(ctx, time.Time{}); return err }, func(made bool) {
+				if made {
+					f.takes(time.Time{}, b, 2)
+					f.takesNone(time.Time{})
+					return
+				}
+				f.takes(time.Time{}, b, 1)
+				f.takes(time.Time{}, b, 2)
+			}
+		},
+		"starting done": func(f *fixture) (func() error, func(bool)) {
+			b := f.call("dana@example.com", noon)
+			f.drain()
+			ok(f.t, f.s.MailFailed(ctx, f.queue(store.MailScheduled, b.ID), true))
+			f.set(noon.Add(-store.StartingBefore))
+			return func() error { return f.s.StartingDone(ctx, b.ID, true) }, func(made bool) {
+				eq(f.t, f.byID(b.ID).NotSent, !made)
+				// The one reminder is queued only when it was not recorded.
+				eq(f.t, must(f.s.Remind(ctx, b.ID))(f.t), !made)
+				if made {
+					f.takesNone(time.Time{})
+					eq(f.t, f.drain(), []queued{})
+					return
+				}
+				f.takes(time.Time{}, b, 1)
+				eq(f.t, f.drain(), []queued{{store.MailScheduled, b.ID}, {store.MailReminder, b.ID}})
 			}
 		},
 	} {

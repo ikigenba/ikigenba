@@ -90,7 +90,7 @@ func (r *rig) withCampaigns(t *testing.T, answer func(path, body string) (int, s
 
 var secretPattern = regexp.MustCompile(`[a-z2-7]{26}`)
 
-// R-IGES-CIQ8 R-HAY7-CBIM
+// R-IGES-CIQ8 R-BTWP-3Q31
 func TestRunTellsCampaigns(t *testing.T) {
 	// visit has a visitor who came with the code ask for a call, confirm it and
 	// cancel it, and returns the answers and the emails without their secrets.

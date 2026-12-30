@@ -144,7 +144,10 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
-		After: func(time.Duration) <-chan time.Time {
+		After: func(d time.Duration) <-chan time.Time {
+			if d == calls.StartingEvery {
+				return nil
+			}
 			f.passed <- struct{}{}
 			return f.tick
 		},
@@ -251,12 +254,12 @@ func (f *fixture) unsent(b store.Booking) store.Booking {
 			f.t.Fatalf("no email with the link of %s is queued: %v", b.Name, err)
 		}
 		if m.Booking == b.ID && m.Kind == store.MailScheduled {
-			if err := f.store.MailFailed(context.Background(), m.ID, true); err != nil {
+			if err := f.store.MailFailed(context.Background(), m, true); err != nil {
 				f.t.Fatal(err)
 			}
 			return f.booking(b.ID)
 		}
-		if err := f.store.MailDone(context.Background(), m.ID, true); err != nil {
+		if err := f.store.MailDone(context.Background(), m, true); err != nil {
 			f.t.Fatal(err)
 		}
 	}
