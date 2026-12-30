@@ -255,7 +255,7 @@ func TestMalformedMergedIDs(t *testing.T) {
 	}
 }
 
-// R-PKIX-P596 R-PLQU-2WZV R-PMYQ-GOQK R-47HF-UFLZ
+// R-PKIX-P596 R-PLQU-2WZV R-PMYQ-GOQK R-47HF-UFLZ R-EHAG-TRC5
 func TestRefusals(t *testing.T) {
 	fixtures := []struct{ result, text string }{
 		{`{"isError":true}`, ""},

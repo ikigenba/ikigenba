@@ -71,7 +71,7 @@ func transportError(t *testing.T, err error) {
 	}
 }
 
-// R-PRUB-ZRPC R-47HF-UFLZ
+// R-PRUB-ZRPC R-47HF-UFLZ R-EHAG-TRC5
 func TestRPCFailures(t *testing.T) {
 	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, status := range []int{200, 201, 302, 400, 500} {
@@ -114,7 +114,7 @@ func TestRPCFailures(t *testing.T) {
 	}
 }
 
-// R-PT28-DJG1 R-PUA4-RB6Q R-P4O8-Q4M5 R-Q0DM-O5W7 R-47HF-UFLZ
+// R-PT28-DJG1 R-PUA4-RB6Q R-P4O8-Q4M5 R-Q0DM-O5W7 R-47HF-UFLZ R-EHAG-TRC5
 func TestHTTPFailuresAndRedirects(t *testing.T) {
 	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
 		for _, status := range []int{200, 201, 300, 301, 302, 303, 304, 305, 307, 308, 400, 401, 404, 500, 503} {
@@ -251,22 +251,41 @@ func TestCancellationWhileReadingResponse(t *testing.T) {
 	}
 }
 
-// R-EDMR-OG42 R-SD9S-IYCA
-func TestCancellationWithCompleteMalformedOutput(t *testing.T) {
+// R-EDMR-OG42 R-SD9S-IYCA R-EHAG-TRC5
+func TestCancellationWithCompleteResponse(t *testing.T) {
 	// The clock is read when the response's headers arrive, so the context ends
 	// while the complete answer waits; whether or not its body is still read,
 	// the outcome is the same.
 	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list"} {
-		for _, media := range []string{"application/json", "text/event-stream"} {
+		for _, tc := range []struct {
+			status        int
+			media, result string
+			wrongID       bool
+		}{
+			{status: 200, media: "application/json", result: `{"structuredContent":{"merged_ids":null}}`},
+			{status: 200, media: "text/event-stream", result: `{"structuredContent":{"merged_ids":null}}`},
+			{status: 200, media: "application/json", result: `{"structuredContent":{"merged_ids":["ok"],"merged_more":"true"}}`},
+			{status: 200, media: "application/json", result: `{}`},
+			{status: 200, media: "application/json", result: `{"isError":true,"isError":true}`},
+			{status: 200, media: "application/json", result: `{"resultType":"future-type","structuredContent":` + output(operation) + `}`},
+			{status: 200, media: "application/json", result: `{"structuredContent":` + output(operation) + `}`, wrongID: true},
+			{status: 200, media: "text/plain", result: `{}`},
+			{status: 302, media: "application/json", result: `{}`},
+			{status: 500, media: "application/json", result: `{}`},
+		} {
 			for range 16 {
 				entry := server(t, func(w http.ResponseWriter, r *http.Request) {
 					req := request(t, r)
-					w.Header().Set("Content-Type", media)
-					if media == "text/event-stream" {
+					if tc.wrongID {
+						req["id"] = json.RawMessage(`"different-request"`)
+					}
+					w.Header().Set("Content-Type", tc.media)
+					w.WriteHeader(tc.status)
+					if tc.media == "text/event-stream" {
 						_, _ = io.WriteString(w, "data: ")
 					}
-					respond(w, req, `{"structuredContent":{"merged_ids":null}}`)
-					if media == "text/event-stream" {
+					respond(w, req, tc.result)
+					if tc.media == "text/event-stream" {
 						_, _ = io.WriteString(w, "\n\n")
 					}
 				})
@@ -284,7 +303,7 @@ func TestCancellationWithCompleteMalformedOutput(t *testing.T) {
 				tw.Shutdown(context.Background(), "test done")
 				transportError(t, err)
 				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("%s %s: %v", operation, media, err)
+					t.Fatalf("%s %+v: %v", operation, tc, err)
 				}
 			}
 		}

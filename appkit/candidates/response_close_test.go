@@ -13,7 +13,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 )
 
-// R-PZ5Q-AE5I R-47HF-UFLZ
+// R-PZ5Q-AE5I R-47HF-UFLZ R-EG2K-FZLG R-EHAG-TRC5
 func TestResponseBodyClosedBeforeReturn(t *testing.T) {
 	for _, operation := range []string{"cohort", "candidate", "merged_ids", "prospect_list", "fallback"} {
 		for _, outcome := range []string{"success", "refusal", "rpc-error", "protocol-error", "output-error"} {
