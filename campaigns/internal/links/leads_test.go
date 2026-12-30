@@ -18,7 +18,7 @@ func pageChecked(t *testing.T, f *fixture, page string, reasons ...string) {
 	}
 }
 
-// R-XTYG-4OZ2
+// R-7WFJ-RT3Z
 func TestWhereALinkLeads(t *testing.T) {
 	const own = "https://site.example/own/"
 	cases := []struct {

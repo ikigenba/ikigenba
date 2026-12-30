@@ -62,7 +62,7 @@ func memberPieces(t *testing.T, f *fixture) []store.PieceRow {
 	return m.Pieces
 }
 
-// R-U65Q-KQI8 R-W1BR-UUO9
+// R-U65Q-KQI8 R-7SRU-MHVW
 func TestFirstOpenAndOnlyFirstOpen(t *testing.T) {
 	f := setup(t)
 	caller := identity.Caller{UserID: "owner", RequestID: "first-open-request"}
@@ -207,7 +207,7 @@ func blockedSinks(t *testing.T, f *fixture, blockTrail, blockBus bool) (*blocked
 	return tr, bus
 }
 
-// R-XBNY-E4UN
+// R-82J1-ONTG
 func TestVisitsAnswerWhileSinksBlock(t *testing.T) {
 	for _, blocks := range []struct{ trail, bus bool }{{true, false}, {false, true}, {true, true}} {
 		t.Run(fmt.Sprintf("%t-%t", blocks.trail, blocks.bus), func(t *testing.T) {
@@ -229,7 +229,7 @@ func TestVisitsAnswerWhileSinksBlock(t *testing.T) {
 	}
 }
 
-// R-Y01Y-1JOJ R-W1BR-UUO9
+// R-7MOC-PN6F R-7SRU-MHVW
 func TestFirstVisitOfAnIDMadeForABusiness(t *testing.T) {
 	f := setup(t)
 	caller := identity.Caller{UserID: "owner", RequestID: "first-of-an-id"}
@@ -258,7 +258,7 @@ func TestFirstVisitOfAnIDMadeForABusiness(t *testing.T) {
 	}
 }
 
-// R-Y01Y-1JOJ
+// R-7MOC-PN6F
 func TestConcurrentFirstVisitsOfAnID(t *testing.T) {
 	f := setup(t)
 	made := tracking(t, f, store.TrackingInput{Candidate: "cand_3333333333333333"})

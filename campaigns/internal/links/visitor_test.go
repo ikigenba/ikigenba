@@ -84,7 +84,7 @@ func (e *endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// R-XXM5-A075
+// R-7RJY-8Q57
 func TestVisitorRefusesWhatIsNoVisitCall(t *testing.T) {
 	f := setup(t)
 	good := callBody(t, f.piece.Token, "")
@@ -120,7 +120,7 @@ func TestVisitorRefusesWhatIsNoVisitCall(t *testing.T) {
 	}
 }
 
-// R-XXM5-A075
+// R-7RJY-8Q57
 func TestVisitorAnswersAVisitCallWhateverItsHeaders(t *testing.T) {
 	f := setup(t)
 	if limit := 65536; links.MaxBody != limit {
@@ -146,7 +146,7 @@ func TestVisitorAnswersAVisitCallWhateverItsHeaders(t *testing.T) {
 	}
 }
 
-// R-XYU1-NRXU R-W03V-H2XK R-U65Q-KQI8 R-Y01Y-1JOJ
+// R-7P45-H6NT R-7NW9-3EX4 R-U65Q-KQI8 R-7MOC-PN6F
 func TestVisitorTellsAVisitAsTheRouteDoes(t *testing.T) {
 	for _, piece := range []bool{true, false} {
 		t.Run(fmt.Sprint(piece), func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestVisitorTellsAVisitAsTheRouteDoes(t *testing.T) {
 	}
 }
 
-// R-XYU1-NRXU
+// R-7P45-H6NT
 func TestVisitorKeepsLongUnknownCodes(t *testing.T) {
 	for _, letter := range []string{"a", "\u754c", "\"", "\x01"} {
 		t.Run(fmt.Sprintf("%q", letter), func(t *testing.T) {
@@ -230,7 +230,7 @@ func TestVisitorKeepsLongUnknownCodes(t *testing.T) {
 	}
 }
 
-// R-XYU1-NRXU
+// R-7P45-H6NT
 func TestVisitorAnswers503WhenTheStoreFails(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		t.Run(fmt.Sprint(closed), func(t *testing.T) {

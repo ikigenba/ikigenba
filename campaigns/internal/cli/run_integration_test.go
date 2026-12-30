@@ -862,7 +862,7 @@ func integrationToken(t *testing.T, link string) string {
 	return token
 }
 
-// R-UVV6-UNGN R-YC8X-V93H R-WVT9-F47M R-WY92-6NP0 R-2PRN-RP1S R-WZGY-KFFP R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-XRIN-D5HO R-X5KG-HA56 R-XSQJ-QX8D R-YEOQ-MSKV R-Q4PI-PC2I
+// R-UVV6-UNGN R-YC8X-V93H R-WVT9-F47M R-81CZ-ODGA R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
 func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake, artifactsFake := newIntegrationFake(t, false), newIntegrationFake(t, true)
 	markers := []string{}
@@ -1017,7 +1017,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 				t.Fatal(status)
 			}
 			visits[q] = expectedVisit{id, row.Piece}
-			requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q, User: user}
+			requests[q] = integrationRequest{Method: method, Path: "/t/{code}", ID: q, User: user}
 		}
 	}
 	// A repeated open is a separate visit.
@@ -1027,20 +1027,20 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		t.Fatal(status)
 	}
 	visits["visit-repeat"] = expectedVisit{id, rows["cand_0000000000000001"].Piece}
-	requests["visit-repeat"] = integrationRequest{Method: "GET", Path: "/t/", ID: "visit-repeat"}
+	requests["visit-repeat"] = integrationRequest{Method: "GET", Path: "/t/{code}", ID: "visit-repeat"}
 	for _, method := range []string{"GET", "HEAD"} {
 		q := "visit-deleted-" + method
 		if status, header := r.request(method, "/t/"+deletedToken+"?r="+queryMarker, "", q, visitHeaders); status != 302 || header.Get("Location") != integrationHome {
 			t.Errorf("deleted campaign %d %v", status, header)
 		}
 		visits[q] = expectedVisit{doomed.ID, doomedMerge.Rows[0].Piece}
-		requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q}
+		requests[q] = integrationRequest{Method: method, Path: "/t/{code}", ID: q}
 		q = "visit-tracking-" + method
 		if status, header := r.request(method, "/t/"+ad.Code+"?r="+queryMarker, "", q, visitHeaders); status != 302 || header.Get("Location") != trackingPage {
 			t.Errorf("tracking id %d %v", status, header)
 		}
 		trackingVisits[q] = ad.ID
-		requests[q] = integrationRequest{Method: method, Path: "/t/", ID: q}
+		requests[q] = integrationRequest{Method: method, Path: "/t/{code}", ID: q}
 	}
 	const callTimes = `"start":"2026-10-08T15:00:00Z","confirmed":"2026-10-05T08:00:00Z"`
 	for i, tc := range []struct {
@@ -1078,8 +1078,25 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	for i, tc := range []struct{ method, path string }{{"GET", "/t/unknown"}, {"HEAD", "/t/unknown"}, {"GET", "/t/" + strings.Repeat("a", 26)}, {"GET", "/t/" + unknownCode}, {"GET", "/t/%47" + unknownCode[1:]}, {"GET", "/t/" + unknownCode + "%2F" + unknownCode}, {"GET", "/t%2F" + unknownCode}, {"POST", "/t/" + unknownCode}, {"POST", "/t/" + token}, {"GET", "/t/" + token + "/x"}, {"GET", "/t/" + token + "a"}, {"GET", "/t/"}} {
 		q := fmt.Sprintf("no-visit-%d", i)
 		r.request(tc.method, tc.path+"?r="+queryMarker, "", q, visitHeaders)
-		requests[q] = integrationRequest{Method: tc.method, Path: "/t/", ID: q}
+		requests[q] = integrationRequest{Method: tc.method, Path: "/t/{code}", ID: q}
 	}
+	for i, tc := range []struct {
+		path, recorded string
+		status         int64
+		visit          bool
+	}{
+		{"//t/", "other", 302, false}, {"/./t/", "other", 302, false}, {"/x/../t/", "other", 302, false}, {"/%74/", "/t/{code}", 302, true}, {"/T/", "other", 302, false}, {"/t%2F", "/t/{code}", 302, true},
+		{"/visitor/", "other", 404, false}, {"/campaigns/", "/campaigns/{id}", 302, false}, {"/_appkit/", "/_appkit/{file}", 404, false}, {"/", "other", 302, false},
+	} {
+		q := fmt.Sprintf("odd-%d", i)
+		r.request("GET", tc.path+token+"?r="+queryMarker, "", q, visitHeaders)
+		requests[q] = integrationRequest{Method: "GET", Path: tc.recorded, ID: q}
+		statuses[q] = tc.status
+		if tc.visit {
+			visits[q] = expectedVisit{id, rows["cand_0000000000000001"].Piece}
+		}
+	}
+	served := []string{"/", "/campaigns/{id}", "/tools", "/about", "other"}
 	for i, p := range []string{"/", "/campaigns/" + id, "/tools", "/about", "/missing"} {
 		q := fmt.Sprintf("page-%d", i)
 		status, _ := r.request("GET", p, "owner", q, nil)
@@ -1090,7 +1107,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		if status != want {
 			t.Errorf("page %s: %d", p, status)
 		}
-		requests[q] = integrationRequest{Method: "GET", Path: p, ID: q, User: "owner"}
+		requests[q] = integrationRequest{Method: "GET", Path: served[i], ID: q, User: "owner"}
 	}
 	r.request("POST", "/mcp", "", "guest-mcp", nil)
 	requests["guest-mcp"] = integrationRequest{Method: "POST", Path: "/mcp", ID: "guest-mcp"}

@@ -18,7 +18,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
 
-// R-WY92-6NP0 R-X0OU-Y76E R-X1WR-BYX3 R-X34N-PQNS R-YEOQ-MSKV
+// R-81CZ-ODGA R-X0OU-Y76E R-X1WR-BYX3 R-X34N-PQNS R-YEOQ-MSKV
 func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 	fake := newIntegrationFake(t, false)
 	path := filepath.Join(t.TempDir(), "services")
@@ -99,8 +99,11 @@ func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 			user = "owner"
 		}
 		recorded, _, _ := strings.Cut(step.path, "?")
-		if strings.HasPrefix(recorded, "/t/") {
-			recorded = "/t/"
+		switch {
+		case strings.HasPrefix(recorded, "/t/"):
+			recorded = "/t/{code}"
+		case recorded == "/visitor/other":
+			recorded = "other"
 		}
 		var got []telemetry.Event
 		for _, e := range r.capture.Events() {
@@ -119,6 +122,118 @@ func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 		want := append([]telemetry.Event{{Name: "request.started", User: user, Attrs: telemetry.Attrs{"method": step.method, "path": recorded}}}, step.want...)
 		if !reflect.DeepEqual(got[:len(got)-1], want) {
 			t.Errorf("%s %s recorded %+v, want %+v", step.method, step.path, got[:len(got)-1], want)
+		}
+	}
+}
+
+// addressesWith are addresses a code can stand in, or not, and what may be recorded of each.
+func addressesWith(code string) [][2]string {
+	out := [][2]string{}
+	for _, path := range []string{"/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/calls", "/tracking"} {
+		out = append(out, [2]string{path, path}, [2]string{path + "?r=" + code, path})
+	}
+	for _, c := range []string{code, strings.ToUpper(code)} {
+		for _, path := range []string{"/t/" + c, "/%74/" + c, "/t%2F" + c, "/t/" + c + "/x"} {
+			out = append(out, [2]string{path, "/t/{code}"})
+		}
+		out = append(out, [2]string{"/campaigns/" + c, "/campaigns/{id}"}, [2]string{"/_appkit/" + c, "/_appkit/{file}"})
+		for _, path := range []string{"//t/", "/./t/", "/x/../t/", "/T/", "/visitor/", "/visitor/visit/", "/calls/", "/mcp/", "/tools/", "/campaigns//../", "/"} {
+			recorded := "other"
+			if strings.HasPrefix(path, "/campaigns/") {
+				recorded = "/campaigns/{id}"
+			}
+			out = append(out, [2]string{path + c, recorded})
+		}
+	}
+	return append(out, [][2]string{
+		{"/t/", "/t/{code}"}, {"/campaigns/", "/campaigns/{id}"}, {"/campaigns/camp_5a5a5a5a5a5a5a5a", "/campaigns/{id}"}, {"/_appkit/theme.css", "/_appkit/{file}"},
+		{"/t", "other"}, {"/tools/", "other"}, {"/campaigns", "other"}, {"/_appkit", "other"}, {"/visitor", "other"}, {"/About", "other"}, {"/other", "other"}, {"//", "other"},
+	}...)
+}
+
+// madeCode makes a tracking id and returns its code.
+func madeCode(r *integrationRun) string {
+	r.t.Helper()
+	var made tools.TrackingIDsMade
+	r.call("create_tracking_ids", map[string]any{"tracking_ids": []map[string]any{{"label": "ad"}}}, &made)
+	return made.TrackingIDs[0].Code
+}
+
+// R-7AHC-VXRH R-81CZ-ODGA
+func TestRunRecordsOnlyThePathsItServes(t *testing.T) {
+	r := startIntegration(t, integrationOptions{})
+	code := madeCode(r)
+	addresses := addressesWith(code)
+	for i, a := range addresses {
+		user := ""
+		if i%2 == 1 {
+			user = "owner"
+		}
+		r.request("GET", a[0], user, fmt.Sprintf("address-%d", i), nil)
+	}
+	if status := r.stop(); status != cli.ExitSuccess {
+		t.Fatal(status)
+	}
+	recorded := map[string][]telemetry.Attrs{}
+	for _, e := range r.capture.Events() {
+		if e.Name == "request.started" {
+			recorded[e.RequestID] = append(recorded[e.RequestID], e.Attrs)
+		}
+		text, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(string(text)), code) {
+			t.Errorf("the code is in %s", text)
+		}
+	}
+	for i, a := range addresses {
+		if got := recorded[fmt.Sprintf("address-%d", i)]; !reflect.DeepEqual(got, []telemetry.Attrs{{"method": "GET", "path": a[1]}}) {
+			t.Errorf("%s recorded %v, want %s", a[0], got, a[1])
+		}
+	}
+}
+
+// refusingTrail takes no event, so that appkit writes each to standard error.
+type refusingTrail struct{}
+
+func (refusingTrail) Deliver(context.Context, telemetry.Event) error {
+	return fmt.Errorf("fixture: %w", telemetry.ErrRejected)
+}
+
+// R-7BP9-9PI6
+func TestRunKeepsCodesOffStandardError(t *testing.T) {
+	r := startIntegration(t, integrationOptions{sink: refusingTrail{}})
+	code := madeCode(r)
+	addresses := addressesWith(code)
+	for i, a := range addresses {
+		r.request("GET", a[0], "", fmt.Sprintf("address-%d", i), nil)
+	}
+	if status := r.stop(); status != cli.ExitSuccess {
+		t.Fatal(status)
+	}
+	written := r.err.String()
+	if strings.Contains(strings.ToLower(written), code) {
+		t.Errorf("the code is in %s", written)
+	}
+	recorded := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(written), "\n") {
+		_, text, _ := strings.Cut(line, "event: ")
+		var e struct {
+			Event     string         `json:"event"`
+			RequestID string         `json:"request_id"`
+			Attrs     map[string]any `json:"attrs"`
+		}
+		if err := json.Unmarshal([]byte(text), &e); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		if e.Event == "request.started" {
+			recorded[e.RequestID] = fmt.Sprint(e.Attrs["path"])
+		}
+	}
+	for i, a := range addresses {
+		if got := recorded[fmt.Sprintf("address-%d", i)]; got != a[1] {
+			t.Errorf("%s written as %q, want %s", a[0], got, a[1])
 		}
 	}
 }

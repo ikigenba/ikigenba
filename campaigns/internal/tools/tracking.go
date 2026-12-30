@@ -217,40 +217,50 @@ func (h handlers) editTrackingID(ctx context.Context, _ identity.Caller, in Edit
 	if err != nil {
 		return TrackingIDChange{}, err
 	}
-	candidate, label, page := held.TrackingID.Candidate, held.TrackingID.Label, held.TrackingID.Page
+	if err = editRefusal(held, in); err != nil {
+		return TrackingIDChange{}, err
+	}
+	if in.Candidate != nil && *in.Candidate != "" && *in.Candidate != held.TrackingID.Candidate {
+		if err = h.findCandidates(ctx, []string{*in.Candidate}); err != nil {
+			return TrackingIDChange{}, err
+		}
+	}
+	if in.Page != nil && *in.Page != "" && *in.Page != held.TrackingID.Page {
+		if err = h.checkPages(ctx, []string{*in.Page}); err != nil {
+			return TrackingIDChange{}, err
+		}
+	}
+	r, changed, err := h.Store.EditTrackingID(ctx, store.TrackingEdit{ID: in.TrackingID, Candidate: in.Candidate, Label: in.Label, Page: in.Page})
+	if errors.Is(err, store.ErrInvalid) {
+		// A visit, a call or another edit came since the read above, so the refusal is by what is held now.
+		if held, now := h.trackingRow(ctx, in.TrackingID); now == nil {
+			if refused := editRefusal(held, in); refused != nil {
+				return TrackingIDChange{}, refused
+			}
+		}
+	}
+	if err != nil {
+		return TrackingIDChange{}, storeError(err, true)
+	}
+	return TrackingIDChange{h.trackingAnswer(r), changed}, nil
+}
+
+// editRefusal says why an id as it is held can't take an edit, nil when it can.
+func editRefusal(held store.TrackingRow, in EditTrackingIDArgs) error {
+	candidate, label := held.TrackingID.Candidate, held.TrackingID.Label
 	if in.Candidate != nil {
 		candidate = *in.Candidate
 	}
 	if in.Label != nil {
 		label = *in.Label
 	}
-	if in.Page != nil {
-		page = *in.Page
-	}
 	if candidate == "" && label == "" {
-		return TrackingIDChange{}, invalid()
+		return invalid()
 	}
-	if candidate != held.TrackingID.Candidate {
-		if held.Piece != "" || held.Visits > 0 || held.Calls > 0 {
-			return TrackingIDChange{}, refusal(RefusalInvalid, RefuseState)
-		}
-		if candidate != "" {
-			if err = h.findCandidates(ctx, []string{candidate}); err != nil {
-				return TrackingIDChange{}, err
-			}
-		}
+	if candidate != held.TrackingID.Candidate && (held.Piece != "" || held.Visits > 0 || held.Calls > 0) {
+		return refusal(RefusalInvalid, RefuseState)
 	}
-	if page != "" && page != held.TrackingID.Page {
-		if err = h.checkPages(ctx, []string{page}); err != nil {
-			return TrackingIDChange{}, err
-		}
-	}
-	// A visit since the read above fixes the candidate, the one thing the store can still refuse.
-	r, changed, err := h.Store.EditTrackingID(ctx, store.TrackingEdit{ID: in.TrackingID, Candidate: in.Candidate, Label: in.Label, Page: in.Page})
-	if err != nil {
-		return TrackingIDChange{}, storeError(err, true)
-	}
-	return TrackingIDChange{h.trackingAnswer(r), changed}, nil
+	return nil
 }
 
 func (h handlers) trackingVisits(ctx context.Context, _ identity.Caller, in TrackingListArgs) (TrackingVisits, error) {

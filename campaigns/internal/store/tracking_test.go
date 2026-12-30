@@ -689,7 +689,7 @@ func TestTrackingWritesUseOneStamp(t *testing.T) {
 	eq(t, reads, 3)
 }
 
-// R-YPNU-2Q94
+// R-84YU-G7AU
 func TestTrackingRow(t *testing.T) {
 	f := newFixture(t)
 	const own, shared = "https://destination.invalid/own", "https://destination.invalid/shared"
@@ -1025,7 +1025,7 @@ func TestVisitOfAPiecesID(t *testing.T) {
 			want := []store.Visit{}
 			for i := range 2 {
 				v, e := f.s.Visit(ctx, p.Token, in)
-				eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: candidate(1), Piece: p.ID, Page: page, Opened: i == 0, First: first})
+				eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: candidate(1), Piece: p.ID, Page: page, Opened: i == 0, First: firstWhen(i == 0, first)})
 				want = append([]store.Visit{{Seq: int64(i + 1), Piece: p.ID, TrackingID: p.TrackingID, At: stamp(f), UserAgent: in.UserAgent, Referrer: in.Referrer, Address: in.Address}}, want...)
 				f.now = f.now.Add(time.Minute)
 			}
@@ -1039,14 +1039,14 @@ func TestVisitOfAPiecesID(t *testing.T) {
 	}
 }
 
-// R-YUJF-LT7W R-YVRB-ZKYL R-YWZ8-DCPA
+// R-YUJF-LT7W R-7LGG-BVFQ R-YWZ8-DCPA
 func TestVisitOfAnIDAlone(t *testing.T) {
 	f := newFixture(t)
 	const page = "https://destination.invalid/own"
 	rows := f.track(store.TrackingInput{Candidate: candidate(1), Page: page}, store.TrackingInput{Label: "ad"}, store.TrackingInput{Candidate: candidate(1), Label: "unvisited"})
 	named, ad, other := rows[0].TrackingID, rows[1].TrackingID, rows[2].TrackingID
 	visited := func(id store.TrackingID, opened bool, first time.Time) store.Visited {
-		return store.Visited{TrackingID: id.ID, Candidate: id.Candidate, Page: store.PageState{URL: id.Page}, Opened: opened, First: first}
+		return store.Visited{TrackingID: id.ID, Candidate: id.Candidate, Page: store.PageState{URL: id.Page}, Opened: opened, First: firstWhen(opened, first)}
 	}
 	first := stamp(f)
 	eq(t, f.see(named.Code), visited(named, true, first))
@@ -1054,7 +1054,7 @@ func TestVisitOfAnIDAlone(t *testing.T) {
 	f.now = f.now.Add(time.Hour)
 	eq(t, f.see(named.Code), visited(named, false, first))
 	f.reopen()
-	// The earliest visit is the first, though the clock stepped back to it.
+	// The clock steps back, which makes a later visit the earliest.
 	f.now = f.now.Add(-3 * time.Hour)
 	earlier := stamp(f)
 	eq(t, f.see(named.Code), visited(named, false, earlier))
@@ -1107,7 +1107,7 @@ func TestVisitOfAnIDAlone(t *testing.T) {
 	}
 }
 
-// R-YVRB-ZKYL R-ZAE4-KTUX R-YJKC-5VJN
+// R-7LGG-BVFQ R-ZAE4-KTUX R-YJKC-5VJN
 func TestConcurrentVisitsOpenOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -1141,7 +1141,7 @@ func TestConcurrentVisitsOpenOnce(t *testing.T) {
 					return
 				}
 				v, e := f.s.Visit(ctx, id.Code, store.VisitInput{})
-				if e != nil || !v.First.Equal(first) {
+				if e != nil || !v.First.Equal(firstWhen(v.Opened, first)) {
 					t.Error(v, e)
 				}
 				if v.Opened {

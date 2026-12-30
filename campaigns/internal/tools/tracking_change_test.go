@@ -151,7 +151,7 @@ func TestCreateTrackingIDsFirstRefusal(t *testing.T) {
 	equal(t, len(alone.make(NewTrackingID{Label: "ad"})), 1)
 }
 
-// R-02FT-DJWW
+// R-7J0N-KBYC
 func TestEditTrackingIDChanges(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2)}}
@@ -195,7 +195,7 @@ func TestEditTrackingIDChanges(t *testing.T) {
 	equal(t, got.LeadsTo, landing)
 }
 
-// R-02FT-DJWW R-03NP-RBNL
+// R-7J0N-KBYC R-03NP-RBNL
 func TestEditTrackingIDRefusals(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2)}, candidateFailures: map[string]string{id(5): "stopping: failed"}}
@@ -252,7 +252,7 @@ func TestEditTrackingIDRefusals(t *testing.T) {
 	equal(t, alone.site.take(), []string{})
 }
 
-// R-02FT-DJWW
+// R-7J0N-KBYC
 func TestEditTrackingIDVisitedMeanwhile(t *testing.T) {
 	for _, during := range []string{"candidate read", "page check"} {
 		t.Run(during, func(t *testing.T) {
@@ -279,6 +279,47 @@ func TestEditTrackingIDVisitedMeanwhile(t *testing.T) {
 			r := f.row(ad.ID)
 			equal(t, r.TrackingID, ad)
 			equal(t, r.Visits, 1)
+		})
+	}
+}
+
+// R-7J0N-KBYC
+func TestEditTrackingIDEditedMeanwhile(t *testing.T) {
+	empty, page := "", homepage+"new/"
+	for name, c := range map[string]struct {
+		first, second store.TrackingEdit
+		visited       bool
+	}{
+		"label, then candidate":             {store.TrackingEdit{Label: &empty}, store.TrackingEdit{Candidate: &empty}, false},
+		"candidate, then label":             {store.TrackingEdit{Candidate: &empty}, store.TrackingEdit{Label: &empty}, false},
+		"label and a visit, then candidate": {store.TrackingEdit{Label: &empty}, store.TrackingEdit{Candidate: &empty}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.start()
+			ad := f.madeID(store.TrackingInput{Candidate: id(1), Label: "ad"})
+			edits := 0
+			f.site.before = func() {
+				edits++
+				c.first.ID = ad.ID
+				if _, _, e := f.cfg.Store.EditTrackingID(context.Background(), c.first); e != nil {
+					t.Error(e)
+				}
+				if c.visited {
+					if _, e := f.cfg.Store.Visit(context.Background(), ad.Code, store.VisitInput{}); e != nil {
+						t.Error(e)
+					}
+				}
+			}
+			f.refuse("edit_tracking_id", EditTrackingIDArgs{ad.ID, c.second.Candidate, c.second.Label, &page}, RefusalInvalid, RefuseInvalid)
+			equal(t, edits, 1)
+			want := ad
+			if c.first.Label != nil {
+				want.Label = ""
+			} else {
+				want.Candidate = ""
+			}
+			equal(t, f.row(ad.ID).TrackingID, want)
 		})
 	}
 }

@@ -21,7 +21,7 @@ func (f *fixture) due(n int) []string {
 	return append([]string{}, must(f.t, v, e)...)
 }
 
-// R-Z5IJ-1QW5 R-Z6QF-FIMU
+// R-7V7N-E1DA R-7TZR-09ML
 func TestPageTimeline(t *testing.T) {
 	f := newFixture(t)
 	const page = "https://destination.invalid/page"
@@ -84,7 +84,7 @@ func TestPageTimeline(t *testing.T) {
 	eq(t, f.due(5), []string{page})
 }
 
-// R-Z6QF-FIMU
+// R-7TZR-09ML
 func TestDuePagesLongestDueFirst(t *testing.T) {
 	f := newFixture(t)
 	eq(t, f.due(5), []string{})
@@ -117,7 +117,28 @@ func TestDuePagesLongestDueFirst(t *testing.T) {
 	}
 }
 
-// R-Z6QF-FIMU
+// R-7TZR-09ML
+func TestDuePagesNeverCheckedFirst(t *testing.T) {
+	f := newFixture(t)
+	// By address, the one long overdue would come first.
+	const overdue, forgotten, late = "https://destination.invalid/a", "https://destination.invalid/b", "https://destination.invalid/c"
+	rows := f.track(store.TrackingInput{Label: "overdue", Page: overdue}, store.TrackingInput{Label: "forgotten", Page: forgotten}, store.TrackingInput{Label: "late"})
+	f.checked(overdue, "")
+	f.checked(forgotten, "")
+	f.setPage(rows[1].TrackingID.ID, "")
+	f.now = f.now.Add(store.RecheckPassing + 100*time.Hour)
+	eq(t, f.due(5), []string{overdue})
+	f.setPage(rows[2].TrackingID.ID, late)
+	eq(t, f.due(1), []string{late})
+	eq(t, f.due(5), []string{late, overdue})
+	f.checked(late, "")
+	// Forgotten by the calls above, it counts as never checked.
+	f.setPage(rows[1].TrackingID.ID, forgotten)
+	eq(t, f.due(1), []string{forgotten})
+	eq(t, f.due(5), []string{forgotten, overdue})
+}
+
+// R-7TZR-09ML
 func TestSharedPageIsAnsweredWhileUsed(t *testing.T) {
 	f := newFixture(t)
 	const page, other = "https://destination.invalid/shared", "https://destination.invalid/other"
@@ -157,7 +178,7 @@ func TestSharedPageIsAnsweredWhileUsed(t *testing.T) {
 	eq(t, f.due(5), []string{page})
 }
 
-// R-Z5IJ-1QW5 R-Z6QF-FIMU
+// R-7V7N-E1DA R-7TZR-09ML
 func TestUnusedPageIsForgottenWhenDue(t *testing.T) {
 	f := newFixture(t)
 	// The unused ones come first in every order the table could have.
@@ -202,7 +223,7 @@ func TestUnusedPageIsForgottenWhenDue(t *testing.T) {
 	eq(t, f.row(id.ID).Page, store.PageState{URL: gone[2], Checked: stamp(f)})
 }
 
-// R-Z6QF-FIMU
+// R-7TZR-09ML
 func TestTakingAPageKeepsItsNextCheck(t *testing.T) {
 	const page, other = "https://destination.invalid/shared", "https://destination.invalid/other"
 	for _, tc := range []struct {

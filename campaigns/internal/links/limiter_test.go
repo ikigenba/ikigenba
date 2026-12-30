@@ -118,7 +118,7 @@ func TestLimiterCountsInAll(t *testing.T) {
 	}
 }
 
-// R-XWE8-W8GG
+// R-7QC1-UYEI
 func TestUnknownCodesAreKeptAsReceived(t *testing.T) {
 	f := setup(t)
 	headers := http.Header{"User-Agent": {"unknown agent"}, "Referer": {"https://header.example/"}, "X-Real-Ip": {"203.0.113.7"}}
@@ -161,7 +161,7 @@ func TestUnknownCodesAreKeptAsReceived(t *testing.T) {
 	}
 }
 
-// R-XWE8-W8GG
+// R-7QC1-UYEI
 func TestFloodOfUnknownCodesIsNotWrittenAndSlowsNoVisit(t *testing.T) {
 	f := setup(t)
 	flood := func(i int, address string) {
@@ -201,7 +201,7 @@ func TestFloodOfUnknownCodesIsNotWrittenAndSlowsNoVisit(t *testing.T) {
 	}
 }
 
-// R-XWE8-W8GG
+// R-7QC1-UYEI
 func TestOnlyUnknownCodesAreCounted(t *testing.T) {
 	f := setup(t)
 	const address = "203.0.113.7"

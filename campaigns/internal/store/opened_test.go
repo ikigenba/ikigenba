@@ -115,11 +115,19 @@ func TestOpenedInvalidPageDoesNotMark(t *testing.T) {
 	eq(t, walkOpened(t, f.s, 2), []store.Opened{{c.ID, m.Member.Candidate, stamp(f)}})
 }
 
-func visited(c store.Campaign, p store.Piece, opened bool, first time.Time) store.Visited {
-	return store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: p.Candidate, Piece: p.ID, Page: store.PageState{URL: c.Destination}, Opened: opened, First: first}
+// firstWhen is the First a visit answers: the earliest visit's time only when it opened.
+func firstWhen(opened bool, first time.Time) time.Time {
+	if opened {
+		return first
+	}
+	return time.Time{}
 }
 
-// R-VE5O-L7L2 R-VGLH-CR2G R-VHTD-QIT5
+func visited(c store.Campaign, p store.Piece, opened bool, first time.Time) store.Visited {
+	return store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: p.Candidate, Piece: p.ID, Page: store.PageState{URL: c.Destination}, Opened: opened, First: firstWhen(opened, first)}
+}
+
+// R-7K8J-Y3P1 R-VGLH-CR2G R-VHTD-QIT5
 func TestVisitMarksOnceWithEarliestTime(t *testing.T) {
 	for _, state := range []string{store.StatePlanned, store.StateDropped, store.StateDelivered, "rejected"} {
 		t.Run(state, func(t *testing.T) {
@@ -167,7 +175,7 @@ func TestVisitMarksOnceWithEarliestTime(t *testing.T) {
 	}
 }
 
-// R-VE5O-L7L2
+// R-7K8J-Y3P1
 func TestFirstVisitOpens(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign()
@@ -330,7 +338,7 @@ func TestConcurrentOpened(t *testing.T) {
 	}
 }
 
-// R-VE5O-L7L2 R-VFDK-YZBR R-VGLH-CR2G
+// R-7K8J-Y3P1 R-VFDK-YZBR R-VGLH-CR2G
 func TestOpenedWithZeroClock(t *testing.T) {
 	f := newFixture(t)
 	c := f.campaign()

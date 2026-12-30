@@ -99,7 +99,7 @@ func TestRouteDispatch(t *testing.T) {
 	ph := identity.Optional(pages.Handler(pages.Config{Banner: cfg.Banner, Pages: ps, Store: cfg.Store, MCP: cfg.MCP}))
 	for _, user := range []string{"", "owner"} {
 		for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
-			for _, path := range []string{"/declarations", "/events", "/mcp", "/_appkit/theme.css", "/", "/about", "/tools", "/nope", "/campaigns/camp_5a5a5a5a5a5a5a5a", "/t", "/mcp/", "/events/", "/declarations/", "/calls/", "/tracking/", "/visitor", "/Calls", "/T/x", "/_appkit"} {
+			for _, path := range []string{"/declarations", "/events", "/mcp", "/_appkit/theme.css", "/", "/about", "/tools", "/nope", "/campaigns/camp_5a5a5a5a5a5a5a5a", "/t", "/mcp/", "/events/", "/declarations/", "/calls/", "/tracking/", "/visitor", "/Calls", "/T/x", "/_appkit", "/%74ools", "/campaigns%2Fcamp_5a5a5a5a5a5a5a5a"} {
 				if path == "/mcp" && user != "" {
 					continue
 				}

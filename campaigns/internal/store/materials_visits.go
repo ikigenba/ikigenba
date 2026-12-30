@@ -88,15 +88,17 @@ func (s *Store) Visit(ctx context.Context, token string, in VisitInput) (Visited
 		if e = exec(ctx, tx, "INSERT INTO visits(piece,tracking_id,at,user_agent,referrer,address)VALUES(?,?,?,?,?,?)", p.Piece, t.ID, at, in.UserAgent, in.Referrer, in.Address); e != nil {
 			return Visited{}, e
 		}
+		// The earliest visit is read only by the one that sets the mark, so that a
+		// visit costs the same however many came before it.
 		v := Visited{TrackingID: t.ID, Campaign: p.Campaign, Candidate: t.Candidate, Piece: p.Piece}
 		if p.Piece != "" {
 			v.Opened, e = wrote(ctx, tx, "UPDATE members SET opened_emitted=? WHERE campaign=? AND candidate=? AND opened_emitted=''", at, p.Campaign, p.Candidate)
-			if e == nil {
+			if e == nil && v.Opened {
 				v.First, _, e = firstVisit(ctx, tx, MemberKey{p.Campaign, p.Candidate})
 			}
 		} else {
 			v.Opened, e = wrote(ctx, tx, "UPDATE tracking_ids SET opened_emitted=? WHERE id=? AND candidate<>'' AND opened_emitted=''", at, t.ID)
-			if e == nil {
+			if e == nil && v.Opened {
 				v.First, _, e = firstTrackingVisit(ctx, tx, t.ID)
 			}
 		}

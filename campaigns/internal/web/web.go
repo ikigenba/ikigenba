@@ -38,7 +38,7 @@ type Config struct {
 	Pages        *checks.Checker
 }
 
-type codeKey struct{}
+type addressKey struct{}
 
 // Handler builds the service's routes, registering its tools once.
 func Handler(cfg Config) http.Handler {
@@ -54,7 +54,8 @@ func Handler(cfg Config) http.Handler {
 	sh := identity.Optional(page.Static())
 	dh := events.DeclarationsHandler(cfg.Events, nil)
 	eh := events.DeliveryHandler(nil)
-	return hideCode(telemetry.Middleware(cfg.Telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return hideAddress(telemetry.Middleware(cfg.Telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = withAddress(r)
 		switch {
 		case r.URL.Path == "/events":
 			eh.ServeHTTP(w, r)
@@ -63,7 +64,7 @@ func Handler(cfg Config) http.Handler {
 		case r.URL.Path == "/mcp":
 			mh.ServeHTTP(w, r)
 		case strings.HasPrefix(r.URL.Path, "/t/"):
-			lh.ServeHTTP(w, withCode(r))
+			lh.ServeHTTP(w, r)
 		case strings.HasPrefix(r.URL.Path, "/visitor/"):
 			vh.ServeHTTP(w, r)
 		case r.URL.Path == "/calls" || r.URL.Path == "/tracking":
@@ -76,22 +77,38 @@ func Handler(cfg Config) http.Handler {
 	})))
 }
 
-// hideCode keeps the code of a link out of the trail: the middleware beneath
-// records the path it is handed, so it is handed /t/ alone and the address the
-// request came with waits in the context for withCode.
-func hideCode(next http.Handler) http.Handler {
+// recordedPath is what the trail may hold of a path: one campaigns serves, its
+// variable part replaced, or a word for any other, so that a code in an address
+// never gets there however it was written.
+func recordedPath(path string) string {
+	switch path {
+	case "/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/calls", "/tracking":
+		return path
+	}
+	switch {
+	case strings.HasPrefix(path, "/t/"):
+		return "/t/{code}"
+	case strings.HasPrefix(path, "/campaigns/"):
+		return "/campaigns/{id}"
+	case strings.HasPrefix(path, "/_appkit/"):
+		return "/_appkit/{file}"
+	}
+	return "other"
+}
+
+// hideAddress hands the middleware beneath, which records the path it is given,
+// the recorded path; the address waits in the context for withAddress.
+func hideAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/t/") {
-			came := r.URL
-			r = r.WithContext(context.WithValue(r.Context(), codeKey{}, came))
-			r.URL = &url.URL{Path: "/t/", RawQuery: came.RawQuery}
-		}
+		came := r.URL
+		r = r.WithContext(context.WithValue(r.Context(), addressKey{}, came))
+		r.URL = &url.URL{Path: recordedPath(came.Path)}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func withCode(r *http.Request) *http.Request {
-	if came, ok := r.Context().Value(codeKey{}).(*url.URL); ok {
+func withAddress(r *http.Request) *http.Request {
+	if came, ok := r.Context().Value(addressKey{}).(*url.URL); ok {
 		r = r.WithContext(r.Context())
 		r.URL = came
 	}

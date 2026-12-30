@@ -113,7 +113,7 @@ func flush(t *testing.T, f *fixture) {
 	}
 }
 
-// R-VV89-XZYS R-VWG6-BRPH R-ZONG-D44R R-ZKZR-7SWO R-ZM7N-LKND
+// R-7XNG-5KUO R-7YVC-JCLD R-ZONG-D44R R-ZKZR-7SWO R-ZM7N-LKND
 func TestVisits(t *testing.T) {
 	f := setup(t)
 	for i, method := range []string{"GET", "GET", "HEAD"} {
@@ -159,7 +159,7 @@ func TestVisits(t *testing.T) {
 	}
 }
 
-// R-VV89-XZYS R-VWG6-BRPH R-ZONG-D44R
+// R-7XNG-5KUO R-7YVC-JCLD R-ZONG-D44R
 func TestVisitsOfAnIDWithoutAPiece(t *testing.T) {
 	f := setup(t)
 	id := tracking(t, f, store.TrackingInput{Label: "an ad", Page: "https://site.example/ad/"})
@@ -181,7 +181,7 @@ func TestVisitsOfAnIDWithoutAPiece(t *testing.T) {
 	}
 }
 
-// R-VXO2-PJG6
+// R-81B5-AW2R
 func TestPieceStatesRejectionAndDeletionRemainVisitable(t *testing.T) {
 	for _, state := range []string{store.StatePlanned, store.StateDelivered, store.StateDropped} {
 		for _, rejected := range []bool{false, true} {
@@ -256,7 +256,7 @@ func TestNonVisitsAndDatabaseFailure(t *testing.T) {
 	}
 }
 
-// R-W03V-H2XK R-2AW5-UQPF
+// R-7NW9-3EX4 R-2AW5-UQPF
 func TestIdentityIgnoredAndVisitTrail(t *testing.T) {
 	caller := identity.Caller{UserID: "owner", Email: "mgreenly+fake00@gmail.com", RequestID: "request-chosen"}
 	for _, piece := range []bool{true, false} {

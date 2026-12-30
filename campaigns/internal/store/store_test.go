@@ -775,7 +775,7 @@ func TestVisitsEngagement(t *testing.T) {
 		times = append(times, stamp(f))
 		p := a.Pieces[i%2].Piece
 		v, e := f.s.Visit(ctx, p.Token, in)
-		eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: a.Member.Candidate, Piece: p.ID, Page: store.PageState{URL: c.Destination}, Opened: i == 0, First: stamp(f)})
+		eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: a.Member.Candidate, Piece: p.ID, Page: store.PageState{URL: c.Destination}, Opened: i == 0, First: firstWhen(i == 0, stamp(f))})
 	}
 	co, e := f.s.Counts(ctx, c.ID)
 	eq(t, must(t, co, e), store.Counts{Members: 3, Delivered: 2, Opened: 1})
