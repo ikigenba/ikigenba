@@ -56,7 +56,8 @@ Subcommands:
 
 Options (add, remove, acme-auth, acme-cleanup):
   --timeout DURATION  how long to wait for the change to be live (default 2m)
-  --ttl SECONDS       TTL when add creates a record (default 300; acme-auth uses 60)
+  --ttl SECONDS       TTL when add creates a record (default 900 when NAME is
+                      a zone's own name, 60 below it; acme-auth uses 60)
 
 Configuration keys:
   dns.provider  the active provider; only 'route53' is supported
@@ -155,10 +156,10 @@ Output:
 
 ```
 *.sbx.ikigenba.dev A 60 77.112.106.79
-ikigenba.dev A 60 77.112.106.79
-ikigenba.dev NS 172800 ns-132.awsdns-16.com
-ikigenba.dev NS 172800 ns-1653.awsdns-14.co.uk
-ikigenba.dev SOA 900 ns-132.awsdns-16.com. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400
+ikigenba.dev A 900 77.112.106.79
+ikigenba.dev NS 900 ns-132.awsdns-16.com
+ikigenba.dev NS 900 ns-1653.awsdns-14.co.uk
+ikigenba.dev SOA 60 ns-132.awsdns-16.com. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400
 sbx.ikigenba.dev A 60 77.112.106.79
 ```
 
@@ -168,7 +169,8 @@ Preconditions:
 
 - `ikigenba.dev` is a configured zone the host's credentials can read.
 - The zone holds one space, `sbx`, whose two records `devctl space create`
-  wrote, and the apex record `devctl apex set` pointed at the same address.
+  wrote, and an apex A record at the same address, which `opsctl dns add`
+  created.
   The whole zone is listed, every space's records included: reading it is
   not limited to this host's own names.
 
@@ -182,12 +184,16 @@ Proving by hand that the seam reaches the real service: add a value, see it,
 remove it. Neither verb prints anything — the answer is the exit code — and
 both return only once the change is live at the provider.
 
+A record `add` creates gets a TTL of 900 seconds at a zone's own name and 60
+at any name below it, a wildcard included, unless `--ttl` gives another. A
+record set that already exists keeps its TTL.
+
 Command:
 
 ```
 $ sudo opsctl dns add _probe.ikigenba.dev TXT hello
 $ sudo opsctl dns list ikigenba.dev | grep _probe
-_probe.ikigenba.dev TXT 300 hello
+_probe.ikigenba.dev TXT 60 hello
 $ sudo opsctl dns remove _probe.ikigenba.dev TXT hello
 ```
 
@@ -204,7 +210,7 @@ Preconditions:
 
 Postconditions:
 
-- After `add`, `_probe.ikigenba.dev TXT` holds `hello` and a 300 second TTL,
+- After `add`, `_probe.ikigenba.dev TXT` holds `hello` and a 60 second TTL,
   and every other value at that name is untouched. `add` of a value already
   present changes nothing and still exits 0.
 - After `remove`, that record set is gone, since `hello` was its last value.
