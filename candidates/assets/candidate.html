@@ -399,7 +399,12 @@
      (when something was last delivered to it in that campaign, in
      .Added's two forms; both empty when nothing has been) and .Opened
      and .OpenedText (when it first opened a link from that campaign, in
-     .Added's two forms; both empty when it never has). Words and tags are shown as stored; the
+     .Added's two forms; both empty when it never has); .TrackingVisits,
+     one per tracking id in no campaign that names this business and has
+     been visited, newest first, empty when merged (they move with the
+     campaigns), each with .TrackingID (the id's trk_ id, "trk_" and 16
+     hex) and .Opened and .OpenedText (when its link was first opened, in
+     .Campaigns' .Added's two forms, never empty). Words and tags are shown as stored; the
      candidate status's kind is chosen here: "active" ok, "merged" info.
      Hooks: title "<.Candidate.ID> · candidates"; h1 with text .ID;
      p#headline.cluster holding, when .Name is set, .Name and a space, then
@@ -832,7 +837,12 @@
      when empty span.muted "never opened") and td.campaign-rejected (empty unless .Rejected; then
      span.badge[data-kind=warn] (text "rejected"), then, when .RejectedAt
      is set, a space and time[datetime=<.RejectedAt>] with .RejectedAtText,
-     then, when .Reason is set, div[data-reason] with .Reason). A source
+     then, when .Reason is set, div[data-reason] with .Reason). Inside the
+     same section, after either, and only when .TrackingVisits is not
+     empty, table#tracking-list whose th read Tracking id and Opened, with
+     one tr[data-tracking-id=<.TrackingID>] per visit, holding
+     td.tracking-id (.TrackingID in a code element) and td.tracking-opened
+     (time[datetime=<.Opened>] with .OpenedText). A source
      mark, from the "candidate-from" template, is nothing when its source
      is empty, else a space and span.muted[data-source=<source>] holding
      "from", a space and the source label. A source label, from the
@@ -887,7 +897,7 @@
 <body>
 {{template "banner" .Banner}}
 <main>
-{{$e := .Enrichments}}{{$j := .Judgments}}{{$estimates := .Estimates}}{{$links := .Links}}{{$rulings := .Rulings}}{{$pages := .Pages}}{{$results := .EnrichmentResults}}{{$rejects := .Rejects}}{{$campaigns := .Campaigns}}{{$ownerRecords := .OwnerRecords}}{{$owner := .Candidate.OwnerSet}}{{with .Candidate}}<h1>{{.ID}}</h1>
+{{$e := .Enrichments}}{{$j := .Judgments}}{{$estimates := .Estimates}}{{$links := .Links}}{{$rulings := .Rulings}}{{$pages := .Pages}}{{$results := .EnrichmentResults}}{{$rejects := .Rejects}}{{$campaigns := .Campaigns}}{{$tracking := .TrackingVisits}}{{$ownerRecords := .OwnerRecords}}{{$owner := .Candidate.OwnerSet}}{{with .Candidate}}<h1>{{.ID}}</h1>
 <p id="headline" class="cluster">{{if .Name}}{{.Name}} {{end}}<span class="status" data-status="{{.Status}}" data-kind="{{if eq .Status "merged"}}info{{else}}ok{{end}}">{{.Status}}</span>{{if $j}}{{if $j.Excluded}} <span class="badge" data-kind="warn">excluded</span>{{end}}{{end}} <span class="muted">updated <time datetime="{{.Updated}}">{{.UpdatedText}}</time></span></p>
 {{if eq .Status "merged"}}<div id="merged" class="alert quiet" data-kind="info"><strong>Merged</strong><p id="merged-into">This candidate was merged into <a class="candidate-link" href="/candidates/{{.MergedInto}}"><code>{{.MergedInto}}</code></a>. Its evidence, estimates and judgments are there now.</p></div>
 {{end}}{{if $j}}{{if $j.Excluded}}<div id="excluded" class="alert quiet" data-kind="warn"><strong>Excluded</strong><p>The owner excluded this candidate, so no prospect list shows it unless the prospect list shows excluded candidates. The ruling is below; the <code>include</code> tool reverses it.</p></div>
@@ -1189,6 +1199,17 @@
 </div>{{else}}<div id="no-campaigns" class="empty">
 <h3 class="text-md">Not in any campaign</h3>
 <p>campaigns adds a business to a campaign from a prospect list or one at a time by hand, and tells candidates on the bus; nothing has named this one.</p>
+</div>{{end}}
+{{if $tracking}}<div class="table-scroll">
+<table id="tracking-list">
+<thead><tr><th>Tracking id</th><th>Opened</th></tr></thead>
+<tbody>
+{{range $tracking}}<tr data-tracking-id="{{.TrackingID}}">
+<td class="tracking-id"><code>{{.TrackingID}}</code></td>
+<td class="tracking-opened"><time datetime="{{.Opened}}">{{.OpenedText}}</time></td>
+</tr>
+{{end}}</tbody>
+</table>
 </div>{{end}}
 </section>
 {{end}}</main>
