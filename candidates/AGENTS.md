@@ -78,7 +78,7 @@ leaves candidates with no routes client, a targeted enrich of
 never written to its database, its trail, a page or a tool's answer. It keeps its candidates, links, estimates,
 judgments, enrichment results, facts and kept pages, the owner's rulings,
 records, prospect lists, rejects and opens, its
-campaign uses, its passes, its parks with their parcels, the places its walks
+campaign uses and tracking visits, its passes, its parks with their parcels, the places its walks
 found and each park's walks, the park rules and the ZIP drive-time table in its own
 SQLite database, `state/candidates.db` resolved against the working
 directory and opened through appkit's `db` package; it is the only writer of
@@ -86,7 +86,9 @@ it. It emits an event on the bus for each pass that begins and each that
 ends, and records every scrapes read in the trail. It takes campaigns'
 `campaign.member.added`, `campaign.member.rejected`,
 `campaign.piece.delivered` and `campaign.member.opened`, delivered on the bus, and records each as a
-campaign use of the candidate it names, followed through a merge, starting
+campaign use of the candidate it names, followed through a merge, and
+campaigns' `tracking_id.opened`, recorded as a tracking visit of the
+candidate it names the same way, starting
 no pass and reading no sibling. Its manifest sets
 `guests = false`: nginx lets no request without a credential through, to the
 pages and to `/mcp` alike, and its nginx fragment answers the bus's two paths
@@ -129,7 +131,7 @@ build run writes the Go source, the tests, `go.mod`'s requirements and
 `0008_windows.sql`, `0009_judgments.sql`, `0010_cohorts.sql`,
 `0011_enrichments.sql`, `0012_facts.sql`, `0013_site_text.sql`,
 `0014_brief.sql`, `0015_website_search.sql`, `0016_campaign_uses.sql`,
-`0017_prospect_lists.sql`, `0018_drive_route.sql`, `0019_opens.sql`, `0020_headcounts.sql`, `0021_link_keys.sql`, `0022_headcount_trend.sql`, `0023_parks.sql`, `0024_walk.sql`, `0025_search_cases.sql`, `0026_fact_sources.sql`, `0027_page_reasons.sql`, `0028_owner_records.sql`, `0029_campaign_opened.sql`, `0030_search_index.sql` and `0031_pass_kinds.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml`
+`0017_prospect_lists.sql`, `0018_drive_route.sql`, `0019_opens.sql`, `0020_headcounts.sql`, `0021_link_keys.sql`, `0022_headcount_trend.sql`, `0023_parks.sql`, `0024_walk.sql`, `0025_search_cases.sql`, `0026_fact_sources.sql`, `0027_page_reasons.sql`, `0028_owner_records.sql`, `0029_campaign_opened.sql`, `0030_search_index.sql`, `0031_pass_kinds.sql` and `0032_tracking_visits.sql`), which the root package embeds, and everything under `etc/` (`etc/manifest.toml`
 and the nginx fragment `etc/nginx.conf`). The
 delivery that created candidates seeded `go.mod` on appkit; the build run
 owns it and `go.sum` from then on and changes them as design says. It never
@@ -257,7 +259,7 @@ addresses, towns, counties and use classes), source ids, scraper names, run ids,
 request ids, bus event ids, the services file's URLs, ruling text, owner records' notes and values,
 prospect list names, reject reasons, the park rules' counties and labels,
 park names, campaigns' event payloads (campaign and piece ids,
-`camp_…` and `piece_…`, and a campaign reject's reason), and the `cand_`,
+`camp_…`, `piece_…` and `trk_…`, and a campaign reject's reason), and the `cand_`,
 `pass_`, `pl_`, `park_` and `own_` ids candidates mints and the `coh_` ids of the previous
 release it maps to them — and tests echo source ids above all, since every link,
 split and candidate page names one, so a test that sends an id-shaped value
@@ -269,7 +271,7 @@ formatted address, a status), an API key, a route origin or a street
 address,
 a row's field, a
 source id, a run id, a candidate id, a pass id, a prospect list id, old or new, a park id, an owner record id or an owner record's note or value, a Place ID, a place's name, address, website or phone, a parcel's PIN, a park rule's county or label, a URL, a services file entry,
-an event's payload, a campaign or piece id, a ruling's, reject's or campaign
+an event's payload, a campaign, piece or tracking id, a ruling's, reject's or campaign
 reject's reason, a prospect list's name, or an expected body.
 
 ## Test discipline
@@ -607,7 +609,7 @@ with every other app, its part of the release holding `bin/candidates`,
 that release. The host must run events, which candidates emits to and takes
 scrapes' `scrape.finished`, cron's `cron.judge_candidates.fired` and
 campaigns' `campaign.member.added`, `campaign.member.rejected`,
-`campaign.piece.delivered` and `campaign.member.opened` from,
+`campaign.piece.delivered`, `campaign.member.opened` and `tracking_id.opened` from,
 scrapes, which it reads over the socket, in a pass and once at start, and
 prompts, which a targeted pass
 that runs a prompts kind runs the `website-search`, `site-text` or `brief` prompt
@@ -625,7 +627,7 @@ takes effect only at the next activation, a push followed by a deploy. The host'
 whole, so `candidates.db` is taken with it; it holds candidates, their
 evidence copied from public records, their enrichment results, facts and
 kept pages, the owner's
-rulings and records, prospect lists, rejects and opens, the campaign uses, the passes,
+rulings and records, prospect lists, rejects and opens, the campaign uses, the tracking visits, the passes,
 the parks derived from parcel rows with their parcels' PINs, owners, site
 addresses and building values, the places each walk found in a park with
 their names, addresses, websites and phones, each park's walks with what
