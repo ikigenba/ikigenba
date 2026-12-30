@@ -167,7 +167,8 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 }
 
 // schedule turns a hold that Confirm found into a call, with the Meet link its
-// event has of its own, and records it, unless it has ended. Only Confirm schedules, one at a time.
+// event has of its own, and records it, unless it has ended. Only Confirm
+// schedules, one at a time.
 func (e *Engine) schedule(ctx context.Context, id, meetURL string) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()

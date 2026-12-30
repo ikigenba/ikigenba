@@ -250,7 +250,8 @@ func (s Settings) Drain() time.Duration {
 	return time.Duration(s.DrainSeconds) * time.Second
 }
 
-// Notice is how far ahead an hour must be for a visitor to book it.
+// Notice is how many days after today, in the owner's zone, an hour's date must
+// be for a visitor to book it.
 func (s Settings) Notice() when.Notice { return when.Notice{Days: s.NoticeDays, Zone: s.Location()} }
 
 // SiteOrigin returns the origin of the owner's site, as a browser spells it.
