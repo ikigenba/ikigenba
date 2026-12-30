@@ -124,17 +124,17 @@ Two requests still get nginx's bare 502, and are left so: a `POST` of about 64 K
 
 Since the notice is counted in days:
 
-- With the real notice the site shows no hour for today or tomorrow, Central time, and none that is booked. To be tested.
+- With the real notice the site shows no hour for today or tomorrow, Central time, and none that is booked. Passed on 2026-12-29 on release-130: an hour opened for the next day stayed off the page while the tools showed it as too soon, and the hours of two test calls left the page once booked. No hour was open for the day itself, whose last one had passed.
 
 Since each call has a Meet link of its own:
 
-- Two calls get two different links, and each call's is the same in its event's Join button, the scheduled email, the reminder and the calendar entries. To be tested.
-- The event holds no link in its text or its place. To be tested.
+- Two calls get two different links, and each call's is the same in its event's Join button, the scheduled email, also when it is sent again, the reminder and the calendar entries. Passed on 2026-12-29 on release-130, in the Google and Outlook links and the Apple file, but for the reminder, whose link was seen only in a sandbox.
+- The event holds no link in its text or its place, and has no guest. Passed on 2026-12-29 on release-130.
 - A hold whose event an earlier release made, with the standing link in its text and place, is confirmed with a link of its own, and the event loses the standing one from both. To be tested.
-- A call scheduled before keeps the standing link on its event. To be tested.
+- A call scheduled before keeps the standing link on its event. Passed on 2026-12-29: the event of a call still to come was the same after the deploy of release-130 as before it.
 - A call's event the owner moves keeps its link. To be tested.
-- Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. On 2026-12-29 it did on a computer, with the link of a test event made with the scheduler's access before any release made one, while a made-up link did not. A call's own is to be tested, and no phone has been tried.
-- The owner joins from the event's Join button and lets in someone signed out of Google. To be tested, by the owner.
+- Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. On 2026-12-29 it did on a computer, with the link of a test event made with the scheduler's access before any release made one, while a made-up link did not. A call's own did too, on a computer, the same day on release-130. No phone has been tried.
+- The owner books a call, joins it from the Join button of its event in his calendar, and lets in someone signed out of Google. To be tested, by the owner.
 
 To see that last one without troubling the owner, open the link in ordinary Chrome with a new, empty profile, on a virtual display (Xvfb); Meet refuses headless Chrome. Reaching that page is the proof. Never press Ask to join: it rings the owner. Never put the link on a command line that is logged, or in a report.
 
