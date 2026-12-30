@@ -28,6 +28,24 @@ What the operator, human or agent, supplies when running the built `devctl` agai
 - **ACME email.** The address `space create --acme-email` takes is a question for the user. Ask every time; never take one from the specs or tests, or reuse one from an earlier space.
 - **ssh.** devctl reaches a space's host as `ec2-user@<space domain>`, by name, and never passes a key or an address. The developer's `~/.ssh/config` holds one block for `<root>` and `*.<root>` that sets `User ec2-user`, the platform's key pair, which is named after the root, and `IdentitiesOnly yes`. That key is offered to no other host: no global `IdentityFile` names it and no ssh-agent holds it. The developer's resolver honors record TTLs with no floor.
 
+## Moving the root
+
+The root's record is at the zone's apex, so its TTL is 900 seconds; a space's own records are 60. This is the owner's rule of 2026-12-15, which `infra/dns.tf` holds for Terraform's records. The root rarely moves, so its answer can be cached longer, while subdomain records come and go.
+
+`apex set` never writes the record to point at a host that is not ready for it, but resolvers keep the old answer for up to the TTL the old record had. The old holder is cleared as soon as the new record is `INSYNC`, so until the old answer expires, visitors who have it reach the old machine, which refuses them, or nothing at all when that machine is gone.
+
+**A planned move to another space.** Lower the record to 60 first, then wait 900 seconds from when Route 53 reports that change `INSYNC`, so every cached 900-second answer has expired. Run no `apex set` in between, nor a `space create` whose store holds the apex: either would put 900 back. Then run `apex set`, which moves the root and writes 900 again. Even then, visitors with the old answer are refused for up to 60 seconds.
+
+devctl has no command to lower the record. Use the AWS CLI v2 with the root's profile and a live SSO session. `<address>` is the one `devctl apex show` prints, so only the TTL changes; `<zone id>` is what the first command prints and `<change id>` what the second prints, prefixes included. The third returns once the change is `INSYNC`.
+
+```
+aws route53 list-hosted-zones-by-name --profile ikigenba.dev --dns-name ikigenba.dev --max-items 1 --query 'HostedZones[0].Id' --output text
+aws route53 change-resource-record-sets --profile ikigenba.dev --hosted-zone-id <zone id> --change-batch '{"Changes":[{"Action":"UPSERT","ResourceRecordSet":{"Name":"ikigenba.dev","Type":"A","TTL":60,"ResourceRecords":[{"Value":"<address>"}]}}]}' --query ChangeInfo.Id --output text
+aws route53 wait resource-record-sets-changed --profile ikigenba.dev --id <change id>
+```
+
+**A recovery that changes the address.** Destroying and creating again the space that holds the root, or pointing the root elsewhere in a hurry, costs up to 15 minutes in which visitors with the old answer reach the old machine, which refuses them, or nothing at all when it is gone. `space replace` keeps the address and costs none of this.
+
 ## Test files
 
 The test files are every `*_test.go` under `cmd/` and `internal/`. The canonical gap greps them for ids:
