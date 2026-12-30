@@ -53,22 +53,6 @@ resource "aws_route53_record" "hosts_apex_a" {
   records = [local.us_eip]
 }
 
-resource "aws_route53_record" "hosts_apex_mx" {
-  zone_id = aws_route53_zone.hosts.zone_id
-  name    = local.hosts_domain
-  type    = "MX"
-  ttl     = 900
-  records = ["1 SMTP.GOOGLE.COM"]
-}
-
-resource "aws_route53_record" "hosts_apex_txt" {
-  zone_id = aws_route53_zone.hosts.zone_id
-  name    = local.hosts_domain
-  type    = "TXT"
-  ttl     = 900
-  records = ["google-site-verification=SVxnpxWDWCdHfyExry-8qSdWZBuM1FUIJMsoRUjXrWQ"]
-}
-
 # Site names served by `sites` on `us`, until they are retired separately.
 resource "aws_route53_record" "hosts_site" {
   for_each = toset(["dnd", "eastmark"])
