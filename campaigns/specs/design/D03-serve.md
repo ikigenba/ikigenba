@@ -22,7 +22,7 @@ The events app reaches campaigns at its socket on `/events` and `/declarations`.
 
 ## The route table
 
-Every request goes through appkit's `telemetry.Middleware` over `Config.Telemetry`, which records the request pair (`D09-trail`) and puts the request's caller on its context. Then, by `URL.Path` alone, compared by hand, so nothing is cleaned and nothing redirected:
+Every request goes through appkit's `telemetry.Middleware` over `Config.Telemetry`, which records the request pair (`D09-trail`) and puts the request's caller on its context. A handler of campaigns' own around it hands it the request's recorded path in place of the address, and the routes get the address back (`D09-trail`, No code in the trail). Then, by `URL.Path` alone, compared by hand, so nothing is cleaned and nothing redirected:
 
 - exactly `/events` and exactly `/declarations`: the event bus's two handlers, every method, with or without identity.
 - exactly `/mcp`: appkit's `events.Middleware`, then `identity.Require`, then the MCP server `Config.MCP`, on which the tools of `D08-tools` are registered with `tools.Register` once, when the handler is built. A guest is answered `identity.Require`'s 500 with `identity.MissingBody`, which on a host never happens because nginx demands a credential at `/mcp` first.

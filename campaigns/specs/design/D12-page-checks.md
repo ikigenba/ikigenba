@@ -12,7 +12,7 @@ campaigns makes one kind of request outside the suite, and this is it: a `GET` f
 
 ## The pass
 
-Once a minute `Run` begins a pass (`D03-serve`). It asks the store for the pages due, a batch at a time, checks them one after another and records each. When the database fails the pass ends, and the next one goes on. It writes nothing: a failing page shows on the ids that use it, nobody is sent a message, and a database that is down is told by everything else.
+Once a minute `Run` begins a pass (`D03-serve`). It asks the store for the pages due, a batch at a time, those never checked first and then the longest due, checks them one after another and records each. When the database fails the pass ends, and the next one goes on. It writes nothing: a failing page shows on the ids that use it, nobody is sent a message, and a database that is down is told by everything else.
 
 ## What it holds
 
