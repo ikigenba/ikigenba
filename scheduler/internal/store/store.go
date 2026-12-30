@@ -81,7 +81,8 @@ func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 // Taken tells a hold whose time the calendar took before it was confirmed,
 // NotSent that Gmail refused the email with the call's link, Moved where the
 // call's event starts when that is not Start, and MeetURL the call's own Meet
-// link, empty when it has the owner's standing one.
+// link, empty when it has the owner's standing one. Tracking is the code of the
+// tracking link that brought the visitor, empty for none.
 type Booking struct {
 	ID, Link, Fix                  string
 	Start                          time.Time
@@ -90,13 +91,14 @@ type Booking struct {
 	Name, Email, Phone, Note, Zone string
 	Event, Taken, NotSent          bool
 	Moved                          time.Time
-	MeetURL                        string
+	MeetURL, Tracking              string
 }
 
-// Request asks to hold an hour; Fix is that of the hold it corrects.
+// Request asks to hold an hour; Fix is that of the hold it corrects. Tracking is
+// whatever was sent as the visitor's tracking code.
 type Request struct {
-	Start                               time.Time
-	Name, Email, Phone, Note, Zone, Fix string
+	Start                                         time.Time
+	Name, Email, Phone, Note, Zone, Fix, Tracking string
 }
 
 // Hour is an hour that is opened, occupied by a booking, or both.
@@ -111,6 +113,13 @@ type Mail struct {
 	ID            int64
 	Kind, Booking string
 	Attempts      int
+}
+
+// Telling is what campaigns is told of a call that has a tracking code. Start
+// is where its event starts, and Cancelled is zero while it stands.
+type Telling struct {
+	Booking, Code               string
+	Start, Confirmed, Cancelled time.Time
 }
 
 // read runs fn in a read transaction, giving it the time now in milliseconds.

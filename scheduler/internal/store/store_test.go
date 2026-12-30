@@ -311,7 +311,7 @@ func TestErrorsAndCopy(t *testing.T) {
 	}
 }
 
-// R-F4CY-9WTK: each conversion compiles only for exactly these fields in this order.
+// R-6KU3-F1A7: each conversion compiles only for exactly these fields in this order.
 func TestTypes(t *testing.T) {
 	newStore := []func(*db.DB, store.Config) *store.Store{store.New}[0]
 	f := newFixture(t)
@@ -331,11 +331,11 @@ func TestTypes(t *testing.T) {
 		Name, Email, Phone, Note, Zone string
 		Event, Taken, NotSent          bool
 		Moved                          time.Time
-		MeetURL                        string
+		MeetURL, Tracking              string
 	}{ID: "i"}), store.Booking{ID: "i"})
 	eq(t, store.Request(struct {
-		Start                               time.Time
-		Name, Email, Phone, Note, Zone, Fix string
+		Start                                         time.Time
+		Name, Email, Phone, Note, Zone, Fix, Tracking string
 	}{Fix: "f"}), store.Request{Fix: "f"})
 	eq(t, store.Hour(struct {
 		Start   time.Time
@@ -347,6 +347,10 @@ func TestTypes(t *testing.T) {
 		Kind, Booking string
 		Attempts      int
 	}{ID: 7}), store.Mail{ID: 7})
+	eq(t, store.Telling(struct {
+		Booking, Code               string
+		Start, Confirmed, Cancelled time.Time
+	}{Code: "c"}), store.Telling{Code: "c"})
 }
 
 // methods is what a store offers.
@@ -371,9 +375,11 @@ type methods interface {
 	NextMail(ctx context.Context) (store.Mail, bool, error)
 	MailDone(ctx context.Context, id int64, sent bool) error
 	MailFailed(ctx context.Context, id int64, refused bool) error
+	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
+	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-F5KU-NOK9 R-H351-49CI: every method is called through the interface, over
+// R-HELW-HMQP R-H351-49CI: every method is called through the interface, over
 // a failing handle, over a closed one, and then over a working one again.
 func TestEveryMethodUnreachable(t *testing.T) {
 	f := newFixture(t, 1, 100, 100)
@@ -426,6 +432,13 @@ func TestEveryMethodUnreachable(t *testing.T) {
 			"NextMail":   func() error { _, _, err := s.NextMail(ctx); return err },
 			"MailDone":   func() error { return s.MailDone(ctx, mail.ID, true) },
 			"MailFailed": func() error { return s.MailFailed(ctx, mail.ID, true) },
+			"NextTelling": func() error {
+				told, found, err := s.NextTelling(ctx, "")
+				eq(t, told, store.Telling{})
+				eq(t, found, false)
+				return err
+			},
+			"Told": func() error { return s.Told(ctx, store.Telling{Booking: called.ID}, false) },
 		} {
 			if err := call(); !errors.Is(err, store.ErrUnreachable) {
 				t.Fatalf("%s: got error %v", name, err)
@@ -463,7 +476,7 @@ func TestHoldFailingHalfWay(t *testing.T) {
 	eq(t, f.drain(), []queued{})
 }
 
-// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS R-XGZW-XZGQ R-FAGG-6RJ1
+// R-H4CX-I137 R-NLEZ-SED1 R-CR8L-LKIW R-W29R-33JS R-XGZW-XZGQ R-FAGG-6RJ1 R-HN57-60XK
 func TestMigrations(t *testing.T) {
 	want := strings.Join([]string{
 		`CREATE TABLE times (start INTEGER PRIMARY KEY);`,
@@ -487,6 +500,15 @@ func TestMigrations(t *testing.T) {
 	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0004_time_taken.sql"))(t)), "ALTER TABLE bookings ADD COLUMN taken INTEGER NOT NULL DEFAULT 0 CHECK (taken IN (0, 1));\n")
 	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0005_fix.sql"))(t)), "ALTER TABLE bookings ADD COLUMN fix TEXT;\nCREATE UNIQUE INDEX bookings_fix ON bookings (fix);\n")
 	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0006_meet_link.sql"))(t)), "ALTER TABLE bookings ADD COLUMN meet_url TEXT;\n")
+	eq(t, string(must(fs.ReadFile(scheduler.Migrations(), "0007_tracking.sql"))(t)), strings.Join([]string{
+		`ALTER TABLE bookings ADD COLUMN tracking TEXT;`,
+		`ALTER TABLE bookings ADD COLUMN confirmed INTEGER;`,
+		`ALTER TABLE bookings ADD COLUMN cancelled INTEGER;`,
+		`ALTER TABLE bookings ADD COLUMN told_start INTEGER;`,
+		`ALTER TABLE bookings ADD COLUMN told_cancelled INTEGER NOT NULL DEFAULT 0 CHECK (told_cancelled IN (0, 1));`,
+		`ALTER TABLE bookings ADD COLUMN unknown_code INTEGER NOT NULL DEFAULT 0 CHECK (unknown_code IN (0, 1));`,
+		`CREATE INDEX bookings_untold ON bookings (id) WHERE tracking IS NOT NULL AND unknown_code = 0 AND (state = 'scheduled' OR was_scheduled = 1) AND (told_start IS NOT coalesce(moved, start) OR told_cancelled <> (state = 'cancelled'));`,
+	}, "\n")+"\n")
 }
 
 // R-H5KT-VSTW
@@ -1081,7 +1103,7 @@ func TestHoldKeepsItsHour(t *testing.T) {
 	eq(t, f.occupies(noon), &last)
 }
 
-// R-VXE5-K0L0: a hold never outlasts the start of its hour.
+// R-HFTS-VEHE: a hold never outlasts the start of its hour.
 func TestHoldEndsByTheStart(t *testing.T) {
 	f := newFixture(t)
 	f.notice(0)
@@ -1100,7 +1122,7 @@ func TestHoldEndsByTheStart(t *testing.T) {
 	}
 }
 
-// R-VXE5-K0L0
+// R-HFTS-VEHE
 func TestHoldSucceeds(t *testing.T) {
 	f := newFixture(t, 100, 100, 2)
 	f.opened(noon)
@@ -1127,7 +1149,7 @@ func TestHoldSucceeds(t *testing.T) {
 	errIs(t, err, store.ErrLimit)
 }
 
-// R-VXE5-K0L0
+// R-HFTS-VEHE
 func TestHoldRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string
@@ -2051,6 +2073,10 @@ func (f *fixture) earlier(migrations int) []store.Booking {
 		if migrations >= 5 && b.ID != "cancelled" {
 			b.Fix = "fix-" + b.ID
 		}
+		// The held one has none yet, and the call the standing one.
+		if migrations >= 6 && b.ID != "held" && b.ID != "call" {
+			b.MeetURL = "https://meet.example.com/" + b.ID
+		}
 	}
 	return bookings
 }
@@ -2089,6 +2115,10 @@ func (f *fixture) insertEarlier(migrations int) {
 			columns += ", fix"
 			row = append(row, sql.NullString{String: b.Fix, Valid: b.Fix != ""})
 		}
+		if migrations >= 6 {
+			columns += ", meet_url"
+			row = append(row, sql.NullString{String: b.MeetURL, Valid: b.MeetURL != ""})
+		}
 		insert("INSERT INTO bookings ("+columns+") VALUES (?"+strings.Repeat(", ?", len(row)-1)+")", row...)
 	}
 	insert("INSERT INTO mails (id, kind, booking, attempts, due) VALUES (3, 'confirm', 'held', 0, ?), (4, 'owner-scheduled', 'call', 2, ?), (7, 'reminder', 'reminded', 5, ?)",
@@ -2114,6 +2144,7 @@ func (f *fixture) answersEarlier(migrations int) {
 		}
 	}
 	eq(t, must(f.s.Marked(ctx))(t), []store.Booking{byID["marked"], byID["ended"], byID["expired"], byID["call"], byID["reminded"], byID["cancelled"]})
+	f.untold()
 	hours := []store.Hour{}
 	for _, b := range bookings[:8] {
 		hours = append(hours, store.Hour{Start: b.Start, Opened: b.ID == "held", Booking: &b})
@@ -2169,9 +2200,9 @@ func (f *fixture) answersEarlier(migrations int) {
 	}
 }
 
-// R-FBOC-KJ9Q
+// R-HKPE-EHG6
 func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
-	files := []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql", "0005_fix.sql"}
+	files := []string{"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql", "0005_fix.sql", "0006_meet_link.sql"}
 	accounts := "INSERT INTO accounts (email, user_id) VALUES ('owner@example.com', 'u-1'), ('b@example.com', 'u-2')"
 	for name, tc := range map[string]struct {
 		migrations int
@@ -2183,6 +2214,7 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 		"own email":          {3, nil},
 		"time taken":         {4, nil},
 		"fix":                {5, nil},
+		"meet link":          {6, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			earlier := fstest.MapFS{}
@@ -2201,16 +2233,16 @@ func TestRecordsOutliveTheChangeOfSchema(t *testing.T) {
 	}
 }
 
-// R-FCW8-YB0F: the releases before this one write on this schema.
+// R-6M1Z-ST0W: the releases before this one write on this schema.
 func TestTheReleasesBeforeWriteOnThisSchema(t *testing.T) {
-	for migrations := 1; migrations <= 5; migrations++ {
+	for migrations := 1; migrations <= 6; migrations++ {
 		f := newFixture(t, 2, 4, 4)
 		f.insertEarlier(migrations)
 		f.answersEarlier(migrations)
 	}
 }
 
-// R-H98J-141Z R-VXE5-K0L0 R-F80N-F81N R-HMNF-8L7M R-VYM1-XSBP R-CL53-OPTF R-CMD0-2HK4: the database
+// R-H98J-141Z R-HFTS-VEHE R-F80N-F81N R-HMNF-8L7M R-VYM1-XSBP R-CL53-OPTF R-CMD0-2HK4: the database
 // starts to refuse transactions while a change is being made. One made in one
 // transaction is there whole or not at all, and says which.
 func TestChangesAreWhole(t *testing.T) {

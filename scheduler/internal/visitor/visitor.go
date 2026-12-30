@@ -117,6 +117,19 @@ func (t *text) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*string)(t))
 }
 
+// anything is a member whose type is not judged: a string, or whatever else is
+// sent for an empty one.
+type anything string
+
+func (a *anything) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*a = anything(s)
+	return nil
+}
+
 // asked is what a body says of the hour it is about.
 type asked struct{ Time, Zone, Fix text }
 
@@ -124,6 +137,7 @@ type asked struct{ Time, Zone, Fix text }
 type typed struct {
 	asked
 	Name, Email, Phone, Note text
+	Tracking                 anything
 }
 
 // read reads a body that is one JSON object into the members of into, and
@@ -315,13 +329,14 @@ func (h *handler) postHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, err := h.cfg.Calls.Request(r.Context(), r.Header.Get("X-Real-IP"), store.Request{
-		Start: v.start,
-		Name:  f.Name,
-		Email: f.Email,
-		Phone: f.Phone,
-		Note:  f.Note,
-		Zone:  v.zone.String(),
-		Fix:   v.secret(),
+		Start:    v.start,
+		Name:     f.Name,
+		Email:    f.Email,
+		Phone:    f.Phone,
+		Note:     f.Note,
+		Zone:     v.zone.String(),
+		Fix:      v.secret(),
+		Tracking: string(in.Tracking),
 	})
 	switch {
 	case err == nil:

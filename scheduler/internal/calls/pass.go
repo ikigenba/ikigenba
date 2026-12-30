@@ -21,6 +21,7 @@ const (
 	stepRemoval  = "removal"
 	stepReminder = "reminder"
 	stepMail     = "mail"
+	stepTracking = "tracking"
 )
 
 // What became of an email, as the trail tells it.
@@ -30,14 +31,15 @@ const (
 	mailDropped = "dropped"
 )
 
-// pass removes the old counts, reads the calendar and runs the errands. The
-// counts come first, so that the client addresses in them never wait on
+// pass has campaigns told, which nothing waits for, removes the old counts, reads
+// the calendar and runs the errands. The counts come first, so that the client addresses in them never wait on
 // Google. It is done for nobody, so it carries no caller. Once Stop is called
 // it ends after the exchange it is in, whose outcome is still recorded.
 func (e *Engine) pass() {
 	if e.halted() {
 		return
 	}
+	e.promptTelling()
 	e.failed(e.life, stepCounts, e.cfg.Store.Forget(e.life))
 	if e.halted() {
 		return
@@ -58,10 +60,11 @@ func (e *Engine) failed(ctx context.Context, step string, err error) bool {
 	return true
 }
 
-// moved is where the event of a booking starts, on the calendar's word.
+// moved is where the event of a booking starts, on the calendar's word, and
+// where the store last had it moved to.
 type moved struct {
-	id    string
-	start time.Time
+	id         string
+	start, was time.Time
 }
 
 // readCalendar keeps the busy times, cancels the calls whose events the owner
@@ -83,7 +86,7 @@ func (e *Engine) readCalendar(ctx context.Context) {
 			start, stands = e.askAfter(ctx, m.ID)
 		}
 		if stands {
-			found = append(found, moved{id: m.ID, start: start})
+			found = append(found, moved{id: m.ID, start: start, was: m.Moved})
 		}
 	}
 	e.follow(ctx, found)
@@ -136,42 +139,57 @@ func (e *Engine) follow(ctx context.Context, found []moved) {
 		e.failed(ctx, stepMail, err)
 		return
 	}
+	stored := false
 	for _, m := range found {
-		e.failed(ctx, stepCalendar, e.cfg.Store.Move(ctx, m.id, m.start))
+		if e.failed(ctx, stepCalendar, e.cfg.Store.Move(ctx, m.id, m.start)) {
+			continue
+		}
+		b, err := e.cfg.Store.ByID(ctx, m.id)
+		e.failed(ctx, stepCalendar, err)
+		stored = stored || err == nil && !b.Moved.Equal(m.was)
+	}
+	if stored {
+		e.promptTelling()
 	}
 }
 
 // prompt has the errands run once more, in the background.
-func (e *Engine) prompt() {
+func (e *Engine) prompt() { e.again(&e.mailing, e.errands) }
+
+// promptTelling has campaigns told once more, in the background.
+func (e *Engine) promptTelling() { e.again(&e.telling, e.tellCampaigns) }
+
+// again has run run once more, in the background, after the run there is.
+func (e *Engine) again(p *prompted, run func(ctx context.Context)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stopped {
 		return
 	}
-	e.prompted = true
-	if e.running {
+	p.wanted = true
+	if p.running {
 		return
 	}
-	e.running = true
+	p.running = true
 	e.work.Add(1)
 	go func() {
 		defer e.work.Done()
-		for e.takePrompt() {
-			e.errands(e.life)
+		for e.take(p) {
+			run(e.life)
 		}
 	}()
 }
 
-// takePrompt takes up what prompt asked for. When there is nothing, or Stop
-// was called, the goroutine that asks is done.
-func (e *Engine) takePrompt() bool {
+// take takes up what again asked for. When there is nothing, or Stop was called,
+// the goroutine that asks is done.
+func (e *Engine) take(p *prompted) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.prompted || e.stopped {
-		e.running = false
+	if !p.wanted || e.stopped {
+		p.running = false
 		return false
 	}
-	e.prompted = false
+	p.wanted = false
 	return true
 }
 

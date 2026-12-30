@@ -39,6 +39,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -601,14 +602,17 @@ func newRig(t *testing.T) *rig {
 		Inherit: func(uintptr) (net.Listener, error) { return r.ln, nil },
 		Now:     func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Sleep:   func(context.Context, time.Duration) {},
-		// The wait for a Meet link is over at once; a pass waits for fire.
+		// The wait for a Meet link is over at once, that for an answer of
+		// campaigns' never; a pass waits for fire.
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
 			r.asked = append(r.asked, d)
-			if d == google.LinkWait {
+			switch d {
+			case google.LinkWait:
 				timer <- r.now
-			} else {
+			case campaigns.TellWithin, campaigns.FindWithin:
+			default:
 				r.timers = append(r.timers, timer)
 			}
 			r.mu.Unlock()
@@ -692,12 +696,12 @@ func (r *rig) wait(t *testing.T) int {
 	}
 }
 
-// checkNames holds every run of this package to R-62AW-VKA8.
+// checkNames holds every run of this package to R-HY4A-LYLT.
 func (r *rig) checkNames(t *testing.T) {
 	t.Helper()
 	allowed := []string{
 		trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled, trail.TimesChanged, trail.MailFinished, trail.AccountChanged, trail.WorkFailed,
-		"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "google.called",
+		"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "sibling.called", "google.called",
 	}
 	for _, e := range r.sink.Events() {
 		if !slices.Contains(allowed, e.Name) {

@@ -55,7 +55,7 @@ func commandProcess(t *testing.T, args []string) (cli.Process, *writes, *writes)
 	return p, out, errout
 }
 
-// R-V52C-OS43 R-F4EU-XKC8
+// R-HAY7-CBIM R-F4EU-XKC8
 func TestProcessAndRunShape(t *testing.T) {
 	p, out, errout := commandProcess(t, []string{"--version"})
 	shape := struct {

@@ -165,6 +165,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	}
 	if scheduled.State == store.Scheduled {
 		e.prompt()
+		e.promptTelling()
 	}
 	return scheduled, nil
 }
@@ -232,13 +233,22 @@ func (e *Engine) CancelCall(ctx context.Context, id string) (store.Booking, erro
 	return b, err
 }
 
-// cancel cancels a booking in the store and records it.
+// cancel cancels a booking in the store and records it, and has campaigns told
+// when it was a call. Nothing else schedules or cancels while changes is held,
+// so what the booking is before is what it is cancelled as.
 func (e *Engine) cancel(ctx context.Context, id, by string) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
+	before, err := e.cfg.Store.ByID(ctx, id)
+	if err != nil {
+		return before, err
+	}
 	b, err := e.cfg.Store.Cancel(ctx, id, by == byOwner || by == byCalendar)
 	if err == nil {
 		e.recordCancelled(ctx, b, by)
+		if before.State == store.Scheduled {
+			e.promptTelling()
+		}
 	}
 	return b, err
 }

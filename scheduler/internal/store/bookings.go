@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved, coalesce(meet_url, '') FROM bookings "
+const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved, coalesce(meet_url, ''), coalesce(tracking, '') FROM bookings "
 
 // byFix finds a booking by the secret that corrects it. One stored without it
 // has NULL there, which equals nothing.
@@ -28,7 +28,7 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 	var b Booking
 	var start, ends int64
 	var moved sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved, &b.MeetURL); err != nil {
+	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved, &b.MeetURL, &b.Tracking); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
@@ -118,6 +118,19 @@ func IsSecret(text string) bool {
 	return true
 }
 
+// trackingCode returns text as a tracking code is kept, or nothing when it is
+// none. The length is judged first: lowering a letter outside ASCII can make a
+// text that is no code look like one.
+func trackingCode(text string) string {
+	if len(text) != 26 {
+		return ""
+	}
+	if code := strings.ToLower(text); IsSecret(code) {
+		return code
+	}
+	return ""
+}
+
 // Hold holds an hour for a visitor, in place of the hold r.Fix names, or says
 // why not.
 func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
@@ -160,9 +173,13 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if err != nil {
 			return err
 		}
-		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, fix, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone)
-			VALUES (?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
-			id, link, secret, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone); err != nil {
+		tracking := fix.Tracking
+		if tracking == "" {
+			tracking = trackingCode(r.Tracking)
+		}
+		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, fix, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone, tracking)
+			VALUES (?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, nullif(?, ''))`,
+			id, link, secret, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone, tracking); err != nil {
 			return err
 		}
 		if err := s.emailStranger(ctx, tx, now, MailConfirm, id); err != nil {
@@ -214,14 +231,14 @@ func putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) error {
 	if err := exec(ctx, tx, "UPDATE bookings SET live = 0 WHERE live = 1 AND state = 'scheduled' AND start <= ?", now); err != nil {
 		return err
 	}
-	return cancel(ctx, tx, fix)
+	return cancel(ctx, tx, now, fix)
 }
 
-// cancel ends a booking. Nothing here reads was_scheduled but the order of the
-// bookings of one hour; it is written for release-124, whose pages tell a
-// cancelled call from a hold given up, should a host go back to it.
-func cancel(ctx context.Context, tx *sql.Tx, id string) error {
-	return exec(ctx, tx, "UPDATE bookings SET was_scheduled = (state = 'scheduled'), state = 'cancelled', live = 0 WHERE id = ?", id)
+// cancel ends a booking. was_scheduled tells a cancelled call, which campaigns
+// hears of, from a hold given up; release-124, whose pages tell them apart too,
+// reads it should a host go back to it.
+func cancel(ctx context.Context, tx *sql.Tx, now int64, id string) error {
+	return exec(ctx, tx, "UPDATE bookings SET was_scheduled = (state = 'scheduled'), state = 'cancelled', live = 0, cancelled = ? WHERE id = ?", now, id)
 }
 
 // ByLink returns the booking with that link.
@@ -292,7 +309,7 @@ func (s *Store) Schedule(ctx context.Context, id, meetURL string) (Booking, erro
 			return nil
 		}
 		b.State, b.MeetURL = Scheduled, meetURL
-		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled', meet_url = ? WHERE id = ?", meetURL, id); err != nil {
+		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled', meet_url = ?, confirmed = ? WHERE id = ?", meetURL, now, id); err != nil {
 			return err
 		}
 		if err := queue(ctx, tx, now, MailScheduled, id); err != nil {
@@ -313,7 +330,7 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 		}
 		called := b.State == Scheduled
 		b.State, b.NotSent = Cancelled, false
-		if err := cancel(ctx, tx, id); err != nil {
+		if err := cancel(ctx, tx, now, id); err != nil {
 			return err
 		}
 		if !called {
@@ -336,12 +353,12 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 // MarkTaken ends a booking still held because the calendar took its time, and
 // tells nobody.
 func (s *Store) MarkTaken(ctx context.Context, id string) (Booking, error) {
-	return s.change(ctx, id, func(tx *sql.Tx, _ int64, b *Booking) error {
+	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Held {
 			return nil
 		}
 		b.State, b.Taken = Cancelled, true
-		if err := cancel(ctx, tx, id); err != nil {
+		if err := cancel(ctx, tx, now, id); err != nil {
 			return err
 		}
 		return exec(ctx, tx, "UPDATE bookings SET taken = 1 WHERE id = ?", id)

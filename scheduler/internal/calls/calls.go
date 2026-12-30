@@ -10,6 +10,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -50,10 +51,12 @@ var ErrUnavailable = errors.New("calls: unavailable")
 // slot is how long a call lasts.
 const slot = time.Hour
 
-// Config is what an engine works with.
+// Config is what an engine works with. Without Campaigns it is as if there were
+// none on the host.
 type Config struct {
 	Store     *store.Store
 	Google    *google.Client
+	Campaigns *campaigns.Client
 	Settings  settings.Settings
 	Telemetry *telemetry.Writer
 	Now       func() time.Time
@@ -76,10 +79,13 @@ type Engine struct {
 	zone *time.Location
 
 	// life ends when Stop gives up waiting: everything under way is then
-	// abandoned. halt is closed as soon as Stop is called.
+	// abandoned. halt is closed as soon as Stop is called, and talk, which the
+	// requests that tell campaigns go by, ends with it.
 	life    context.Context
 	abandon context.CancelFunc
 	halt    chan struct{}
+	talk    context.Context
+	hush    context.CancelFunc
 	work    sync.WaitGroup
 
 	// errand is held by the one run of the errands there is at a time, and
@@ -99,26 +105,39 @@ type Engine struct {
 	changes sync.Mutex
 
 	// mu guards what follows.
-	mu       sync.Mutex
-	stopped  bool
-	prompted bool                // the errands are to run once more
-	running  bool                // a goroutine is seeing to prompted
-	busy     []google.Busy       // of the last pass that read them
-	read     time.Time           // when it had, zero before the first
-	fault    error               // of the last calendar contact, nil when it succeeded
-	refusal  *google.DeniedError // Gmail's, while a mail refusal stands
-	told     string              // the state the last account.changed told
+	mu      sync.Mutex
+	stopped bool
+	mailing prompted            // the errands
+	telling prompted            // the telling runs
+	busy    []google.Busy       // of the last pass that read them
+	read    time.Time           // when it had, zero before the first
+	fault   error               // of the last calendar contact, nil when it succeeded
+	refusal *google.DeniedError // Gmail's, while a mail refusal stands
+	told    string              // the state the last account.changed told
+}
+
+// prompted is work that runs in the background when it is asked for, one run at
+// a time.
+type prompted struct {
+	wanted  bool // it is to run once more
+	running bool // a goroutine is seeing to wanted
 }
 
 // New returns an engine that does nothing by itself until Start.
 func New(cfg Config) *Engine {
 	life, abandon := context.WithCancel(context.Background())
+	talk, hush := context.WithCancel(life)
+	if cfg.Campaigns == nil {
+		cfg.Campaigns = campaigns.New(campaigns.Config{})
+	}
 	return &Engine{
 		cfg:     cfg,
 		zone:    cfg.Settings.Location(),
 		life:    life,
 		abandon: abandon,
 		halt:    make(chan struct{}),
+		talk:    talk,
+		hush:    hush,
 	}
 }
 
@@ -141,13 +160,15 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 }
 
-// Stop begins nothing new, lets what is under way finish until ctx is done,
-// then abandons it, and returns when nothing of the engine runs any more.
+// Stop begins nothing new, breaks off telling campaigns, which the next start
+// takes up again, lets what else is under way finish until ctx is done, then
+// abandons it, and returns when nothing of the engine runs any more.
 func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Lock()
 	if !e.stopped {
 		e.stopped = true
 		close(e.halt)
+		e.hush()
 	}
 	e.mu.Unlock()
 

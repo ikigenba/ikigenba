@@ -851,7 +851,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-V52C-OS43
+// R-HAY7-CBIM
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -875,7 +875,7 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	}
 }
 
-// R-V52C-OS43
+// R-HAY7-CBIM
 func TestRunTimesItsPassesWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
@@ -1213,7 +1213,10 @@ func TestRunMakesOnePassUntilItsTimer(t *testing.T) {
 }
 
 // visitor is a made-up person every value of whom would be seen in a trail.
-var visitor = struct{ name, email, phone, digits, note string }{"Zebulon Quackenbush", "zebulon.q@visitor.example", "(612) 555-0177", "6125550177", "Bring the lighthouse ledger"}
+var visitor = struct{ name, email, phone, digits, note, tracking, candidate, label string }{
+	"Zebulon Quackenbush", "zebulon.q@visitor.example", "(612) 555-0177", "6125550177", "Bring the lighthouse ledger",
+	"madeupcodemadeupcodemade22", "nightingale-tools-of-duluth", "The marmalade letter",
+}
 
 // typed is what the visitor types into the form.
 func typed() map[string]string {
@@ -1262,7 +1265,7 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 		t.Fatal("no statement was signed")
 	}
 	shown = strings.ToLower(shown)
-	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", "meet.example.com", "abc-defg-hij", "own-link-xyz", "made-link"}, minted...)
+	private := append([]string{"zebulon", "quackenbush", visitor.email, "visitor.example", visitor.phone, "555-0177", visitor.digits, "lighthouse", visitor.tracking, visitor.candidate, visitor.label, "nightingale", "marmalade", "meet.example.com", "abc-defg-hij", "own-link-xyz", "made-link"}, minted...)
 	private = append(private, secrets(r)...)
 	for _, text := range private {
 		for _, spelled := range []string{text, url.QueryEscape(text)} {
@@ -1301,9 +1304,10 @@ func visitOldAddresses(t *testing.T, r *rig, link, fix string) {
 	}
 }
 
-// R-FQB5-5S62 R-62AW-VKA8 R-52XT-S7S3
+// R-I0K3-DI37 R-HY4A-LYLT R-52XT-S7S3
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
+	c := r.withCampaigns(t, knowing)
 	r.start(t)
 	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
@@ -1312,7 +1316,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	ask := func(start time.Time, person map[string]string, fix string) string {
 		t.Helper()
 		body := details(start, person)
-		body["fix"] = fix
+		body["fix"], body["tracking"] = fix, visitor.tracking
 		r.ask(t, "/visitor/details", siteOrigin, body)
 		given, _ := r.ask(t, "/visitor/hold", siteOrigin, body)["fix"].(string)
 		return given
@@ -1376,6 +1380,10 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 		t.Fatalf("the calendar file answers %d", status)
 	}
 	r.do(t, http.MethodGet, "/owner", nil, owner)
+	if from := r.times(t)[when.ID(callStart)].Call.Tracking; from == nil || from.State != tools.TrackingKnown ||
+		from.Code != visitor.tracking || from.Candidate == nil || *from.Candidate != visitor.candidate || from.Label == nil || *from.Label != visitor.label {
+		t.Fatalf("list_times tells of the call %+v", from)
+	}
 	r.clock(callStart.Add(-calls.RemindBefore))
 	r.pass(t)
 	r.sentTo(t, 10)
@@ -1384,6 +1392,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r.sentTo(t, 11)
 	visitOldAddresses(t, r, dead, first)
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 1 })
+	r.bell.wait(t, "campaigns told of the cancellation", func() bool { return len(c.told()) >= 3 })
 	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
@@ -1392,7 +1401,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 			t.Fatalf("%d %s events; want %d", got, name, n)
 		}
 	}
-	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "times.changed"} {
+	for _, name := range []string{"request.started", "request.finished", "tool.called", "google.called", "sibling.called", "times.changed"} {
 		if len(r.sink.named(name)) == 0 {
 			t.Fatalf("no %s event", name)
 		}
@@ -1488,7 +1497,7 @@ func TestRunCleansNoPath(t *testing.T) {
 	}
 }
 
-// R-FQB5-5S62 R-52XT-S7S3
+// R-I0K3-DI37 R-52XT-S7S3
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -1544,16 +1553,26 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	cases = append(cases, quoting{"refused after the list", spare(status(http.StatusBadRequest), isToken, isList), []string{"events.delete", "events.insert", "events.list", "messages.send", "token"}})
 	// The event is there already, and what Google says of it is refused too.
 	cases = append(cases, quoting{"conflicting after the list", spare(status(http.StatusConflict), isToken, isList), []string{"events.delete", "events.get", "events.insert", "events.list", "messages.send", "token"}})
-	for _, tc := range cases {
+	// Campaigns quotes what it is sent too, each time in another way.
+	quoted := func(body string) string {
+		return body + visitor.tracking + visitor.candidate + visitor.label + visitor.name
+	}
+	siblings := []func(path, body string) (int, string){
+		func(_, body string) (int, string) { return http.StatusInternalServerError, quoted(body) },
+		func(_, body string) (int, string) { return http.StatusOK, quoted(body) },
+		func(_, body string) (int, string) { return http.StatusFound, quoted(body) },
+	}
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
+			c := r.withCampaigns(t, siblings[i%len(siblings)])
 			var held, gone store.Booking
 			r.records(t, func(ctx context.Context, s *store.Store) error {
 				_, err := s.Open(ctx, []time.Time{callStart, callStart.Add(time.Hour), callStart.Add(2 * time.Hour)})
 				if err != nil {
 					return err
 				}
-				request := store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Phone: visitor.phone, Note: visitor.note, Zone: "America/Chicago"}
+				request := store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Phone: visitor.phone, Note: visitor.note, Zone: "America/Chicago", Tracking: visitor.tracking}
 				if held, err = s.Hold(ctx, request); err != nil {
 					return err
 				}
@@ -1575,6 +1594,7 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			another["email"] = "third." + visitor.email
 			for _, person := range []map[string]string{another, typed()} {
 				body := details(callStart.Add(2*time.Hour), person)
+				body["tracking"] = visitor.tracking
 				r.ask(t, "/visitor/hold", siteOrigin, body)
 				body["fix"] = held.Fix
 				r.ask(t, "/visitor/details", siteOrigin, body)
@@ -1584,8 +1604,10 @@ func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 			r.press(t, "/visitor/confirm", held.Link)
 			r.file(t, held.Link)
 			r.do(t, http.MethodGet, "/owner", nil, owner)
+			r.list(t)
 			r.pass(t)
 			r.press(t, "/visitor/cancel", held.Link)
+			r.bell.wait(t, "campaigns asked", func() bool { return len(c.told()) > 0 && len(c.seen("/tracking")) > 0 })
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
 			}

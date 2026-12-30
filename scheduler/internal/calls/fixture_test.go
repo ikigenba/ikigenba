@@ -34,6 +34,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
@@ -675,8 +676,12 @@ type world struct {
 }
 
 // after is the one timer of the engine and its client: it delivers a wait for a
-// link at once, unless waiting says otherwise, and any other when the test does.
+// link at once, unless waiting says otherwise, never one for an answer of
+// campaigns', and any other when the test does.
 func (w *world) after(d time.Duration) <-chan time.Time {
+	if d == campaigns.TellWithin || d == campaigns.FindWithin {
+		return nil
+	}
 	if d != google.LinkWait {
 		w.ended <- d
 		return w.tick

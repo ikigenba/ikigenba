@@ -13,6 +13,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -34,12 +35,13 @@ func TestConstantsAndErrors(t *testing.T) {
 }
 
 func TestTypes(t *testing.T) {
-	// R-35PA-WYV9
+	// R-HOD3-JSO9
 	w := newWorld(t)
 	// Assigning to these unnamed structs checks the exact fields and order.
 	var _ struct {
 		Store     *store.Store
 		Google    *google.Client
+		Campaigns *campaigns.Client
 		Settings  settings.Settings
 		Telemetry *telemetry.Writer
 		Now       func() time.Time
@@ -62,7 +64,7 @@ func TestTypes(t *testing.T) {
 }
 
 func TestMethods(t *testing.T) {
-	// R-XI7T-BR7F
+	// R-HPKZ-XKEY
 	w := newWorld(t)
 	var e interface {
 		Start(ctx context.Context)
@@ -78,6 +80,7 @@ func TestMethods(t *testing.T) {
 		Confirm(ctx context.Context, link string) (store.Booking, error)
 		CancelLink(ctx context.Context, link string) (store.Booking, error)
 		CancelCall(ctx context.Context, id string) (store.Booking, error)
+		Trackings(ctx context.Context, codes []string) (map[string]campaigns.Tracking, error)
 	} = w.engine
 	denied := &google.DeniedError{Status: 401}
 	// Assigning to this unnamed struct checks the exact fields and order.

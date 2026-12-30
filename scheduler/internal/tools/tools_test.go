@@ -110,12 +110,17 @@ func TestArguments(t *testing.T) {
 	same(t, got, want)
 }
 
-// R-E0CV-R2YL
+// R-HS0S-P3WC
 func TestAnswerShapes(t *testing.T) {
 	_ = tools.Person(struct {
 		ID, Name, Email, Phone, Note, Zone string
 		LinkNotSent                        bool
 		HoldEnds                           *string
+		Tracking                           *tools.Tracking
+	}{})
+	_ = tools.Tracking(struct {
+		State, Code          string
+		ID, Candidate, Label *string
 	}{})
 	_ = tools.Time(struct {
 		Time, Date, Hours, State string
@@ -141,7 +146,10 @@ func TestAnswerShapes(t *testing.T) {
 		Times   []string
 		Changed int
 	}{})
-	_ = tools.CancelResult(struct{ Call, Time, Date, Hours string }{})
+	_ = tools.CancelResult(struct {
+		Call, Time, Date, Hours string
+		Tracking                *tools.Tracking
+	}{})
 
 	r := newRig(t, morning)
 	same(t, r.answered(t, "open_times", tools.TimesArgs{From: "2027-01-07", To: "2027-01-07", Days: week, StartHour: 10, EndHour: 11}),
@@ -230,7 +238,7 @@ func TestStoreFailure(t *testing.T) {
 	same(t, r.answered(t, "list_times", tools.NoArgs{}), before)
 }
 
-// R-E1KS-4UPA
+// R-6EQL-I6KQ
 func TestListTimes(t *testing.T) {
 	r := newRig(t, at(4, 9).Add(30*time.Minute))
 	r.schedule(t, at(7, 9), "past")
@@ -302,7 +310,7 @@ func TestListTimes(t *testing.T) {
 	}
 }
 
-// R-E1KS-4UPA R-E0CV-R2YL
+// R-6EQL-I6KQ R-HS0S-P3WC
 func TestListTimesTellsHowGoogleAnswers(t *testing.T) {
 	for _, x := range []struct {
 		name, want string
@@ -441,7 +449,7 @@ func TestClosingKeepsTheCall(t *testing.T) {
 	}
 }
 
-// R-L0LD-HND2
+// R-HWWE-86V4
 func TestCancelCall(t *testing.T) {
 	r := newRig(t, morning)
 	booking := r.schedule(t, at(11, 12), "sven")

@@ -183,7 +183,8 @@ func atOnce(time.Duration) <-chan time.Time {
 	return over
 }
 
-func newRig(t *testing.T, at time.Time) *rig {
+// newRig builds one with no campaigns, unless an option gives the engine one.
+func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Config)) *rig {
 	t.Helper()
 	t.Setenv(services.Variable, "")
 	r := &rig{
@@ -204,7 +205,7 @@ func newRig(t *testing.T, at time.Time) *rig {
 	}
 	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: r.capture, Stderr: io.Discard, Now: r.clock.now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
 	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: random, Notice: r.settings.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
-	r.engine = calls.New(calls.Config{
+	cfg := calls.Config{
 		Store: r.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: r.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
@@ -215,7 +216,11 @@ func newRig(t *testing.T, at time.Time) *rig {
 			r.passed <- struct{}{}
 			return nil
 		},
-	})
+	}
+	for _, option := range options {
+		option(r, &cfg)
+	}
+	r.engine = calls.New(cfg)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

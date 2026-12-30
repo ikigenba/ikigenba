@@ -299,7 +299,7 @@ func TestEveryState(t *testing.T) {
 	}
 }
 
-// R-0NJ3-9MKI
+// R-I1RZ-R9TW
 func TestPathsAndMethods(t *testing.T) {
 	f := newFixture(t).start()
 	b := f.hold(january(4), "Dana")
@@ -329,7 +329,7 @@ func TestPathsAndMethods(t *testing.T) {
 	}
 }
 
-// R-0NJ3-9MKI
+// R-I1RZ-R9TW
 func TestOriginsAndBodies(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 })
 	start := january(4)
@@ -405,6 +405,17 @@ func TestOriginsAndBodies(t *testing.T) {
 	// Only a POST is refused for where it comes from.
 	f.want(f.get(calendarPath+"?zone="+denver, header("Origin", "https://other.example.com")), visitor.StateCalendar,
 		calendar(denver, workdays, firstWeek, slots{"January 4": {free(start, denver)}}))
+
+	// The type of a tracking code is not judged, but its body has to be one all
+	// the same, and no longer than any.
+	for _, value := range []string{`5`, `-1.5e3`, `true`, `false`, `null`, `""`, `"x"`, `[]`, `["a"]`, `{}`, `{"a":1}`, `{"a":[{"b":null}]}`} {
+		f.want(f.do(http.MethodPost, holdPath, `{"time":"2027-01-04T15:00:00Z","name":"Kim","tracking":`+value+`}`), visitor.StateDetails, form("", "Kim", "", "", "").with("email_invalid", true))
+		f.want(f.do(http.MethodPost, holdPath, `{"name":5,"tracking":`+value+`}`), visitor.StateBadRequest, nil)
+	}
+	for _, value := range []string{``, `x`, `"`, `[`, `{"a"}`, `5 5`, `"` + strings.Repeat("x", visitor.MaxBody) + `"`} {
+		f.want(f.do(http.MethodPost, holdPath, `{"time":"2027-01-04T15:00:00Z","tracking":`+value+`}`), visitor.StateBadRequest, nil)
+	}
+	unchanged("a tracking code of any type")
 
 	// None of all this counted against the one request the address has, and one
 	// without an Origin is taken.

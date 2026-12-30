@@ -376,7 +376,7 @@ func TestALinkAtItsOwnHour(t *testing.T) {
 	}
 }
 
-// R-YGD0-1BYV
+// R-I2ZW-51KL
 func TestHoldWithProblems(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 }).start()
 	start, other := january(4), january(5)
@@ -435,6 +435,94 @@ func TestHoldWithProblems(t *testing.T) {
 	f.google.fail(http.StatusInternalServerError)
 	f.pass()
 	f.want(f.post(holdPath, wrong), visitor.StateWentWrong, nil)
+}
+
+// trackings is what a page may send as its tracking code, as it is sent, and
+// what a booking then keeps.
+var trackings = map[string]string{
+	"": "", "null": "", "5": "", "-1.5e3": "", "true": "", "false": "", `[]`: "", `["a"]`: "", `["` + madeUpCode + `"]`: "", `{}`: "", `{"a": 1}`: "", `{"tracking":"` + madeUpCode + `"}`: "",
+	`""`: "", `"` + strings.Repeat("a", 1000) + `"`: "", `"` + madeUpCode[1:] + `"`: "", `" ` + madeUpCode + `"`: "",
+	`"` + madeUpCode + `"`: madeUpCode, `"` + strings.ToUpper(madeUpCode) + `"`: madeUpCode,
+}
+
+const madeUpCode = "madeupcodemadeupcodemade22"
+
+// tracked is a body with a tracking code as it is sent, or with none.
+func tracked(body data, value string) string {
+	text := spelled(body)
+	if value == "" {
+		return text
+	}
+	return strings.TrimSuffix(text, "}") + `,"tracking":` + value + "}"
+}
+
+// R-I47S-ITBA R-I2ZW-51KL
+func TestNoAnswerDependsOnATrackingCode(t *testing.T) {
+	// Each visit is over a store of its own whose secrets are the same, so the
+	// answers are the same whole.
+	visit := func(value, kept string) []string {
+		f := newFixture(t).start()
+		f.open(january(4), january(5))
+		var answers []string
+		ask := func(w *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			t.Helper()
+			if strings.Contains(strings.ToLower(w.Body.String()), madeUpCode) {
+				t.Errorf("a code is answered: %s", w.Body)
+			}
+			answers = append(answers, whole(w))
+			return w
+		}
+		send := func(path string, body data) *httptest.ResponseRecorder {
+			t.Helper()
+			return ask(f.do(http.MethodPost, path, tracked(body, value)))
+		}
+		f.want(send(detailsPath, data{"time": when.ID(january(4)), "zone": denver}), visitor.StateDetails, form("", "", "", "", ""))
+		send(holdPath, person(january(4), ""))
+		w := send(holdPath, person(january(4), "Dana"))
+		b := f.on(january(4))
+		f.want(w, visitor.StateCheckEmail, data{"email": "dana@example.com", "fix": b.Fix})
+		if b.State != store.Held || b.Tracking != kept {
+			t.Fatalf("%.60q: %s with the code %q, want %q", value, b.State, b.Tracking, kept)
+		}
+		f.want(send(detailsPath, data{"time": when.ID(b.Start), "fix": b.Fix}), visitor.StateDetails, formOf(b))
+		send(holdPath, person(january(5), "Dana")) // who has a hold
+		send(holdPath, person(january(4), "Sam"))  // which is taken
+		send(holdPath, person(january(5), "Dora").with("fix", b.Fix))
+		b = f.on(january(5))
+		if b.Name != "Dora" || b.Tracking != kept {
+			t.Fatalf("%.60q: corrected to %+v", value, b)
+		}
+		for _, path := range []string{bookingPath, confirmPath, bookingPath} {
+			send(path, secret(b.Link))
+		}
+		ask(f.get(filePath + "?k=" + b.Link))
+		send(holdPath, person(january(4), "Dora")) // who has a call
+		ask(f.get(inDenver))
+		send(cancelPath, secret(b.Link))
+		return answers
+	}
+	want := visit("", "")
+	for value, kept := range trackings {
+		if got := visit(value, kept); !slices.Equal(got, want) {
+			t.Errorf("with %.60q the answers are\n%s\nwant\n%s", value, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// R-I2ZW-51KL R-I1RZ-R9TW: the member is read as any other is.
+func TestTrackingIsHandedOn(t *testing.T) {
+	f := newFixture(t).start()
+	for i, more := range []string{`"TRACKING":"` + madeUpCode + `"`, `"tracking":5,"tracking":"` + madeUpCode + `"`, `"trackings":"` + madeUpCode + `"`} {
+		start := january(4 + i)
+		f.open(start)
+		body := strings.TrimSuffix(spelled(person(start, []string{"Ann", "Bob", "Cy"}[i])), "}") + "," + more + "}"
+		if w := f.do(http.MethodPost, holdPath, body); w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", more, w.Code, w.Body)
+		}
+		if got, want := f.on(start).Tracking, []string{madeUpCode, madeUpCode, ""}[i]; got != want {
+			t.Errorf("%s: kept %q, want %q", more, got, want)
+		}
+	}
 }
 
 // R-YHKW-F3PK

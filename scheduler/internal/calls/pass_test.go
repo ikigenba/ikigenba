@@ -84,7 +84,7 @@ func wantOpenStill(t *testing.T, stopped <-chan struct{}) {
 }
 
 func TestStartAndStop(t *testing.T) {
-	// R-D0KP-8MJO
+	// R-HQSW-BC5N
 	t.Run("passes", func(t *testing.T) {
 		w := newWorld(t)
 		gate := w.google.hold(t, opList)
@@ -748,7 +748,7 @@ func TestAMovedCallKeepsItsLink(t *testing.T) {
 }
 
 func TestMovesAndMail(t *testing.T) {
-	// R-EDRR-YK48 R-X2UQ-K7SM
+	// R-EDRR-YK48 R-HZC6-ZQCI
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	about := func(w *world, b store.Booking, moved time.Time) string {
 		w.t.Helper()
@@ -1055,7 +1055,7 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailWhileGmailRefuses(t *testing.T) {
-	// R-LMDS-T38Q R-X2UQ-K7SM
+	// R-LMDS-T38Q R-HZC6-ZQCI
 	hour := func(n int) time.Time { return thursday.Add(time.Duration(n) * time.Hour) }
 	// next is the email due now, none of the clock's doing.
 	next := func(w *world) store.Mail {
@@ -1267,7 +1267,7 @@ func TestErrandsFollowACall(t *testing.T) {
 }
 
 func TestMailFinishedAndWorkFailed(t *testing.T) {
-	// R-X2UQ-K7SM
+	// R-HZC6-ZQCI
 	w := newWorld(t)
 	b := w.held(thursday, "a@example.com")
 	finished := func(kind, result string, attempts int64) telemetry.Attrs {
@@ -1348,7 +1348,14 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		w := newWorld(t)
 		w.db.SetFailing(true)
 		w.start()
-		wantEqual(t, "steps", steps(w), []string{"counts", "calendar", "removal", "reminder", "mail"})
+		w.settled()
+		// A telling run is beside the pass, so its step is told at any point.
+		told := steps(w)
+		beside := slices.Index(told, "tracking")
+		if beside < 0 {
+			t.Fatalf("steps %v", told)
+		}
+		wantEqual(t, "steps", slices.Delete(told, beside, beside+1), []string{"counts", "calendar", "removal", "reminder", "mail"})
 		w.wantGoogle("after no contact", calls.GoogleUnknown)
 	})
 	t.Run("one write of a move", func(t *testing.T) {

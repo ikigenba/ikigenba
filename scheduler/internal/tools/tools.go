@@ -65,13 +65,14 @@ func (h handlers) list(ctx context.Context, _ NoArgs) (TimesResult, error) {
 	if err != nil {
 		return TimesResult{}, err
 	}
+	tracked := h.trackings(ctx, hours)
 	zone := h.cfg.Settings.Location()
 	out := TimesResult{Zone: h.cfg.Settings.TimeZone, Times: make([]Time, 0, len(hours)), Google: access(h.cfg.Calls.Google())}
 	for _, hour := range hours {
 		at := when.At(hour.Start, zone)
 		t := Time{Time: when.ID(hour.Start), Date: at.Date, Hours: at.Time, State: hour.State, Opened: hour.Opened}
 		if b := hour.Booking; b != nil && (hour.State == calls.Held || hour.State == calls.Scheduled) {
-			t.Call = &Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone, LinkNotSent: b.NotSent}
+			t.Call = &Person{ID: b.ID, Name: b.Name, Email: b.Email, Phone: b.Phone, Note: b.Note, Zone: b.Zone, LinkNotSent: b.NotSent, Tracking: tracked(b.Tracking)}
 			if hour.State == calls.Held {
 				ends := b.HoldEnds.UTC().Format(time.RFC3339)
 				t.Call.HoldEnds = &ends
@@ -80,6 +81,39 @@ func (h handlers) list(ctx context.Context, _ NoArgs) (TimesResult, error) {
 		out.Times = append(out.Times, t)
 	}
 	return out, nil
+}
+
+// trackings asks campaigns, once, about the codes of the calls on hours, and
+// returns what gives the tracking answer of each.
+func (h handlers) trackings(ctx context.Context, hours []calls.Hour) func(code string) *Tracking {
+	var codes []string
+	for _, hour := range hours {
+		if hour.Booking != nil {
+			codes = append(codes, hour.Booking.Tracking)
+		}
+	}
+	found, err := h.cfg.Calls.Trackings(ctx, codes)
+	return func(code string) *Tracking {
+		if code == "" {
+			return nil
+		}
+		t, known := found[code]
+		switch {
+		case err != nil:
+			return &Tracking{State: TrackingUnavailable, Code: code}
+		case !known:
+			return &Tracking{State: TrackingUnknown, Code: code}
+		}
+		return &Tracking{State: TrackingKnown, Code: code, ID: &t.ID, Candidate: given(t.Candidate), Label: given(t.Label)}
+	}
+}
+
+// given is nil for a text there is none of.
+func given(text string) *string {
+	if text == "" {
+		return nil
+	}
+	return &text
 }
 
 func access(g calls.Google) Google {
@@ -119,8 +153,9 @@ func (h handlers) cancel(ctx context.Context, a CallArgs) (CancelResult, error) 
 	if err != nil {
 		return CancelResult{}, err
 	}
+	tracked := h.trackings(ctx, []calls.Hour{{Booking: &b}})
 	at := when.At(b.Start, h.cfg.Settings.Location())
-	return CancelResult{Call: b.ID, Time: when.ID(b.Start), Date: at.Date, Hours: at.Time}, nil
+	return CancelResult{Call: b.ID, Time: when.ID(b.Start), Date: at.Date, Hours: at.Time, Tracking: tracked(b.Tracking)}, nil
 }
 
 // starts returns the hours a names that can be opened now, in order, or the
