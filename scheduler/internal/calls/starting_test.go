@@ -219,7 +219,7 @@ func TestStartingRunsBeginAndStop(t *testing.T) {
 }
 
 func TestStartingRun(t *testing.T) {
-	// R-CEMZ-LTOU
+	// R-HUSL-AFKJ
 	t.Run("each once, in turn", func(t *testing.T) {
 		w := newWorld(t)
 		w.start()
@@ -670,7 +670,7 @@ func TestStartingEmailWhileGmailRefuses(t *testing.T) {
 		w.wantGoogle("once Gmail takes another", calls.GoogleWorking)
 	})
 	t.Run("begun by a queued email", func(t *testing.T) {
-		// R-CEMZ-LTOU
+		// R-HUSL-AFKJ
 		w := newWorld(t)
 		w.start()
 		w.soon(thursday, "a@example.com")
