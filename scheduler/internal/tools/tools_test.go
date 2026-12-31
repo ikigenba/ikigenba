@@ -21,7 +21,7 @@ func at(day, hour int) time.Time { return time.Date(2027, 1, day, hour+6, 0, 0, 
 
 var week = []tools.Day{"monday", "tuesday", "wednesday", "thursday", "friday"}
 
-// R-KOED-NXY4 R-KPMA-1POT
+// R-KOED-NXY4
 func TestRegisteredTools(t *testing.T) {
 	func(func(*mcp.Server, tools.Config)) {}(tools.Register)
 	_ = tools.Config(struct {
@@ -59,7 +59,6 @@ func TestRegisteredTools(t *testing.T) {
 	}
 }
 
-// R-KQU6-FHFI
 func TestRefusalWords(t *testing.T) {
 	same(t, []string{tools.RefusalNotOwner, tools.RefusalInvalid, tools.RefusalNotFound, tools.RefusalUnavailable},
 		[]string{"not_owner", "invalid", "not_found", "unavailable"})
@@ -70,7 +69,7 @@ func TestRefusalWords(t *testing.T) {
 	}
 }
 
-// R-DZ4Z-DB7W R-KPMA-1POT
+// R-DZ4Z-DB7W
 func TestArguments(t *testing.T) {
 	_ = tools.NoArgs(struct{}{})
 	_ = tools.TimesArgs(struct {
@@ -316,7 +315,6 @@ func TestChangesRefuse(t *testing.T) {
 	}
 }
 
-// R-UJHY-6J87
 func TestOpenAndClose(t *testing.T) {
 	// Monday, 10 AM in the owner's zone; the clocks change on Sunday 2027-03-14.
 	r := newRig(t, time.Date(2027, 3, 8, 16, 0, 0, 0, time.UTC))

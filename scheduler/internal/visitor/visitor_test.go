@@ -483,7 +483,6 @@ func (f *fixture) got(w *httptest.ResponseRecorder, start time.Time, name string
 	return b
 }
 
-// R-Z1TJ-AKEB
 func TestHoldAnswers(t *testing.T) {
 	f := newFixture(t)
 	first, second, third := january(4), january(5), january(6)
@@ -507,7 +506,6 @@ func TestHoldAnswers(t *testing.T) {
 	f.got(f.post(holdPath, person(second, "Lee").with("fix", kim.Fix)), second, "Lee")
 }
 
-// R-Z1TJ-AKEB
 func TestACorrectionKeepsItsHourAfterMidnight(t *testing.T) {
 	f := newFixture(t)
 	f.setClock(at(2027, time.January, 2, 23))
@@ -684,7 +682,7 @@ func TestOneHourForAnAddress(t *testing.T) {
 	f.got(f.asks(january(7), "Dana"), january(7), "Dana")
 }
 
-// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP R-Z1TJ-AKEB
+// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP
 func TestRequestsPerHour(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 3 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)
@@ -740,7 +738,7 @@ func TestARequestPastTheDaysEmailsIsNotCounted(t *testing.T) {
 	f.got(f.asks(second, "Sam", from(here)), second, "Sam")
 }
 
-// R-IR6F-NGJD R-Z1TJ-AKEB
+// R-IR6F-NGJD
 func TestStandingHolds(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.MaxHolds = 2 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)
@@ -764,7 +762,7 @@ func TestStandingHolds(t *testing.T) {
 	f.got(f.asks(fourth, "Pat"), fourth, "Pat")
 }
 
-// R-AEO6-L52I R-Z1TJ-AKEB
+// R-AEO6-L52I
 func TestEmailsPerDay(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.EmailsPerDay = 5 }).start()
 	first, second, third := january(4), january(5), january(6)

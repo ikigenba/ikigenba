@@ -165,7 +165,7 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7 R-LM7Z-NMCW
+// R-LL03-9UM7
 func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
 	r := newRig(t)
 	wrong := []struct{ name, value string }{

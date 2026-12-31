@@ -222,7 +222,6 @@ func TestTakenAnswer(t *testing.T) {
 	f.want(f.asks(first, "Dana"), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-// R-YZDQ-J0WX
 func TestDetails(t *testing.T) {
 	f := newFixture(t)
 	open := january(4)

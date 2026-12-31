@@ -165,7 +165,6 @@ func TestAcceptedValues(t *testing.T) {
 	}
 }
 
-// R-QL9S-YD1R
 func TestValidEmail(t *testing.T) {
 	// A long address in labels of 63 bytes or fewer, padded to an exact length.
 	long := func(n int) string {

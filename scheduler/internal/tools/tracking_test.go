@@ -105,7 +105,7 @@ func (r *rig) trackings(t *testing.T) map[string]*tools.Tracking {
 	return all
 }
 
-// R-NZAS-UYLV R-UEMC-NG9F R-UKPU-KAYW
+// R-UEMC-NG9F R-UKPU-KAYW
 func TestTrackingAnswers(t *testing.T) {
 	same(t, []string{tools.TrackingKnown, tools.TrackingUnknown, tools.TrackingUnavailable}, []string{"known", "unknown", "unavailable"})
 	r, c := newTracked(t)

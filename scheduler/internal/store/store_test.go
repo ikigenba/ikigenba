@@ -238,7 +238,7 @@ func TestIsSecret(t *testing.T) {
 	}
 }
 
-// R-AB0H-FTUF: each secret spells 16 of the bytes the random source gave, and
+// each secret spells 16 of the bytes the random source gave, and
 // no byte serves two of them.
 func TestSecrets(t *testing.T) {
 	f := newFixture(t)

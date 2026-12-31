@@ -295,7 +295,6 @@ func TestWhatCampaignsIsNotTold(t *testing.T) {
 }
 
 func TestTellingUntilCampaignsAnswers(t *testing.T) {
-	// R-2BOJ-PAWN
 	for name, answer := range map[string]reply{"fails": fails, "has its answer lost": cut} {
 		t.Run("campaigns "+name, func(t *testing.T) {
 			w := newWorld(t)
@@ -325,7 +324,6 @@ func TestTellingUntilCampaignsAnswers(t *testing.T) {
 }
 
 func TestTellingOfAMoveTakenBack(t *testing.T) {
-	// R-2BOJ-PAWN
 	// Each case has campaigns answer about first, and then take the move to away
 	// with an answer that never arrives whole. moves returns how many tellings
 	// that took.
@@ -385,7 +383,6 @@ func TestTellingOfAMoveTakenBack(t *testing.T) {
 }
 
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
-	// R-2BOJ-PAWN
 	w := newWorld(t)
 	c := w.withCampaigns(knows)
 	gate := newGate(t)

@@ -301,7 +301,6 @@ func TestWorkTheStoreFails(t *testing.T) {
 }
 
 func TestEmailsThatLoseTheirPoint(t *testing.T) {
-	// R-ZLV7-HTH0
 	// call stores one none of whose emails wait.
 	call := func(w *world) store.Booking {
 		b := w.scheduled(thursday, "dana@example.com")
@@ -451,7 +450,6 @@ func TestReminder(t *testing.T) {
 }
 
 func TestNotSent(t *testing.T) {
-	// R-ZT6L-SFX6
 	for name, c := range map[string]struct {
 		again   bool // it is the scheduled email sent again that fails
 		failure verdict
@@ -605,7 +603,6 @@ func TestEventsAreRemoved(t *testing.T) {
 }
 
 func TestWhomARemovalTells(t *testing.T) {
-	// R-KFLJ-PZQU
 	for name, moved := range map[string]time.Time{"at its time": thursday, "moved ahead": hourAfter(-5), "moved back": hourAfter(48)} {
 		t.Run("an event "+name, func(t *testing.T) {
 			w := newWorld(t)
@@ -763,7 +760,6 @@ func TestTheOwnerIsToldOfMoves(t *testing.T) {
 }
 
 func TestEventsBlockHours(t *testing.T) {
-	// R-Z78E-WKKO
 	w := newWorld(t)
 	at := func(h, m int) time.Time { return time.Date(2027, 1, 7, h, m, 0, 0, chicago()) }
 	nine, ten, eleven := at(9, 0), at(10, 0), at(11, 0)
@@ -814,7 +810,6 @@ func TestEventsBlockHours(t *testing.T) {
 }
 
 func TestGoogle(t *testing.T) {
-	// R-E934-7RRF
 	// visit has a visitor ask for an hour that is blocked, so that it makes one
 	// calendar contact and nothing else.
 	visit := func(w *world) {

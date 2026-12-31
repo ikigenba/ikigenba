@@ -153,8 +153,6 @@ func TestAt(t *testing.T) {
 }
 
 // The other tests use the other functions and methods the requirement declares.
-//
-// R-1WPM-YBMN
 func TestTomorrowAndEnds(t *testing.T) {
 	end := utc(1, 5, 6, 30)
 	for _, tc := range []struct {
