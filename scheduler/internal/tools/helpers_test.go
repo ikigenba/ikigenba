@@ -2,19 +2,14 @@ package tools_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -33,17 +28,14 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 )
 
-const (
-	account = "account@example.com"
-	token   = "made-up-access-token"
-)
+const account = "account@example.com"
 
 // morning is Monday 2027-01-04, 8 AM in the owner's zone.
 var morning = time.Date(2027, 1, 4, 14, 0, 0, 0, time.UTC)
 
 var (
 	owner = identity.Caller{UserID: "user-owner", Email: "owner@example.com", RequestID: "request-owner"}
-	// acted is the account the scheduler acts as in Google, no owner here.
+	// acted is the account the scheduler acts as in Google, not the owner.
 	acted = identity.Caller{UserID: "user-account", Email: account, RequestID: "request-account"}
 )
 
@@ -89,98 +81,55 @@ var private = sync.OnceValue(func() *rsa.PrivateKey {
 	return key
 })
 
-// signed says whether a token request carries a statement made with the test's
-// key for the account.
-func signed(body []byte) bool {
-	form, err := url.ParseQuery(string(body))
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(form.Get("assertion"), ".")
-	if len(parts) != 3 {
-		return false
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
-	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
-	var who struct{ Sub string }
-	return rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) == nil &&
-		json.Unmarshal(claims, &who) == nil && who.Sub == account
-}
-
-// reply is an answer of the fake Google's.
+// reply is an answer of a fake's.
 type reply struct {
 	status int
 	body   string
 }
 
-// fakeGoogle answers nothing until it is connected. Then it gives a token and
-// lists an empty calendar, but for the operations it is told to answer
-// otherwise.
+// refusing is the calendar's refusal of the scheduler.
+var refusing = reply{http.StatusForbidden, `{"error":{"errors":[{"reason":"madeUpReason"}],"message":"made-up words"}}`}
+
+// fakeGoogle gives a token and answers what is asked of the calendar by
+// calendar, and until that is set gives no answer at all.
 type fakeGoogle struct {
-	mu        sync.Mutex
-	connected bool
-	told      map[string]reply
+	mu       sync.Mutex
+	calendar reply
 }
 
-func (g *fakeGoogle) connect(told map[string]reply) {
+func (g *fakeGoogle) connect(calendar reply) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.connected, g.told = true, told
+	g.calendar = calendar
 }
 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
-	var body []byte
 	if r.Body != nil {
-		var err error
-		body, err = io.ReadAll(r.Body)
 		_ = r.Body.Close()
-		if err != nil {
-			return nil, err
-		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.connected {
+	out := g.calendar
+	if out.status == 0 {
 		return nil, errors.New("no answer from the fake")
 	}
-	operation := "events.list"
 	if r.URL.String() == google.AccessURL {
-		operation = "token"
-	}
-	out, told := g.told[operation]
-	switch {
-	case told:
-	case operation == "token" && signed(body):
-		out = reply{http.StatusOK, `{"access_token":"` + token + `","expires_in":3600}`}
-	case operation == "events.list" && r.Header.Get("Authorization") == "Bearer "+token && strings.HasPrefix(r.URL.String(), google.CalendarURL+"/calendars/primary/events?"):
-		out = reply{http.StatusOK, `{"items":[]}`}
-	default:
-		out = reply{http.StatusBadRequest, `{}`}
+		out = reply{http.StatusOK, `{"access_token":"made-up-access-token","expires_in":3600}`}
 	}
 	return &http.Response{StatusCode: out.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(out.body)), Request: r}, nil
 }
 
 type rig struct {
-	clock    *clock
-	db       *db.DB
-	store    *store.Store
-	google   *fakeGoogle
-	engine   *calls.Engine
-	writer   *telemetry.Writer
-	capture  *telemetry.Capture
-	settings settings.Settings
+	clock   *clock
+	db      *db.DB
+	store   *store.Store
+	google  *fakeGoogle
+	engine  *calls.Engine
+	writer  *telemetry.Writer
+	capture *telemetry.Capture
 	// passed receives once for each background pass that ended.
 	passed chan struct{}
 	client *mcp.Client
-}
-
-// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
-// link.
-func atOnce(time.Duration) <-chan time.Time {
-	over := make(chan time.Time, 1)
-	over <- time.Time{}
-	return over
 }
 
 // newRig builds one with no campaigns, unless an option gives the engine one.
@@ -189,29 +138,28 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 	t.Setenv(services.Variable, "")
 	r := &rig{
 		clock: &clock{at: at}, google: &fakeGoogle{}, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8),
-		settings: settings.Settings{
-			DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
-			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
-			FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
-			GoogleAccount: account, NoticeDays: 2,
-			RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
-		},
 	}
-	random := &counting{}
+	set := settings.Settings{
+		DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
+		MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17,
+		FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
+		GoogleAccount: account, NoticeDays: 2,
+		RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
+	}
 	var err error
 	r.db, err = db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: r.clock.now, Stderr: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: r.capture, Stderr: io.Discard, Now: r.clock.now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
-	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: random, Notice: r.settings.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
+	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: &counting{}, Notice: set.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
 	cfg := calls.Config{
 		Store: r.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: r.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: r.writer, Now: r.clock.now, After: atOnce,
+			Account: account, Telemetry: r.writer, Now: r.clock.now,
 		}),
-		Settings: r.settings, Telemetry: r.writer, Now: r.clock.now,
+		Settings: set, Telemetry: r.writer, Now: r.clock.now,
 		After: func(d time.Duration) <-chan time.Time {
 			if d == calls.StartingEvery {
 				return nil
@@ -234,7 +182,7 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 		}
 	})
 	srv := mcp.NewServer(mcp.ServerConfig{Name: "scheduler", Version: "test", Telemetry: r.writer})
-	tools.Register(srv, tools.Config{Calls: r.engine, Settings: r.settings, Now: r.clock.now})
+	tools.Register(srv, tools.Config{Calls: r.engine, Settings: set, Now: r.clock.now})
 	h := httptest.NewServer(identity.Require(srv))
 	t.Cleanup(h.Close)
 	r.client = mcp.NewClient(mcp.ClientConfig{Endpoint: h.URL, HTTPClient: h.Client(), Name: "tests", Version: "test"})
@@ -250,17 +198,33 @@ func encode(t *testing.T, v any) string {
 	return string(b)
 }
 
+// pass starts the engine and waits for its first pass, in which the calendar
+// answers so.
+func (r *rig) pass(t *testing.T, calendar reply) {
+	t.Helper()
+	r.google.connect(calendar)
+	r.engine.Start(context.Background())
+	select {
+	case <-r.passed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no pass ended")
+	}
+}
+
 func (r *rig) call(t *testing.T, c identity.Caller, name string, args any) mcp.Result {
 	t.Helper()
-	result, err := r.client.CallTool(context.Background(), c, name, json.RawMessage(encode(t, args)))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, err := r.client.CallTool(ctx, c, name, json.RawMessage(encode(t, args)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return result
 }
 
-// answered returns the structured answer of a call that is not refused.
-func (r *rig) answered(t *testing.T, name string, args any) string {
+// raw returns the answer of a call of the owner's that is not refused, as it is
+// spelled.
+func raw(t *testing.T, r *rig, name string, args any) string {
 	t.Helper()
 	result := r.call(t, owner, name, args)
 	var wire struct {
@@ -278,7 +242,7 @@ func (r *rig) answered(t *testing.T, name string, args any) string {
 func answer[T any](t *testing.T, r *rig, name string, args any) T {
 	t.Helper()
 	var out T
-	if err := json.Unmarshal([]byte(r.answered(t, name, args)), &out); err != nil {
+	if err := json.Unmarshal([]byte(raw(t, r, name, args)), &out); err != nil {
 		t.Fatal(err)
 	}
 	return out
@@ -309,10 +273,11 @@ func content(t *testing.T, result mcp.Result) string {
 	return encode(t, members)
 }
 
+// same compares two values by their JSON.
 func same(t *testing.T, got, want any) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got  %+v\nwant %+v", got, want)
+	if g, w := encode(t, got), encode(t, want); g != w {
+		t.Fatalf("got  %s\nwant %s", g, w)
 	}
 }
 
@@ -323,24 +288,35 @@ func (r *rig) open(t *testing.T, starts ...time.Time) {
 	}
 }
 
-// hold records a hold of an opened hour as a visitor's request does.
-func (r *rig) hold(t *testing.T, start time.Time, name string) store.Booking {
+// hold records a hold of an opened hour as a request does, of a visitor who
+// came with that tracking code, if any.
+func (r *rig) hold(t *testing.T, start time.Time, name, code string) store.Booking {
 	t.Helper()
 	r.open(t, start)
-	b, err := r.store.Hold(context.Background(), store.Request{Start: start, Name: name, Email: name + "@visitor.example.com", Phone: "218-555-0142", Note: "about " + name, Zone: "America/Denver"})
+	b, err := r.store.Hold(context.Background(), store.Request{Start: start, Name: name, Email: name + "@visitor.example.com", Phone: "218-555-0142", Note: "about " + name, Zone: "America/Denver", Tracking: code})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
 
-func (r *rig) schedule(t *testing.T, start time.Time, name string) store.Booking {
+func (r *rig) schedule(t *testing.T, start time.Time, name, code string) store.Booking {
 	t.Helper()
-	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name).ID, "")
+	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name, code).ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// state returns the state a booking has in the store.
+func (r *rig) state(t *testing.T, b store.Booking) string {
+	t.Helper()
+	b, err := r.store.ByID(context.Background(), b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.State
 }
 
 // unsent has Google refuse for good the email with a call's link. The emails
@@ -362,19 +338,4 @@ func (r *rig) unsent(t *testing.T, b store.Booking) {
 			t.Fatal(err)
 		}
 	}
-}
-
-// events returns the recorded events of one name.
-func (r *rig) events(t *testing.T, name string) []telemetry.Attrs {
-	t.Helper()
-	if err := r.writer.Flush(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	var out []telemetry.Attrs
-	for _, e := range r.capture.Events() {
-		if e.Name == name {
-			out = append(out, e.Attrs)
-		}
-	}
-	return out
 }
