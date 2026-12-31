@@ -11,7 +11,8 @@
      sent to). */}}
 {{define "email"}}<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"></head>
+<head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body>
 {{range .Paragraphs}}<p>{{range $i, $line := .}}{{if $i}}<br>
 {{end}}{{range $line}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}{{end}}</p>
