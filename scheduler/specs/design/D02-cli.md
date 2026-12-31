@@ -1,14 +1,22 @@
 # D02-cli
 
-scheduler as a command. No arguments means serve (`D03-serve`). `--version` prints the display string, `manifest` the manifest, `--help` the usage text, and `db status` what appkit's `db.Status` reports of the database's migrations. Anything else is a usage error. Arguments are checked before anything else, so a command needs no socket and no setting. It is sessions' `D02-cli` unchanged in behaviour.
+scheduler as a command: what `cli.Run` does with the arguments of a `cli.Process`. With no arguments it serves, and everything from there is `D03-serve`. The commands are for the operator and for the platform's tools: `--version` prints the release identity, `manifest` the deployment manifest that `D12-on-a-space` declares, `--help` the help text, and `db status` which migrations the database has had and which are pending.
+
+The release identity comes from the host, through appkit, and is not built into the binary. A binary run where the host gave none prints an empty line and still succeeds, so a missing identity is visible and breaks nothing.
+
+`db status` only looks. What it prints is appkit's report, passed on unchanged, so scheduler states nothing about its lines. Before the first start there is no database: every migration is then pending, and the command creates none.
+
+Anything else is a usage error. The diagnostic names the first argument scheduler does not take. `db` alone is refused as itself, because it is no command without its second word; an argument after a whole command is refused whatever it says. The message calls an argument that begins with `-` an option and any other a command, and the detail points to `--help`; the help text itself never goes to the standard error. The words are copy.
+
+A command needs no setting and no socket, so it works on a host where scheduler is not configured yet, or whose settings are wrong, which is when an operator needs it. It changes and creates no database and adds nothing to the trail.
+
+The three exit codes tell a caller's mistake from trouble on the host: 2 for arguments or settings that are wrong or a socket not passed in as it should be, 1 for a socket passed in that can't be taken, a database that can't be opened or read, or a server that failed, 0 for success.
+
+The arguments are the only outside input here. No command has more than two, the operating system bounds their length, and a refused one is repeated whole. The report of `db status` has one line per migration, those scheduler carries and any the database records besides, so it grows with releases and not with calls.
 
 ## REQUIREMENTS
 
-- R-G4ZU-EOL2: The `internal/cli` package MUST export the untyped integer constants `ExitSuccess = 0`, `ExitServerFailed = 1` and `ExitUsage = 2`, and every call of `Run` MUST return one of them.
-- R-G67Q-SGBR: The `internal/cli` package MUST export the string constant `Usage`, a non-empty copy constant whose last byte is a newline: the help text.
-- R-G7FN-682G: The `internal/cli` package MUST export the string constant `Manifest`, whose value `D12-on-a-space` states, and the contents of `manifest.toml` in the root package's `Etc()` MUST be exactly its bytes.
+- R-14YV-0QWQ: The `internal/cli` package MUST export the untyped integer constants `ExitSuccess = 0`, `ExitServerFailed = 1` and `ExitUsage = 2`, and the string constant `Usage`, the help text, a non-empty copy constant whose last byte is a newline.
 - R-G8NJ-JZT5: When `Args` is exactly `["--version"]`, `["manifest"]` or `["--help"]`, `Run` MUST write exactly `p.Version + "\n"`, `Manifest` or `Usage` to `Stdout`, nothing to `Stderr`, and return `ExitSuccess`.
-- R-G9VF-XRJU: When `Args` is exactly `["db", "status"]`, `Run` MUST write to `Stdout` exactly what appkit's `db.Status` writes for the path `state/scheduler.db` under `Dir` and the root package's `Migrations()`, and return `ExitSuccess`; and when that call returns an error `err`, MUST write exactly `"scheduler: "`, `err.Error()` with each newline replaced by a space, and a newline to `Stderr` in one write and return `ExitServerFailed`.
-- R-GB3C-BJAJ: `Run` MUST treat any other non-empty `Args` as a usage error whose offending argument `a` is `Args[0]` when that is none of `--version`, `manifest`, `--help` and `db` or when `Args` is exactly `["db"]`, `Args[2]` when `Args` begins `db status`, and `Args[1]` otherwise; and MUST write exactly `"scheduler: unknown option '" + a + "'\n\nsee 'scheduler --help' for usage\n"` when `a` begins with `-`, and the same with `command` in place of `option` when not, to `Stderr` in one write, nothing to `Stdout`, and return `ExitUsage`.
-- R-GDJ5-32RX: When `Args` is not empty, `Run` MUST call none of `LookupEnv`, `Unsetenv`, `Inherit`, `Now`, `Sleep`, `After`, `MCP`, `Rand`'s `Read` and `Sink`'s `Deliver`, and MUST leave an empty `Dir` empty.
-- R-GER1-GUIM: Run with no socket passed in, the `scheduler` binary MUST write to its standard output exactly the display string (`D01-layout-and-run-seam`) and a newline for `--version`, one empty line when neither identity variable is set, and exactly `cli.Manifest` for `manifest`, exiting 0 each time; and for `bogus` MUST write nothing there, exactly `"scheduler: unknown command 'bogus'\n\nsee 'scheduler --help' for usage\n"` to its standard error, and exit 2.
+- R-166R-EINF: When `Args` is exactly `["db", "status"]`, `Run` MUST write to `Stdout` exactly what appkit's `db.Status` writes for `state/scheduler.db` under `Dir` and the root package's `Migrations()`, and return `ExitSuccess` with nothing on `Stderr`, or, when that returns an error, write `scheduler: ` and its text on one line, newlines as spaces, to `Stderr` and return `ExitServerFailed`.
+- R-17EN-SAE4: On any `Args` but none, `--version`, `manifest`, `--help` and `db status`, `Run` MUST write to `Stderr` `scheduler: `, a message that holds as given the first argument it does not take, which is `db` when that stands alone, an empty line and further detail that does not hold `Usage`, write nothing to `Stdout`, and return `ExitUsage`.
