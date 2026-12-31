@@ -17,6 +17,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
 
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
@@ -195,7 +196,7 @@ func (w *world) call(start time.Time, email string) store.Booking {
 	w.must(err)
 	_, err = w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "")
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "", false)
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b
@@ -320,94 +321,190 @@ func TestWhatCampaignsIsNotTold(t *testing.T) {
 	}
 }
 
+// changes are what becomes of a call that campaigns is to be told of. Each has it
+// happen to b, a hold for scheduled and a call campaigns was told of otherwise,
+// and has want tell of it.
+var changes = map[string]func(w *world, b store.Booking, want *told){
+	"scheduled": func(w *world, b store.Booking, _ *told) { w.confirm(b) },
+	"moved": func(w *world, b store.Booking, want *told) {
+		w.google.move(b.ID, hourAfter(3))
+		w.pass()
+		want.Start = spelled(hourAfter(3))
+	},
+	"cancelled": func(w *world, b store.Booking, want *told) {
+		cancels["by the visitor"](w, b)
+		cancelled := spelled(w.clock.Now())
+		want.Cancelled = &cancelled
+	},
+}
+
+// before has the engine run, and a booking be what that change happens to. It
+// returns the booking and what campaigns was told of it, or would have been.
+func (w *world) before(c *fakeCampaigns, change string) (store.Booking, told) {
+	w.t.Helper()
+	w.start()
+	b := w.with(thursday, "dana@example.com", tracking, "")
+	if change != "scheduled" {
+		w.confirm(b)
+		c.await(b.ID, 1)
+	}
+	w.rounds(c)
+	return b, told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(w.clock.Now())}
+}
+
+// toldAtPasses checks that each of n passes tells of the call as want.
+func (w *world) toldAtPasses(c *fakeCampaigns, n int, want told) {
+	w.t.Helper()
+	for range n {
+		seen := len(c.of(want.Call))
+		w.clock.advance(calls.Every)
+		w.pass()
+		wantEqual(w.t, "told at a pass", c.await(want.Call, seen+1)[seen], want)
+	}
+}
+
 func TestTellingUntilCampaignsAnswers(t *testing.T) {
-	// Campaigns gives answer until, in the end, it gives settles.
-	for name, tc := range map[string]struct{ answer, settles reply }{
-		"fails":               {fails, knows},
-		"has its answer lost": {cut, knowsNot},
-	} {
-		for what, change := range map[string]func(w *world, b store.Booking, want *told){
-			"scheduled": func(w *world, b store.Booking, _ *told) { w.confirm(b) },
-			"moved": func(w *world, b store.Booking, want *told) {
-				w.google.move(b.ID, hourAfter(3))
-				w.pass()
-				want.Start = spelled(hourAfter(3))
-			},
-			"cancelled": func(w *world, b store.Booking, want *told) {
-				cancels["by the visitor"](w, b)
-				cancelled := spelled(monday)
-				want.Cancelled = &cancelled
-			},
-		} {
+	// R-KCXW-PZZY
+	for name, answer := range map[string]reply{"fails": fails, "has its answer lost": cut} {
+		for what, change := range changes {
 			t.Run("campaigns "+name+" about a call "+what, func(t *testing.T) {
 				w := newWorld(t)
 				c := w.withCampaigns(knows)
-				w.start()
-				b := w.with(thursday, "dana@example.com", tracking, "")
-				if what != "scheduled" {
-					w.confirm(b)
-				}
-				w.rounds(c)
+				b, want := w.before(c, what)
 				n := len(c.of(b.ID))
-				want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
-				// inHand has a pass tell of the call and campaigns hold its answer.
-				inHand := func() *gate {
-					t.Helper()
-					gate := c.holds(tc.settles)
-					w.pass()
-					gate.wait(t)
-					n = len(c.of(b.ID))
-					return gate
-				}
-				// tried has three passes tell of the call, the first begun before.
-				tried := func() {
-					t.Helper()
-					for i := range 3 {
-						if i > 0 {
-							w.pass()
-						}
-						n++
-						wantEqual(t, "told at a pass", c.await(b.ID, n)[n-1], want)
-					}
-				}
-				restart := func() {
-					t.Helper()
-					w.engine.Stop(t.Context())
-					w.engine = w.newEngine()
-					w.start()
-				}
-				c.answers(tc.answer)
+				c.answers(answer)
 				change(w, b, &want)
-				tried()
-				inHand()
+				wantEqual(t, "told of the change", c.await(b.ID, n+1)[n], want)
+				w.toldAtPasses(c, 10, want)
+				w.google.fail(opList, 503)
+				w.toldAtPasses(c, 3, want)
+				w.google.on(opList, nil)
+				w.clock.set(hourAfter(4)) // which is past the call, moved or not
+				w.toldAtPasses(c, 3, want)
+			})
+		}
+	}
+}
 
-				// It goes on after a restart and after the call. As campaigns has the
-				// call in hand, the stop leaves no telling that is yet to reach it.
-				w.clock.set(hourAfter(48))
-				c.answers(tc.answer)
-				restart()
-				tried()
+func TestTellingAfterARestart(t *testing.T) {
+	// R-KE5T-3RQN
+	for what, change := range changes {
+		t.Run("a call "+what, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.withCampaigns(knows)
+			b, want := w.before(c, what)
+			n := len(c.of(b.ID))
+			c.answers(fails)
+			change(w, b, &want)
+			c.await(b.ID, n+1)
 
-				// Whether the answer never comes or settles the call, the other is
-				// told in the same telling run.
-				inHand()
-				others := len(c.of(c.stuck))
-				c.expire()
-				c.await(c.stuck, others+1)
-				gate := inHand()
-				others = len(c.of(c.stuck))
-				gate.release()
-				c.await(c.stuck, others+1)
+			// As campaigns has the call in hand, the stop leaves no telling that
+			// is yet to reach it.
+			gate := c.holds(knows)
+			w.pass()
+			gate.wait(t)
+			w.engine.Stop(t.Context())
+			n = len(c.of(b.ID))
+			c.answers(knows)
+			w.google.fail(opList, 503) // whether that pass can read the calendar or not
+			w.engine = w.newEngine()
+			w.start()
+			wantEqual(t, "told by the first pass", c.await(b.ID, n+1)[n], want)
+		})
+	}
+}
+
+func TestTellingAfterTheCall(t *testing.T) {
+	// R-KFDP-HJHC
+	for _, what := range []string{"scheduled", "moved"} {
+		t.Run("a call "+what, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.withCampaigns(knows)
+			b, want := w.before(c, what)
+			n := len(c.of(b.ID))
+			c.answers(fails)
+			changes[what](w, b, &want)
+			c.await(b.ID, n+1)
+			for _, after := range []int{4, 30 * 24} { // hours from the call's first start
+				w.clock.set(hourAfter(after))
+				w.toldAtPasses(c, 5, want)
+			}
+		})
+	}
+}
+
+func TestTellingOfTheOtherCalls(t *testing.T) {
+	// R-WB6C-Z75Z
+	// Campaigns never has a usable answer about any of these.
+	three := func(w *world) (ids []string) {
+		for n := range 3 {
+			ids = append(ids, w.call(hourAfter(n), string(rune('p'+n))+"@example.com").ID)
+		}
+		return ids
+	}
+	for name, answer := range map[string]reply{"fails": fails, "has its answers lost": cut} {
+		t.Run("campaigns "+name, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.withCampaigns(answer)
+			ids := append(three(w), c.stuck)
+			w.start()
+			for n := range 3 {
+				if n > 0 {
+					w.pass()
+				}
+				for _, id := range ids {
+					c.await(id, n+1)
+				}
+			}
+		})
+	}
+	t.Run("campaigns never answers", func(t *testing.T) {
+		w := newWorld(t)
+		c := w.withCampaigns(knows)
+		ids := append(three(w), c.stuck)
+		gate := c.holds(knows)
+		w.start()
+		for range 3 {
+			gate.wait(t)
+			c.expire()
+		}
+		for _, id := range ids {
+			c.await(id, 1)
+		}
+	})
+}
+
+func TestTellingEndsWithAnAnswer(t *testing.T) {
+	// R-WDM5-QQND
+	for name, answer := range map[string]reply{"knows the code": knows, "does not": knowsNot} {
+		for what, change := range changes {
+			t.Run("campaigns "+name+" of a call "+what, func(t *testing.T) {
+				w := newWorld(t)
+				c := w.withCampaigns(knows)
+				b, want := w.before(c, what)
+				n := len(c.of(b.ID))
+				c.answers(answer)
+				change(w, b, &want)
+				c.await(b.ID, n+1)
 				w.rounds(c)
-				restart()
+				w.engine.Stop(t.Context())
+				w.engine = w.newEngine()
+				w.start()
 				w.rounds(c)
-				wantEqual(t, "told until it was answered", c.of(b.ID)[n-1:], []told{want})
+				wantEqual(t, "told until it was answered", c.of(b.ID)[n:], []told{want})
+				if what == "moved" { // which the call has yet to follow
+					w.clock.advance(calls.MoveAfter)
+					w.rounds(c)
+					wantEqual(t, "its start", spelled(w.booking(b.ID).Start), want.Start)
+					wantEqual(t, "told once the call has followed", c.of(b.ID)[n:], []told{want})
+				}
 			})
 		}
 	}
 }
 
 func TestTellingOfAMoveTakenBack(t *testing.T) {
+	// R-TQIG-GTEX
 	// Each case has campaigns answer about first, and then take the move to away
 	// with an answer that never arrives whole. moves returns how many tellings
 	// that took.
@@ -462,18 +559,35 @@ func TestTellingOfAMoveTakenBack(t *testing.T) {
 }
 
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
-	w := newWorld(t)
-	c := w.withCampaigns(knows)
-	gate := c.holds(knows)
-	b := w.call(thursday, "dana@example.com")
-	w.start()
-	gate.wait(t)
-	cancels["by the owner"](w, b)
-	gate.release()
-	w.rounds(c)
-	seen := c.of(b.ID)
-	if len(seen) != 2 || seen[0].Cancelled != nil || seen[1].Cancelled == nil {
-		t.Errorf("told %+v, want the call and then its cancellation", seen)
+	// R-GS5I-CXZ9
+	again := map[string]func(w *world, b store.Booking, want *told){
+		"moved": changes["moved"],
+		"moved, then cancelled": func(w *world, b store.Booking, want *told) {
+			changes["moved"](w, b, want)
+			changes["cancelled"](w, b, want)
+		},
+	}
+	for name, cancel := range cancels {
+		again["cancelled "+name] = func(w *world, b store.Booking, want *told) {
+			cancel(w, b)
+			cancelled := spelled(w.clock.Now())
+			want.Cancelled = &cancelled
+		}
+	}
+	for name, change := range again {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.withCampaigns(knows)
+			gate := c.holds(knows)
+			b := w.call(thursday, "dana@example.com")
+			want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
+			w.start()
+			gate.wait(t)
+			w.clock.advance(time.Minute)
+			change(w, b, &want)
+			gate.release()
+			wantEqual(t, "told again", c.await(b.ID, 2)[1], want)
+		})
 	}
 }
 

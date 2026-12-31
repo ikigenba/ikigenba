@@ -14,7 +14,7 @@ func TestEmbeddedFiles(t *testing.T) {
 		"InterVariable.woff2", "OFL.txt", "scheduler.css",
 		"layout.html", "not-owner.html", "notfound.html", "owner.html", "went-wrong.html", "email-layout.html", "event.txt", "entry.txt",
 	}
-	for _, name := range []string{"cancelled", "confirm", "owner-cancelled", "owner-moved", "owner-scheduled", "reminder", "scheduled", "starting"} {
+	for _, name := range []string{"cancelled", "confirm", "moved", "owner-cancelled", "owner-scheduled", "reminder", "scheduled", "starting"} {
 		assets = append(assets, "email-"+name+".html", "email-"+name+".txt")
 	}
 	slices.Sort(assets)
@@ -29,6 +29,7 @@ func TestEmbeddedFiles(t *testing.T) {
 		{"migrations", scheduler.Migrations, []string{
 			"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql",
 			"0005_fix.sql", "0006_meet_link.sql", "0007_tracking.sql", "0008_starting_email.sql",
+			"0009_moved_at.sql",
 		}},
 	} {
 		entries, err := fs.ReadDir(tc.open(), ".")

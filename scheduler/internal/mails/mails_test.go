@@ -28,8 +28,8 @@ import (
 
 var (
 	now     = time.Date(2027, 1, 1, 15, 4, 5, 0, time.UTC)
-	visitor = []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled}
-	owner   = []string{store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled}
+	visitor = []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved, store.MailReminder, store.MailStarting, store.MailCancelled}
+	owner   = []string{store.MailOwnerScheduled, store.MailOwnerCancelled}
 )
 
 func ownersSettings() settings.Settings {
@@ -182,7 +182,7 @@ func TestConfirmEmail(t *testing.T) {
 	}
 }
 
-// R-VFPP-CUYN R-VI5I-4EG1 R-69UY-6L9R
+// R-VFPP-CUYN R-RIP8-YMEH R-69UY-6L9R
 func TestEmailsWithTheMeetLink(t *testing.T) {
 	s := ownersSettings()
 	for _, link := range []struct{ own, url, text string }{
@@ -207,6 +207,7 @@ func TestEmailsWithTheMeetLink(t *testing.T) {
 		scheduled["AppleURL"] = urls.SiteEntry(s.SiteURL, b.Link)
 		proves(t, store.MailScheduled, "email-scheduled", b, now, scheduled)
 		proves(t, store.MailAlready, "email-scheduled", b, now, scheduled)
+		proves(t, store.MailMoved, "email-moved", b, now, scheduled)
 	}
 }
 
@@ -229,7 +230,7 @@ func TestCancelledEmail(t *testing.T) {
 	})
 }
 
-// R-VFPP-CUYN R-XC4P-WDVQ
+// R-VFPP-CUYN R-RJX5-CE56
 func TestOwnerEmails(t *testing.T) {
 	b := booking()
 	zone := location(t, ownersSettings().TimeZone)
@@ -239,8 +240,6 @@ func TestOwnerEmails(t *testing.T) {
 	}
 	proves(t, store.MailOwnerScheduled, "email-owner-scheduled", b, now, data)
 	proves(t, store.MailOwnerCancelled, "email-owner-cancelled", b, now, data)
-	data["Moved"] = when.At(b.Moved, zone)
-	proves(t, store.MailOwnerMoved, "email-owner-moved", b, now, data)
 }
 
 // R-68N1-STJ2
@@ -263,7 +262,7 @@ func addressed(t *testing.T, m message, header, name, address string) {
 	}
 }
 
-// R-X4TB-LRFK R-X617-ZJ69
+// R-X4TB-LRFK R-RHHC-KUNS
 func TestAddresses(t *testing.T) {
 	s, b := ownersSettings(), booking()
 	for _, account := range []string{"account@example.com", s.OwnerEmail} {

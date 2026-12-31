@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved, coalesce(meet_url, ''), coalesce(tracking, '') FROM bookings "
+const selectBooking = "SELECT id, link, coalesce(fix, ''), start, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, moved, moved_at, coalesce(meet_url, ''), coalesce(tracking, '') FROM bookings "
 
 // byFix finds a booking by the secret that corrects it. One stored without it
 // has NULL there, which equals nothing.
@@ -27,8 +27,8 @@ const latestLast = "hold_ends, state, was_scheduled, taken, id"
 func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
 	var b Booking
 	var start, ends int64
-	var moved sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved, &b.MeetURL, &b.Tracking); err != nil {
+	var moved, movedAt sql.NullInt64
+	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &moved, &movedAt, &b.MeetURL, &b.Tracking); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
@@ -38,6 +38,9 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 	b.NotSent = b.State == Scheduled && b.NotSent
 	if moved.Valid {
 		b.Moved = instant(moved.Int64)
+		if movedAt.Valid {
+			b.MovedAt = instant(movedAt.Int64)
+		}
 	}
 	return b, nil
 }
@@ -87,6 +90,9 @@ func occupant(bookings []Booking) *Booking {
 	}
 	return last
 }
+
+// SameAddress reports whether two email addresses count as one person's.
+func SameAddress(a, b string) bool { return key(a) == key(b) }
 
 func key(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
@@ -177,9 +183,9 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if tracking == "" {
 			tracking = trackingCode(r.Tracking)
 		}
-		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, fix, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone, tracking)
-			VALUES (?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, nullif(?, ''))`,
-			id, link, secret, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone, tracking); err != nil {
+		if err := exec(ctx, tx, `INSERT INTO bookings (id, link, fix, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone, tracking, corrects)
+			VALUES (?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''))`,
+			id, link, secret, r.Start.UnixMilli(), Held, min(now+HoldFor.Milliseconds(), r.Start.UnixMilli()), r.Name, r.Email, key(r.Email), r.Phone, r.Note, r.Zone, tracking, fix.ID); err != nil {
 			return err
 		}
 		if err := s.emailStranger(ctx, tx, now, MailConfirm, id); err != nil {
@@ -194,8 +200,40 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 	return held, refusal
 }
 
+// replaced picks the bookings that a hold took the place of by one correction
+// after another, and that Google may still hold an event for.
+const replaced = `WITH RECURSIVE earlier (id) AS (
+		SELECT corrects FROM bookings WHERE id = ?
+		UNION SELECT bookings.corrects FROM bookings JOIN earlier ON bookings.id = earlier.id)
+	SELECT bookings.id FROM bookings JOIN earlier ON bookings.id = earlier.id WHERE bookings.event = 1`
+
+// Replaced returns the bookings that a hold took the place of by one correction
+// after another, and that Google may still hold an event for.
+func (s *Store) Replaced(ctx context.Context, id string) ([]string, error) {
+	var out []string
+	err := s.read(ctx, func(tx *sql.Tx, _ int64) error {
+		rows, err := tx.QueryContext(ctx, replaced, id)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var one string
+			if err := rows.Scan(&one); err != nil {
+				return err
+			}
+			out = append(out, one)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // available says whether an hour can be held, leaving out the hold replaced,
-// whose own hour is not too soon however near it is.
+// whose own hour is not too soon however near it is, and those it replaced.
 func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix Booking) error {
 	holds, err := count(ctx, tx, "SELECT count(*) FROM bookings WHERE live = 1 AND state = 'held' AND hold_ends > ? AND id <> ?", now, fix.ID)
 	if err != nil {
@@ -212,7 +250,7 @@ func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix
 	if opened == 0 || !kept && !s.cfg.Notice.Met(instant(start), instant(now)) {
 		return ErrTaken
 	}
-	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY "+latestLast, start)
+	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) AND id NOT IN ("+replaced+") ORDER BY "+latestLast, start, fix.ID)
 	if err != nil {
 		return err
 	}
@@ -302,8 +340,9 @@ func (s *Store) Unmark(ctx context.Context, id string) error {
 }
 
 // Schedule turns a booking still held into a call, with meetURL as its own Meet
-// link, empty for none, and tells both sides.
-func (s *Store) Schedule(ctx context.Context, id, meetURL string) (Booking, error) {
+// link, empty for none, and tells both sides, but for the visitor when sent says
+// that they were sent the scheduled email already.
+func (s *Store) Schedule(ctx context.Context, id, meetURL string, sent bool) (Booking, error) {
 	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Held {
 			return nil
@@ -312,8 +351,10 @@ func (s *Store) Schedule(ctx context.Context, id, meetURL string) (Booking, erro
 		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled', meet_url = ?, confirmed = ? WHERE id = ?", meetURL, now, id); err != nil {
 			return err
 		}
-		if err := queue(ctx, tx, now, MailScheduled, id); err != nil {
-			return err
+		if !sent {
+			if err := queue(ctx, tx, now, MailScheduled, id); err != nil {
+				return err
+			}
 		}
 		return queue(ctx, tx, now, MailOwnerScheduled, id)
 	})
@@ -357,12 +398,17 @@ func (s *Store) MarkTaken(ctx context.Context, id string) (Booking, error) {
 		if b.State != Held {
 			return nil
 		}
-		b.State, b.Taken = Cancelled, true
-		if err := cancel(ctx, tx, now, id); err != nil {
-			return err
-		}
-		return exec(ctx, tx, "UPDATE bookings SET taken = 1 WHERE id = ?", id)
+		return take(ctx, tx, now, b)
 	})
+}
+
+// take ends a hold because its time was taken.
+func take(ctx context.Context, tx *sql.Tx, now int64, b *Booking) error {
+	b.State, b.Taken = Cancelled, true
+	if err := cancel(ctx, tx, now, b.ID); err != nil {
+		return err
+	}
+	return exec(ctx, tx, "UPDATE bookings SET taken = 1 WHERE id = ?", b.ID)
 }
 
 // Marked returns the bookings Google may hold an event for, but the calls that
@@ -379,13 +425,14 @@ func (s *Store) Marked(ctx context.Context) ([]Booking, error) {
 	return out, nil
 }
 
-// Remind queues the one reminder of a call to come, and says whether it did. It
-// waits for a scheduled email still to be sent, but not for one Gmail refused.
+// Remind queues the one reminder of a call to come for the start it has, and
+// says whether it did. It waits for a scheduled email or one with a new time
+// still to be sent, but not for one Gmail refused.
 func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 	var reminded bool
 	err := s.write(ctx, func(tx *sql.Tx, now int64) error {
 		res, err := tx.ExecContext(ctx, `UPDATE bookings SET reminded = 1 WHERE id = ? AND state = 'scheduled' AND start > ? AND reminded = 0
-			AND (not_sent = 1 OR NOT EXISTS (SELECT 1 FROM mails WHERE kind = ? AND booking = bookings.id))`, id, now, MailScheduled)
+			AND NOT EXISTS (SELECT 1 FROM mails WHERE kind IN (?, ?) AND booking = bookings.id AND refused = 0)`, id, now, MailScheduled, MailMoved)
 		if err != nil {
 			return err
 		}
@@ -399,10 +446,12 @@ func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 	return reminded && err == nil, err
 }
 
-// Move records where the event of a call to come starts, and tells the owner
-// once of each start that is not the call's own. A new start is one campaigns
-// has not answered about, also when it is the one it last did: it may have taken
-// another since and its answer been lost.
+// Move records that the event of a call to come was found at start, the zero
+// time for one that has none. Only a start to come that is not the call's own is
+// a move, and MovedAt begins anew at each; anything else ends the move there was.
+// Where campaigns knows the call to be is then forgotten, also when the start is
+// the one it last answered about: it may have taken another since and its answer
+// been lost.
 func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
 		b, err := one(ctx, tx, now, "WHERE id = ?", id)
@@ -415,20 +464,70 @@ func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 		if b.State != Scheduled || !stands(b, now) {
 			return nil
 		}
-		moved := instant(start.UnixMilli())
-		if moved.Equal(b.Start) {
+		at := start.UnixMilli()
+		if at <= now || at == b.Start.UnixMilli() {
 			return exec(ctx, tx, "UPDATE bookings SET moved = NULL, told_start = NULL WHERE id = ? AND moved IS NOT NULL", id)
 		}
-		if moved.Equal(b.Moved) {
+		if !b.Moved.Equal(instant(at)) {
+			// A change of moved alone empties moved_at, by a trigger, so that one
+			// an earlier release makes leaves no time that is not its own.
+			if err := exec(ctx, tx, "UPDATE bookings SET moved = ?, told_start = NULL WHERE id = ?", at, id); err != nil {
+				return err
+			}
+		}
+		return exec(ctx, tx, "UPDATE bookings SET moved_at = ? WHERE id = ? AND moved_at IS NULL", now, id)
+	})
+}
+
+// Follow makes the start that Move recorded the call's own and queues the email
+// that tells the visitor, unless one still waits. It does nothing while another
+// call has that start. A hold there ends, its time taken, and is returned as
+// ended. The new start has a reminder and a starting email of its own.
+func (s *Store) Follow(ctx context.Context, id string) (followed bool, ended *Booking, err error) {
+	err = s.write(ctx, func(tx *sql.Tx, now int64) error {
+		b, err := one(ctx, tx, now, "WHERE id = ?", id)
+		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
-		if err := exec(ctx, tx, "UPDATE bookings SET moved = ?, told_start = NULL WHERE id = ?", moved.UnixMilli(), id); err != nil {
+		if err != nil {
 			return err
 		}
-		waiting, err := count(ctx, tx, "SELECT count(*) FROM mails WHERE kind = ? AND booking = ?", MailOwnerMoved, id)
+		if b.State != Scheduled || !stands(b, now) || !b.Moved.After(instant(now)) {
+			return nil
+		}
+		if err := putAway(ctx, tx, now, ""); err != nil {
+			return err
+		}
+		there, err := one(ctx, tx, now, "WHERE start = ? AND state IN ('held', 'scheduled')", b.Moved.UnixMilli())
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			return err
+		case there.State == Scheduled:
+			return nil
+		default:
+			if err := take(ctx, tx, now, &there); err != nil {
+				return err
+			}
+			ended = &there
+		}
+		if err := exec(ctx, tx, `UPDATE bookings SET start = moved, moved = NULL, followed = 1, reminded = 0,
+			starting_attempts = 0, starting_unknown = 0, starting_sent = 0 WHERE id = ?`, id); err != nil {
+			return err
+		}
+		// A reminder that waits is one for the start before.
+		if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = ?", MailReminder, id); err != nil {
+			return err
+		}
+		followed = true
+		waiting, err := count(ctx, tx, "SELECT count(*) FROM mails WHERE kind = ? AND booking = ?", MailMoved, id)
 		if err != nil || waiting > 0 {
 			return err
 		}
-		return queue(ctx, tx, now, MailOwnerMoved, id)
+		return queue(ctx, tx, now, MailMoved, id)
 	})
+	if err != nil {
+		return false, nil, err
+	}
+	return followed, ended, nil
 }

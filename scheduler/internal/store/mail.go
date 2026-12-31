@@ -100,37 +100,42 @@ func (s *Store) NextMail(ctx context.Context) (Mail, bool, error) {
 const thisMail = "WHERE id = ? AND kind = ? AND booking = ?"
 
 // MailDone removes an email that was sent or is no longer wanted. One that was
-// sent and carries the call's link ends the booking's mark that it was not
-// sent. The scheduled email sent again takes the place of a first one still
-// queued, and a reminder that of one Gmail refused.
+// sent and carries the call's time and link ends the booking's mark that it was
+// not sent. The scheduled email sent again takes the place of a first one or one
+// with a new time still queued, and a reminder that of those Gmail refused.
 func (s *Store) MailDone(ctx context.Context, m Mail, sent bool) error {
 	return s.write(ctx, func(tx *sql.Tx, _ int64) error {
 		removed, err := changed(ctx, tx, "DELETE FROM mails "+thisMail, m.ID, m.Kind, m.Booking)
 		if err != nil {
 			return err
 		}
-		if !removed || !sent || m.Kind != MailScheduled && m.Kind != MailAlready && m.Kind != MailReminder {
+		if !removed || !sent {
 			return nil
 		}
-		if m.Kind != MailScheduled {
-			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind = ? AND booking = (SELECT id FROM bookings WHERE id = ? AND (not_sent = 1 OR ?))", MailScheduled, m.Booking, m.Kind == MailAlready); err != nil {
+		switch m.Kind {
+		case MailScheduled, MailMoved:
+		case MailAlready, MailReminder:
+			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind IN (?, ?) AND booking = ? AND (refused = 1 OR ?)",
+				MailScheduled, MailMoved, m.Booking, m.Kind == MailAlready); err != nil {
 				return err
 			}
+		default:
+			return nil
 		}
 		return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", m.Booking)
 	})
 }
 
 // MailFailed puts an email off: 2 minutes, doubled for each attempt before
-// this one, and never more than an hour. A scheduled email that Gmail refused
-// marks its booking as not sent.
+// this one, and never more than an hour. One Gmail refused is marked so, and,
+// when it is the scheduled email or one with a new time, its booking as not sent.
 func (s *Store) MailFailed(ctx context.Context, m Mail, refused bool) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
-		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END "+thisMail, now, m.ID, m.Kind, m.Booking)
+		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, refused = max(refused, ?), due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END "+thisMail, refused, now, m.ID, m.Kind, m.Booking)
 		if err != nil {
 			return err
 		}
-		if !waits || !refused || m.Kind != MailScheduled {
+		if !waits || !refused || m.Kind != MailScheduled && m.Kind != MailMoved {
 			return nil
 		}
 		return exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = ?", m.Booking)

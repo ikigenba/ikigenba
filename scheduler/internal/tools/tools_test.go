@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 // at is an hour in the owner's zone in January 2027, six hours behind UTC.
@@ -320,48 +322,193 @@ func TestChangesRefuse(t *testing.T) {
 	}
 }
 
-func TestOpenAndClose(t *testing.T) {
-	// Monday, 10 AM in the owner's zone; the clocks change on Sunday 2027-03-14.
-	r := newRig(t, time.Date(2027, 3, 8, 16, 0, 0, 0, time.UTC))
-	hour := func(day, hour int) time.Time { return time.Date(2027, 3, day, hour, 0, 0, 0, time.UTC) }
-	listed := func() []string {
-		var all []string
-		for _, x := range r.list(t).Times {
-			all = append(all, x.Time)
-		}
-		return all
+// monday is 10 AM in the owner's zone on Monday 2027-03-08. The clocks there
+// change on Sunday the 14th.
+var monday = march(8, 16)
+
+// march is an hour of March 2027 in UTC.
+func march(day, hour int) time.Time { return time.Date(2027, 3, day, hour, 0, 0, 0, time.UTC) }
+
+// fortnight names the hours from 10 and from 11 on three days of the week, of
+// which the settings leave Saturday out, and one twice. Of monday itself the
+// hour from 10 has begun.
+var fortnight = tools.TimesArgs{From: "2027-03-08", To: "2027-03-19", Days: []tools.Day{"friday", "saturday", "monday", "monday"}, StartHour: 10, EndHour: 12}
+
+// ofFortnight are the hours it covers at monday.
+func ofFortnight() []time.Time {
+	return []time.Time{march(8, 17), march(12, 16), march(12, 17), march(15, 15), march(15, 16), march(19, 15), march(19, 16)}
+}
+
+// month is every hour of March 2027, those gone by and those the settings leave
+// out among them.
+func month() []time.Time {
+	var all []time.Time
+	for start := march(1, 0); start.Month() == time.March; start = start.Add(time.Hour) {
+		all = append(all, start)
 	}
-	// The first is covered below. The rest is not: 9 AM, noon, a Saturday, which
-	// the settings leave out, and a Tuesday.
-	r.open(t, hour(12, 16), hour(12, 15), hour(12, 18), hour(13, 16), hour(16, 15))
-	args := tools.TimesArgs{From: "2027-03-08", To: "2027-03-19", Days: []tools.Day{"friday", "saturday", "monday", "monday"}, StartHour: 10, EndHour: 12}
-	covered := []string{
-		"2027-03-08T17:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z",
-		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
-	}
-	// The range in the middle has covered days before it and after it.
-	middle := args
-	middle.From, middle.To = "2027-03-12", "2027-03-15"
-	same(t, answer[tools.ChangeResult](t, r, "open_times", middle), tools.ChangeResult{Zone: "America/Chicago", Times: covered[1:5], Changed: 3})
-	same(t, listed(), []string{
-		"2027-03-12T15:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
-		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-16T15:00:00Z",
-	})
-	same(t, answer[tools.ChangeResult](t, r, "open_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 3})
-	same(t, listed(), []string{
-		"2027-03-08T17:00:00Z", "2027-03-12T15:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
-		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-16T15:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
-	})
-	if _, err := r.store.Close(context.Background(), []time.Time{hour(15, 15)}); err != nil {
+	return all
+}
+
+// opened returns every hour that is open, those gone by too.
+func (r *rig) opened(t *testing.T) []time.Time {
+	t.Helper()
+	hours, err := r.store.Hours(context.Background(), time.Unix(0, 0))
+	if err != nil {
 		t.Fatal(err)
 	}
-	same(t, answer[tools.ChangeResult](t, r, "close_times", middle), tools.ChangeResult{Zone: "America/Chicago", Times: covered[1:5], Changed: 3})
-	same(t, listed(), []string{
-		"2027-03-08T17:00:00Z", "2027-03-12T15:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
-		"2027-03-16T15:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
-	})
-	same(t, answer[tools.ChangeResult](t, r, "close_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 3})
-	same(t, listed(), []string{"2027-03-12T15:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z", "2027-03-16T15:00:00Z"})
+	open := []time.Time{}
+	for _, hour := range hours {
+		if hour.Opened {
+			open = append(open, hour.Start)
+		}
+	}
+	return open
+}
+
+// without returns the hours of all that are not among some.
+func without(all, some []time.Time) []time.Time {
+	return slices.DeleteFunc(slices.Clone(all), func(start time.Time) bool { return slices.ContainsFunc(some, start.Equal) })
+}
+
+func ids(starts []time.Time) []string {
+	out := []string{}
+	for _, start := range starts {
+		out = append(out, when.ID(start))
+	}
+	return out
+}
+
+// weekends has the owner in Tokyo, where monday is Tuesday the 9th already, and
+// his hours in the evenings of the weekend.
+func weekends(_ *rig, cfg *calls.Config) {
+	cfg.Settings.TimeZone = "Asia/Tokyo"
+	cfg.Settings.OpenHour, cfg.Settings.CloseHour = 20, 23
+	cfg.Settings.FirstDay, cfg.Settings.LastDay = time.Saturday, time.Sunday
+}
+
+// allHours has the owner open any hour of any day.
+func allHours(_ *rig, cfg *calls.Config) {
+	cfg.Settings.OpenHour, cfg.Settings.CloseHour = 0, 24
+	cfg.Settings.FirstDay, cfg.Settings.LastDay = time.Monday, time.Sunday
+}
+
+// covering are calls with the hours each covers at monday.
+func covering() map[string]struct {
+	args   tools.TimesArgs
+	option func(*rig, *calls.Config)
+	hours  []time.Time
+} {
+	asSet := func(*rig, *calls.Config) {}
+	middle := fortnight
+	middle.From, middle.To = "2027-03-12", "2027-03-15"
+	return map[string]struct {
+		args   tools.TimesArgs
+		option func(*rig, *calls.Config)
+		hours  []time.Time
+	}{
+		"two weeks":              {fortnight, asSet, ofFortnight()},
+		"days on both sides":     {middle, asSet, ofFortnight()[1:5]},
+		"one whole day":          {tools.TimesArgs{From: "2027-03-12", To: "2027-03-12", Days: week, StartHour: 9, EndHour: 17}, asSet, []time.Time{march(12, 15), march(12, 16), march(12, 17), march(12, 18), march(12, 19), march(12, 20), march(12, 21), march(12, 22)}},
+		"the last hour there is": {tools.TimesArgs{From: "2027-03-29", To: "2027-03-29", Days: week, StartHour: 16, EndHour: 17}, asSet, []time.Time{march(29, 21)}},
+		"other settings":         {tools.TimesArgs{From: "2027-03-09", To: "2027-03-15", Days: []tools.Day{"monday", "saturday", "sunday"}, StartHour: 20, EndHour: 22}, weekends, []time.Time{march(13, 11), march(13, 12), march(14, 11), march(14, 12)}},
+		// The clocks go from 2 to 3, so there is no hour from 2.
+		"an hour the clocks skip": {tools.TimesArgs{From: "2027-03-14", To: "2027-03-14", Days: []tools.Day{"sunday"}, StartHour: 2, EndHour: 4}, allHours, []time.Time{march(14, 8)}},
+	}
+}
+
+// R-HRF2-9ET4
+func TestOpenTimesOpensTheHoursItCovers(t *testing.T) {
+	for name, x := range covering() {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, monday, x.option)
+			answer[tools.ChangeResult](t, r, "open_times", x.args)
+			same(t, r.opened(t), x.hours)
+		})
+	}
+}
+
+// R-HSMY-N6JT
+func TestCloseTimesClosesTheHoursItCovers(t *testing.T) {
+	for name, x := range covering() {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, monday, x.option)
+			r.open(t, month()...)
+			r.hold(t, x.hours[len(x.hours)-1], "hana", "") // an hour with a person on it is closed too
+			answer[tools.ChangeResult](t, r, "close_times", x.args)
+			same(t, r.opened(t), without(month(), x.hours))
+		})
+	}
+}
+
+// R-HTUV-0YAI
+func TestHoursThatCannotBeOpenedAreLeftOut(t *testing.T) {
+	// Of today the hours from 9 and from 10 have begun, and the settings leave
+	// the weekend out.
+	some := tools.TimesArgs{From: "2027-03-08", To: "2027-03-14", Days: []tools.Day{"monday", "saturday", "sunday"}, StartHour: 9, EndHour: 12}
+	gone, weekend := some, some
+	gone.To, gone.EndHour = "2027-03-08", 11
+	weekend.From = "2027-03-13"
+	for name, x := range map[string]struct {
+		args tools.TimesArgs
+		left []time.Time
+	}{
+		"some of them": {some, []time.Time{march(8, 17)}}, "all gone by": {gone, []time.Time{}}, "all of a weekend": {weekend, []time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, monday)
+			same(t, answer[tools.ChangeResult](t, r, "open_times", x.args).Times, ids(x.left))
+			same(t, r.opened(t), x.left)
+			r.open(t, month()...)
+			same(t, answer[tools.ChangeResult](t, r, "close_times", x.args).Times, ids(x.left))
+			same(t, r.opened(t), without(month(), x.left))
+		})
+	}
+}
+
+// R-HV2R-EQ17
+func TestChangesAnswerEveryHourCovered(t *testing.T) {
+	r := newRig(t, monday)
+	r.open(t, march(12, 16), march(12, 18), march(19, 16))
+	// The second time every hour is already so.
+	for _, name := range []string{"open_times", "open_times", "close_times", "close_times"} {
+		same(t, answer[tools.ChangeResult](t, r, name, fortnight).Times, ids(ofFortnight()))
+	}
+}
+
+// R-HXIK-69IL
+func TestChangesCountTheHoursChanged(t *testing.T) {
+	r := newRig(t, monday)
+	changed := func(name string, want int) {
+		t.Helper()
+		same(t, answer[tools.ChangeResult](t, r, name, fortnight).Changed, want)
+	}
+	covered := ofFortnight()
+	r.open(t, covered[1], covered[6], march(12, 18), march(16, 15)) // the last two of which are not covered
+	changed("open_times", 5)
+	changed("open_times", 0)
+	if _, err := r.store.Close(context.Background(), covered[2:5]); err != nil {
+		t.Fatal(err)
+	}
+	changed("close_times", 4)
+	changed("close_times", 0)
+}
+
+// R-HYQG-K19A
+func TestChangesAnswerTheOwnersZone(t *testing.T) {
+	nothing := tools.TimesArgs{From: "2027-03-10", To: "2027-03-10", Days: []tools.Day{"monday"}, StartHour: 20, EndHour: 21}
+	for zone, option := range map[string]func(*rig, *calls.Config){
+		"Asia/Tokyo":     weekends,
+		"America/Denver": func(r *rig, cfg *calls.Config) { weekends(r, cfg); cfg.Settings.TimeZone = "America/Denver" },
+	} {
+		r := newRig(t, monday, option)
+		covers := nothing
+		covers.To, covers.Days = "2027-03-14", []tools.Day{"sunday"}
+		for _, name := range []string{"open_times", "close_times"} {
+			for _, args := range []tools.TimesArgs{covers, nothing} {
+				same(t, answer[tools.ChangeResult](t, r, name, args).Zone, zone)
+			}
+		}
+	}
 }
 
 // R-UKPU-KAYW R-KQU6-FHFI

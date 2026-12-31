@@ -203,13 +203,38 @@ func (f *fakeGoogle) act(got seen) reply {
 	if event == nil {
 		return answer(404, `{}`)
 	}
-	for name, value := range sent {
-		if event[name] = value; value == nil {
-			delete(event, name)
+	if got.method == http.MethodDelete {
+		event["status"] = "cancelled"
+		return answer(204, "")
+	}
+	merge(event, sent)
+	for _, name := range []string{"start", "end"} {
+		if dig(event[name], "date") != nil && dig(event[name], "dateTime") != nil {
+			return answer(400, `{}`)
 		}
 	}
 	f.confer(event, asked)
 	return object(event)
+}
+
+// merge gives event the members sent, those of a member that has members of its
+// own one by one, and takes away one that is null.
+func merge(event, sent map[string]any) {
+	for name, value := range sent {
+		inner, nested := value.(map[string]any)
+		switch {
+		case value == nil:
+			delete(event, name)
+		case nested:
+			kept, _ := event[name].(map[string]any)
+			made := map[string]any{}
+			maps.Copy(made, kept)
+			merge(made, inner)
+			event[name] = made
+		default:
+			event[name] = value
+		}
+	}
 }
 
 // confer makes the Meet conference asked for, but not on a repeated request.
@@ -331,12 +356,15 @@ func (r *rig) config(client *http.Client) google.Config {
 	}
 }
 
-func (r *rig) insert() (string, error) { return r.client.Insert(context.Background(), call) }
+func (r *rig) insert() (string, error) { return r.client.Insert(context.Background(), call, false) }
+
+// restore inserts the call, bringing its event back when that was deleted.
+func (r *rig) restore() (string, error) { return r.client.Insert(context.Background(), call, true) }
 
 func (r *rig) send() error { return r.client.Send(context.Background(), rawMail) }
 
 func (r *rig) stands() (bool, error) {
-	_, stands, err := r.client.Stands(context.Background(), eventID, time.UTC)
+	_, stands, err := r.client.Stands(context.Background(), eventID)
 	return stands, err
 }
 

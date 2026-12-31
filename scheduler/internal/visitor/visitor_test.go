@@ -580,7 +580,7 @@ func TestNothingOfAnothersBooking(t *testing.T) {
 				t.Fatal(err)
 			}
 			if state == store.Scheduled {
-				if _, err = f.store.Schedule(t.Context(), b.ID, ""); err != nil {
+				if _, err = f.store.Schedule(t.Context(), b.ID, "", false); err != nil {
 					t.Fatal(err)
 				}
 			}

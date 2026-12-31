@@ -3,6 +3,8 @@ package calls
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
@@ -49,7 +51,22 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 	if err != nil {
 		return store.Booking{}, unavailable(err)
 	}
-	if conflicts(r.Start, l.busy) {
+	fixed, err := e.cfg.Store.ByFix(ctx, r.Fix)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Booking{}, err
+	}
+	// The event of a call the address has is not in the way, so that the store
+	// comes to send that call's email again.
+	var theirs []string
+	for _, b := range l.marked {
+		if b.State == store.Scheduled && store.SameAddress(b.Email, r.Email) {
+			theirs = append(theirs, b.ID)
+		}
+	}
+	switch taken, err := e.taken(ctx, r.Start, without(l.busy, theirs...), fixed); {
+	case err != nil:
+		return store.Booking{}, err
+	case taken:
 		return store.Booking{}, store.ErrTaken
 	}
 
@@ -58,6 +75,16 @@ func (e *Engine) Request(ctx context.Context, address string, r store.Request) (
 		e.prompt()
 	}
 	return held, err
+}
+
+// taken says whether one of busy takes away the hour from start, but for the
+// events of hold, while it stands, and of those it took the place of.
+func (e *Engine) taken(ctx context.Context, start time.Time, busy []google.Busy, hold store.Booking) (bool, error) {
+	if hold.State != store.Held || !conflicts(start, busy) {
+		return conflicts(start, busy), nil
+	}
+	replaced, err := e.cfg.Store.Replaced(ctx, hold.ID)
+	return conflicts(start, without(busy, append(replaced, hold.ID)...)), err
 }
 
 // offered says whether the hour r asks for is opened and far enough ahead, which
@@ -130,7 +157,10 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	if err != nil {
 		return b, unavailable(err)
 	}
-	if conflicts(b.Start, without(l.busy, b.ID)) {
+	switch taken, err := e.taken(ctx, b.Start, l.busy, b); {
+	case err != nil:
+		return b, err
+	case taken:
 		return e.giveUp(ctx, b.ID, byConflict)
 	}
 
@@ -150,7 +180,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		Description: description,
 		Start:       b.Start,
 		End:         b.Start.Add(slot),
-	})
+	}, false)
 	switch err := e.reached(ctx, err); {
 	case errors.Is(err, google.ErrGone):
 		// An earlier try put the event there and the owner deleted it since.
@@ -176,7 +206,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 func (e *Engine) schedule(ctx context.Context, id, meetURL string) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
-	b, err := e.cfg.Store.Schedule(ctx, id, meetURL)
+	b, err := e.cfg.Store.Schedule(ctx, id, meetURL, false)
 	if err == nil && b.State == store.Scheduled {
 		e.record(ctx, trail.BookingScheduled, b)
 	}
@@ -261,11 +291,11 @@ func (e *Engine) recordCancelled(ctx context.Context, b store.Booking, by string
 	e.cfg.Telemetry.Emit(ctx, trail.BookingCancelled, telemetry.Attrs{"booking": b.ID, "start": when.ID(b.Start), "by": by})
 }
 
-// without returns the busy times but the event with that id.
-func without(busy []google.Busy, id string) []google.Busy {
+// without returns the busy times but the events with those ids.
+func without(busy []google.Busy, ids ...string) []google.Busy {
 	var rest []google.Busy
 	for _, b := range busy {
-		if b.ID != id {
+		if !slices.Contains(ids, b.ID) {
 			rest = append(rest, b)
 		}
 	}

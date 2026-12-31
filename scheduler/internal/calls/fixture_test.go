@@ -80,12 +80,13 @@ type request struct {
 }
 
 // verdict is how the fake Google treats one request: a status other than 0 is
-// answered without acting, with the reason why, and lost acts and then gives no
-// answer.
+// answered without acting, with the reason why, lost acts and then gives no
+// answer, and late acts and then has the answer wait at a gate.
 type verdict struct {
 	status int
 	reason string
 	lost   bool
+	late   *gate
 }
 
 // said is how Google words that answer.
@@ -248,8 +249,17 @@ func (g *fakeGoogle) free(id string) {
 func (g *fakeGoogle) remove(id string) { g.tell(id, event{"status": "cancelled"}) }
 
 // move gives an event another start as the owner does.
-func (g *fakeGoogle) move(id string, start time.Time) {
-	g.tell(id, event{"start": at(start), "end": at(start.Add(time.Hour))})
+func (g *fakeGoogle) move(id string, start time.Time) { g.span(id, start, start.Add(time.Hour)) }
+
+// span gives an event another start and end as the owner does.
+func (g *fakeGoogle) span(id string, start, end time.Time) {
+	g.tell(id, event{"start": at(start), "end": at(end)})
+}
+
+// allDay makes an event one of the whole day of start in the owner's zone.
+func (g *fakeGoogle) allDay(id string, start time.Time) {
+	day := start.In(chicago())
+	g.tell(id, event{"start": event{"date": day.Format(time.DateOnly)}, "end": event{"date": day.AddDate(0, 0, 1).Format(time.DateOnly)}})
 }
 
 // ids returns the ids of the events that are not deleted.
@@ -323,6 +333,10 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if v.lost {
 		return nil, errLost
+	}
+	if v.late != nil {
+		v.late.arrived <- struct{}{}
+		<-v.late.open
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
 }
@@ -445,6 +459,9 @@ func (e event) span() (start, end time.Time) {
 		m := map[string]string{}
 		raw, _ := json.Marshal(e[name])
 		_ = json.Unmarshal(raw, &m)
+		if day, err := time.ParseInLocation(time.DateOnly, m["date"], chicago()); err == nil {
+			return day
+		}
 		t, _ := time.Parse(time.RFC3339, m["dateTime"])
 		return t
 	}
@@ -810,7 +827,7 @@ func (w *world) scheduled(start time.Time, email string) store.Booking {
 	b := w.held(start, email)
 	_, err := w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "")
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "", false)
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b

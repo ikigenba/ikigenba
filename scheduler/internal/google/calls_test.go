@@ -151,7 +151,7 @@ func deleted() map[string]reply {
 }
 
 func TestStands(t *testing.T) {
-	// R-ZOWW-0B7X
+	// R-SJIB-7K8F
 	for name, given := range deleted() {
 		if stands, err := newRig(t, given).stands(); stands || err != nil {
 			t.Errorf("%s: stands %t, %v", name, stands, err)
@@ -160,6 +160,23 @@ func TestStands(t *testing.T) {
 	for _, status := range []string{"confirmed", "tentative"} {
 		if stands, err := newRig(t, answer(200, `{"status":"`+status+`","start":{"dateTime":"2027-01-05T15:00:00Z"}}`)).stands(); !stands || err != nil {
 			t.Errorf("%s: stands %t, %v", status, stands, err)
+		}
+	}
+}
+
+func TestStandsGivesTheStart(t *testing.T) {
+	// R-SKQ7-LBZ4
+	for name, x := range map[string]struct {
+		event string
+		want  time.Time
+	}{
+		"as inserted": {`"start":{"dateTime":"2027-01-05T15:00:00Z"},"end":{"dateTime":"2027-01-05T16:00:00Z"}`, call.Start},
+		"moved":       {`"start":{"dateTime":"2027-01-06T09:30:00-06:00"},"end":{"dateTime":"2027-01-06T11:00:00-06:00"}`, time.Date(2027, 1, 6, 15, 30, 0, 0, time.UTC)},
+		"all-day":     {`"start":{"date":"2027-01-06"},"end":{"date":"2027-01-07"}`, time.Time{}},
+	} {
+		start, stands, err := newRig(t, answer(200, `{"status":"confirmed",`+x.event+`}`)).client.Stands(context.Background(), eventID)
+		if err != nil || !stands || !start.Equal(x.want) || start.IsZero() != x.want.IsZero() {
+			t.Errorf("%s: stands %t from %v, %v, want from %v", name, stands, start, err, x.want)
 		}
 	}
 }

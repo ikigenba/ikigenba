@@ -417,7 +417,7 @@ func (r *rig) seed(t *testing.T) (s seeded, free time.Time) {
 		call := func(b *store.Booking, start time.Time, name string) error {
 			err := hold(b, start, name)
 			_, marked := records.Mark(ctx, b.ID)
-			_, scheduled := records.Schedule(ctx, b.ID, ownMeetURL)
+			_, scheduled := records.Schedule(ctx, b.ID, ownMeetURL, false)
 			return errors.Join(err, marked, scheduled)
 		}
 		r.clock(runInstant.AddDate(0, 0, -7))

@@ -41,11 +41,11 @@ const (
 	MailConfirm        = "confirm"
 	MailAlready        = "already-booked"
 	MailScheduled      = "scheduled"
+	MailMoved          = "moved"
 	MailReminder       = "reminder"
 	MailStarting       = "starting"
 	MailCancelled      = "cancelled"
 	MailOwnerScheduled = "owner-scheduled"
-	MailOwnerMoved     = "owner-moved"
 	MailOwnerCancelled = "owner-cancelled"
 )
 
@@ -86,9 +86,10 @@ func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 // the secret its emails carry, Fix the one its browser is given to correct it
 // and nothing else, empty when a release that had none stored the booking.
 // Taken tells a hold whose time the calendar took before it was confirmed,
-// NotSent that Gmail refused the email with the call's link, Moved where the
-// call's event starts when that is not Start, and MeetURL the call's own Meet
-// link, empty when it has the owner's standing one. Tracking is the code of the
+// NotSent that Gmail refused the email with the call's time and link, Moved where
+// the owner moved the call's event until the call follows it, MovedAt when it was
+// first found there, zero when only an earlier release found it, and MeetURL the
+// call's own Meet link, empty when it has the owner's standing one. Tracking is the code of the
 // tracking link that brought the visitor, empty for none.
 type Booking struct {
 	ID, Link, Fix                  string
@@ -97,7 +98,7 @@ type Booking struct {
 	HoldEnds                       time.Time
 	Name, Email, Phone, Note, Zone string
 	Event, Taken, NotSent          bool
-	Moved                          time.Time
+	Moved, MovedAt                 time.Time
 	MeetURL, Tracking              string
 }
 

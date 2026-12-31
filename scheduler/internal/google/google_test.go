@@ -81,11 +81,11 @@ func TestDeclarations(t *testing.T) {
 }
 
 func TestMethods(*testing.T) {
-	// R-6BU5-TM9V
+	// R-SIAE-TSHQ
 	var _ interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
-		Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error)
-		Insert(ctx context.Context, e google.Event) (link string, err error)
+		Stands(ctx context.Context, id string) (start time.Time, stands bool, err error)
+		Insert(ctx context.Context, e google.Event, restore bool) (link string, err error)
 		Delete(ctx context.Context, id string, tell bool) error
 		Send(ctx context.Context, raw []byte) error
 	} = (*google.Client)(nil)

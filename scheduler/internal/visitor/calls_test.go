@@ -3,6 +3,7 @@ package visitor_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -223,61 +224,148 @@ func TestTakenAnswer(t *testing.T) {
 	f.want(f.asks(first, "Dana"), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-func TestDetails(t *testing.T) {
+// details asks whether an hour can still be had, in Denver.
+func (f *fixture) details(start time.Time, fix string) *httptest.ResponseRecorder {
+	return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
+}
+
+// form fails unless an hour is answered with the form, whatever it holds.
+func (f *fixture) form(start time.Time, fix string) {
+	f.t.Helper()
+	w := f.details(start, fix)
+	var answer struct{ State string }
+	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != http.StatusOK || answer.State != visitor.StateDetails {
+		f.t.Errorf("%s is answered %d %s", when.ID(start), w.Code, w.Body)
+	}
+}
+
+// R-KS87-RRSB
+func TestDetailsOfAnOpenHour(t *testing.T) {
 	f := newFixture(t)
-	open, soon, blocked := january(4), at(2026, time.December, 29, 9), january(5).Add(time.Hour)
-	f.open(open, soon, blocked)
-	f.google.add("dentist", january(5), blocked.Add(time.Hour)) // over the hold's own hour too
-	b, gone, called := f.hold(january(5), "Dana"), f.cancelled(january(6), "Kim"), f.schedule(january(8), "Sam")
-	details := func(start time.Time, fix string) *httptest.ResponseRecorder {
-		return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
-	}
-	wrong := func() {
-		t.Helper()
-		f.want(details(open, ""), visitor.StateWentWrong, nil)
-		f.want(details(b.Start, b.Fix), visitor.StateWentWrong, nil)
-	}
-	wrong() // no pass has ended
+	open := january(4)
+	f.open(open)
+	held, gone, called := f.hold(january(5), "Dana"), f.cancelled(january(6), "Kim"), f.schedule(january(7), "Sam")
 	f.start()
-	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError, noAnswer} {
+	for _, start := range []time.Time{open, gone.Start} {
+		for _, fix := range []string{"", "none", held.Fix, gone.Fix, called.Fix} {
+			f.form(start, fix)
+		}
+	}
+}
+
+// R-KTG4-5JJ0
+func TestDetailsOfACorrectedHoldsHour(t *testing.T) {
+	// Once its hold is gone, the hour is Open in the first case alone.
+	for name, change := range map[string]func(f *fixture, start time.Time){
+		"open but for the hold": func(*fixture, time.Time) {},
+		"closed": func(f *fixture, start time.Time) {
+			if _, err := f.store.Close(t.Context(), []time.Time{start}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"blocked":  func(f *fixture, start time.Time) { f.google.add("dentist", start, start.Add(time.Hour)) },
+		"too near": func(f *fixture, _ time.Time) { f.setClock(at(2027, time.January, 3, 0)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.setClock(at(2027, time.January, 2, 23))
+			b := f.hold(january(4), "Dana")
+			change(f, b.Start)
+			f.start()
+			f.form(b.Start, b.Fix)
+		})
+	}
+}
+
+// R-KUO0-JB9P
+func TestDetailsOfAnyOtherHour(t *testing.T) {
+	f := newFixture(t)
+	free1, free2 := january(4), january(5)
+	past, soon, blocked := noon.Add(-time.Hour), at(2026, time.December, 29, 9), january(5).Add(time.Hour)
+	f.open(free1, free2, past, soon, blocked)
+	f.google.add("dentist", blocked, blocked.Add(time.Hour))
+	expired := f.hold(january(6), "Eve")
+	f.google.add("trip", expired.Start, expired.Start.Add(time.Hour))
+	f.setClock(expired.HoldEnds)
+	held, other, called := f.hold(january(6).Add(time.Hour), "Dana"), f.hold(january(7), "Lee"), f.schedule(january(8), "Sam")
+	gone := f.cancelled(january(7).Add(time.Hour), "Kim")
+	f.hold(gone.Start, "Pat")
+	f.start()
+	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(free1, denver)}, "January 5": {free(free2, denver)}})
+	hours := []time.Time{january(11), past, soon, blocked, expired.Start, held.Start, other.Start, called.Start, gone.Start}
+	for _, start := range hours {
+		for _, b := range []store.Booking{{}, expired, held, other, called, gone} {
+			if (b == held || b == other) && start.Equal(b.Start) {
+				continue
+			}
+			f.want(f.details(start, b.Fix), visitor.StateCalendarTaken, month)
+		}
+	}
+}
+
+// R-KVVW-X30E
+func TestDetailsWhileGoogleIsNotWorking(t *testing.T) {
+	f := newFixture(t)
+	open := january(4)
+	f.open(open)
+	held, called := f.hold(january(5), "Dana"), f.schedule(january(6), "Sam")
+	wrong := func(state string) {
+		t.Helper()
+		if got := f.engine.Google().State; got != state {
+			t.Fatalf("Google is %s, want %s", got, state)
+		}
+		for _, start := range []time.Time{open, held.Start, called.Start, january(7)} {
+			for _, fix := range []string{"", held.Fix} {
+				f.want(f.details(start, fix), visitor.StateWentWrong, nil)
+			}
+		}
+	}
+	wrong(calls.GoogleUnknown) // no pass has ended
+	f.start()
+	for status, state := range map[int]string{
+		http.StatusForbidden: calls.GoogleRefusing, http.StatusInternalServerError: calls.GoogleUnavailable, noAnswer: calls.GoogleUnavailable,
+	} {
 		f.google.fail(status)
 		f.pass()
-		wrong()
+		wrong(state)
 	}
 	f.google.fail(0)
 	f.pass()
+	f.form(open, "")
 	f.setClock(noon.Add(calls.Fresh))
-	wrong() // no pass has ended lately
+	wrong(calls.GoogleUnavailable) // no pass has ended lately
 	f.pass()
+	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
+	f.hold(january(8), "Lee") // whose email Gmail refuses
+	f.pass()
+	wrong(calls.GoogleRefusing)
+}
 
-	empty := form("", "", "", "", "")
-	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}, "January 6": {free(gone.Start, denver)}})
-	f.want(details(open, ""), visitor.StateDetails, empty)
-	f.want(details(open, b.Fix), visitor.StateDetails, formOf(b))
-	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
-	for _, start := range []time.Time{january(7), soon, blocked, called.Start} {
-		f.want(details(start, ""), visitor.StateCalendarTaken, month)
-		f.want(details(start, b.Fix), visitor.StateCalendarTaken, month)
-	}
-	f.want(details(b.Start, ""), visitor.StateCalendarTaken, month)
-	f.want(details(b.Start, gone.Fix), visitor.StateCalendarTaken, month)
-	f.want(details(open, gone.Fix), visitor.StateDetails, empty)
-	f.want(details(open, called.Fix), visitor.StateDetails, empty)
-	f.want(details(gone.Start, gone.Fix), visitor.StateDetails, empty)
-	f.want(details(called.Start, called.Fix), visitor.StateCalendarTaken, month)
-	if _, err := f.store.Close(t.Context(), []time.Time{b.Start}); err != nil {
+// R-KX3T-AUR3
+func TestDetailsMembers(t *testing.T) {
+	f := newFixture(t)
+	open := january(4)
+	f.open(open, january(5))
+	bare, err := f.store.Hold(t.Context(), store.Request{Start: january(5), Name: "Ann", Email: "ann@example.com", Zone: denver})
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
-	f.open(b.Start)
-	f.setClock(b.HoldEnds)
+	dana, gone, called := f.hold(january(6), "Dana"), f.cancelled(january(7), "Kim"), f.schedule(january(8), "Sam")
+	f.start()
+	for _, b := range []store.Booking{bare, dana} {
+		f.want(f.details(open, b.Fix), visitor.StateDetails, formOf(b))
+		f.want(f.details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
+	}
+	empty := func(fixes ...string) {
+		t.Helper()
+		for _, fix := range fixes {
+			f.want(f.details(open, fix), visitor.StateDetails, form("", "", "", "", ""))
+		}
+	}
+	empty("", "none", gone.Fix, called.Fix)
+	f.setClock(dana.HoldEnds)
 	f.pass()
-	f.want(details(open, b.Fix), visitor.StateDetails, empty)
-	f.want(details(b.Start, b.Fix), visitor.StateCalendarTaken, month)
-	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
-	b = f.hold(january(7), "Lee") // whose email Gmail refuses
-	f.pass()
-	wrong()
+	empty(dana.Fix)
 }
 
 // R-Q3QT-MMST

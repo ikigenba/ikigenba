@@ -51,7 +51,7 @@ func TestStartingEmail(t *testing.T) {
 		" an earlier release scheduled": func(w *world, _ store.Booking) {
 			w.must(w.db.Write(w.t.Context(), execAll("UPDATE bookings SET confirmed = NULL")))
 		},
-		" whose event was moved":            func(w *world, b store.Booking) { w.google.move(b.ID, hourAfter(24)) },
+		" whose event is an all-day one":    func(w *world, b store.Booking) { w.google.allDay(b.ID, hourAfter(24)) },
 		" whose other emails Gmail refuses": func(w *world, _ store.Booking) { w.google.fail(opSend, 400) },
 	} {
 		t.Run("a call"+name, func(t *testing.T) {

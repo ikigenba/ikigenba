@@ -15,13 +15,15 @@ import (
 )
 
 func TestConstantsAndErrors(t *testing.T) {
-	// R-CC76-UA7G
+	// R-LUK6-PW3J
 	const (
 		every, starting, fresh, remind          time.Duration = calls.Every, calls.StartingEvery, calls.Fresh, calls.RemindBefore
+		move, confirm                           time.Duration = calls.MoveAfter, calls.ConfirmWithin
 		open, soon, held, scheduled, blocked    string        = calls.Open, calls.Soon, calls.Held, calls.Scheduled, calls.Blocked
 		unknown, working, refusing, unavailable string        = calls.GoogleUnknown, calls.GoogleWorking, calls.GoogleRefusing, calls.GoogleUnavailable
 	)
-	wantEqual(t, "durations", []time.Duration{every, starting, fresh, remind}, []time.Duration{2 * time.Minute, 30 * time.Second, 10 * time.Minute, 24 * time.Hour})
+	wantEqual(t, "durations", []time.Duration{every, starting, fresh, remind, move, confirm},
+		[]time.Duration{2 * time.Minute, 30 * time.Second, 10 * time.Minute, 24 * time.Hour, 15 * time.Minute, 45 * time.Second})
 	wantEqual(t, "states", []string{open, soon, held, scheduled, blocked}, []string{"open", "soon", "held", "scheduled", "blocked"})
 	wantEqual(t, "states of Google", []string{unknown, working, refusing, unavailable}, []string{"unknown", "working", "refusing", "unavailable"})
 	if calls.ErrUnavailable == nil {

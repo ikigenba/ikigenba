@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -28,6 +29,9 @@ const (
 	idRoom = 6*maxName + 16
 	// lastMail is the highest number six digits hold.
 	lastMail = 999999
+	// The statuses given to an event, as its file spells them.
+	statusConfirmed = `"confirmed"`
+	statusCancelled = `"cancelled"`
 )
 
 var (
@@ -206,6 +210,7 @@ func (f folder) insert(sent map[string]json.RawMessage, request string) answer {
 		return failed()
 	}
 	delete(sent, "conferenceData")
+	sent["status"] = json.RawMessage(statusConfirmed)
 	if err := confer(sent, request, word); err != nil {
 		return failed()
 	}
@@ -213,11 +218,11 @@ func (f folder) insert(sent map[string]json.RawMessage, request string) answer {
 	if err != nil {
 		return refusal(err)
 	}
-	entries, err := f.entries(eventsDir, MaxEvents)
+	room, err := f.makeRoom()
 	if err != nil {
 		return failed()
 	}
-	if len(entries) >= MaxEvents {
+	if !room {
 		return fault(http.StatusForbidden, "quotaExceeded")
 	}
 	err = f.store(path, data)
@@ -230,21 +235,58 @@ func (f folder) insert(sent map[string]json.RawMessage, request string) answer {
 	return answer{http.StatusOK, data}
 }
 
+// makeRoom reports whether the calendar can take one more event. A full one
+// gives up the event deleted longest ago, the least likely to be brought back.
+func (f folder) makeRoom() (bool, error) {
+	entries, err := f.entries(eventsDir, MaxEvents+1)
+	if err != nil || len(entries) != MaxEvents {
+		return len(entries) < MaxEvents, err
+	}
+	var oldest string
+	var since time.Time
+	for _, entry := range entries {
+		path := eventsDir + "/" + entry.Name()
+		event, err := f.event(path)
+		if err != nil {
+			return false, err
+		}
+		if !deleted(event) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return false, err
+		}
+		if oldest == "" || info.ModTime().Before(since) {
+			oldest, since = path, info.ModTime()
+		}
+	}
+	if oldest == "" {
+		return false, nil
+	}
+	return true, f.root.Remove(oldest)
+}
+
+// deleted reports whether the event is one that was deleted.
+func deleted(event map[string]json.RawMessage) bool {
+	return text(event["status"]) == "cancelled"
+}
+
+// remove deletes an event as Google does, which keeps it as a cancelled one.
 func (f folder) remove(id string) answer {
-	path, ok := eventFile(id)
-	if !ok {
-		return fault(http.StatusGone, "deleted")
-	}
-	info, err := f.root.Lstat(path)
-	if err == nil && info.Mode().IsRegular() {
-		err = f.root.Remove(path)
-	} else if err == nil {
-		err = fs.ErrNotExist
-	}
-	if errors.Is(err, fs.ErrNotExist) {
+	path, event, err := f.find(id)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && deleted(event) {
 		return fault(http.StatusGone, "deleted")
 	}
 	if err != nil {
+		return failed()
+	}
+	event["status"] = json.RawMessage(statusCancelled)
+	data, err := encode(event)
+	if err != nil {
+		return refusal(err)
+	}
+	if err := f.replace(path, data); err != nil {
 		return failed()
 	}
 	return answer{status: http.StatusNoContent}

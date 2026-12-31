@@ -182,7 +182,7 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 		}
 	})
 	srv := mcp.NewServer(mcp.ServerConfig{Name: "scheduler", Version: "test", Telemetry: r.writer})
-	tools.Register(srv, tools.Config{Calls: r.engine, Settings: set, Now: r.clock.now})
+	tools.Register(srv, tools.Config{Calls: r.engine, Settings: cfg.Settings, Now: r.clock.now})
 	h := httptest.NewServer(identity.Require(srv))
 	t.Cleanup(h.Close)
 	r.client = mcp.NewClient(mcp.ClientConfig{Endpoint: h.URL, HTTPClient: h.Client(), Name: "tests", Version: "test"})
@@ -302,7 +302,7 @@ func (r *rig) hold(t *testing.T, start time.Time, name, code string) store.Booki
 
 func (r *rig) schedule(t *testing.T, start time.Time, name, code string) store.Booking {
 	t.Helper()
-	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name, code).ID, "")
+	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name, code).ID, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

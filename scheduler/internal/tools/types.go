@@ -21,7 +21,7 @@ const (
 	DescribeListTimes = "List every opened or booked hour from now on, with the person on each.\n" +
 		"Each hour has its id, its date and hours in the owner's time zone, whether he has it opened, and a state: open, soon (too near for a visitor to pick), held (waiting for the visitor to confirm), scheduled, or blocked (taken by something on the calendar). " +
 		"A held or scheduled hour carries the call: its id, for cancel_call, and the person's details. " +
-		"link_not_sent true on a scheduled call means that the email with the link to join could not be sent to the visitor, who may not have the link: the owner should call or write to them. " +
+		"link_not_sent true on a scheduled call means that an email with its time and the link to join, the one sent when it was scheduled or the one with a new time after the owner moved it, could not be sent to the visitor, who may not know the time or have the link: the owner should call or write to them. " +
 		"tracking on a held or scheduled call means that the visitor had opened one of the owner's tracking links before: its code, and a state. known gives the id campaigns keeps the link under, and the candidate or the label it was made for; unknown means that campaigns has no such code; unavailable means that campaigns could not be asked just now, which says nothing against the call. The visitor did not type any of it. " +
 		"google tells how Google answers scheduler, by its state: unknown (not asked yet, just after a start), working, refusing (it refuses scheduler itself, which somebody has to look into), or unavailable (it gave no usable answer, which may pass by itself). " +
 		"In every state but working visitors see no open time. " +

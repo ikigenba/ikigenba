@@ -214,7 +214,7 @@ func (f *fixture) schedule(start time.Time, name string) store.Booking {
 	if _, err := f.store.Mark(context.Background(), b.ID); err != nil {
 		f.t.Fatal(err)
 	}
-	b, err := f.store.Schedule(context.Background(), b.ID, "")
+	b, err := f.store.Schedule(context.Background(), b.ID, "", false)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func secret(value string) data { return data{"secret": value} }
 type event struct {
 	start, end    time.Time
 	request, link string
-	deleted       bool // by the owner, which Google tells by its status
+	deleted       bool // by the owner or the scheduler, which Google tells by its status
 }
 
 // confer gives the event the conference a request asks for, unless it is the
@@ -496,6 +496,7 @@ func (g *fakeGoogle) fail(status int) { g.rig(func(g *fakeGoogle) { g.failing = 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	var sent struct {
 		ID         string `json:"id"`
+		Status     string `json:"status"`
 		Start, End struct {
 			DateTime time.Time `json:"dateTime"`
 		}
@@ -571,10 +572,16 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		g.events[sent.ID], answer = made, made.shown(sent.ID)
 	case !exists:
 		status = http.StatusNotFound
+	case r.Method == http.MethodDelete && standing.deleted:
+		status = http.StatusGone
 	case r.Method == http.MethodDelete:
-		delete(g.events, id)
+		standing.deleted = true
+		g.events[id] = standing
 		status = http.StatusNoContent
 	case r.Method == http.MethodPatch:
+		if sent.Status == "confirmed" {
+			standing.start, standing.end, standing.deleted = sent.Start.DateTime, sent.End.DateTime, false
+		}
 		standing = standing.confer(request)
 		g.events[id], answer = standing, standing.shown(id)
 	default:

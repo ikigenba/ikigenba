@@ -124,7 +124,12 @@ func TestAnAddressThatHasABooking(t *testing.T) {
 	// R-ZC40-FNJG
 	for kind, book := range map[string]func(w *world) store.Booking{
 		store.MailConfirm: func(w *world) store.Booking { return w.held(thursday, "dana@example.com") },
-		store.MailAlready: func(w *world) store.Booking { return w.scheduled(thursday, "dana@example.com") },
+		// Its event covers the hour that is asked for as well.
+		store.MailAlready: func(w *world) store.Booking {
+			b := w.scheduled(thursday, "dana@example.com")
+			w.google.span(b.ID, thursday, hourAfter(2))
+			return b
+		},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			w := newWorld(t)
@@ -133,7 +138,7 @@ func TestAnAddressThatHasABooking(t *testing.T) {
 			w.start()
 			w.clock.advance(time.Hour)
 			n := len(w.google.messages())
-			if _, err := w.request(hourAfter(1), "dana@example.com", ""); err == nil {
+			if _, err := w.request(hourAfter(1), "Dana@Example.com", ""); err == nil {
 				t.Error("a second hour was held")
 			}
 			w.pass()

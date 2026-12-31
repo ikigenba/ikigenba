@@ -210,7 +210,7 @@ func (f *fixture) schedule(start time.Time, name, zone string) store.Booking {
 	if _, err := f.store.Mark(context.Background(), b.ID); err != nil {
 		f.t.Fatal(err)
 	}
-	b, err := f.store.Schedule(context.Background(), b.ID, "")
+	b, err := f.store.Schedule(context.Background(), b.ID, "", false)
 	if err != nil {
 		f.t.Fatal(err)
 	}

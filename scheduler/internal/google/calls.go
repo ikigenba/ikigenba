@@ -28,6 +28,7 @@ const (
 	listFields = "nextPageToken,items(id,status,transparency,start,end,attendees)"
 	pageSize   = 250
 	cancelled  = "cancelled"
+	confirmed  = "confirmed"
 )
 
 type moment struct {
@@ -138,8 +139,8 @@ func (m moment) in(zone *time.Location) (time.Time, error) {
 }
 
 // Stands reports whether the event id is still on the calendar and, when it
-// is, its start, an all-day event's being midnight in zone.
-func (c *Client) Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error) {
+// is, its start, which is the zero time for an all-day event.
+func (c *Client) Stands(ctx context.Context, id string) (start time.Time, stands bool, err error) {
 	token, err := c.token(ctx)
 	if err != nil {
 		return time.Time{}, false, err
@@ -152,7 +153,10 @@ func (c *Client) Stands(ctx context.Context, id string, zone *time.Location) (st
 	if err != nil || !there || event.Status == cancelled {
 		return time.Time{}, false, err
 	}
-	start, err = event.Start.in(zone)
+	if event.Start.DateTime == "" && event.Start.Date != "" {
+		return time.Time{}, true, nil
+	}
+	start, err = time.Parse(time.RFC3339, event.Start.DateTime)
 	if err != nil {
 		return time.Time{}, false, unavailable(opGet, "unreadable answer")
 	}

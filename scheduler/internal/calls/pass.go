@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -71,7 +72,8 @@ type moved struct {
 }
 
 // readCalendar keeps the busy times, cancels the calls whose events the owner
-// deleted and tells the store where the events of the others start.
+// deleted and has the others follow theirs. A start that is not the call's own
+// may be the midnight an all-day event is listed from, so it is asked for.
 func (e *Engine) readCalendar(ctx context.Context) {
 	now := e.cfg.Now()
 	l, err := e.list(ctx, now, lastDay(now, e.zone), true)
@@ -84,15 +86,15 @@ func (e *Engine) readCalendar(ctx context.Context) {
 		if over(m) {
 			continue
 		}
-		start, stands := l.events[m.ID]
-		if !stands && !e.halted() {
-			start, stands = e.askAfter(ctx, m.ID)
+		start, known := l.events[m.ID]
+		if known = known && start.Equal(m.Start); !known && !e.halted() {
+			start, known = e.askAfter(ctx, m.ID)
 		}
-		if stands {
+		if known {
 			found = append(found, moved{id: m.ID, start: start, was: m.Moved})
 		}
 	}
-	e.follow(ctx, found)
+	e.follow(ctx, e.move(ctx, found))
 }
 
 // over says whether a booking has ended, which it stays for good.
@@ -100,8 +102,9 @@ func over(b store.Booking) bool {
 	return b.State == store.Cancelled || b.State == store.Expired
 }
 
-// askAfter asks about the event of one booking that was not listed. It returns
-// where the event starts, or cancels the call as the owner's when it is gone.
+// askAfter asks about the event of one booking that was not listed at its own
+// start. It returns where the event of a call stands, the zero time for an
+// all-day one, or cancels the call as the owner's when the event is gone.
 func (e *Engine) askAfter(ctx context.Context, id string) (start time.Time, stands bool) {
 	b, err := e.cfg.Store.ByID(ctx, id)
 	if err != nil {
@@ -111,13 +114,14 @@ func (e *Engine) askAfter(ctx context.Context, id string) (start time.Time, stan
 	if b.State != store.Scheduled {
 		return time.Time{}, false
 	}
-	start, stands, err = e.cfg.Google.Stands(ctx, id, e.zone)
+	start, stands, err = e.cfg.Google.Stands(ctx, id)
 	if e.reached(ctx, err) != nil {
 		return time.Time{}, false
 	}
 	if stands {
 		return start, true
 	}
+	e.offCalendar(id)
 	// One the visitor cancelled meanwhile is cancelled already, and its event
 	// is gone all the same.
 	if _, err := e.cancel(ctx, id, byCalendar); e.failed(ctx, stepCalendar, err) {
@@ -127,13 +131,46 @@ func (e *Engine) askAfter(ctx context.Context, id string) (start time.Time, stan
 	return time.Time{}, false
 }
 
-// follow tells the store where events start, which tells the owner of those he
-// moved. The store queues no email about a move while one is queued, so this
-// waits for the errands: an email Gmail is taking or has taken is about the
-// move before, and must be gone first. Until it is, the moves wait for the next
-// pass, which finds them again.
-func (e *Engine) follow(ctx context.Context, found []moved) {
-	if len(found) == 0 {
+// move tells the store where events start, has campaigns told of what changed,
+// and returns the calls whose move has waited long enough.
+func (e *Engine) move(ctx context.Context, found []moved) []string {
+	var due []string
+	stored := false
+	for _, m := range found {
+		if e.failed(ctx, stepCalendar, e.cfg.Store.Move(ctx, m.id, m.start)) {
+			continue
+		}
+		b, err := e.cfg.Store.ByID(ctx, m.id)
+		if err != nil {
+			e.failed(ctx, stepCalendar, err)
+			continue
+		}
+		stored = stored || !b.Moved.Equal(m.was)
+		if !b.Moved.IsZero() && waited(b, e.cfg.Now()) {
+			due = append(due, m.id)
+		}
+	}
+	if stored {
+		e.promptTelling()
+	}
+	return due
+}
+
+// waited says whether a move is to be followed at now: it was first found
+// MoveAfter ago, or one of the two starts is too near to wait.
+func waited(b store.Booking, now time.Time) bool {
+	near := now.Add(MoveAfter)
+	return now.Sub(b.MovedAt) >= MoveAfter || !b.Start.After(near) || !b.Moved.After(near)
+}
+
+// follow has calls follow their events. The store queues no email with a new
+// time while one is queued, so this waits for the errands: an email Gmail is
+// taking or has taken tells the time before, and must be gone first. Until it
+// is, the moves wait for the next pass, which finds them again. One call may
+// wait for the start another leaves, so they are gone through until none
+// follows any more.
+func (e *Engine) follow(ctx context.Context, due []string) {
+	if len(due) == 0 {
 		return
 	}
 	e.errand.Lock()
@@ -142,18 +179,23 @@ func (e *Engine) follow(ctx context.Context, found []moved) {
 		e.failed(ctx, stepMail, err)
 		return
 	}
-	stored := false
-	for _, m := range found {
-		if e.failed(ctx, stepCalendar, e.cfg.Store.Move(ctx, m.id, m.start)) {
-			continue
-		}
-		b, err := e.cfg.Store.ByID(ctx, m.id)
-		e.failed(ctx, stepCalendar, err)
-		stored = stored || err == nil && !b.Moved.Equal(m.was)
+	for before := len(due) + 1; len(due) < before; {
+		before = len(due)
+		due = slices.DeleteFunc(due, func(id string) bool { return e.followOne(ctx, id) })
 	}
-	if stored {
-		e.promptTelling()
+}
+
+// followOne has one call follow its event, unless another has that start, and
+// records the end of a hold that had it.
+func (e *Engine) followOne(ctx context.Context, id string) bool {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	followed, ended, err := e.cfg.Store.Follow(ctx, id)
+	e.failed(ctx, stepCalendar, err)
+	if ended != nil {
+		e.recordCancelled(ctx, *ended, byConflict)
 	}
+	return followed
 }
 
 // prompt has the errands run once more, in the background.
@@ -232,6 +274,7 @@ func (e *Engine) removeEvent(ctx context.Context, b store.Booking) {
 	}
 	tell := b.Start.After(e.cfg.Now())
 	if e.reached(ctx, e.cfg.Google.Delete(ctx, b.ID, tell)) == nil {
+		e.offCalendar(b.ID)
 		e.failed(ctx, stepRemoval, e.cfg.Store.Unmark(ctx, b.ID))
 	}
 }

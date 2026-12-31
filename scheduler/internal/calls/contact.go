@@ -142,7 +142,7 @@ func (e *Engine) mailRefused() bool {
 type list struct {
 	marked []store.Booking      // those Google may have had an event for
 	events map[string]time.Time // when each it listed starts, by id
-	busy   []google.Busy        // but those of bookings whose hour is to come
+	busy   []google.Busy        // but those of holds that stand
 }
 
 // list asks the calendar for its busy times. The marked bookings are read
@@ -155,11 +155,14 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 	if err != nil {
 		return list{}, err
 	}
-	// Once its booking's hour has begun, an event counts as any other.
-	now := e.cfg.Now()
-	own := make(map[string]bool, len(marked))
+	holds := map[string]bool{}
 	for _, b := range marked {
-		own[b.ID] = b.Start.After(now)
+		holds[b.ID] = b.State == store.Held
+	}
+	if keep {
+		e.mu.Lock()
+		e.removed = nil
+		e.mu.Unlock()
 	}
 
 	all, err := e.cfg.Google.Busy(ctx, from, to, e.zone)
@@ -172,15 +175,23 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 	l := list{marked: marked, events: make(map[string]time.Time, len(all))}
 	for _, b := range all {
 		l.events[b.ID] = b.Start
-		if !own[b.ID] {
+		if !holds[b.ID] {
 			l.busy = append(l.busy, b)
 		}
 	}
 	if keep {
-		e.busy, e.read = l.busy, e.cfg.Now()
+		// What was taken off meanwhile may still have been listed.
+		e.busy, e.read = without(l.busy, e.removed...), e.cfg.Now()
 	}
 	e.noteCalendar(ctx, nil)
 	return l, nil
+}
+
+// offCalendar has the event with that id, which is gone, block nothing any more.
+func (e *Engine) offCalendar(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.busy, e.removed = without(e.busy, id), append(e.removed, id)
 }
 
 // unavailable is what a call returns when list failed: the store's error when

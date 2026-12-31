@@ -10,8 +10,26 @@ import (
 	"time"
 )
 
-// making has Google heed what a request says of a conference and tell nobody.
-const making = "?conferenceDataVersion=1&sendUpdates=none"
+const (
+	// making has Google heed what a request says of a conference and tell nobody.
+	making = "?conferenceDataVersion=1&sendUpdates=none"
+	// quietly has Google tell nobody.
+	quietly = "?sendUpdates=none"
+)
+
+// instant is the start or the end of a call as Google takes it.
+type instant struct {
+	DateTime string `json:"dateTime"`
+}
+
+func instantOf(t time.Time) instant { return instant{t.UTC().Format(time.RFC3339)} }
+
+// dateless is an instant that takes the place of an all-day event's date, which
+// a patch leaves as it is unless told otherwise.
+type dateless struct {
+	Date *string `json:"date"`
+	instant
+}
 
 // conference asks Google to make a Meet link. Google ignores a request with the
 // id of the one before it.
@@ -126,12 +144,23 @@ func (m *met) repeatedID(id, patched string) string {
 	return firstID(id)
 }
 
+// newID is a request id for the event m shows that no request before had,
+// whether or not m tells of the last one: the time makes it new.
+func (m *met) newID(id string, now time.Time) string {
+	n := big.NewInt(now.UnixMilli())
+	if last := m.made(id); last != nil && last.Cmp(n) >= 0 {
+		n = last.Add(last, big.NewInt(1))
+	}
+	return requestID(id, n)
+}
+
 func firstID(id string) string { return id + "-1" }
 
 // Insert puts e on the calendar, with no guest and nobody told, and returns the
 // Meet link Google makes for it. An event already there under e's id is an
-// earlier attempt that got through, and Insert goes on from it.
-func (c *Client) Insert(ctx context.Context, e Event) (link string, err error) {
+// earlier attempt that got through, and Insert goes on from it. One that was
+// deleted is brought back when restore is true, once, and is ErrGone otherwise.
+func (c *Client) Insert(ctx context.Context, e Event, restore bool) (link string, err error) {
 	limit := c.now().Add(LinkWithin)
 	late := func() bool { return !c.now().Before(limit) }
 	token, err := c.token(ctx)
@@ -139,15 +168,22 @@ func (c *Client) Insert(ctx context.Context, e Event) (link string, err error) {
 		return "", err
 	}
 	operation, looks, makes, patched := opInsert, 0, 0, ""
+	// fresh is the request id an event brought back without a link needs next.
+	fresh := ""
 	last, err := c.add(ctx, token, e)
 	for err == nil {
 		says := last.says()
-		switch says {
-		case linked:
+		switch {
+		case says == linked:
 			return last.link(), nil
-		case gone:
+		case says == gone && restore:
+			restore = false
+			fresh = last.newID(e.ID, c.now())
+			operation = opPatch
+			last, err = c.bringBack(ctx, token, e, last.link())
+		case says == gone:
 			return "", fmt.Errorf("%s: %w", operation, ErrGone)
-		case pending:
+		case says == pending && fresh == "":
 			if looks == MaxLooks || late() {
 				return "", noLink(operation)
 			}
@@ -165,9 +201,12 @@ func (c *Client) Insert(ctx context.Context, e Event) (link string, err error) {
 				return "", noLink(operation)
 			}
 			makes++
-			if says == failed {
+			switch {
+			case fresh != "":
+				patched, fresh = fresh, ""
+			case says == failed:
 				patched = last.nextID(e.ID)
-			} else {
+			default:
 				patched = last.repeatedID(e.ID, patched)
 			}
 			operation = opPatch
@@ -194,20 +233,17 @@ func (c *Client) wait(ctx context.Context) error {
 
 // add inserts e, or reads the event that is there already.
 func (c *Client) add(ctx context.Context, token string, e Event) (*met, error) {
-	type at struct {
-		DateTime string `json:"dateTime"`
-	}
 	response, err := c.exchange(ctx, token, opInsert, http.MethodPost, eventsURL+making, struct {
 		ID             string     `json:"id"`
 		Summary        string     `json:"summary"`
 		Description    string     `json:"description"`
-		Start          at         `json:"start"`
-		End            at         `json:"end"`
+		Start          instant    `json:"start"`
+		End            instant    `json:"end"`
 		ConferenceData conference `json:"conferenceData"`
 	}{
 		ID: e.ID, Summary: e.Summary, Description: e.Description,
-		Start:          at{e.Start.UTC().Format(time.RFC3339)},
-		End:            at{e.End.UTC().Format(time.RFC3339)},
+		Start:          instantOf(e.Start),
+		End:            instantOf(e.End),
 		ConferenceData: conferenceRequest(firstID(e.ID)),
 	})
 	if err != nil {
@@ -229,6 +265,27 @@ func (c *Client) look(ctx context.Context, token, id string) (*met, error) {
 	event := new(met)
 	there, err := c.get(ctx, token, id, event)
 	event.absent = !there
+	return event, err
+}
+
+// bringBack puts the deleted event of e's id back as e says. The event keeps
+// link, the one it had, also when the answer does not show it.
+func (c *Client) bringBack(ctx context.Context, token string, e Event, link string) (*met, error) {
+	event := new(met)
+	there, err := c.event(ctx, token, opPatch, http.MethodPatch, eventURL(e.ID)+quietly, struct {
+		Status      string   `json:"status"`
+		Summary     string   `json:"summary"`
+		Description string   `json:"description"`
+		Start       dateless `json:"start"`
+		End         dateless `json:"end"`
+	}{
+		Status: confirmed, Summary: e.Summary, Description: e.Description,
+		Start: dateless{instant: instantOf(e.Start)}, End: dateless{instant: instantOf(e.End)},
+	}, event)
+	event.absent = !there
+	if event.link() == "" {
+		event.HangoutLink = link
+	}
 	return event, err
 }
 

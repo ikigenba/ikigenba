@@ -10,9 +10,9 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
 
-// outcome is whether an attempt sent the starting email of a booking.
+// outcome is whether an attempt at a starting email sent it.
 type outcome struct {
-	booking string
+	attempt store.Starting
 	sent    bool
 }
 
@@ -63,7 +63,7 @@ func (e *Engine) tryStarting(ctx context.Context, s store.Starting) bool {
 	default:
 		e.recordMail(ctx, m, mailSent, s.Attempts)
 	}
-	e.owed = outcome{booking: s.Booking.ID, sent: err == nil}
+	e.owed = outcome{attempt: s, sent: err == nil}
 	return e.tellOwed(ctx)
 }
 
@@ -73,7 +73,7 @@ func (e *Engine) tellOwed(ctx context.Context) bool {
 	if e.owed == (outcome{}) {
 		return true
 	}
-	if err := e.cfg.Store.StartingDone(ctx, e.owed.booking, e.owed.sent); err != nil {
+	if err := e.cfg.Store.StartingDone(ctx, e.owed.attempt, e.owed.sent); err != nil {
 		e.failed(ctx, stepStarting, err)
 		return false
 	}

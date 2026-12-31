@@ -41,9 +41,9 @@ func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr
 	return code, out.String(), errout.String()
 }
 
-// R-6RH6-UAOV
-func TestProcessAndRunShape(t *testing.T) {
-	var out, errout bytes.Buffer
+// The conversion compiles only for exactly these fields in this order.
+func TestProcessShape(t *testing.T) {
+	var out bytes.Buffer
 	shape := struct {
 		Args      []string
 		LookupEnv func(key string) (string, bool)
@@ -61,20 +61,31 @@ func TestProcessAndRunShape(t *testing.T) {
 		Sink      telemetry.Sink
 		MCP       func(w *telemetry.Writer) *mcp.Server
 		HTTP      *http.Client
-	}(cli.Process{Args: []string{"--version"}, Stdout: &out, Stderr: &errout})
-	invoke := func(run func(context.Context, cli.Process) int) int {
-		return run(context.Background(), cli.Process(shape))
-	}
-	if got := invoke(cli.Run); got != cli.ExitSuccess {
-		t.Fatalf("Run = %d, %q", got, errout.String())
+	}(cli.Process{Args: []string{"--version"}, Version: "of this process", Stdout: &out})
+	if cli.Run(context.Background(), cli.Process(shape)); out.String() != "of this process\n" {
+		t.Fatalf("the version is told as %q", out.String())
 	}
 }
 
+// R-K8VV-QB41
+func TestRunShape(*testing.T) {
+	func(func(ctx context.Context, p cli.Process) int) {}(cli.Run)
+}
+
+// R-KA3S-42UQ
+func TestExchangeTimeout(t *testing.T) {
+	const timeout = cli.ExchangeTimeout
+	if got := any(timeout); got != any(10*time.Second) {
+		t.Fatalf("ExchangeTimeout is the %T %v", got, got)
+	}
+}
+
+// R-KBBO-HULF
 func TestDefaultHTTP(t *testing.T) {
-	const timeout time.Duration = cli.ExchangeTimeout
+	func(func() *http.Client) {}(cli.DefaultHTTP)
 	first, second := cli.DefaultHTTP(), cli.DefaultHTTP()
-	if timeout != 10*time.Second || first == second || first.Timeout != timeout || second.Timeout != timeout {
-		t.Fatalf("timeout %s; clients %+v, %+v", timeout, first, second)
+	if first == second || first.Timeout != cli.ExchangeTimeout || second.Timeout != cli.ExchangeTimeout {
+		t.Fatalf("clients %+v, %+v", first, second)
 	}
 }
 
@@ -164,10 +175,12 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7
-func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
-	r := newRig(t)
-	wrong := []struct{ name, value string }{
+// setting is one with a value that is not accepted.
+type setting struct{ name, value string }
+
+// wrongSettings are all there are, in the order they are judged in.
+func wrongSettings() []setting {
+	return []setting{
 		{"DRAIN_SECONDS", "none"},
 		{"SCHEDULER_OWNER_NAME", "  "},
 		{"SCHEDULER_OWNER_EMAIL", "owner-without-a-host"},
@@ -184,51 +197,142 @@ func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
 		{"SCHEDULER_EMAILS_PER_DAY", "many"},
 		{"SCHEDULER_SITE_URL", "https://example.com/no-slash"},
 	}
-	good := settingsEnv()
-	good["DRAIN_SECONDS"] = "1"
-	for _, s := range wrong {
-		r.env[s.name] = s.value
-	}
-	// refused has Run refuse the setting i while every later one is wrong too.
-	refused := func(i int) string {
-		t.Helper()
-		text := r.refused(t, cli.ExitUsage)
-		// One diagnostic is one line, and any detail comes after an empty one.
-		if _, detail, _ := strings.Cut(text, "\n"); detail != "" && detail[0] != '\n' || strings.Count(text, "scheduler: ") != 1 {
-			t.Errorf("%s is wrong first; not one diagnostic: %q", wrong[i].name, text)
-		}
-		for j, s := range wrong {
-			if strings.Contains(text, s.name) != (i == j) {
-				t.Errorf("%s is wrong first; the diagnostic is %q", wrong[i].name, text)
+}
+
+// secretSetting says whether no diagnostic shows a setting's value.
+func secretSetting(name string) bool {
+	return name == "SCHEDULER_MEET_URL" || name == "SCHEDULER_GOOGLE_KEY"
+}
+
+// eachWrong hands check a run for each setting in turn whose value is not
+// accepted, then, but for the one that is not required, empty, then unset. The
+// settings before it are good, and those after it as later says.
+func eachWrong(t *testing.T, later func(env map[string]string, s setting), check func(t *testing.T, r *rig, name string)) {
+	t.Helper()
+	all := wrongSettings()
+	for i, s := range all {
+		for how, change := range map[string]func(env map[string]string){
+			"not accepted": func(env map[string]string) { env[s.name] = s.value },
+			"empty":        func(env map[string]string) { env[s.name] = "" },
+			"unset":        func(env map[string]string) { delete(env, s.name) },
+		} {
+			if s.name == "DRAIN_SECONDS" && how != "not accepted" {
+				continue
 			}
+			t.Run(s.name+" "+how, func(t *testing.T) {
+				r := newRig(t)
+				change(r.env)
+				for _, after := range all[i+1:] {
+					later(r.env, after)
+				}
+				check(t, r, s.name)
+			})
 		}
+	}
+}
+
+// good leaves a setting as the rig has it, which is accepted.
+func good(map[string]string, setting) {}
+
+// R-KG7A-0XK7
+func TestARefusedSettingEndsRunWithExitUsage(t *testing.T) {
+	eachWrong(t, good, func(t *testing.T, r *rig, _ string) { r.refused(t, cli.ExitUsage) })
+}
+
+// R-KHF6-EPAW
+func TestARefusedSettingCreatesNothing(t *testing.T) {
+	eachWrong(t, good, func(t *testing.T, r *rig, _ string) {
+		r.refused(t, cli.ExitUsage)
 		assertEmpty(t, r.p.Dir)
-		return text
+	})
+}
+
+// R-KIN2-SH1L R-LL03-9UM7
+func TestRunNamesTheFirstSettingRefused(t *testing.T) {
+	for name, later := range map[string]func(env map[string]string, s setting){
+		"every later one not accepted": func(env map[string]string, s setting) { env[s.name] = s.value },
+		"every later one unset":        func(env map[string]string, s setting) { delete(env, s.name) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachWrong(t, later, func(t *testing.T, r *rig, name string) {
+				text := r.refused(t, cli.ExitUsage)
+				// One diagnostic is one line, and any detail comes after an empty one.
+				if _, detail, _ := strings.Cut(text, "\n"); detail != "" && detail[0] != '\n' || strings.Count(text, "scheduler: ") != 1 {
+					t.Errorf("not one diagnostic: %q", text)
+				}
+				for _, s := range wrongSettings() {
+					if strings.Contains(text, s.name) != (s.name == name) {
+						t.Errorf("the diagnostic is %q", text)
+					}
+				}
+			})
+		})
 	}
-	for i, s := range wrong {
-		text := refused(i)
-		_, err := settings.Read(r.p.LookupEnv)
-		var told *settings.Error
-		if !errors.As(err, &told) || told.Want == "" || !strings.Contains(text, told.Want) {
-			t.Errorf("%s: the diagnostic %q does not say what is wanted, %v", s.name, text, err)
+}
+
+// refusedValue has Run refuse a value that is not accepted, every other setting
+// being good, and returns the diagnostic and what settings.Read wants instead.
+func refusedValue(t *testing.T, s setting) (text, want string) {
+	t.Helper()
+	r := newRig(t)
+	r.env[s.name] = s.value
+	text = r.refused(t, cli.ExitUsage)
+	_, err := settings.Read(r.p.LookupEnv)
+	var told *settings.Error
+	if !errors.As(err, &told) || told.Want == "" {
+		t.Fatalf("%s: settings.Read returns %v", s.name, err)
+	}
+	return text, told.Want
+}
+
+// R-KJUZ-68SA
+func TestRunSaysWhatAValueShouldHaveBeen(t *testing.T) {
+	for _, s := range wrongSettings() {
+		if text, want := refusedValue(t, s); !strings.Contains(text, want) {
+			t.Errorf("%s: the diagnostic %q does not hold %q", s.name, text, want)
 		}
-		shown := s.value
-		if s.name == "SCHEDULER_MEET_URL" || s.name == "SCHEDULER_GOOGLE_KEY" {
-			shown = settings.Hidden
-			if strings.Contains(text, s.value) {
-				t.Errorf("%s is shown", s.name)
-			}
+	}
+}
+
+// R-KL2V-K0IZ
+func TestRunShowsTheValueItRefuses(t *testing.T) {
+	for _, s := range append(wrongSettings(),
+		setting{"SCHEDULER_TIME_ZONE", `America/"No\where"`},
+		setting{"SCHEDULER_SITE_URL", "https://example.com/" + strings.Repeat("no-slash/", 30) + "at-the-end"},
+	) {
+		if secretSetting(s.name) {
+			continue
 		}
-		if !strings.Contains(text, shown) {
-			t.Errorf("%s: the diagnostic %q does not hold %q", s.name, text, shown)
+		// What is wanted instead is no place to find the value in.
+		text, want := refusedValue(t, s)
+		if !strings.Contains(strings.ReplaceAll(text, want, ""), s.value) {
+			t.Errorf("%s: the diagnostic %q does not hold %q", s.name, text, s.value)
 		}
-		if s.name != "DRAIN_SECONDS" {
-			r.env[s.name] = ""
-			refused(i)
-			delete(r.env, s.name)
-			refused(i)
+	}
+}
+
+// R-KMAR-XS9O
+func TestRunHidesASecretItRefuses(t *testing.T) {
+	const piece = "madeuppiece"
+	told := map[string]string{} // the diagnostic of each variable, whatever its value
+	for _, s := range []setting{
+		{"SCHEDULER_MEET_URL", piece},
+		{"SCHEDULER_MEET_URL", "http://meet.example.com/" + piece},
+		{"SCHEDULER_MEET_URL", "https:///" + piece},
+		{"SCHEDULER_MEET_URL", "https://meet.example.com/" + piece + " and more"},
+		{"SCHEDULER_MEET_URL", "https://meet.example.com/%zz" + piece}, // which url.Parse quotes
+		{"SCHEDULER_GOOGLE_KEY", piece},
+		{"SCHEDULER_GOOGLE_KEY", `{"client_email":"` + piece + `"`},
+		{"SCHEDULER_GOOGLE_KEY", `{"client_email":"` + piece + `@example.test","private_key_id":"` + piece + `","private_key":"` + piece + `"}`},
+	} {
+		text, _ := refusedValue(t, s)
+		if !strings.Contains(text, settings.Hidden) || strings.Contains(text, piece) {
+			t.Errorf("%s: the diagnostic for %q is %q", s.name, s.value, text)
 		}
-		r.env[s.name] = good[s.name]
+		if first, ok := told[s.name]; ok && text != first {
+			t.Errorf("%s: the diagnostic for %q is %q, and for another value %q", s.name, s.value, text, first)
+		}
+		told[s.name] = text
 	}
 }
 

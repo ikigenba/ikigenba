@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"strings"
 	"unicode"
@@ -158,7 +159,7 @@ func confer(event map[string]json.RawMessage, id, word string) error {
 // unsettled reports whether the event's conference is still being made.
 func unsettled(event map[string]json.RawMessage) bool {
 	id, code := requested(event)
-	return id != "" && code == codePending && text(event["status"]) != "cancelled" && ownLink(event) == ""
+	return id != "" && code == codePending && !deleted(event) && ownLink(event) == ""
 }
 
 // settle goes on with a conference still being made, as word says, and returns
@@ -221,6 +222,44 @@ func (f folder) patch(id string, to change) answer {
 		return refusal(err)
 	}
 	if err := f.replace(path, patched); err != nil {
+		return failed()
+	}
+	return shown(id, event)
+}
+
+// restoring returns the members body gives an event, if it is the scheduler's
+// patch that brings a deleted one back.
+func restoring(body []byte) (map[string]json.RawMessage, bool) {
+	sent := members(body)
+	for _, name := range []string{"summary", "description"} {
+		var words *string
+		if json.Unmarshal(sent[name], &words) != nil || words == nil {
+			return nil, false
+		}
+	}
+	for _, name := range []string{"start", "end"} {
+		at := members(sent[name])
+		if len(at) != 2 || string(at["date"]) != "null" || !moment(text(at["dateTime"])) {
+			return nil, false
+		}
+		sent[name] = json.RawMessage(`{"dateTime":` + string(at["dateTime"]) + `}`)
+	}
+	return sent, len(sent) == 5 && string(sent["status"]) == statusConfirmed
+}
+
+// restore gives the event those members and leaves its others, the link among
+// them, as they are.
+func (f folder) restore(id string, to map[string]json.RawMessage) answer {
+	path, event, err := f.find(id)
+	if err != nil {
+		return refusal(err)
+	}
+	maps.Copy(event, to)
+	data, err := encode(event)
+	if err != nil {
+		return refusal(err)
+	}
+	if err := f.replace(path, data); err != nil {
 		return failed()
 	}
 	return shown(id, event)

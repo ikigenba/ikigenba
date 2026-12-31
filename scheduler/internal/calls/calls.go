@@ -28,6 +28,11 @@ const (
 	Fresh = 10 * time.Minute
 	// RemindBefore is how long before a call its reminder may go out.
 	RemindBefore = 24 * time.Hour
+	// MoveAfter is how long a move waits before the call follows it, and how near
+	// a start is for which there is no such wait.
+	MoveAfter = 15 * time.Minute
+	// ConfirmWithin is how long after a Confirm began Gmail has to answer.
+	ConfirmWithin = 45 * time.Second
 )
 
 // The states of an hour.
@@ -92,8 +97,8 @@ type Engine struct {
 	work    sync.WaitGroup
 
 	// errand is held by the one run of the errands there is at a time, and
-	// while a pass tells the store where events start, so that no move comes in
-	// the middle of an email about one. It guards sent, the email Gmail
+	// while calls follow their events, so that no call is given another start in
+	// the middle of an email about it. It guards sent, the email Gmail
 	// accepted whose row could not be removed, empty for none.
 	errand sync.Mutex
 	sent   store.Mail
@@ -109,8 +114,8 @@ type Engine struct {
 	// the removal of one event.
 	calendar sync.Mutex
 
-	// changes is held over every hold, scheduling and cancellation and its
-	// record, so that the engine knows which call ended a booking and the
+	// changes is held over every hold, scheduling, cancellation and following of
+	// a move and its record, so that the engine knows which call ended a booking and the
 	// trail tells the changes in the order they happened.
 	changes sync.Mutex
 
@@ -121,6 +126,7 @@ type Engine struct {
 	telling prompted            // the telling runs
 	busy    []google.Busy       // of the last pass that read them
 	read    time.Time           // when it had, zero before the first
+	removed []string            // the events taken off the calendar since a pass last asked for them
 	fault   error               // of the last calendar contact, nil when it succeeded
 	refusal *google.DeniedError // Gmail's, while a mail refusal stands
 	refused map[string]bool     // the bookings whose starting email is left refused

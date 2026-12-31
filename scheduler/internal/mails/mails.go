@@ -55,14 +55,12 @@ func Wanted(kind string, b store.Booking, now time.Time) bool {
 	switch kind {
 	case store.MailConfirm:
 		return b.State == store.Held
-	case store.MailScheduled, store.MailAlready:
+	case store.MailScheduled, store.MailMoved, store.MailAlready:
 		return b.State == store.Scheduled
 	case store.MailReminder:
 		return b.State == store.Scheduled && when.Tomorrow(b.Start, now, zone(b))
 	case store.MailOwnerScheduled:
 		return b.State == store.Scheduled || b.State == store.Cancelled
-	case store.MailOwnerMoved:
-		return b.State == store.Scheduled && !b.Moved.IsZero()
 	case store.MailCancelled, store.MailOwnerCancelled:
 		return b.State == store.Cancelled
 	}
@@ -121,10 +119,10 @@ func Build(s settings.Settings, kind string, b store.Booking, now time.Time) ([]
 	var toName, to string
 	var data map[string]any
 	switch kind {
-	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled:
+	case store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved, store.MailReminder, store.MailStarting, store.MailCancelled:
 		toName, to, data = b.Name, b.Email, visitorData(s, kind, b, now)
-	case store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled:
-		to, data = s.OwnerEmail, ownerData(s, kind, b)
+	case store.MailOwnerScheduled, store.MailOwnerCancelled:
+		to, data = s.OwnerEmail, ownerData(s, b)
 	default:
 		return nil, fmt.Errorf("no email is called %q", kind)
 	}
@@ -183,7 +181,7 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 	case store.MailConfirm:
 		data["ConfirmURL"] = urls.SiteConfirm(s.SiteURL, b.Link)
 		data["Left"] = when.LeftUntil(b.HoldEnds, now)
-	case store.MailScheduled, store.MailAlready, store.MailReminder, store.MailStarting:
+	case store.MailScheduled, store.MailAlready, store.MailMoved, store.MailReminder, store.MailStarting:
 		data["ManageURL"] = urls.SiteCancel(s.SiteURL, b.Link)
 		link := meetLink(s, b)
 		data["MeetURL"] = link
@@ -191,7 +189,7 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 	case store.MailCancelled:
 		data["CalendarURL"] = urls.SiteCalendar(s.SiteURL, b.Zone)
 	}
-	if kind == store.MailScheduled || kind == store.MailAlready {
+	if kind == store.MailScheduled || kind == store.MailAlready || kind == store.MailMoved {
 		e := Entry(s, b)
 		data["GoogleURL"] = entry.Google(e)
 		data["OutlookURL"] = entry.Outlook(e)
@@ -200,20 +198,15 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 	return data
 }
 
-func ownerData(s settings.Settings, kind string, b store.Booking) map[string]any {
-	l := s.Location()
-	data := map[string]any{
-		"When":      when.At(b.Start, l),
+func ownerData(s settings.Settings, b store.Booking) map[string]any {
+	return map[string]any{
+		"When":      when.At(b.Start, s.Location()),
 		"Name":      b.Name,
 		"Email":     b.Email,
 		"Phone":     b.Phone,
 		"PhoneDial": settings.Dial(b.Phone),
 		"Note":      b.Note,
 	}
-	if kind == store.MailOwnerMoved {
-		data["Moved"] = when.At(b.Moved, l)
-	}
-	return data
 }
 
 func addPart(parts *multipart.Writer, contentType string, body []byte) error {

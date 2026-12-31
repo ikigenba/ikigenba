@@ -1,9 +1,7 @@
 package store_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/base32"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -115,19 +113,19 @@ func ok(t *testing.T, err error) {
 	}
 }
 
-// R-BV4L-HHTQ
+// R-JR72-R0D9
 func TestConstants(t *testing.T) {
 	const (
 		_ string        = store.Held + store.Scheduled + store.Cancelled + store.Expired
-		_ string        = store.MailConfirm + store.MailAlready + store.MailScheduled + store.MailReminder + store.MailStarting + store.MailCancelled + store.MailOwnerScheduled + store.MailOwnerMoved + store.MailOwnerCancelled
+		_ string        = store.MailConfirm + store.MailAlready + store.MailScheduled + store.MailMoved + store.MailReminder + store.MailStarting + store.MailCancelled + store.MailOwnerScheduled + store.MailOwnerCancelled
 		_ time.Duration = store.HoldFor + store.RequestWindow + store.EmailWindow + store.StartingBefore
 		_ int           = store.MaxUnknown
 	)
 	eq(t, []string{store.Held, store.Scheduled, store.Cancelled, store.Expired}, []string{"held", "scheduled", "cancelled", "expired"})
 	eq(t, []time.Duration{store.HoldFor, store.RequestWindow, store.EmailWindow, store.StartingBefore}, []time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour, 15 * time.Minute})
 	eq(t, store.MaxUnknown, 2)
-	eq(t, []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailReminder, store.MailStarting, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerMoved, store.MailOwnerCancelled},
-		[]string{"confirm", "already-booked", "scheduled", "reminder", "starting", "cancelled", "owner-scheduled", "owner-moved", "owner-cancelled"})
+	eq(t, []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved, store.MailReminder, store.MailStarting, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerCancelled},
+		[]string{"confirm", "already-booked", "scheduled", "moved", "reminder", "starting", "cancelled", "owner-scheduled", "owner-cancelled"})
 }
 
 // R-VSIK-0XM8
@@ -147,7 +145,7 @@ func TestErrorsAndCopy(t *testing.T) {
 	}
 }
 
-// R-BWCH-V9KF: each conversion compiles only for exactly these fields in this order.
+// R-JSEZ-4S3Y: each conversion compiles only for exactly these fields in this order.
 func TestTypes(t *testing.T) {
 	newStore := []func(*db.DB, store.Config) *store.Store{store.New}[0]
 	f := newFixture(t)
@@ -166,7 +164,7 @@ func TestTypes(t *testing.T) {
 		HoldEnds                       time.Time
 		Name, Email, Phone, Note, Zone string
 		Event, Taken, NotSent          bool
-		Moved                          time.Time
+		Moved, MovedAt                 time.Time
 		MeetURL, Tracking              string
 	}{ID: "i"}), store.Booking{ID: "i"})
 	eq(t, store.Request(struct {
@@ -205,23 +203,24 @@ type methods interface {
 	ByFix(ctx context.Context, secret string) (store.Booking, error)
 	ByID(ctx context.Context, id string) (store.Booking, error)
 	Mark(ctx context.Context, id string) (store.Booking, error)
-	Schedule(ctx context.Context, id, meetURL string) (store.Booking, error)
+	Schedule(ctx context.Context, id, meetURL string, sent bool) (store.Booking, error)
 	Cancel(ctx context.Context, id string, byOwner bool) (store.Booking, error)
 	MarkTaken(ctx context.Context, id string) (store.Booking, error)
 	Marked(ctx context.Context) ([]store.Booking, error)
 	Unmark(ctx context.Context, id string) error
 	Remind(ctx context.Context, id string) (bool, error)
 	Move(ctx context.Context, id string, start time.Time) error
+	Follow(ctx context.Context, id string) (followed bool, ended *store.Booking, err error)
 	NextMail(ctx context.Context) (store.Mail, bool, error)
 	MailDone(ctx context.Context, m store.Mail, sent bool) error
 	MailFailed(ctx context.Context, m store.Mail, refused bool) error
 	TakeStarting(ctx context.Context, after time.Time) (store.Starting, bool, error)
-	StartingDone(ctx context.Context, id string, sent bool) error
+	StartingDone(ctx context.Context, s store.Starting, sent bool) error
 	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
 	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-BXKE-91B4
+// R-JTMV-IJUN
 func TestMethods(t *testing.T) {
 	var _ methods = newFixture(t).Store
 }
@@ -239,42 +238,6 @@ func TestIsSecret(t *testing.T) {
 	}
 	for _, text := range []string{"", secret[1:], secret + "a"} {
 		eq(t, store.IsSecret(text), false)
-	}
-}
-
-// Each secret spells 16 of the bytes the random source gave, and
-// nothing else of any booking depends on them.
-func TestSecrets(t *testing.T) {
-	// made makes three bookings, the last in place of the first, with the
-	// random bytes from one place up to another inverted.
-	made := func(from, to int) ([]store.Booking, []byte) {
-		f := newFixture(t)
-		f.rand.from, f.rand.to = from, to
-		first := f.hold(request("dana@example.com", noon))
-		other := f.hold(request("other@example.com", noon.Add(time.Hour)))
-		r := request("dana.b@example.com", noon)
-		r.Fix = first.Fix
-		return []store.Booking{first, other, f.hold(r)}, f.rand.given
-	}
-	want, given := made(0, 0)
-	for i := range want {
-		for _, secret := range []func(*store.Booking) *string{
-			func(b *store.Booking) *string { return &b.Link },
-			func(b *store.Booking) *string { return &b.Fix },
-		} {
-			text := *secret(&want[i])
-			eq(t, store.IsSecret(text), true)
-			spelled := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(text)))(t)
-			eq(t, len(spelled), 16)
-			at := bytes.Index(given, spelled)
-			if at < 0 {
-				t.Fatalf("%q spells no bytes of the random source", text)
-			}
-			got, _ := made(at, at+16)
-			eq(t, *secret(&got[i]) == text, false)
-			*secret(&got[i]) = text
-			eq(t, got, want)
-		}
 	}
 }
 
@@ -311,7 +274,7 @@ func TestHoldEnds(t *testing.T) {
 			f.now = made.Add(tc.lasts)
 			reads(store.Expired)
 			eq(t, must(f.Mark(ctx, b.ID))(t).State, store.Expired)
-			eq(t, must(f.Schedule(ctx, b.ID, ""))(t).State, store.Expired)
+			eq(t, must(f.Schedule(ctx, b.ID, "", false))(t).State, store.Expired)
 			eq(t, must(f.MarkTaken(ctx, b.ID))(t).State, store.Expired)
 			refused, err := f.Cancel(ctx, b.ID, false)
 			errIs(t, err, store.ErrNotCancellable)

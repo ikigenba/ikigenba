@@ -93,7 +93,7 @@ func oneLine(t *testing.T, text string) string {
 	return said
 }
 
-// R-6RH6-UAOV R-S7YD-JXK1 R-7PBK-WDGR
+// R-S7YD-JXK1 R-7PBK-WDGR
 func TestRunWorksThroughItsProcess(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
@@ -217,7 +217,7 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 	last.holds(t, callStart, store.Scheduled)
 }
 
-// R-AH3Z-COJW
+// R-IOP2-E8QC
 func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 	const callID, callLink = "0123456789abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz"
 	const holdID, holdLink = "ponmlkjihgfedcba9876543210", "zyxwvutsrqponmlkjihgfedcba"
@@ -247,6 +247,8 @@ func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 		if migrations > 1 {
 			exec("UPDATE bookings SET fix = 'fix-of-' || id")
 			exec("UPDATE bookings SET meet_url = ? WHERE id = ?", ownMeetURL, callID)
+			// One this release does not have, due before the other.
+			exec("INSERT INTO mails (kind, booking, attempts, due) VALUES ('owner-moved', ?, 0, ?)", callID, now-1)
 		}
 		return failed
 	}
@@ -354,16 +356,10 @@ func contents(t *testing.T, dir string) map[string]string {
 }
 
 // R-52XD-MQHS
-func TestRunNilDefaults(t *testing.T) {
+func TestRunWithoutAClientReachesTheRealGoogle(t *testing.T) {
 	r := newRig(t)
-	t.Chdir(r.p.Dir)
-	socket := serveSocket(t, "telemetry", telemetry.IngestHandler(r.sink))
-	path := servicesFile(t, entry("connections", "", r.connections.name), entry("scheduler", ownBase, ""), entry(telemetry.ServiceName, "", socket))
-	r.env[services.Variable] = path
-	t.Setenv(services.Variable, path)
-
 	// A stand-in's folder that would refuse everything and block the hour.
-	folder := filepath.Join("state", sandboxGoogle)
+	folder := filepath.Join(r.p.Dir, "state", sandboxGoogle)
 	conflict := fmt.Sprintf(`{"start":{"dateTime":%q},"end":{"dateTime":%q}}`, callStart.Format(time.RFC3339), callStart.Add(time.Hour).Format(time.RFC3339))
 	if err := errors.Join(
 		os.MkdirAll(filepath.Join(folder, "events"), 0o700),
@@ -384,10 +380,12 @@ func TestRunNilDefaults(t *testing.T) {
 		return r.google.RoundTrip(req)
 	})
 
-	r.p.Dir, r.p.Sink, r.p.After, r.p.HTTP = "", nil, nil, nil
+	r.p.HTTP = nil
 	r.start(t)
-	// Every answer to list_times rings for the next look.
-	r.bell.wait(t, "Google working", func() bool { return r.list(t).Google.State == calls.GoogleWorking })
+	r.passed(t, 1)
+	if state := r.list(t).Google.State; state != calls.GoogleWorking {
+		t.Fatalf("Google is %q", state)
+	}
 	if r.google.count(isToken) == 0 || r.google.count(isList) == 0 {
 		t.Fatal("Google was not asked for a token and the list")
 	}
@@ -406,11 +404,57 @@ func TestRunNilDefaults(t *testing.T) {
 	if after := contents(t, folder); !maps.Equal(before, after) {
 		t.Fatalf("the stand-in's folder went from %v to %v", before, after)
 	}
-	if _, err := os.Stat(filepath.Join("state", "scheduler.db")); err != nil {
-		t.Fatalf("no database in the working directory: %v", err)
+}
+
+// R-KCJK-VMC4
+func TestRunWithoutASinkReachesTelemetrysSocket(t *testing.T) {
+	// Of a nil Sink and the one it stands for, the events reach the socket that
+	// the services file of the process's own environment names.
+	for name, sink := range map[string]telemetry.Sink{"nil": nil, "the socket's": telemetry.NewSocketSink()} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv(services.Variable, servicesFile(t, entry(telemetry.ServiceName, "", serveSocket(t, "telemetry", telemetry.IngestHandler(r.sink)))))
+			r.p.Sink = sink
+			r.start(t)
+			r.passed(t, 1)
+			r.stop(t)
+			if reason := assertTrailEnds(t, r); reason != stopReason {
+				t.Fatalf("the trail's reason is %v", reason)
+			}
+			if len(r.sink.named("google.called")) != r.google.count(anyRequest) {
+				t.Fatalf("the trail is\n%s", r.trail())
+			}
+		})
 	}
-	if len(r.sink.Events()) == 0 {
-		t.Fatal("telemetry's socket got no event")
+}
+
+// R-KEZD-N5TI
+func TestRunWithoutADirWorksInTheWorkingDirectory(t *testing.T) {
+	r := newRig(t)
+	dir := r.p.Dir
+	r.records(t, func(ctx context.Context, s *store.Store) error {
+		_, err := s.Open(ctx, []time.Time{callStart})
+		return err
+	})
+	// A stand-in for Google there is told to refuse the calendar.
+	folder := filepath.Join(dir, "state", sandboxGoogle)
+	if err := errors.Join(os.MkdirAll(folder, 0o700), os.WriteFile(filepath.Join(folder, "refuse"), []byte("calendar"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	code, status, _ := command(t, dir, "db", "status")
+	if _, none, _ := command(t, t.TempDir(), "db", "status"); code != cli.ExitSuccess || status == none {
+		t.Fatalf("db status = %d, %q; without a database %q", code, status, none)
+	}
+
+	t.Chdir(dir)
+	if code, got, errout := command(t, "", "db", "status"); code != cli.ExitSuccess || got != status {
+		t.Errorf("db status = %d, %q, %q; want %q", code, got, errout, status)
+	}
+	r.p.Dir, r.p.HTTP, r.env["IKIGENBA_SANDBOX"] = "", nil, "1"
+	r.start(t)
+	r.passed(t, 1)
+	if list := r.list(t); len(list.Times) != 1 || list.Times[0].Time != when.ID(callStart) || list.Google.State != calls.GoogleRefusing {
+		t.Fatalf("the run lists %+v", list)
 	}
 }
 
@@ -453,8 +497,9 @@ func TestRunInASandboxUsesTheStandIn(t *testing.T) {
 			r.press(t, "/visitor/cancel", link)
 			r.holds(t, callStart, "")
 			r.bell.wait(t, "the event's removal", func() bool {
-				_, err := fs.Stat(files, event)
-				return errors.Is(err, fs.ErrNotExist)
+				var kept struct{ Status string }
+				body, err := fs.ReadFile(files, event)
+				return err == nil && json.Unmarshal(body, &kept) == nil && kept.Status == "cancelled"
 			})
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
@@ -555,32 +600,96 @@ func TestRunFollowsNoRedirectForAToken(t *testing.T) {
 	}
 }
 
+// R-KDRH-9E2T
 func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	r := newRig(t)
 	delete(r.env, "NOTIFY_SOCKET")
 	r.p.After = nil
+	r.google.slow = true
+	told := r.withCampaigns(t, knowing)
+	var held store.Booking
+	r.records(t, func(ctx context.Context, s *store.Store) error {
+		if _, err := s.Open(ctx, []time.Time{callStart}); err != nil {
+			return err
+		}
+		var err error
+		held, err = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago", Tracking: visitor.tracking})
+		return err
+	})
+	// The bubble's clock runs through every wait at once.
 	synctest.Test(t, func(t *testing.T) {
-		ln := &idleListener{closed: make(chan struct{})}
+		ln := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
 		r.p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
-		// The bubble's clock runs through these passes at once.
+		begun := time.Now()
+		var lists []time.Duration
+		r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
+			if isList(seenRequest{Method: req.Method, URL: req.URL.String()}) {
+				lists = append(lists, time.Since(begun))
+			}
+			return nil, nil
+		})
 		ctx, cancel := context.WithTimeout(context.Background(), 2*calls.Every+calls.Every/2)
 		defer cancel()
-		code := cli.Run(ctx, r.p)
-		if lists := r.google.count(isList); code != cli.ExitSuccess || lists != 3 {
-			t.Fatalf("Run = %d; %d passes read the calendar", code, lists)
+		done := make(chan int, 1)
+		go func() { done <- cli.Run(ctx, r.p) }()
+
+		// Once the first pass has ended a Confirm waits for its Meet link, and
+		// then campaigns is told.
+		synctest.Wait()
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: ln.dial}}
+		asked := time.Now()
+		resp, err := client.Post("http://scheduler.example.test/visitor/confirm", "application/json", strings.NewReader(`{"secret":"`+held.Link+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer struct{ State string }
+		if err := errors.Join(json.NewDecoder(resp.Body).Decode(&answer), resp.Body.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(asked); answer.State != visitorcalls.StateScheduled || took != google.LinkWait {
+			t.Errorf("the confirmation is answered %s after %s", answer.State, took)
+		}
+		if code := <-done; code != cli.ExitSuccess {
+			t.Errorf("Run = %d, %q", code, r.errout.String())
+		}
+		// The Confirm read it too, at the time of the first pass.
+		if got, want := slices.Compact(lists), []time.Duration{0, calls.Every, 2 * calls.Every}; !slices.Equal(got, want) {
+			t.Errorf("the calendar was read at %v; want %v", got, want)
 		}
 	})
+	if told.told() != 1 {
+		t.Errorf("campaigns was told %d times", told.told())
+	}
 }
 
-// idleListener accepts nothing until it is closed.
-type idleListener struct {
+// pipeListener takes the connections made with dial, which are all in memory,
+// so that a bubble's clock can run while one waits.
+type pipeListener struct {
+	conns  chan net.Conn
 	once   sync.Once
 	closed chan struct{}
 }
 
-func (l *idleListener) Accept() (net.Conn, error) { <-l.closed; return nil, net.ErrClosed }
-func (l *idleListener) Close() error              { l.once.Do(func() { close(l.closed) }); return nil }
-func (*idleListener) Addr() net.Addr              { return &net.UnixAddr{Net: "unix"} }
+func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
+	near, far := net.Pipe()
+	select {
+	case l.conns <- far:
+		return near, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (l *pipeListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
+func (*pipeListener) Addr() net.Addr { return &net.UnixAddr{Net: "unix"} }
 
 // R-3NRT-90MS
 func TestRunTellsItIsReady(t *testing.T) {
@@ -788,7 +897,6 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-6RH6-UAOV
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -829,7 +937,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 		if old, err = s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "dana@visitor.example", Zone: "Asia/Tokyo"}); err != nil {
 			return err
 		}
-		_, err = s.Schedule(ctx, old.ID, "")
+		_, err = s.Schedule(ctx, old.ID, "", false)
 		return err
 	})
 	r.start(t)
