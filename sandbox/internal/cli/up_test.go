@@ -774,7 +774,7 @@ func TestUpIgnoresFragmentContents(t *testing.T) {
 }
 
 func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
-	// R-XR5K-QE9R
+	// R-4GOQ-0YKK
 	for _, fault := range []string{"earlier-icon", "later-manifest", "icon-before-defaults"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newUpFixture(t, "auth", "dummy")
@@ -800,7 +800,7 @@ func TestUpManifestAndIconChecksPrecedeDefaultsAndSecrets(t *testing.T) {
 }
 
 func TestUpCheckOrderAndRefusalIsolation(t *testing.T) {
-	// R-XR5K-QE9R R-YZSS-5WVT
+	// R-4GOQ-0YKK R-YZSS-5WVT
 	for _, known := range []bool{false, true} {
 		for _, fault := range []string{"noapps", "manifest", "icon", "defaults", "badvalue", "secrets", "unavailable", "failed", "clash", "ports"} {
 			if known && fault == "ports" {
