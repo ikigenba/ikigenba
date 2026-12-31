@@ -4,7 +4,7 @@ The engine behind every door: what holding, confirming and cancelling a call do 
 
 ## Hours
 
-An hour is what the owner opened, or what a visitor has taken. The owner's calendar has a say in it: what he puts there takes away the hours it overlaps, and gives them back when it goes. One he marked as free or declined takes nothing. It never touches a call already scheduled, because the visitor has been promised that one. The scheduler's own event takes no other hour away when the owner moves it. Only once the call's own hour has begun does an event he moved to later count as any other.
+An hour is what the owner opened, or what a visitor has taken. The owner's calendar has a say in it: what he puts there takes away the hours it overlaps, and gives them back when it goes. One he marked as free or declined takes nothing. It never touches a call already scheduled, because the visitor has been promised that one. The scheduler's own event takes no other hour away when the owner moves it. Only once the booking's own hour has begun does an event he moved to later count as any other. That includes one a cancelled call or an ended hold has left behind while Google has yet to remove it: it still stands on his calendar, so its hour is not offered.
 
 Closing an hour is no way to cancel: the hold or the call on it stays, and the hour does not come back when that ends.
 
