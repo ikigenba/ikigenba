@@ -93,7 +93,7 @@ func oneLine(t *testing.T, text string) string {
 	return said
 }
 
-// R-S7YD-JXK1 R-7PBK-WDGR
+// R-K7NZ-CJDC R-S7YD-JXK1 R-7PBK-WDGR
 func TestRunWorksThroughItsProcess(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
@@ -130,10 +130,30 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the request is answered %v", answer)
 	}
 	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-	if answer := r.ask(t, "/visitor/confirm", siteOrigin, secret); answer["state"] != visitorcalls.StateScheduled || r.others() == 0 {
-		t.Fatalf("the confirmation is answered %v after %d waits for the link", answer, r.others())
+	// Gmail is silent to the Confirm, so only the timer ends its wait.
+	var silent atomic.Bool
+	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
+		if !isSend(seenRequest{URL: req.URL.String()}) || silent.Swap(true) {
+			return nil, nil
+		}
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	type outcome struct {
+		answer map[string]any
+		err    error
 	}
-	r.sentTo(t, 3)
+	confirmed := make(chan outcome, 1)
+	go func() {
+		answer, err := r.tryAsk("/visitor/confirm", siteOrigin, secret, identity.Caller{})
+		confirmed <- outcome{answer, err}
+	}()
+	r.bell.wait(t, "Gmail asked", func() bool { return r.google.count(isSend) == 2 })
+	r.expire(t, calls.ConfirmWithin)
+	if got := <-confirmed; got.err != nil || got.answer["state"] != visitorcalls.StateScheduled || r.others() == 0 {
+		t.Fatalf("the confirmation is answered %v, %v after %d waits for the link", got.answer, got.err, r.others())
+	}
+	r.sentTo(t, 2) // the owner's
 
 	// Campaigns is silent, so only the timers end what is asked of it.
 	r.bell.wait(t, "campaigns told", func() bool { return c.told() == 1 })
@@ -152,8 +172,8 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 	r.ran(t, 1)
 	r.clock(callStart.Add(-store.StartingBefore))
 	r.run(t)
-	if n := len(r.google.sent()); n != 4 {
-		t.Errorf("%d emails once a starting run has ended; want 4", n)
+	if n := len(r.google.sent()); n != 3 {
+		t.Errorf("%d emails once a starting run has ended; want 3", n)
 	}
 	if code := r.stop(t); code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
@@ -897,6 +917,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
+// R-K7NZ-CJDC
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -937,7 +958,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 		if old, err = s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "dana@visitor.example", Zone: "Asia/Tokyo"}); err != nil {
 			return err
 		}
-		_, err = s.Schedule(ctx, old.ID, "", false)
+		_, err = s.Schedule(ctx, old.ID, "", true)
 		return err
 	})
 	r.start(t)
@@ -982,7 +1003,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 	if answer := r.ask(t, "/visitor/hold", site, details(later, typed())); answer["state"] != visitorcalls.StateCheckEmail {
 		t.Fatalf("the request is answered %v", answer)
 	}
-	email := strings.Join(partsOf(t, r.sentTo(t, 1)[0]), "\n")
+	email := strings.Join(partsOf(t, r.sentTo(t, 2)[1]), "\n") // after the owner's of the old call
 	for _, value := range []string{"Ada Marsh", ada.Email, "(612) 555-0142", site + "/calls/"} {
 		if !strings.Contains(email, value) {
 			t.Errorf("the email does not hold %q", value)

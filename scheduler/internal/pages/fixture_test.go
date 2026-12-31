@@ -134,7 +134,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
 		After: func(d time.Duration) <-chan time.Time {
-			if d == calls.StartingEvery {
+			if d == calls.StartingEvery || d == calls.ConfirmWithin {
 				return nil
 			}
 			f.passed <- struct{}{}
@@ -203,7 +203,8 @@ func (f *fixture) hold(start time.Time, name, zone string) store.Booking {
 	return b
 }
 
-// schedule makes a call that Google holds an event for, as Confirm leaves it.
+// schedule makes a call that Google holds an event for, as Confirm leaves it when
+// Gmail gave no answer.
 func (f *fixture) schedule(start time.Time, name, zone string) store.Booking {
 	f.t.Helper()
 	b := f.hold(start, name, zone)
@@ -222,6 +223,9 @@ func (f *fixture) schedule(start time.Time, name, zone string) store.Booking {
 // queued before it are taken as sent.
 func (f *fixture) unsent(b store.Booking) store.Booking {
 	f.t.Helper()
+	now := f.now()
+	defer f.setClock(now)
+	f.setClock(now.Add(2 * time.Minute)) // when the email is due again
 	for {
 		m, queued, err := f.store.NextMail(context.Background())
 		if err != nil || !queued {

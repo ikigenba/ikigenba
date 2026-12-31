@@ -241,8 +241,8 @@ func signed(assertion string) (header, claims []byte, ok bool) {
 
 // fakeGoogle is the transport of the client a run is handed: a token endpoint
 // that gives a token for a statement signed with the test's key, a calendar that
-// keeps the events inserted, each with the conference asked for, and a mailbox
-// that keeps the messages sent.
+// keeps the events inserted, each with the conference asked for and also once it
+// is deleted, and a mailbox that keeps the messages sent.
 type fakeGoogle struct {
 	bell     *bell
 	mu       sync.Mutex
@@ -312,7 +312,9 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	case at == calendar && r.Method == http.MethodGet:
 		items := []map[string]any{}
 		for _, event := range g.events {
-			items = append(items, event)
+			if event["status"] != "cancelled" {
+				items = append(items, event)
+			}
 		}
 		page, err := json.Marshal(map[string]any{"items": items})
 		return answer(r, 200, page), err
@@ -327,6 +329,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		asked := event["conferenceData"]
 		delete(event, "conferenceData")
+		event["status"] = "confirmed"
 		g.events[id] = event
 		g.confer(event, asked, r.URL.Query())
 		return shown(r, event)
@@ -349,8 +352,10 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		g.confer(event, asked, r.URL.Query())
 		return shown(r, event)
+	case byID && r.Method == http.MethodDelete && g.events[id]["status"] == "cancelled":
+		return answer(r, 410, []byte(`{}`)), nil
 	case byID && r.Method == http.MethodDelete:
-		delete(g.events, id)
+		g.events[id]["status"] = "cancelled"
 		return answer(r, 204, nil), nil
 	}
 	return answer(r, 400, []byte(`{}`)), nil
@@ -455,10 +460,22 @@ func (g *fakeGoogle) change(id, member string, value any) {
 	}
 }
 
-// remove takes an event off the calendar, as the owner does.
-func (g *fakeGoogle) remove(id string) { g.mu.Lock(); defer g.mu.Unlock(); delete(g.events, id) }
+// remove takes an event off the calendar, as the owner does. Google goes on
+// showing it by its id.
+func (g *fakeGoogle) remove(id string) { g.change(id, "status", "cancelled") }
 
-func (g *fakeGoogle) held() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.events) }
+// held is how many events are not deleted.
+func (g *fakeGoogle) held() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, event := range g.events {
+		if event["status"] != "cancelled" {
+			n++
+		}
+	}
+	return n
+}
 
 func isList(r seenRequest) bool {
 	return r.Method == http.MethodGet && strings.HasPrefix(r.URL, google.CalendarURL+"/calendars/primary/events?")
@@ -582,7 +599,7 @@ type rig struct {
 	now    time.Time
 	timers []chan time.Time                 // of the passes
 	runs   []chan time.Time                 // of the starting runs
-	waits  map[time.Duration]chan time.Time // the newest for an answer of campaigns'
+	waits  map[time.Duration]chan time.Time // the newest for an answer of campaigns' or of Gmail's to a Confirm
 	other  int                              // timers of anything else, which is the wait for a Meet link
 }
 
@@ -622,8 +639,8 @@ func newRig(t *testing.T) *rig {
 		},
 		Now:   func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Sleep: func(context.Context, time.Duration) {},
-		// The wait for a Meet link is over at once; that for an answer of
-		// campaigns', a pass and a starting run wait for the test.
+		// The wait for a Meet link is over at once; those for an answer of
+		// campaigns' and of Gmail's, a pass and a starting run wait for the test.
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
@@ -632,7 +649,7 @@ func newRig(t *testing.T) *rig {
 				r.timers = append(r.timers, timer)
 			case calls.StartingEvery:
 				r.runs = append(r.runs, timer)
-			case campaigns.TellWithin, campaigns.FindWithin:
+			case campaigns.TellWithin, campaigns.FindWithin, calls.ConfirmWithin:
 				r.waits[d] = timer
 			default:
 				r.other++
@@ -742,10 +759,10 @@ func (r *rig) refused(t *testing.T, code int) string {
 
 func (r *rig) others() int { r.mu.Lock(); defer r.mu.Unlock(); return r.other }
 
-// expire ends the newest wait of d for an answer of campaigns', once there is one.
+// expire ends the newest wait of d for an answer, once there is one.
 func (r *rig) expire(t *testing.T, d time.Duration) {
 	t.Helper()
-	r.bell.wait(t, "a wait for campaigns", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.waits[d] != nil })
+	r.bell.wait(t, "a wait for an answer", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.waits[d] != nil })
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.waits[d] <- r.now

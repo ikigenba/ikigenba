@@ -580,7 +580,7 @@ func TestNothingOfAnothersBooking(t *testing.T) {
 				t.Fatal(err)
 			}
 			if state == store.Scheduled {
-				if _, err = f.store.Schedule(t.Context(), b.ID, "", false); err != nil {
+				if _, err = f.store.Schedule(t.Context(), b.ID, "", true); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -725,7 +725,7 @@ func TestOneHourForAnAddress(t *testing.T) {
 	f.got(f.asks(january(7), "Dana"), january(7), "Dana")
 }
 
-// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP R-Z1TJ-AKEB
+// R-1NYV-5EDH R-Z49C-23VP R-Z1TJ-AKEB
 func TestRequestsPerHour(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 3 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)

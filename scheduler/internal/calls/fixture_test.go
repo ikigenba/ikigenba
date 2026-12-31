@@ -648,11 +648,13 @@ type world struct {
 	ended    chan time.Duration // what After was asked for, once a pass
 	runTick  chan time.Time     // delivers to After's channel for a starting run
 	runEnded chan struct{}      // receives once a starting run
+	late     chan time.Time     // delivers to After's channel for Gmail's answer to a Confirm
+	begun    chan struct{}      // receives once a Confirm
 }
 
 // after is the one timer of the engine and its client: it delivers a wait for a
-// link at once, never one for an answer of campaigns', and those of the passes
-// and of the starting runs when the test does.
+// link at once, never one for an answer of campaigns', and those of the passes,
+// of the starting runs and for Gmail's answer to a Confirm when the test does.
 func (w *world) after(d time.Duration) <-chan time.Time {
 	if d == campaigns.TellWithin || d == campaigns.FindWithin {
 		return nil
@@ -660,6 +662,10 @@ func (w *world) after(d time.Duration) <-chan time.Time {
 	if d == calls.StartingEvery {
 		w.runEnded <- struct{}{}
 		return w.runTick
+	}
+	if d == calls.ConfirmWithin {
+		w.begun <- struct{}{}
+		return w.late
 	}
 	if d != google.LinkWait {
 		w.ended <- d
@@ -684,6 +690,7 @@ func newWorldWith(t *testing.T, days int) *world {
 		capture: &telemetry.Capture{},
 		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
 		runTick: make(chan time.Time), runEnded: make(chan struct{}, 100),
+		late: make(chan time.Time, 1), begun: make(chan struct{}, 100),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
@@ -821,13 +828,14 @@ func (w *world) held(start time.Time, email string) store.Booking {
 	return b
 }
 
-// scheduled stores a call and puts its event on the calendar.
+// scheduled stores a call whose scheduled email was sent and puts its event on
+// the calendar.
 func (w *world) scheduled(start time.Time, email string) store.Booking {
 	w.t.Helper()
 	b := w.held(start, email)
 	_, err := w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "", false)
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "", true)
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b

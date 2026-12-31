@@ -137,13 +137,15 @@ func (e *Engine) replaced(ctx context.Context, b store.Booking) bool {
 	return now.State == store.Cancelled
 }
 
-// Confirm schedules the held booking with that link and puts it on the
-// calendar. Any other booking is returned as it is.
+// Confirm puts the held booking with that link on the calendar, sends its visitor
+// the scheduled email and then schedules it. Any other booking is returned as it
+// is.
 func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error) {
 	if !e.begin() {
 		return store.Booking{}, ErrUnavailable
 	}
 	defer e.work.Done()
+	late := e.cfg.After(ConfirmWithin)
 	ctx, cancel := e.outlive(ctx)
 	defer cancel()
 	e.calendar.Lock()
@@ -164,34 +166,24 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 		return e.giveUp(ctx, b.ID, byConflict)
 	}
 
-	// The mark comes before the event, so that whatever happens in between
-	// the pass knows there may be one to remove.
-	marked, err := e.cfg.Store.Mark(ctx, b.ID)
-	if err != nil {
-		return b, err
-	}
-	if marked.State != store.Held {
-		return marked, nil
-	}
-	title, description := mails.Event(b)
-	meetURL, err := e.cfg.Google.Insert(ctx, google.Event{
-		ID:          b.ID,
-		Summary:     title,
-		Description: description,
-		Start:       b.Start,
-		End:         b.Start.Add(slot),
-	}, false)
-	switch err := e.reached(ctx, err); {
+	placed, err := e.place(ctx, b)
+	switch {
 	case errors.Is(err, google.ErrGone):
 		// An earlier try put the event there and the owner deleted it since.
 		return e.giveUp(ctx, b.ID, byCalendar)
 	case err != nil:
-		return marked, ErrUnavailable
+		return b, unavailable(err)
+	case placed.State != store.Held:
+		return placed, nil // it has ended meanwhile
 	}
-
-	scheduled, err := e.schedule(ctx, b.ID, meetURL)
+	sent, err := e.sendScheduled(ctx, placed, late)
 	if err != nil {
-		return marked, err
+		e.withdraw(ctx, placed)
+		return b, ErrUnavailable
+	}
+	scheduled, err := e.schedule(ctx, b.ID, placed.MeetURL, sent)
+	if err != nil {
+		return b, err
 	}
 	if scheduled.State == store.Scheduled {
 		e.prompt()
@@ -200,13 +192,97 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	return scheduled, nil
 }
 
+// place puts the event of a hold on the calendar, or back when the scheduler took
+// it off itself, and returns the hold with its Meet link, or as it is when it has
+// ended.
+func (e *Engine) place(ctx context.Context, b store.Booking) (store.Booking, error) {
+	restore, err := e.cfg.Store.Withdrawn(ctx, b.ID)
+	if err != nil {
+		return b, err
+	}
+	// The mark comes before the event, so that whatever happens in between
+	// the pass knows there may be one to remove.
+	marked, err := e.cfg.Store.Mark(ctx, b.ID)
+	if err != nil || marked.State != store.Held {
+		return marked, err
+	}
+	title, description := mails.Event(b)
+	meetURL, placing := e.cfg.Google.Insert(ctx, google.Event{
+		ID:          b.ID,
+		Summary:     title,
+		Description: description,
+		Start:       b.Start,
+		End:         b.Start.Add(slot),
+	}, restore)
+	if e.reached(ctx, placing) != nil && !errors.Is(placing, google.ErrNoLink) {
+		return marked, placing
+	}
+	// It stands now, with a link or without: when it is gone the next time, that
+	// was the owner.
+	placed, err := e.cfg.Store.SetWithdrawn(ctx, b.ID, false)
+	if err != nil {
+		return marked, err
+	}
+	placed.MeetURL = meetURL
+	return placed, placing
+}
+
+// sendScheduled sends the visitor of a hold being confirmed the scheduled email
+// and says whether Gmail took it. When that is not known, or late delivers
+// first, it was not. Its error is a refusal, of the email or the scheduler.
+func (e *Engine) sendScheduled(ctx context.Context, b store.Booking, late <-chan time.Time) (sent bool, err error) {
+	raw, err := mails.Build(e.cfg.Settings, store.MailScheduled, b, e.cfg.Now())
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	select {
+	case <-late:
+		cancel() // before Gmail is asked, so that it surely takes nothing
+	default:
+	}
+	go func() {
+		select {
+		case <-late:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	refusing, err := e.send(ctx, raw, "")
+	if !refusing {
+		result := mailSent
+		if err != nil {
+			result = mailFailed
+		}
+		e.recordMail(ctx, store.Mail{Kind: store.MailScheduled, Booking: b.ID}, result, 1)
+	}
+	if errors.Is(err, google.ErrUnavailable) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// withdraw takes the event of a hold that could not be confirmed off the calendar
+// again. That is recorded first, so that no failure in between leaves an event
+// that seems deleted by the owner. One that cannot be taken off stays for the
+// next Confirm, or goes when the hold ends.
+func (e *Engine) withdraw(ctx context.Context, b store.Booking) {
+	if _, err := e.cfg.Store.SetWithdrawn(ctx, b.ID, true); err != nil {
+		return
+	}
+	if err := e.takeOff(ctx, b); err != nil && !errors.Is(err, store.ErrUnreachable) {
+		_, _ = e.cfg.Store.SetWithdrawn(ctx, b.ID, false)
+	}
+}
+
 // schedule turns a hold that Confirm found into a call, with the Meet link its
-// event has of its own, and records it, unless it has ended. Only Confirm
-// schedules, one at a time.
-func (e *Engine) schedule(ctx context.Context, id, meetURL string) (store.Booking, error) {
+// event has of its own, and records it, unless it has ended. sent says whether
+// Gmail took its scheduled email. Only Confirm schedules, one at a time.
+func (e *Engine) schedule(ctx context.Context, id, meetURL string, sent bool) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
-	b, err := e.cfg.Store.Schedule(ctx, id, meetURL, false)
+	b, err := e.cfg.Store.Schedule(ctx, id, meetURL, sent)
 	if err == nil && b.State == store.Scheduled {
 		e.record(ctx, trail.BookingScheduled, b)
 	}

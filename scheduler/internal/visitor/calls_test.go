@@ -149,7 +149,7 @@ func TestAskingChangesNothing(t *testing.T) {
 	f.got(f.asks(january(7), "Pat"), january(7), "Pat")
 }
 
-// R-YUI4-ZXY5
+// R-KR0B-E01M
 func TestFailuresOnThisSide(t *testing.T) {
 	f := newFixture(t).start()
 	b, open := f.hold(january(4), "Dana"), january(5)
@@ -176,9 +176,14 @@ func TestFailuresOnThisSide(t *testing.T) {
 	f.google.fail(0)
 	f.google.rig(func(g *fakeGoogle) { g.linkless = true })
 	wrong(f.post(confirmPath, secret(b.Link)))
+	f.google.rig(func(g *fakeGoogle) { g.linkless = false })
+	for _, status := range []int{http.StatusForbidden, http.StatusBadRequest} {
+		f.google.rig(func(g *fakeGoogle) { g.unmailed = status })
+		wrong(f.post(confirmPath, secret(b.Link)))
+	}
 
 	// The email of the hold is still to be sent when Gmail begins to refuse.
-	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
+	f.google.rig(func(g *fakeGoogle) { g.unmailed = http.StatusForbidden })
 	f.pass()
 	wrong(f.asks(open, "Kim"))
 }
@@ -335,7 +340,7 @@ func TestDetailsWhileGoogleIsNotWorking(t *testing.T) {
 	f.setClock(noon.Add(calls.Fresh))
 	wrong(calls.GoogleUnavailable) // no pass has ended lately
 	f.pass()
-	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
+	f.google.rig(func(g *fakeGoogle) { g.unmailed = http.StatusForbidden })
 	f.hold(january(8), "Lee") // whose email Gmail refuses
 	f.pass()
 	wrong(calls.GoogleRefusing)

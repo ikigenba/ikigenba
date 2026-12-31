@@ -67,6 +67,17 @@ func (e *Engine) tryStarting(ctx context.Context, s store.Starting) bool {
 	return e.tellOwed(ctx)
 }
 
+// tellOwedFirst is tellOwed for the errands, so that no email goes out that a
+// starting email has made needless. They do not wait for a run under way, which
+// has told what was owed before it sends anything.
+func (e *Engine) tellOwedFirst(ctx context.Context) bool {
+	if !e.starting.TryLock() {
+		return true
+	}
+	defer e.starting.Unlock()
+	return e.tellOwed(ctx)
+}
+
 // tellOwed tells the store what became of the last starting email, if it is
 // still to be told, and says whether nothing is left to tell. starting is held.
 func (e *Engine) tellOwed(ctx context.Context) bool {

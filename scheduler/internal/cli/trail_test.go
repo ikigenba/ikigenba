@@ -266,14 +266,28 @@ func TestRunRecordsEachChange(t *testing.T) {
 	r.assertRecorded(t, want, trail.TimesChanged, trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled)
 }
 
-// R-RIKK-AKKK
+// R-R1P2-YE1Y
 func TestRunRecordsEachEmail(t *testing.T) {
 	r := newRig(t)
+	var id string
+	// The email of an earlier hold is of a kind this release does not have.
+	r.records(t, func(ctx context.Context, s *store.Store) error {
+		start := callStart.Add(24 * time.Hour)
+		_, opened := s.Open(ctx, []time.Time{start})
+		b, err := s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "earlier@visitor.example", Zone: "America/Chicago"})
+		id = b.ID
+		return errors.Join(opened, err)
+	})
+	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
+		return d.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE mails SET kind = 'owner-moved', attempts = 4")
+			return err
+		})
+	})
 	r.start(t)
 	r.passed(t, 1)
 	r.ran(t, 1)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
-	var id string
+	r.open(t, "2027-01-07", "2027-01-11", 10, 12)
 	var want []recorded
 	// finished waits for the record of one more email of the booking id.
 	finished := func(kind, result string, attempts int64) {
@@ -282,6 +296,7 @@ func TestRunRecordsEachEmail(t *testing.T) {
 		r.bell.wait(t, kind+" "+result, func() bool { return len(r.sink.named(trail.MailFinished)) >= len(want) })
 	}
 	later := func(d time.Duration) { r.clock(r.p.Now().Add(d)); r.pass(t) }
+	finished("owner-moved", "dropped", 4)
 	hold := func(start time.Time, person map[string]string) {
 		t.Helper()
 		r.google.fail(isSend, http.StatusInternalServerError)
@@ -303,19 +318,35 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	later(4 * time.Minute)
 	finished(store.MailConfirm, "sent", 3)
 
-	// Gmail refuses the scheduler itself: once for the confirmation's emails,
-	// once in a pass, and once for the email that has little time.
+	// Gmail refuses the scheduler itself at a Confirm, then the email, and then
+	// fails, so that the call is scheduled and its email waits.
+	link := r.linkTo(t, visitor.email)
+	r.google.fail(isSend, http.StatusForbidden)
+	r.press(t, "/visitor/confirm", link)
+	r.google.fail(isSend, http.StatusBadRequest)
+	r.press(t, "/visitor/confirm", link)
+	finished(store.MailScheduled, "failed", 1)
+	r.holds(t, callStart, store.Held)
+	r.google.fail(isSend, http.StatusInternalServerError)
+	r.press(t, "/visitor/confirm", link)
+	r.holds(t, callStart, store.Scheduled)
+	finished(store.MailScheduled, "failed", 1)
+	finished(store.MailOwnerScheduled, "failed", 1)
+	r.pass(t)
+	later(2 * time.Minute)
+	finished(store.MailScheduled, "failed", 2)
+	finished(store.MailOwnerScheduled, "failed", 2)
+
+	// It refuses the scheduler itself again: once in a pass, and once for the
+	// email that has little time.
 	r.google.fail(isSend, http.StatusForbidden)
 	before := r.google.count(isSend)
-	r.press(t, "/visitor/confirm", r.linkTo(t, visitor.email))
-	r.holds(t, callStart, store.Scheduled)
-	r.bell.wait(t, "an email refused", func() bool { return r.google.count(isSend) == before+1 })
-	r.pass(t)
+	later(time.Hour)
 	r.clock(callStart.Add(-store.StartingBefore))
 	r.run(t)
 	finished(store.MailStarting, "failed", 1)
-	if n := r.google.count(isSend) - before; n != 3 {
-		t.Fatalf("Gmail refused %d emails; want 3", n)
+	if n := r.google.count(isSend) - before; n != 2 {
+		t.Fatalf("Gmail refused %d emails; want 2", n)
 	}
 	r.google.fail(isSend, http.StatusBadGateway)
 	r.run(t)
@@ -324,6 +355,22 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	r.run(t)
 	finished(store.MailStarting, "sent", 3)
 	r.pass(t)
+	finished(store.MailOwnerScheduled, "sent", 3)
+
+	// A new start has an email of its own, and its own count. A Confirm's email
+	// that Gmail takes was tried once.
+	moved := callStart.Add(3 * time.Hour)
+	r.google.put(id, moved)
+	r.pass(t)
+	finished(store.MailMoved, "sent", 1)
+	r.clock(moved.Add(-store.StartingBefore))
+	r.run(t)
+	finished(store.MailStarting, "sent", 1)
+	r.hold(t, callStart.AddDate(0, 0, 4), typedAs("last@visitor.example"))
+	id = r.times(t)[when.ID(callStart.AddDate(0, 0, 4))].Call.ID
+	finished(store.MailConfirm, "sent", 1)
+	r.press(t, "/visitor/confirm", r.linkTo(t, "last@visitor.example"))
+	finished(store.MailScheduled, "sent", 1)
 	finished(store.MailOwnerScheduled, "sent", 1)
 	r.assertRecorded(t, want, trail.MailFinished)
 }

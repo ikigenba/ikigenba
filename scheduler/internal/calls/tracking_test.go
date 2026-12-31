@@ -196,7 +196,7 @@ func (w *world) call(start time.Time, email string) store.Booking {
 	w.must(err)
 	_, err = w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "", false)
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "", true)
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b

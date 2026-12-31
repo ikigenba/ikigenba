@@ -161,7 +161,7 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 		}),
 		Settings: set, Telemetry: r.writer, Now: r.clock.now,
 		After: func(d time.Duration) <-chan time.Time {
-			if d == calls.StartingEvery {
+			if d == calls.StartingEvery || d == calls.ConfirmWithin {
 				return nil
 			}
 			r.passed <- struct{}{}
@@ -323,6 +323,9 @@ func (r *rig) state(t *testing.T, b store.Booking) string {
 // queued before it are taken as sent.
 func (r *rig) unsent(t *testing.T, b store.Booking) {
 	t.Helper()
+	now := r.clock.now()
+	defer r.clock.set(now)
+	r.clock.set(now.Add(2 * time.Minute)) // when the email is due again
 	for {
 		m, queued, err := r.store.NextMail(context.Background())
 		if err != nil || !queued {

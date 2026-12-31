@@ -14,6 +14,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
@@ -243,6 +244,24 @@ func TestConfirmOfATakenHour(t *testing.T) {
 			w.linkless(b)
 			w.google.remove(b.ID)
 		},
+		"its event was deleted after a refusal that left it": func(w *world, b store.Booking) {
+			w.google.fail(opDelete, 503)
+			w.refuses(b, verdict{status: 400})
+			w.google.on(opDelete, nil)
+			w.google.remove(b.ID)
+		},
+		"its event was deleted once it was put back": func(w *world, b store.Booking) {
+			w.refuses(b, verdict{status: 400})
+			w.google.on(opSend, func(context.Context, request) verdict {
+				w.db.SetFailing(true) // so that no call is recorded
+				return verdict{status: 503}
+			})
+			_, err := w.engine.Confirm(w.t.Context(), b.Link)
+			wantErr(w.t, err, store.ErrUnreachable)
+			w.db.SetFailing(false)
+			w.google.on(opSend, nil)
+			w.google.remove(b.ID)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -316,25 +335,214 @@ func TestConfirmWhileGoogleFails(t *testing.T) {
 	}
 }
 
-func TestConfirmWhileGmailFails(t *testing.T) {
-	// R-ZGZL-YQI8
-	for name, status := range map[string]int{"refuses": 403, "gives no answer": 503} {
-		t.Run(name, func(t *testing.T) {
+// refusals are the ways Gmail clearly refuses an email.
+var refusals = map[string]verdict{
+	"the message": {status: 400}, "the scheduler": {status: 403, reason: "accessNotConfigured"}, "the token": {status: 401},
+}
+
+// refuses has a Confirm of a hold fail because Gmail answers so, which it no
+// longer does afterwards.
+func (w *world) refuses(b store.Booking, answer verdict) {
+	w.t.Helper()
+	w.google.refuse(opSend, answer.status, answer.reason)
+	_, err := w.engine.Confirm(w.t.Context(), b.Link)
+	wantErr(w.t, err, calls.ErrUnavailable)
+	w.google.on(opSend, nil)
+}
+
+func TestConfirmThatGmailRefuses(t *testing.T) {
+	// R-N18O-3V1U
+	for name, refusal := range refusals {
+		t.Run("for "+name, func(t *testing.T) {
 			w := newWorld(t)
-			other := w.held(hourAfter(1), "eve@example.com") // whose email finds it out
-			w.google.fail(opSend, status)
 			w.start()
 			b := w.held(thursday, "dana@example.com")
-			w.confirm(b)
+			w.drain()
+			w.refuses(b, refusal)
+			wantEqual(t, "emails tried", w.tries(), 1)
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+			wantEqual(t, "the hold", w.booking(b.ID), b)
 			w.pass()
+			w.passAfter(time.Hour)
+			wantEqual(t, "the hold later", w.booking(b.ID), b)
 			w.wantSent(0)
-			w.google.on(opSend, nil)
-			w.clock.advance(time.Hour)
-			w.pass()
-			b = w.booking(b.ID)
-			w.wantSent(0, w.built(store.MailConfirm, other), w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b))
+			wantEqual(t, "calls told of", len(w.recorded(trail.BookingScheduled)), 0)
 		})
 	}
+}
+
+func TestAnEventThatStaysAfterARefusal(t *testing.T) {
+	// R-JA6W-JJBA
+	for name, failure := range map[string]verdict{"refused": {status: 403}, "failing": {status: 503}} {
+		t.Run("its removal "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			w.google.fail(opDelete, failure.status)
+			w.refuses(b, verdict{status: 400})
+			w.google.on(opDelete, nil)
+			w.clock.advance(store.HoldFor)
+			wantEqual(t, "its hour until the event is gone", w.state(thursday), calls.Blocked)
+			w.pass()
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+		})
+	}
+}
+
+func TestConfirmAgainAfterARefusal(t *testing.T) {
+	// R-N2GK-HMSJ
+	again := func(w *world, b store.Booking) { _, _ = w.engine.Confirm(w.t.Context(), b.Link) }
+	for name, between := range map[string]func(w *world, b store.Booking){
+		"at once":         func(*world, store.Booking) {},
+		"after a pass":    func(w *world, _ store.Booking) { w.pass() },
+		"after a restart": func(w *world, _ store.Booking) { w.restart() },
+		"after another":   func(w *world, b store.Booking) { w.refuses(b, verdict{status: 400}) },
+		"after the calendar failed": func(w *world, b store.Booking) {
+			w.google.fail(opPatch, 503)
+			again(w, b)
+			w.google.on(opPatch, nil)
+		},
+		"after the calendar's answer was lost": func(w *world, b store.Booking) {
+			w.google.on(opPatch, func(context.Context, request) verdict { return verdict{lost: true} })
+			again(w, b)
+			w.google.on(opPatch, nil)
+		},
+		"after one whose event could not be taken off": func(w *world, b store.Booking) {
+			w.google.fail(opDelete, 503)
+			w.refuses(b, verdict{status: 400})
+			w.google.on(opDelete, nil)
+		},
+		"after the store failed as the event was taken off": func(w *world, b store.Booking) {
+			w.google.on(opDelete, func(context.Context, request) verdict {
+				w.db.SetFailing(true)
+				return verdict{}
+			})
+			w.refuses(b, verdict{status: 400})
+			w.db.SetFailing(false)
+			w.google.on(opDelete, nil)
+		},
+	} {
+		for how, refusal := range refusals {
+			t.Run(name+", "+how+" refused", func(t *testing.T) {
+				w := newWorld(t)
+				w.start()
+				b := w.held(thursday, "dana@example.com")
+				w.drain()
+				w.refuses(b, refusal)
+				between(w, b)
+				w.confirm(b)
+				w.pass()
+				b = w.booking(b.ID)
+				wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+				wantEqual(t, "links made", w.google.made(b.ID), []string{b.MeetURL})
+				w.wantSent(0, w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b))
+			})
+		}
+	}
+	t.Run("pressed twice at once", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		w.answering(verdict{status: 400})
+		together(2, func() { _, _ = w.engine.Confirm(context.Background(), b.Link) })
+		w.start()
+		b = w.booking(b.ID)
+		wantEqual(t, "state", b.State, store.Scheduled)
+		wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+		wantEqual(t, "links made", w.google.made(b.ID), []string{b.MeetURL})
+		w.wantSent(0, w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b))
+	})
+}
+
+func TestConfirmWithoutAnAnswerOfGmail(t *testing.T) {
+	// R-J3N2-AL95
+	for name, failure := range map[string]verdict{"fails": {status: 503}, "does not know": {status: 502}, "gives no answer": {lost: true}} {
+		t.Run("Gmail "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			w.sentTo(b.Email, failure)
+			w.confirm(b)
+			w.pass()
+			b = w.booking(b.ID)
+			wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
+			tries := func() int {
+				return len(slices.DeleteFunc(w.google.log(opSend), func(r request) bool { return addressee(t, message(r.body)) != b.Email }))
+			}
+			for n, minutes := range []time.Duration{2, 4} {
+				w.passAfter(minutes*time.Minute - time.Second)
+				wantEqual(t, "tries before the delay is over", tries(), n+1)
+				w.passAfter(time.Second)
+				wantEqual(t, "tries after it", tries(), n+2)
+			}
+			w.google.on(opSend, nil)
+			n := len(w.google.messages())
+			w.passAfter(8 * time.Minute)
+			w.wantSent(n, w.built(store.MailScheduled, b))
+		})
+	}
+}
+
+func TestGmailHasUntilConfirmWithin(t *testing.T) {
+	// R-M1VL-0IJP
+	for name, asked := range map[string]bool{"while Gmail is asked": true, "before it is": false} {
+		t.Run("run out "+name, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			list, send := w.google.hold(t, opList), newGate(t)
+			w.google.on(opSend, func(ctx context.Context, _ request) verdict {
+				if !asked {
+					return verdict{}
+				}
+				send.arrived <- struct{}{}
+				select {
+				case <-send.open:
+				case <-ctx.Done():
+				}
+				return verdict{}
+			})
+			done := make(chan error, 1)
+			go func() { _, err := w.engine.Confirm(context.Background(), b.Link); done <- err }()
+			list.wait(t)
+			receive(t, w.begun, "the timer to begin with the confirmation")
+			if !asked {
+				w.late <- w.clock.Now()
+			}
+			list.release()
+			if asked {
+				send.wait(t)
+				wantEqual(t, "state while Gmail has time", w.booking(b.ID).State, store.Held)
+				w.late <- w.clock.Now()
+			}
+			w.must(receive(t, done, "Confirm"))
+			b = w.booking(b.ID)
+			wantEqual(t, "state", b.State, store.Scheduled)
+			send.release()
+			w.start()
+			w.wantSent(0, w.built(store.MailOwnerScheduled, b))
+			w.passAfter(2 * time.Minute)
+			w.wantSent(1, w.built(store.MailScheduled, b))
+		})
+	}
+	t.Run("counted while another confirmation is under way", func(t *testing.T) {
+		w := newWorld(t)
+		holds := []store.Booking{w.held(thursday, "dana@example.com"), w.held(hourAfter(1), "eve@example.com")}
+		w.drain()
+		list, done := w.google.hold(t, opList), make(chan error, len(holds))
+		for _, b := range holds {
+			go func() { _, err := w.engine.Confirm(context.Background(), b.Link); done <- err }()
+		}
+		for range holds {
+			receive(t, w.begun, "the timer to begin with each confirmation")
+		}
+		list.release()
+		for range holds {
+			w.must(receive(t, done, "Confirm"))
+		}
+	})
 }
 
 func TestConfirmTwice(t *testing.T) {
@@ -367,7 +575,10 @@ func TestConfirmTwice(t *testing.T) {
 				b = w.booking(b.ID)
 				wantEqual(t, "calendar", w.google.ids(), []string{b.ID})
 				wantEqual(t, "links made", w.google.made(b.ID), []string{b.MeetURL})
-				w.wantSent(0, w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b))
+				want := []string{w.built(store.MailScheduled, b), w.built(store.MailOwnerScheduled, b)}
+				w.wantSent(0, want...)
+				w.passAfter(2 * time.Minute) // when an email that failed once is due
+				w.wantSent(0, want...)
 			})
 		}
 	}

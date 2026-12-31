@@ -75,6 +75,14 @@ func queue(ctx context.Context, tx *sql.Tx, now int64, kind, booking string) err
 	return exec(ctx, tx, "INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 0, ?)", kind, booking, now)
 }
 
+// firstDelay is how long an email waits, in milliseconds, after it first failed.
+const firstDelay = 120000
+
+// queueFailed queues an email that was tried once already.
+func queueFailed(ctx context.Context, tx *sql.Tx, now int64, kind, booking string) error {
+	return exec(ctx, tx, "INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 1, ?)", kind, booking, now+firstDelay)
+}
+
 // NextMail returns the email that has been due longest, if any is due.
 func (s *Store) NextMail(ctx context.Context) (Mail, bool, error) {
 	var m Mail
@@ -131,7 +139,7 @@ func (s *Store) MailDone(ctx context.Context, m Mail, sent bool) error {
 // when it is the scheduled email or one with a new time, its booking as not sent.
 func (s *Store) MailFailed(ctx context.Context, m Mail, refused bool) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
-		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, refused = max(refused, ?), due = ? + CASE WHEN attempts < 5 THEN 120000 << attempts ELSE 3600000 END "+thisMail, refused, now, m.ID, m.Kind, m.Booking)
+		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, refused = max(refused, ?), due = ? + CASE WHEN attempts < 5 THEN ? << attempts ELSE 3600000 END "+thisMail, refused, now, firstDelay, m.ID, m.Kind, m.Booking)
 		if err != nil {
 			return err
 		}

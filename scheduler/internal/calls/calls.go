@@ -81,7 +81,8 @@ type Hour struct {
 
 // Engine holds, confirms and cancels calls, and does the work behind them. It is
 // safe for concurrent use. Locks are taken in the order errand, calendar,
-// changes, mu; starting is taken with no other but mu.
+// changes, mu; starting is taken with mu inside it, and inside errand only when
+// it is free.
 type Engine struct {
 	cfg  Config
 	zone *time.Location
@@ -103,10 +104,11 @@ type Engine struct {
 	errand sync.Mutex
 	sent   store.Mail
 
-	// starting is held by the one starting run there is at a time, and by Stop
-	// after it. Nothing else takes it, so that no such email waits for other work,
-	// nor other work for it. It guards owed, what became of a starting email when
-	// the store could not be told, empty for none.
+	// starting is held by the one starting run there is at a time, by Stop after
+	// it, and by the errands while they tell the store what is owed, unless a run
+	// has it: no such email waits for other work, nor other work for it. It guards
+	// owed, what became of a starting email when the store could not be told, empty
+	// for none.
 	starting sync.Mutex
 	owed     outcome
 

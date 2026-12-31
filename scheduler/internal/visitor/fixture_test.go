@@ -119,7 +119,7 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 		}),
 		Settings: f.settings, Telemetry: f.trail, Now: f.now,
 		After: func(d time.Duration) <-chan time.Time {
-			if d == calls.StartingEvery {
+			if d == calls.StartingEvery || d == calls.ConfirmWithin {
 				return nil
 			}
 			f.passed <- struct{}{}
@@ -214,7 +214,7 @@ func (f *fixture) schedule(start time.Time, name string) store.Booking {
 	if _, err := f.store.Mark(context.Background(), b.ID); err != nil {
 		f.t.Fatal(err)
 	}
-	b, err := f.store.Schedule(context.Background(), b.ID, "", false)
+	b, err := f.store.Schedule(context.Background(), b.ID, "", true)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ type fakeGoogle struct {
 	contacts int
 	mailed   int  // the emails taken
 	failing  int  // the status every request is answered with, unless 0
-	unmailed bool // Gmail refuses the scheduler
+	unmailed int  // the status Gmail answers every email with, unless 0
 	linkless bool // no Meet link is made
 }
 
@@ -543,8 +543,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = http.StatusBadRequest
 	case r.Header.Get("Authorization") != "Bearer "+token:
 		status = http.StatusUnauthorized
-	case r.URL.Path == "/gmail/v1/users/me/messages/send" && g.unmailed:
-		status = http.StatusForbidden
+	case r.URL.Path == "/gmail/v1/users/me/messages/send" && g.unmailed != 0:
+		status = g.unmailed
 	case r.URL.Path == "/gmail/v1/users/me/messages/send":
 		g.mailed++
 	case r.URL.Path == events && r.Method == http.MethodGet:

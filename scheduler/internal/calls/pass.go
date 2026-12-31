@@ -265,18 +265,23 @@ func (e *Engine) removeEvents(ctx context.Context) {
 	}
 }
 
-// removeEvent has Google tell a guest only while the call is still to come.
 func (e *Engine) removeEvent(ctx context.Context, b store.Booking) {
 	e.calendar.Lock()
 	defer e.calendar.Unlock()
-	if e.halted() {
-		return
+	if !e.halted() {
+		e.failed(ctx, stepRemoval, e.takeOff(ctx, b))
 	}
+}
+
+// takeOff takes the event of a booking off the calendar and its mark away. Google
+// tells a guest only while the call is still to come. calendar is held.
+func (e *Engine) takeOff(ctx context.Context, b store.Booking) error {
 	tell := b.Start.After(e.cfg.Now())
-	if e.reached(ctx, e.cfg.Google.Delete(ctx, b.ID, tell)) == nil {
-		e.offCalendar(b.ID)
-		e.failed(ctx, stepRemoval, e.cfg.Store.Unmark(ctx, b.ID))
+	if err := e.reached(ctx, e.cfg.Google.Delete(ctx, b.ID, tell)); err != nil {
+		return err
 	}
+	e.offCalendar(b.ID)
+	return e.cfg.Store.Unmark(ctx, b.ID)
 }
 
 func (e *Engine) queueReminders(ctx context.Context) {
@@ -310,7 +315,7 @@ func (e *Engine) queueReminders(ctx context.Context) {
 }
 
 func (e *Engine) sendMail(ctx context.Context) {
-	for !e.halted() {
+	for !e.halted() && e.tellOwedFirst(ctx) {
 		if err := e.removeSent(ctx); err != nil {
 			e.failed(ctx, stepMail, err)
 			return

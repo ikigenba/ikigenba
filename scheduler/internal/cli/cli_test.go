@@ -41,7 +41,7 @@ func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr
 	return code, out.String(), errout.String()
 }
 
-// The conversion compiles only for exactly these fields in this order.
+// R-K7NZ-CJDC: the conversion compiles only for exactly these fields in this order.
 func TestProcessShape(t *testing.T) {
 	var out bytes.Buffer
 	shape := struct {

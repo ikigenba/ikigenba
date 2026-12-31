@@ -339,9 +339,28 @@ func (s *Store) Unmark(ctx context.Context, id string) error {
 	})
 }
 
+// SetWithdrawn records whether the scheduler itself takes the event of a booking
+// off the calendar, which tells it from one the owner deleted, and returns the
+// booking.
+func (s *Store) SetWithdrawn(ctx context.Context, id string, withdrawn bool) (Booking, error) {
+	return s.change(ctx, id, func(tx *sql.Tx, _ int64, _ *Booking) error {
+		return exec(ctx, tx, "UPDATE bookings SET withdrawn = ? WHERE id = ?", withdrawn, id)
+	})
+}
+
+// Withdrawn says what SetWithdrawn last recorded of a booking.
+func (s *Store) Withdrawn(ctx context.Context, id string) (bool, error) {
+	var withdrawn bool
+	err := s.read(ctx, func(tx *sql.Tx, _ int64) error {
+		return tx.QueryRowContext(ctx, "SELECT withdrawn FROM bookings WHERE id = ?", id).Scan(&withdrawn)
+	})
+	return withdrawn, err
+}
+
 // Schedule turns a booking still held into a call, with meetURL as its own Meet
-// link, empty for none, and tells both sides, but for the visitor when sent says
-// that they were sent the scheduled email already.
+// link, empty for none, and queues the owner's notice. The visitor was sent the
+// scheduled email already, or, when sent is false, tried once to no known end, so
+// that it is queued as one that has failed once.
 func (s *Store) Schedule(ctx context.Context, id, meetURL string, sent bool) (Booking, error) {
 	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Held {
@@ -352,7 +371,7 @@ func (s *Store) Schedule(ctx context.Context, id, meetURL string, sent bool) (Bo
 			return err
 		}
 		if !sent {
-			if err := queue(ctx, tx, now, MailScheduled, id); err != nil {
+			if err := queueFailed(ctx, tx, now, MailScheduled, id); err != nil {
 				return err
 			}
 		}
