@@ -337,7 +337,7 @@ func TestConfirmTwice(t *testing.T) {
 	for _, lost := range []string{"no", opList, opInsert, opGet, opPatch} {
 		for how, confirm := range map[string]func(w *world, press func()){
 			"at once": func(w *world, press func()) {
-				together(8, func(int) error { press(); return nil })
+				together(8, press)
 				w.start()
 			},
 			"with restarts between": func(w *world, press func()) {

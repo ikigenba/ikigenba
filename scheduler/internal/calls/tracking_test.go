@@ -326,29 +326,35 @@ func TestTellingUntilCampaignsAnswers(t *testing.T) {
 
 func TestTellingOfAMoveTakenBack(t *testing.T) {
 	// R-2BOJ-PAWN
-	w := newWorld(t)
-	c := w.withCampaigns(knows)
-	b := w.call(thursday, "dana@example.com")
-	w.start()
-	c.await(b.ID, 1)
-	w.rounds(c)
+	for name, first := range map[string]time.Time{"to the call's own time": thursday, "to an earlier move's": hourAfter(3)} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.withCampaigns(knows)
+			b := w.call(thursday, "dana@example.com")
+			w.start()
+			w.google.move(b.ID, first)
+			w.rounds(c)
+			seen := c.of(b.ID)
+			want := told{Call: b.ID, Code: tracking, Start: spelled(first), Confirmed: spelled(monday)}
+			wantEqual(t, "told and answered", seen[len(seen)-1], want)
 
-	// Campaigns takes the move, but its answer never arrives whole, and the
-	// owner moves the event back before it has answered.
-	c.answers(cut)
-	w.google.move(b.ID, hourAfter(3))
-	w.pass()
-	wantEqual(t, "start told when it was moved", c.await(b.ID, 2)[1].Start, spelled(hourAfter(3)))
-	w.google.move(b.ID, thursday)
-	w.rounds(c)
+			// Campaigns takes the move, but its answer never arrives whole, and the
+			// owner moves the event back before it has answered.
+			c.answers(cut)
+			w.google.move(b.ID, hourAfter(4))
+			w.pass()
+			wantEqual(t, "start told when it was moved", c.await(b.ID, len(seen)+1)[len(seen)].Start, spelled(hourAfter(4)))
+			w.google.move(b.ID, first)
+			w.rounds(c)
 
-	c.answers(knows)
-	w.rounds(c)
-	seen := c.of(b.ID)
-	want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
-	wantEqual(t, "told last", seen[len(seen)-1], want)
-	w.rounds(c)
-	wantEqual(t, "tellings once it was answered", len(c.of(b.ID)), len(seen))
+			c.answers(knows)
+			w.rounds(c)
+			seen = c.of(b.ID)
+			wantEqual(t, "told last", seen[len(seen)-1], want)
+			w.rounds(c)
+			wantEqual(t, "tellings once it was answered", len(c.of(b.ID)), len(seen))
+		})
+	}
 }
 
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {

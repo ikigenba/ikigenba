@@ -684,7 +684,7 @@ func TestOneHourForAnAddress(t *testing.T) {
 	f.got(f.asks(january(7), "Dana"), january(7), "Dana")
 }
 
-// R-1NYV-5EDH R-Z49C-23VP R-Z1TJ-AKEB
+// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP R-Z1TJ-AKEB
 func TestRequestsPerHour(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 3 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)
@@ -710,6 +710,7 @@ func TestRequestsPerHour(t *testing.T) {
 	many(third, "Lee")
 	f.setClock(noon.Add(store.RequestWindow + time.Second))
 	f.got(f.asks(third, "Lee", from(here)), third, "Lee")
+	f.google.fail(noAnswer) // which a request that the limit stops never meets
 	many(fourth, "Pat")
 }
 

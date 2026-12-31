@@ -72,21 +72,27 @@ func requireLink(t *testing.T, r *rig) {
 func TestInsertGivesTheLinkMade(t *testing.T) {
 	// R-ZRCO-RUPB
 	t.Run("at once", func(t *testing.T) { requireLink(t, newRig(t)) })
-	t.Run("while it waits", func(t *testing.T) {
-		r, waits := newRig(t), 0
-		r.google.meet = "pending"
-		r.clock.before = func() {
-			if waits++; waits == 2 {
-				r.google.change(func(event map[string]any) { settle(event, "") })
+	pending := map[string]any{"createRequest": map[string]any{"requestId": "other", "status": map[string]any{"statusCode": "pending"}}}
+	for name, events := range map[string]map[string]map[string]any{
+		"while it waits":                      nil,
+		"while it waits for one there before": {eventID: {"id": eventID, "status": "confirmed", "conferenceData": pending}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, waits := newRig(t), 0
+			r.google.meet, r.google.events = "pending", events
+			r.clock.before = func() {
+				if waits++; waits == 2 {
+					r.google.change(func(event map[string]any) { settle(event, "") })
+				}
 			}
-		}
-		requireLink(t, r)
-		for _, request := range r.google.seen() {
-			if request.method == http.MethodPatch {
-				t.Error("asked for a link though one was being made")
+			requireLink(t, r)
+			for _, request := range r.google.seen() {
+				if request.method == http.MethodPatch {
+					t.Error("asked for a link though one was being made")
+				}
 			}
-		}
-	})
+		})
+	}
 }
 
 func TestInsertKeepsALinkThatIsThere(t *testing.T) {

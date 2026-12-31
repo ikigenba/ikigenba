@@ -439,16 +439,12 @@ func signed(body []byte) bool {
 		json.Unmarshal(claims, &who) == nil && who.Sub == account
 }
 
-// span is when an event starts and ends; one of dates is taken in Chicago.
+// span is when an event starts and ends.
 func (e event) span() (start, end time.Time) {
 	read := func(name string) time.Time {
 		m := map[string]string{}
 		raw, _ := json.Marshal(e[name])
 		_ = json.Unmarshal(raw, &m)
-		if day, ok := m["date"]; ok {
-			t, _ := time.ParseInLocation(time.DateOnly, day, chicago())
-			return t
-		}
 		t, _ := time.Parse(time.RFC3339, m["dateTime"])
 		return t
 	}
@@ -468,17 +464,13 @@ func message(body []byte) string {
 	return string(raw)
 }
 
-// log returns the requests of those operations, or all of them for none.
-func (g *fakeGoogle) log(ops ...string) []request {
+// log returns the requests of that operation.
+func (g *fakeGoogle) log(op string) []request {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.logged(ops)
-}
-
-func (g *fakeGoogle) logged(ops []string) []request {
 	var out []request
 	for _, r := range g.requests {
-		if len(ops) == 0 || slices.Contains(ops, r.op) {
+		if r.op == op {
 			out = append(out, r)
 		}
 	}
@@ -919,20 +911,18 @@ func parse(t *testing.T, s string) time.Time {
 	return at.UTC()
 }
 
-// together runs n calls started at the same moment and returns their errors.
-func together(n int, call func(i int) error) []error {
-	errs := make([]error, n)
+// together runs n calls started at the same moment and waits for them to end.
+func together(n int, call func()) {
 	begin := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := range n {
+	for range n {
 		wg.Go(func() {
 			<-begin
-			errs[i] = call(i)
+			call()
 		})
 	}
 	close(begin)
 	wg.Wait()
-	return errs
 }
 
 func wantErr(t *testing.T, got, want error) {

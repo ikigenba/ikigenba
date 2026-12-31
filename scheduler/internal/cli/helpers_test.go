@@ -580,7 +580,6 @@ type rig struct {
 
 	mu     sync.Mutex
 	now    time.Time
-	asked  []time.Duration                  // of After
 	timers []chan time.Time                 // of the passes
 	runs   []chan time.Time                 // of the starting runs
 	waits  map[time.Duration]chan time.Time // the newest for an answer of campaigns'
@@ -628,7 +627,6 @@ func newRig(t *testing.T) *rig {
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
-			r.asked = append(r.asked, d)
 			switch d {
 			case calls.Every:
 				r.timers = append(r.timers, timer)
@@ -832,8 +830,7 @@ func (r *rig) ask(t *testing.T, path, origin string, body map[string]string) map
 	return answer
 }
 
-// tryAsk is ask for a goroutine, which may not end the test, and for a caller
-// who is signed in.
+// tryAsk is ask for a caller who may be signed in, and returns what went wrong.
 func (r *rig) tryAsk(path, origin string, body map[string]string, c identity.Caller) (map[string]any, error) {
 	b, err := json.Marshal(body)
 	if err != nil {

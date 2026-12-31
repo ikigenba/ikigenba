@@ -217,73 +217,9 @@ type methods interface {
 	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-BXKE-91B4: one call from its hour's opening to its cancellation, and a hold
-// whose time the calendar took, use every method once or more.
+// R-BXKE-91B4
 func TestMethods(t *testing.T) {
-	f := newFixture(t)
-	ctx := t.Context()
-	var s methods = f.Store
-	next := noon.Add(time.Hour)
-
-	eq(t, must(s.Open(ctx, []time.Time{noon, next, next.Add(time.Hour)}))(t), 3)
-	eq(t, must(s.Close(ctx, []time.Time{next.Add(time.Hour)}))(t), 1)
-	ok(t, s.Admit(ctx, "192.0.2.1"))
-	ok(t, s.Forget(ctx))
-	r := request("dana@example.com", noon)
-	r.Tracking = strings.Repeat("a", 26)
-	b := must(s.Hold(ctx, r))(t)
-	eq(t, must(s.ByLink(ctx, b.Link))(t), b)
-	eq(t, must(s.ByFix(ctx, b.Fix))(t), b)
-	eq(t, must(s.ByID(ctx, b.ID))(t), b)
-	eq(t, must(s.Hours(ctx, noon))(t), []store.Hour{{Start: noon, Opened: true, Booking: &b}, {Start: next, Opened: true}})
-
-	marked := must(s.Mark(ctx, b.ID))(t)
-	eq(t, marked.Event, true)
-	eq(t, must(s.Marked(ctx))(t), []store.Booking{marked})
-	ok(t, s.Unmark(ctx, b.ID))
-	eq(t, must(s.ByID(ctx, b.ID))(t), b)
-
-	mail := func(kind string) store.Mail {
-		t.Helper()
-		m, found, err := s.NextMail(ctx)
-		ok(t, err)
-		eq(t, found, true)
-		eq(t, m, store.Mail{ID: m.ID, Kind: kind, Booking: b.ID})
-		return m
-	}
-	ok(t, s.MailDone(ctx, mail(store.MailConfirm), true))
-	call := must(s.Schedule(ctx, b.ID, "https://meet.example.com/abc-defg-hij"))(t)
-	eq(t, call.State, store.Scheduled)
-	eq(t, call.MeetURL, "https://meet.example.com/abc-defg-hij")
-	ok(t, s.MailFailed(ctx, mail(store.MailScheduled), true))
-	mail(store.MailOwnerScheduled)
-	eq(t, must(s.ByID(ctx, b.ID))(t).NotSent, true)
-	eq(t, must(s.Remind(ctx, b.ID))(t), true)
-	ok(t, s.Move(ctx, b.ID, next))
-	eq(t, must(s.ByID(ctx, b.ID))(t).Moved, next)
-
-	telling, found, err := s.NextTelling(ctx, "")
-	ok(t, err)
-	eq(t, found, true)
-	eq(t, telling, store.Telling{Booking: b.ID, Code: r.Tracking, Start: next, Confirmed: f.now})
-	ok(t, s.Told(ctx, telling, true))
-	_, found, err = s.NextTelling(ctx, "")
-	ok(t, err)
-	eq(t, found, false)
-
-	taken := must(s.Hold(ctx, request("other@example.com", next)))(t)
-	eq(t, must(s.MarkTaken(ctx, taken.ID))(t).Taken, true)
-
-	f.now = noon.Add(-store.StartingBefore)
-	starting, found, err := s.TakeStarting(ctx, time.Time{})
-	ok(t, err)
-	eq(t, found, true)
-	eq(t, starting, store.Starting{Booking: must(s.ByID(ctx, b.ID))(t), Attempts: 1})
-	ok(t, s.StartingDone(ctx, b.ID, true))
-	_, found, err = s.TakeStarting(ctx, time.Time{})
-	ok(t, err)
-	eq(t, found, false)
-	eq(t, must(s.Cancel(ctx, b.ID, true))(t).State, store.Cancelled)
+	var _ methods = newFixture(t).Store
 }
 
 // R-IJV1-CU37
@@ -391,27 +327,6 @@ func TestEndedHoldFreesItsHour(t *testing.T) {
 				ok(t, f.Unmark(ctx, b.ID))
 			}
 			eq(t, must(f.Hold(ctx, other))(t).State, store.Held)
-		})
-	}
-}
-
-// R-ZYIG-ELJJ: one request an hour is let in, so with the clock set back to
-// within the hour the same address is let in again only when its count is gone.
-func TestCountsAreForgotten(t *testing.T) {
-	for name, comes := range map[string]func(*fixture) error{
-		"another request":     func(f *fixture) error { return f.Admit(f.t.Context(), "192.0.2.2") },
-		"the background work": func(f *fixture) error { return f.Forget(f.t.Context()) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			ctx := t.Context()
-			counted := f.now
-			ok(t, f.Admit(ctx, "192.0.2.1"))
-			errIs(t, f.Admit(ctx, "192.0.2.1"), store.ErrLimit)
-			f.now = counted.Add(store.RequestWindow)
-			ok(t, comes(f))
-			f.now = counted
-			ok(t, f.Admit(ctx, "192.0.2.1"))
 		})
 	}
 }

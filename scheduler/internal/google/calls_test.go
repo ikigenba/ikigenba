@@ -18,22 +18,24 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
-func chicago() *time.Location {
-	zone, err := time.LoadLocation("America/Chicago")
+// halifax is the zone of the owner's calendar here, one unlikely to be that of
+// the machine the tests run on.
+func halifax() *time.Location {
+	zone, err := time.LoadLocation("America/Halifax")
 	if err != nil {
 		panic(err)
 	}
 	return zone
 }
 
-// list answers as events.list does for a calendar in Chicago's zone: with the
+// list answers as events.list does for a calendar in Halifax's zone: with the
 // events that overlap the time asked for, two to a page, an occurrence of a
 // repeating one only when asked for each by itself, and with the members asked
 // for.
 func (f *fakeGoogle) list(query url.Values) reply {
 	at := func(moment any) time.Time {
 		if day, ok := dig(moment, "date").(string); ok {
-			midnight, _ := time.ParseInLocation(time.DateOnly, day, chicago())
+			midnight, _ := time.ParseInLocation(time.DateOnly, day, halifax())
 			return midnight
 		}
 		text, _ := dig(moment, "dateTime").(string)
@@ -96,7 +98,7 @@ func TestBusy(t *testing.T) {
 		r.google.events[id] = event
 	}
 	// From the middle of the events of 5 January.
-	got, err := r.client.Busy(context.Background(), utc(1, 5, 15, 30).In(chicago()), utc(3, 20, 0, 0), chicago())
+	got, err := r.client.Busy(context.Background(), utc(1, 5, 15, 30).In(halifax()), utc(3, 20, 0, 0), halifax())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +108,12 @@ func TestBusy(t *testing.T) {
 	slices.SortFunc(got, func(a, b google.Busy) int { return strings.Compare(a.ID, b.ID) })
 	want := []google.Busy{
 		{ID: "accepted", Start: start, End: end},
-		{ID: "all-day", Start: utc(1, 6, 6, 0), End: utc(1, 7, 6, 0)},
+		{ID: "all-day", Start: utc(1, 6, 4, 0), End: utc(1, 7, 4, 0)},
 		{ID: "guest-declined", Start: start, End: end},
 		{ID: "occurrence", Start: start, End: end},
 		{ID: "plain", Start: start, End: end},
 		// The clocks go forward that day.
-		{ID: "short-day", Start: utc(3, 14, 6, 0), End: utc(3, 15, 5, 0)},
+		{ID: "short-day", Start: utc(3, 14, 4, 0), End: utc(3, 15, 3, 0)},
 		{ID: "tentative", Start: start, End: end},
 	}
 	if !slices.Equal(got, want) {

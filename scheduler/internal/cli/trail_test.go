@@ -219,6 +219,9 @@ func TestRunRecordsEachChange(t *testing.T) {
 	then(trail.TimesChanged, telemetry.Attrs{"change": "opened", "hours": int64(7)})
 	twice(func() { r.call(t, "close_times", hours("2027-01-07", "2027-01-07", 16, 17)) })
 	then(trail.TimesChanged, telemetry.Attrs{"change": "closed", "hours": int64(1)})
+	// Of these only the one just closed changes.
+	r.call(t, "open_times", hours("2027-01-07", "2027-01-07", 10, 17))
+	then(trail.TimesChanged, telemetry.Attrs{"change": "opened", "hours": int64(1)})
 
 	wrong, _, fix := hold(0, "wrong@visitor.example", "")
 	id, link, _ := hold(0, "first@visitor.example", fix)
