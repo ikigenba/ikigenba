@@ -1,0 +1,20 @@
+{{/* The plain text and the subject of email-moved. Data: email-moved.html. */}}
+{{define "email-moved-subject"}}New time for your video call: {{.When.Date}} at {{.When.Start}} {{.When.Zone}}{{end}}
+{{define "email-moved"}}Your video call with {{.Owner.Name}} has a new time
+
+{{.When.Date}}
+{{.When.Time}} {{.When.Zone}}
+
+When it's time, click here to join:
+{{.MeetURL}}
+
+Add it to your calendar:
+Google: {{.GoogleURL}}
+Outlook: {{.OutlookURL}}
+Apple: {{.AppleURL}}
+
+Click here if you need to cancel:
+{{.ManageURL}}
+
+{{.Owner.Email}} | {{.Owner.Phone}}
+{{end}}

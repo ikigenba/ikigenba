@@ -1,0 +1,22 @@
+{{/* The email a visitor gets when the owner has moved their scheduled call in
+     Google Calendar. It has the new time alone and gives no reason, and is
+     otherwise like email-scheduled.
+     Data: the same as email-scheduled's, .When being the new time. */}}
+{{define "email-moved"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "email-top"}}
+<title>New time for your video call: {{.When.Date}} at {{.When.Start}} {{.When.Zone}}</title>
+</head>
+<body style="margin:0;padding:0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} has a new time</td></tr>
+{{template "email-when" .When}}
+<tr><td style="{{template "email-row"}}">When it's time, click here to join: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
+<tr><td style="{{template "email-row"}}">Add it to your calendar: <a href="{{.GoogleURL}}" style="{{template "email-link"}}">Google</a> &nbsp;|&nbsp; <a href="{{.OutlookURL}}" style="{{template "email-link"}}">Outlook</a> &nbsp;|&nbsp; <a href="{{.AppleURL}}" style="{{template "email-link"}}">Apple</a></td></tr>
+<tr><td style="{{template "email-row-small"}}"><a href="{{.ManageURL}}" style="{{template "email-link"}}">Click here if you need to cancel</a></td></tr>
+{{template "email-contact" .Owner}}
+</table>
+</body>
+</html>
+{{end}}
