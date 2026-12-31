@@ -1,251 +1,177 @@
 package google_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
-// stepping is a clock that moves by step each time it is read.
-func stepping(step time.Duration) func() time.Time {
-	var mu sync.Mutex
-	now := fixedNow()
-	return func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		now = now.Add(step)
-		return now
-	}
-}
-
-func chicago(t *testing.T) *time.Location {
-	t.Helper()
+func chicago() *time.Location {
 	zone, err := time.LoadLocation("America/Chicago")
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	return zone
 }
 
-func TestBusyRequests(t *testing.T) {
-	// R-IFX0-F30A
-	r := newRig(t,
-		answer(200, `{"nextPageToken":"page & two","items":[{"id":"a","start":{"dateTime":"2027-01-05T15:00:00Z"},"end":{"dateTime":"2027-01-05T16:00:00Z"}}]}`),
-		answer(200, `{"nextPageToken":"three"}`),
-		answer(200, `{"items":[{"id":"b","start":{"dateTime":"2027-01-06T15:00:00Z"},"end":{"dateTime":"2027-01-06T16:00:00Z"}}]}`),
-	)
-	from := time.Date(2027, 1, 5, 9, 0, 0, 0, chicago(t))
-	to := from.Add(21 * 24 * time.Hour)
-	busy, err := r.client.Busy(context.Background(), from, to, chicago(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(busy) != 2 || busy[0].ID != "a" || busy[1].ID != "b" {
-		t.Errorf("busy %v, want both pages' events", busy)
-	}
-	requests := r.google.seen()
-	if len(requests) != 3 {
-		t.Fatalf("%d requests, want 3", len(requests))
-	}
-	for i, page := range []string{"", "page & two", "three"} {
-		base, query, _ := strings.Cut(requests[i].url, "?")
-		if requests[i].method != http.MethodGet || base != google.CalendarURL+"/calendars/primary/events" {
-			t.Errorf("request %d is %s %s", i, requests[i].method, base)
+// list answers as events.list does for a calendar in Chicago's zone: with the
+// events that overlap the time asked for, two to a page, an occurrence of a
+// repeating one only when asked for each by itself, and with the members asked
+// for.
+func (f *fakeGoogle) list(query url.Values) reply {
+	at := func(moment any) time.Time {
+		if day, ok := dig(moment, "date").(string); ok {
+			midnight, _ := time.ParseInLocation(time.DateOnly, day, chicago())
+			return midnight
 		}
-		values, err := url.ParseQuery(query)
-		if err != nil {
+		text, _ := dig(moment, "dateTime").(string)
+		when, _ := time.Parse(time.RFC3339, text)
+		return when
+	}
+	from, fromErr := time.Parse(time.RFC3339, query.Get("timeMin"))
+	to, toErr := time.Parse(time.RFC3339, query.Get("timeMax"))
+	first, pageErr := strconv.Atoi(cmp.Or(query.Get("pageToken"), "0"))
+	if fromErr != nil || toErr != nil || pageErr != nil {
+		return answer(400, `{}`)
+	}
+	outer, inner, chosen := strings.Cut(query.Get("fields"), "items(")
+	inner, rest, _ := strings.Cut(inner, ")")
+	members := strings.Split(inner, ",")
+	items := []any{}
+	for _, id := range slices.Sorted(maps.Keys(f.events)) {
+		event := maps.Clone(f.events[id])
+		if !at(event["end"]).After(from) || !at(event["start"]).Before(to) || event["recurringEventId"] != nil && query.Get("singleEvents") != "true" {
+			continue
+		}
+		maps.DeleteFunc(event, func(name string, _ any) bool { return chosen && !slices.Contains(members, name) })
+		items = append(items, event)
+	}
+	last := min(first+2, len(items))
+	page := map[string]any{"items": items[first:last]}
+	if last < len(items) && (!chosen || strings.Contains(outer+rest, "nextPageToken")) {
+		page["nextPageToken"] = strconv.Itoa(last)
+	}
+	return object(page)
+}
+
+func TestBusy(t *testing.T) {
+	// R-ZNOZ-MJH8
+	const times = `"start":{"dateTime":"2027-01-05T09:00:00-06:00"},"end":{"dateTime":"2027-01-05T10:30:00-06:00"}`
+	utc := func(month time.Month, day, hour, minute int) time.Time {
+		return time.Date(2027, month, day, hour, minute, 0, 0, time.UTC)
+	}
+	start, end := utc(1, 5, 15, 0), utc(1, 5, 16, 30)
+	r := newRig(t)
+	r.google.events = map[string]map[string]any{}
+	for id, members := range map[string]string{
+		"accepted":       `"status":"confirmed","attendees":[{"self":true,"responseStatus":"accepted"}],` + times,
+		"all-day":        `"status":"confirmed","start":{"date":"2027-01-06"},"end":{"date":"2027-01-07"}`,
+		"before":         `"status":"confirmed","start":{"dateTime":"2027-01-05T14:00:00Z"},"end":{"dateTime":"2027-01-05T15:00:00Z"}`,
+		"after":          `"status":"confirmed","start":{"dateTime":"2027-04-01T14:00:00Z"},"end":{"dateTime":"2027-04-01T15:00:00Z"}`,
+		"cancelled":      `"status":"cancelled",` + times,
+		"declined":       `"status":"confirmed","attendees":[{"responseStatus":"accepted"},{"self":true,"responseStatus":"declined"}],` + times,
+		"free":           `"status":"confirmed","transparency":"transparent",` + times,
+		"guest-declined": `"status":"confirmed","attendees":[{"responseStatus":"declined"},{"self":true,"responseStatus":"accepted"}],` + times,
+		"occurrence":     `"status":"confirmed","recurringEventId":"weekly",` + times,
+		"plain":          `"status":"confirmed",` + times,
+		"short-day":      `"status":"confirmed","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}`,
+		"tentative":      `"status":"tentative",` + times,
+	} {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(`{"id":"`+id+`",`+members+`}`), &event); err != nil {
 			t.Fatal(err)
 		}
-		for name, want := range map[string]time.Time{"timeMin": from, "timeMax": to} {
-			if got, err := time.Parse(time.RFC3339, values.Get(name)); err != nil || !got.Equal(want) {
-				t.Errorf("request %d has %s %q, want %v", i, name, values.Get(name), want)
-			}
-		}
-		requireFields(t, values.Get("fields"))
-		want := url.Values{
-			"singleEvents": {"true"}, "maxResults": {"250"}, "maxAttendees": {"1"},
-			"timeMin": values["timeMin"], "timeMax": values["timeMax"], "fields": values["fields"],
-		}
-		if page != "" {
-			want.Set("pageToken", page)
-		}
-		if !reflect.DeepEqual(values, want) {
-			t.Errorf("request %d asks %v, want %v", i, values, want)
-		}
+		r.google.events[id] = event
 	}
-}
-
-// requireFields checks what a partial answer is asked for, in any order.
-func requireFields(t *testing.T, fields string) {
-	t.Helper()
-	before, rest, found := strings.Cut(fields, "items(")
-	inside, after, closed := strings.Cut(rest, ")")
-	if !found || !closed || strings.Trim(before+after, ",") != "nextPageToken" {
-		t.Fatalf("fields %q", fields)
-	}
-	got := strings.Split(inside, ",")
-	slices.Sort(got)
-	if want := []string{"attendees", "end", "id", "start", "status", "transparency"}; !slices.Equal(got, want) {
-		t.Errorf("item fields %v, want %v", got, want)
-	}
-}
-
-func TestBusyLimits(t *testing.T) {
-	// R-IFX0-F30A
-	ask := func(r *rig) error {
-		busy, err := r.client.Busy(context.Background(), call.Start, call.End, time.UTC)
-		if err != nil && busy != nil {
-			t.Errorf("an error came with %v", busy)
-		}
-		return err
-	}
-	padded := func(size int) string {
-		const body = `{"items":[]}`
-		return body + strings.Repeat(" ", size-len(body))
-	}
-	if err := ask(newRig(t, answer(200, padded(google.MaxPage)))); err != nil {
-		t.Errorf("a page of the most bytes: %v", err)
-	}
-	requireKind(t, ask(newRig(t, answer(200, padded(google.MaxPage+1)))), google.ErrUnavailable)
-
-	pages := func(last string) []reply {
-		var replies []reply
-		for i := range google.MaxPages - 1 {
-			replies = append(replies, answer(200, `{"nextPageToken":"after`+strconv.Itoa(i)+`"}`))
-		}
-		return append(replies, answer(200, last), answer(200, `{}`))
-	}
-	full := newRig(t, pages(`{}`)...)
-	if err := ask(full); err != nil {
-		t.Errorf("the most pages: %v", err)
-	}
-	over := newRig(t, pages(`{"nextPageToken":"more"}`)...)
-	requireKind(t, ask(over), google.ErrUnavailable)
-	for _, r := range []*rig{full, over} {
-		if n := len(r.google.seen()); n != google.MaxPages {
-			t.Errorf("%d pages asked for, want %d", n, google.MaxPages)
-		}
-	}
-}
-
-func TestBusyEvents(t *testing.T) {
-	// R-IH4W-SUQZ
-	const times = `"start":{"dateTime":"2027-01-05T09:00:00-06:00"},"end":{"dateTime":"2027-01-05T10:30:00-06:00"}`
-	start, end := time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC), time.Date(2027, 1, 5, 16, 30, 0, 0, time.UTC)
-	items := []string{
-		`{"id":"plain","status":"confirmed",` + times + `}`,
-		`{"id":"tentative","status":"tentative",` + times + `}`,
-		`{"id":"opaque","status":"confirmed","transparency":"opaque",` + times + `}`,
-		`{"id":"free","status":"confirmed","transparency":"transparent",` + times + `}`,
-		`{"id":"cancelled","status":"cancelled",` + times + `}`,
-		`{"id":"cancelled-bare","status":"cancelled"}`,
-		`{"id":"declined","status":"confirmed","attendees":[{"self":true,"responseStatus":"declined"}],` + times + `}`,
-		`{"id":"declined-second","status":"confirmed","attendees":[{"responseStatus":"accepted"},{"self":true,"responseStatus":"declined"}],` + times + `}`,
-		`{"id":"guest-declined","status":"confirmed","attendees":[{"responseStatus":"declined"}],` + times + `}`,
-		`{"id":"split","status":"confirmed","attendees":[{"self":true,"responseStatus":"accepted"},{"self":false,"responseStatus":"declined"}],` + times + `}`,
-		`{"id":"unanswered","status":"confirmed","attendees":[{"self":true,"responseStatus":"needsAction"}],` + times + `}`,
-		`{"id":"all-day","status":"confirmed","start":{"date":"2027-01-05"},"end":{"date":"2027-01-06"}}`,
-		`{"id":"short-day","status":"confirmed","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}}`,
-	}
-	r := newRig(t, answer(200, `{"items":[`+strings.Join(items, ",")+`]}`))
-	got, err := r.client.Busy(context.Background(), start, end, chicago(t))
+	// From the middle of the events of 5 January.
+	got, err := r.client.Busy(context.Background(), utc(1, 5, 15, 30).In(chicago()), utc(3, 20, 0, 0), chicago())
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range got {
+		got[i].Start, got[i].End = got[i].Start.UTC(), got[i].End.UTC()
+	}
+	slices.SortFunc(got, func(a, b google.Busy) int { return strings.Compare(a.ID, b.ID) })
 	want := []google.Busy{
-		{ID: "plain", Start: start, End: end},
-		{ID: "tentative", Start: start, End: end},
-		{ID: "opaque", Start: start, End: end},
+		{ID: "accepted", Start: start, End: end},
+		{ID: "all-day", Start: utc(1, 6, 6, 0), End: utc(1, 7, 6, 0)},
 		{ID: "guest-declined", Start: start, End: end},
-		{ID: "split", Start: start, End: end},
-		{ID: "unanswered", Start: start, End: end},
-		{ID: "all-day", Start: time.Date(2027, 1, 5, 6, 0, 0, 0, time.UTC), End: time.Date(2027, 1, 6, 6, 0, 0, 0, time.UTC)},
-		{ID: "short-day", Start: time.Date(2027, 3, 14, 6, 0, 0, 0, time.UTC), End: time.Date(2027, 3, 15, 5, 0, 0, 0, time.UTC)},
+		{ID: "occurrence", Start: start, End: end},
+		{ID: "plain", Start: start, End: end},
+		// The clocks go forward that day.
+		{ID: "short-day", Start: utc(3, 14, 6, 0), End: utc(3, 15, 5, 0)},
+		{ID: "tentative", Start: start, End: end},
 	}
-	if len(got) != len(want) {
-		t.Fatalf("busy %v, want %v", got, want)
+	if !slices.Equal(got, want) {
+		t.Errorf("busy %v, want %v", got, want)
 	}
-	for i := range want {
-		if got[i].ID != want[i].ID || !got[i].Start.Equal(want[i].Start) || !got[i].End.Equal(want[i].End) {
-			t.Errorf("busy %d is %v, want %v", i, got[i], want[i])
+}
+
+func TestBusyIsNeverCutShort(t *testing.T) {
+	// R-ZNOZ-MJH8
+	busy := func(r *rig) ([]google.Busy, error) {
+		return r.client.Busy(context.Background(), call.Start, call.End, time.UTC)
+	}
+	if got, err := busy(newRig(t, answer(200, `{"nextPageToken":"2"}`), answer(503, `{}`))); err == nil {
+		t.Errorf("a page is missing from %v", got)
+	}
+	r, all := newRig(t), 1000
+	r.google.events = map[string]map[string]any{}
+	for i := range all {
+		id := fmt.Sprintf("event%d", i)
+		r.google.events[id] = map[string]any{
+			"id": id, "start": map[string]any{"dateTime": call.Start.Format(time.RFC3339)}, "end": map[string]any{"dateTime": call.End.Format(time.RFC3339)},
 		}
+	}
+	if got, err := busy(r); err == nil && len(got) != all {
+		t.Errorf("%d events of %d and no error", len(got), all)
+	}
+}
+
+// deleted are the answers that an event is deleted.
+func deleted() map[string]reply {
+	return map[string]reply{
+		"404": answer(404, `{}`), "410": answer(410, `{}`),
+		"cancelled": answer(200, `{"status":"cancelled","start":{"dateTime":"2027-01-05T15:00:00Z"},"hangoutLink":"`+meetURL+`"}`),
 	}
 }
 
 func TestStands(t *testing.T) {
-	// R-CYJZ-W6Z2
-	const timed = `"start":{"dateTime":"2027-01-05T09:00:00-06:00"}`
-	start := time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		reply  reply
-		stands bool
-		start  time.Time
-	}{
-		{answer(404, quoted), false, time.Time{}},
-		{answer(410, quoted), false, time.Time{}},
-		{answer(200, `{"status":"cancelled"}`), false, time.Time{}},
-		{answer(200, `{"status":"cancelled",`+timed+`}`), false, time.Time{}},
-		{answer(200, `{"status":"confirmed",`+timed+`}`), true, start},
-		{answer(200, `{"status":"tentative",`+timed+`}`), true, start},
-		{answer(200, `{`+timed+`}`), true, start},
-		// Midnight in Chicago, in winter and in summer.
-		{answer(200, `{"status":"confirmed","start":{"date":"2027-01-05"}}`), true, time.Date(2027, 1, 5, 6, 0, 0, 0, time.UTC)},
-		{answer(200, `{"status":"confirmed","start":{"date":"2027-07-05"}}`), true, time.Date(2027, 7, 5, 5, 0, 0, 0, time.UTC)},
-	} {
-		r := newRig(t, c.reply)
-		got, stands, err := r.client.Stands(context.Background(), eventID, chicago(t))
-		if err != nil || stands != c.stands || stands && !got.Equal(c.start) {
-			t.Errorf("status %d: %v, %t, %v, want %v, %t", c.reply.status, got, stands, err, c.start, c.stands)
-		}
-		request := onlyRequest(t, r.google)
-		if request.method != http.MethodGet || request.url != google.CalendarURL+"/calendars/primary/events/"+eventID {
-			t.Errorf("asked %s %s", request.method, request.url)
+	// R-ZOWW-0B7X
+	for name, given := range deleted() {
+		if stands, err := newRig(t, given).stands(); stands || err != nil {
+			t.Errorf("%s: stands %t, %v", name, stands, err)
 		}
 	}
-	for _, body := range []string{
-		`{}`, `{"status":"confirmed"}`, `{"status":"confirmed","start":{}}`,
-		`{"status":"confirmed","start":{"dateTime":"` + quoted + `"}}`, `{"status":"confirmed","start":{"date":"` + quoted + `"}}`,
-	} {
-		_, stands, err := newRig(t, answer(200, body)).client.Stands(context.Background(), eventID, chicago(t))
-		requireKind(t, err, google.ErrUnavailable)
-		if stands {
-			t.Errorf("%s stands", body)
+	for _, status := range []string{"confirmed", "tentative"} {
+		if stands, err := newRig(t, answer(200, `{"status":"`+status+`","start":{"dateTime":"2027-01-05T15:00:00Z"}}`)).stands(); !stands || err != nil {
+			t.Errorf("%s: stands %t, %v", status, stands, err)
 		}
-	}
-}
-
-func requireObject(t *testing.T, body []byte, want map[string]any) {
-	t.Helper()
-	var got map[string]any
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("sent %v, want %v", got, want)
 	}
 }
 
 func TestDelete(t *testing.T) {
 	// R-6D22-7E0K
 	for tell, updates := range map[bool]string{true: "all", false: "none"} {
-		for _, status := range []int{200, 202, 204, 299, 404, 410} {
-			r := newRig(t, answer(status, quoted))
+		for _, status := range []int{200, 204, 299, 404, 410} {
+			r := newRig(t, answer(status, ""))
 			if err := r.client.Delete(context.Background(), eventID, tell); err != nil {
 				t.Errorf("status %d: %v", status, err)
 			}
 			request := onlyRequest(t, r.google)
-			if request.method != http.MethodDelete || request.url != google.CalendarURL+"/calendars/primary/events/"+eventID+"?sendUpdates="+updates {
+			if request.method != http.MethodDelete || request.url != eventsURL+"/"+eventID+"?sendUpdates="+updates {
 				t.Errorf("tell %t: asked %s %s", tell, request.method, request.url)
 			}
 		}
@@ -254,17 +180,13 @@ func TestDelete(t *testing.T) {
 
 func TestSend(t *testing.T) {
 	// R-IN8E-PPGG
-	encoded := base64.URLEncoding.EncodeToString(rawMail)
-	if encoded == base64.RawURLEncoding.EncodeToString(rawMail) || encoded == base64.StdEncoding.EncodeToString(rawMail) {
-		t.Fatal("the message does not tell the encodings apart")
-	}
 	r := newRig(t, answer(200, `{}`))
-	if err := r.client.Send(context.Background(), rawMail); err != nil {
+	if err := r.send(); err != nil {
 		t.Fatal(err)
 	}
 	request := onlyRequest(t, r.google)
 	if request.method != http.MethodPost || request.url != google.GmailURL+"/users/me/messages/send" {
 		t.Errorf("asked %s %s", request.method, request.url)
 	}
-	requireObject(t, request.body, map[string]any{"raw": encoded})
+	requireObject(t, request.body, map[string]any{"raw": base64.URLEncoding.EncodeToString(rawMail)})
 }

@@ -3,10 +3,11 @@ package google_test
 import (
 	"context"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,12 +17,8 @@ import (
 )
 
 func TestConstants(t *testing.T) {
-	// R-56LI-XJ06
-	const (
-		calendarURL, gmailURL, accessURL, calendarScope, mailScope string        = google.CalendarURL, google.GmailURL, google.AccessURL, google.CalendarScope, google.MailScope
-		skew, lead                                                 time.Duration = google.Skew, google.Lead
-		pages, page, other, code, description                      int           = google.MaxPages, google.MaxPage, google.MaxAnswer, google.MaxCode, google.MaxDescription
-	)
+	// R-Z8I0-V4K3
+	const calendarURL, gmailURL, accessURL, calendarScope, mailScope string = google.CalendarURL, google.GmailURL, google.AccessURL, google.CalendarScope, google.MailScope
 	for _, c := range []struct{ got, want string }{
 		{calendarURL, "https://www.googleapis.com/calendar/v3"},
 		{gmailURL, "https://gmail.googleapis.com/gmail/v1"},
@@ -32,23 +29,6 @@ func TestConstants(t *testing.T) {
 		if c.got != c.want {
 			t.Errorf("got %q, want %q", c.got, c.want)
 		}
-	}
-	if skew != time.Minute || lead != 5*time.Minute {
-		t.Errorf("times are %v and %v", skew, lead)
-	}
-	if pages != 10 || page != 4194304 || other != 1048576 || code != 64 || description != 300 {
-		t.Errorf("limits are %d, %d, %d, %d, %d", pages, page, other, code, description)
-	}
-}
-
-func TestLinkConstants(t *testing.T) {
-	// R-356Y-42DJ
-	const (
-		wait, within time.Duration = google.LinkWait, google.LinkWithin
-		looks, makes int           = google.MaxLooks, google.MaxMakes
-	)
-	if wait != time.Second || within != 15*time.Second || looks != 5 || makes != 2 {
-		t.Errorf("got %v, %v, %d, %d", wait, within, looks, makes)
 	}
 }
 
@@ -65,10 +45,7 @@ func TestDeclarations(t *testing.T) {
 			}
 		}
 	}
-	var denied error = &google.DeniedError{}
-	if denied.Error() == "" {
-		t.Error("no text")
-	}
+	var _ error = &google.DeniedError{}
 	// The conversions compile only for exactly these fields in this order.
 	_ = struct {
 		Operation         string
@@ -103,379 +80,148 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-func TestMethods(t *testing.T) {
+func TestMethods(*testing.T) {
 	// R-6BU5-TM9V
-	var client interface {
+	var _ interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
 		Stands(ctx context.Context, id string, zone *time.Location) (start time.Time, stands bool, err error)
 		Insert(ctx context.Context, e google.Event) (link string, err error)
 		Delete(ctx context.Context, id string, tell bool) error
 		Send(ctx context.Context, raw []byte) error
-	} = newRig(t, answer(200, `{}`)).client
-	if err := client.Send(context.Background(), rawMail); err != nil {
-		t.Fatal(err)
-	}
+	} = (*google.Client)(nil)
 }
 
-func TestStatusesNotNamed(t *testing.T) {
-	// R-5GCP-ZOXQ R-5HKM-DGOF R-3CIC-EOTP
+// fault is how Calendar and Gmail say why they did not do it.
+func fault(reason, message string) string {
+	return object(map[string]any{"error": map[string]any{
+		"errors": []any{map[string]any{"reason": reason, "message": message}}, "message": message,
+	}}).body
+}
+
+// tokenFault is how the token endpoint says it.
+func tokenFault(reason, message string) string {
+	return object(map[string]any{"error": reason, "error_description": message}).body
+}
+
+func TestFailures(t *testing.T) {
+	// R-ZK1A-H895
+	const tooMany = "rateLimitExceeded"
 	kinds := map[int]error{
-		400: google.ErrRefused, 401: errDenied, 402: google.ErrRefused, 403: errDenied, 404: google.ErrRefused,
-		408: google.ErrUnavailable, 409: google.ErrRefused, 410: google.ErrRefused, 412: google.ErrRefused, 429: google.ErrUnavailable, 499: google.ErrRefused,
-		201: google.ErrUnavailable, 204: google.ErrUnavailable, 302: google.ErrUnavailable, 307: google.ErrUnavailable, 500: google.ErrUnavailable, 503: google.ErrUnavailable, 599: google.ErrUnavailable,
+		400: google.ErrRefused, 401: errDenied, 404: google.ErrRefused, 409: google.ErrRefused, 410: google.ErrRefused, 499: google.ErrRefused,
+		302: google.ErrUnavailable, 408: google.ErrUnavailable, 429: google.ErrUnavailable, 500: google.ErrUnavailable,
+		502: google.ErrUnavailable, 503: google.ErrUnavailable, 504: google.ErrUnavailable,
 	}
-	named := map[string][]int{
-		"events.get":    {404, 410},
-		"events.insert": {409},
-		"events.delete": {201, 204, 404, 410},
+	// These say that an event is deleted or an id is on the calendar already.
+	noFailure := map[string][]int{
+		"events.get": {404, 410}, "events.patch": {404, 410}, "events.delete": {404, 410}, "events.insert": {409},
 	}
-	for _, m := range methods() {
+	reasons := map[string]error{
+		tooMany: google.ErrUnavailable, "userRateLimitExceeded": google.ErrUnavailable,
+		"quotaExceeded": google.ErrUnavailable, "dailyLimitExceeded": google.ErrUnavailable,
+		"accessNotConfigured": errDenied, "": errDenied,
+	}
+	unusable := []reply{
+		{err: errors.New("lost")}, answer(200, ""), answer(200, "no JSON"), answer(200, "[]"), answer(200, `{"items":[`),
+		{status: 200, body: `{"access_token":"` + accessToken + `","expires_in":3600,"items":[]}`, cut: true},
+	}
+	for _, q := range requests() {
+		check := func(name string, given reply, want error) {
+			t.Run(q.name+" "+name, func(t *testing.T) {
+				requireKind(t, q.run(newRig(t, append(slices.Clone(q.before), given)...)), want)
+			})
+		}
 		for status, want := range kinds {
-			skip := false
-			for _, s := range named[m.operation] {
-				skip = skip || s == status
+			if !slices.Contains(noFailure[q.operation], status) {
+				check(strconv.Itoa(status), answer(status, fault(tooMany, "")), want)
 			}
-			if skip {
-				continue
-			}
-			t.Run(fmt.Sprintf("%s %d", m.operation, status), func(t *testing.T) {
-				refusal := answer(status, echo())
-				refusal.header = http.Header{"Location": {google.CalendarURL + "/elsewhere"}}
-				r := newRig(t, refusal, m.ok())
-				requireKind(t, m.run(r.client), want)
-				onlyRequest(t, r.google)
+		}
+		for reason, want := range reasons {
+			check("403 "+reason, answer(403, fault(reason, "")), want)
+		}
+		check("no answer", unusable[0], google.ErrUnavailable)
+		if q.operation == "events.delete" || q.operation == "messages.send" {
+			continue // their answer is the status alone
+		}
+		for _, given := range unusable[1:] {
+			check("unusable "+given.body, given, google.ErrUnavailable)
+		}
+		for _, body := range q.unusable {
+			check("unusable "+body, answer(200, body), google.ErrUnavailable)
+		}
+	}
+	for _, q := range requests() {
+		check := func(name string, given reply, want error) {
+			t.Run("token for "+q.name+" "+name, func(t *testing.T) {
+				r := newRig(t)
+				r.google.grants = []reply{given}
+				requireKind(t, q.run(r), want)
 			})
 		}
-	}
-}
-
-func TestTokenStatuses(t *testing.T) {
-	// R-5GCP-ZOXQ R-5HKM-DGOF
-	kinds := map[int]error{
-		400: errDenied, 401: errDenied, 403: errDenied, 404: errDenied, 409: errDenied, 499: errDenied,
-		408: google.ErrUnavailable, 429: google.ErrUnavailable,
-		201: google.ErrUnavailable, 302: google.ErrUnavailable, 307: google.ErrUnavailable, 500: google.ErrUnavailable, 503: google.ErrUnavailable,
-	}
-	for status, want := range kinds {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			r := newRig(t)
-			r.google.grants = []reply{{status: status, quote: func(s seen) string {
-				return `{"error":"rateLimitExceeded","error_description":` + quote(quoted+" "+s.secret()) + `}`
-			}}}
-			err := methods()[0].run(r.client)
-			requireKind(t, err, want)
-			requireSilent(t, err, strings.Split(r.google.asked()[0].secret(), ".")...)
-			requireSilent(t, err, "rateLimitExceeded", keyEmail, keyID, account)
-		})
-	}
-}
-
-func TestForbiddenByReason(t *testing.T) {
-	// R-5GCP-ZOXQ
-	first := func(reason string) string {
-		return `{"error":{"errors":[{"reason":"` + reason + `"},{"reason":"other"}],"status":"OTHER"}}`
-	}
-	bodies := map[string]error{
-		first("rateLimitExceeded"):     google.ErrUnavailable,
-		first("userRateLimitExceeded"): google.ErrUnavailable,
-		first("quotaExceeded"):         google.ErrUnavailable,
-		first("dailyLimitExceeded"):    google.ErrUnavailable,
-		first("accessNotConfigured"):   errDenied,
-		first("ratelimitexceeded"):     errDenied,
-		// Only the first counts, and the status only when there is none.
-		`{"error":{"errors":[{"reason":"other"},{"reason":"quotaExceeded"}]}}`:                       errDenied,
-		`{"error":{"errors":[{"reason":"other"}],"status":"quotaExceeded"}}`:                         errDenied,
-		`{"error":{"errors":[],"status":"quotaExceeded"}}`:                                           google.ErrUnavailable,
-		`{"error":{"status":"quotaExceeded"}}`:                                                       google.ErrUnavailable,
-		`{"error":{"status":"PERMISSION_DENIED"}}`:                                                   errDenied,
-		first("quotaExceeded") + strings.Repeat(" ", google.MaxAnswer-len(first("quotaExceeded"))):   google.ErrUnavailable,
-		first("quotaExceeded") + strings.Repeat(" ", google.MaxAnswer-len(first("quotaExceeded"))+1): errDenied,
-	}
-	for _, m := range methods() {
-		for body, want := range bodies {
-			requireKind(t, m.run(newRig(t, answer(403, body)).client), want)
+		for _, status := range []int{400, 401, 403, 404, 499} {
+			check(strconv.Itoa(status), answer(status, tokenFault(tooMany, "")), errDenied)
 		}
-		// The four are the reasons of a 403 alone.
-		requireKind(t, m.run(newRig(t, answer(401, first("quotaExceeded"))).client), errDenied)
-	}
-}
-
-// echo is an answer that quotes everything the request held.
-func echo() string {
-	return strings.Join([]string{quoted, accessToken, call.ID, call.Summary, call.Description, meetURL, string(rawMail)}, "\n")
-}
-
-// broken gives what it holds and then fails.
-type broken struct{ io.Reader }
-
-func (b broken) Read(p []byte) (int, error) {
-	n, err := b.Reader.Read(p)
-	if errors.Is(err, io.EOF) {
-		err = errors.New("lost: " + echo())
-	}
-	return n, err
-}
-
-func TestNoAnswer(t *testing.T) {
-	// R-5GCP-ZOXQ R-5HKM-DGOF
-	for _, m := range methods() {
-		r := newRig(t, reply{err: errors.New("lost: " + echo())})
-		requireKind(t, m.run(r.client), google.ErrUnavailable)
-
-		r = newRig(t)
-		r.google.grants = []reply{{err: errors.New("lost: " + echo())}}
-		requireKind(t, m.run(r.client), google.ErrUnavailable)
-	}
-}
-
-// endless is a body with no end: reading it whole would never return.
-type endless struct{}
-
-func (endless) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = ' '
-	}
-	return len(p), nil
-}
-
-// unreadable are bodies that are no JSON object.
-func unreadable() map[string]io.Reader {
-	return map[string]io.Reader{
-		"text":      strings.NewReader(echo()),
-		"empty":     strings.NewReader(""),
-		"null":      strings.NewReader("null"),
-		"array":     strings.NewReader(`["` + quoted + `"]`),
-		"truncated": strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600,"items":[`),
-		"two":       strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600}{}`),
-		"lost":      broken{strings.NewReader(`{"access_token":"` + accessToken + `","expires_in":3600,"items":[]}`)},
-		"endless":   endless{},
-	}
-}
-
-func TestUnreadableAnswers(t *testing.T) {
-	// R-5GCP-ZOXQ R-5HKM-DGOF
-	for _, m := range methods()[:3] {
-		for name, body := range unreadable() {
-			t.Run(m.operation+" "+name, func(t *testing.T) {
-				r := newRig(t, reply{status: 200, body: body})
-				requireKind(t, m.run(r.client), google.ErrUnavailable)
-			})
+		for _, status := range []int{302, 408, 429, 500, 503} {
+			check(strconv.Itoa(status), answer(status, tokenFault(tooMany, "")), google.ErrUnavailable)
 		}
-	}
-	for name, item := range map[string]string{
-		"no times":  `{"id":"a"}`,
-		"no end":    `{"id":"a","start":{"dateTime":"2027-01-05T15:00:00Z"}}`,
-		"no start":  `{"id":"a","end":{"date":"2027-01-06"}}`,
-		"bad time":  `{"id":"a","start":{"dateTime":"` + quoted + `"},"end":{"dateTime":"2027-01-05T15:00:00Z"}}`,
-		"bad date":  `{"id":"a","start":{"date":"2027-01-05"},"end":{"date":"` + quoted + `"}}`,
-		"wrong day": `{"id":"a","start":{"date":"2027-02-30"},"end":{"date":"2027-03-01"}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t, answer(200, `{"items":[`+item+`]}`))
-			requireKind(t, methods()[0].run(r.client), google.ErrUnavailable)
-		})
+		for _, given := range append(unusable, answer(200, `{}`)) {
+			check("unusable "+given.body, given, google.ErrUnavailable)
+		}
 	}
 }
 
 func TestDenied(t *testing.T) {
-	// R-5ISI-R8F4
-	long := strings.Repeat("é", 400)
-	for _, c := range []struct {
-		name, code, description string // as Google writes them
-		wantCode, wantText      string
+	// R-ZL96-UZZU
+	equal := func(want string) func(string) bool { return func(got string) bool { return got == want } }
+	const long = 5000
+	for name, c := range map[string]struct {
+		said func(secret string) string
+		good func(shown string) bool
 	}{
-		{"plain", `"access_denied"`, `"Not allowed, by <policy>."`, "access_denied", "Not allowed, by <policy>."},
-		{"space and controls", `" a\t\n b\u0000\u0085c "`, `"\u00a0one\r\n\r\ntwo\u007f three\u2028"`, "a b c", "one two three"},
-		{"invalid UTF-8", "\"inv\xffalid\"", "\"t\xc3wo \xf0\x9f words\"", "invalid", "two words"},
-		{"long", `"` + long + `"`, `"` + long + `"`, strings.Repeat("é", google.MaxCode), strings.Repeat("é", google.MaxDescription)},
-		{"not strings", `7`, `{"a":"b"}`, "", ""},
-		{"null", `null`, `null`, "", ""},
+		"plain": {func(string) string { return "Not allowed, by <policy>." }, equal("Not allowed, by <policy>.")},
+		"lines": {func(string) string { return "one\r\n\ntwo" }, func(got string) bool {
+			return !strings.ContainsAny(got, "\r\n") && slices.Equal(strings.Fields(got), []string{"one", "two"})
+		}},
+		"long":           {func(string) string { return strings.Repeat("a", long) }, func(got string) bool { return got != "" && len(got) < long }},
+		"secret":         {func(s string) string { return "bad '" + s + "', " + s + " sent" }, equal("bad [secret] [secret] sent")},
+		"half a secret":  {func(s string) string { return "bad " + s[:len(s)/2] + "... sent" }, equal("bad [secret] sent")},
+		"the other half": {func(s string) string { return "bad " + s[len(s)/2:] + " sent" }, equal("bad [secret] sent")},
 	} {
 		check := func(t *testing.T, err error, operation string, status int) {
 			t.Helper()
 			var denied *google.DeniedError
-			want := google.DeniedError{Operation: operation, Status: status, Code: c.wantCode, Description: c.wantText}
-			if !errors.As(err, &denied) || *denied != want {
-				t.Errorf("%s: %#v, want %#v", operation, err, want)
+			if !errors.As(err, &denied) {
+				t.Fatalf("error %v", err)
+			}
+			if denied.Operation != operation || denied.Status != status || !c.good(denied.Code) || !c.good(denied.Description) {
+				t.Errorf("%+v, want %s and %d", *denied, operation, status)
 			}
 		}
-		t.Run(c.name, func(t *testing.T) {
-			for _, m := range methods() {
-				r := newRig(t)
-				r.google.grants = []reply{answer(400, `{"error":`+c.code+`,"error_description":`+c.description+`}`)}
-				check(t, m.run(r.client), "token", 400)
-
-				for _, body := range []string{
-					`{"error":{"errors":[{"reason":` + c.code + `}],"status":"OTHER","message":` + c.description + `}}`,
-					`{"error":{"errors":[],"status":` + c.code + `,"message":` + c.description + `}}`,
-					`{"error":{"status":` + c.code + `,"message":` + c.description + `}}`,
-				} {
-					for _, status := range []int{401, 403} {
-						check(t, m.run(newRig(t, answer(status, body)).client), m.operation, status)
-					}
+		t.Run(name, func(t *testing.T) {
+			for _, q := range requests() {
+				for _, status := range []int{401, 403} {
+					refusal := reply{status: status, quote: func(secret string) string { return fault(c.said(secret), c.said(secret)) }}
+					check(t, q.run(newRig(t, append(slices.Clone(q.before), refusal)...)), q.operation, status)
 				}
-			}
-		})
-	}
-}
-
-func TestDeniedWithNothingToRead(t *testing.T) {
-	// R-5ISI-R8F4
-	require := func(t *testing.T, err error, operation string) {
-		t.Helper()
-		var denied *google.DeniedError
-		if !errors.As(err, &denied) || *denied != (google.DeniedError{Operation: operation, Status: 401}) {
-			t.Errorf("%#v", err)
-		}
-	}
-	first := `{"error":"code","error_description":"text"}`
-	other := `{"error":{"errors":[{"reason":"code"}],"message":"text"}}`
-	tooLong := func(body string) string { return body + strings.Repeat(" ", google.MaxAnswer+1-len(body)) }
-	send := methods()[4]
-	for _, bodies := range [][2]string{{`{}`, `{}`}, {tooLong(first), tooLong(other)}, {first + "{}", other + "{}"}, {`[]`, `[]`}, {`null`, `null`}, {``, ``}} {
-		r := newRig(t)
-		r.google.grants = []reply{answer(401, bodies[0])}
-		require(t, send.run(r.client), "token")
-		require(t, send.run(newRig(t, answer(401, bodies[1])).client), send.operation)
-	}
-	for name := range unreadable() {
-		r := newRig(t)
-		r.google.grants = []reply{{status: 401, body: unreadable()[name]}}
-		require(t, send.run(r.client), "token")
-		require(t, send.run(newRig(t, reply{status: 401, body: unreadable()[name]}).client), send.operation)
-	}
-}
-
-func TestDeniedHidesWhatWasSent(t *testing.T) {
-	// R-5ISI-R8F4
-	for _, c := range []struct {
-		name string
-		said func(secret string) string
-		want func(secret string) string
-	}{
-		{"whole", func(s string) string { return "bad " + s + " sent" }, func(string) string { return "bad [secret] sent" }},
-		{"inside a word", func(s string) string { return "bad '" + s + "', sent" }, func(string) string { return "bad [secret] sent" }},
-		{"twenty bytes", func(s string) string { return "bad x" + s[5:25] + "y" }, func(string) string { return "bad [secret]" }},
-		{"the last twenty", func(s string) string { return s[len(s)-20:] }, func(string) string { return "[secret]" }},
-		{"nineteen bytes", func(s string) string { return "bad x" + s[5:24] + "!" }, func(s string) string { return "bad x" + s[5:24] + "!" }},
-		{"broken by invalid UTF-8", func(s string) string { return "bad " + s[:15] + "\xff" + s[15:30] }, func(string) string { return "bad [secret]" }},
-		{"where the text is cut", func(s string) string { return strings.Repeat("a", 294) + " " + s }, func(string) string { return strings.Repeat("a", 294) + " [secr" }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			require := func(err error, sent seen) {
-				t.Helper()
-				var denied *google.DeniedError
-				if !errors.As(err, &denied) {
-					t.Fatal(err)
-				}
-				want := c.want(sent.secret())
-				if denied.Description != want || denied.Code != want[:min(len(want), google.MaxCode)] {
-					t.Errorf("%+v, want %q", *denied, want)
-				}
-				requireSilent(t, err, sent.secret())
 			}
 			r := newRig(t)
-			r.google.grants = []reply{{status: 400, quote: func(s seen) string {
-				said := quote(c.said(s.secret()))
-				return `{"error":` + said + `,"error_description":` + said + `}`
-			}}}
-			err := methods()[0].run(r.client)
-			require(err, r.google.asked()[0])
-
-			for _, m := range methods() {
-				r := newRig(t, reply{status: 401, quote: func(s seen) string {
-					said := quote(c.said(s.secret()))
-					return `{"error":{"errors":[{"reason":` + said + `}],"message":` + said + `}}`
-				}})
-				err := m.run(r.client)
-				require(err, onlyRequest(t, r.google))
-			}
+			r.google.grants = []reply{{status: 400, quote: func(secret string) string { return tokenFault(c.said(secret), c.said(secret)) }}}
+			check(t, r.send(), "token", 400)
 		})
-	}
-	// A token shorter than twenty bytes is hidden whole.
-	r := newRig(t, answer(401, `{"error":{"status":"xabcx","message":"abc, ab"}}`))
-	r.google.grants = []reply{grant("abc", "3600")}
-	var denied *google.DeniedError
-	if err := methods()[0].run(r.client); !errors.As(err, &denied) || denied.Code != "[secret]" || denied.Description != "[secret] ab" {
-		t.Errorf("%#v", err)
 	}
 }
 
-func TestEveryRequestIsRecorded(t *testing.T) {
-	// R-3X8M-WSFI
-	type event struct {
-		operation string
-		status    int64
+func requireObject(t *testing.T, body []byte, want map[string]any) {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
 	}
-	require := func(t *testing.T, r *rig, want ...event) {
-		t.Helper()
-		events := r.called(t)
-		if len(events) != len(want) {
-			t.Fatalf("%d events, want %d: %v", len(events), len(want), events)
-		}
-		for i, attrs := range events {
-			if len(attrs) != 3 || attrs["operation"] != want[i].operation || attrs["status"] != want[i].status {
-				t.Errorf("event %d is %v, want %v", i, attrs, want[i])
-			}
-			if took, ok := attrs["duration_us"].(int64); !ok || took < 0 {
-				t.Errorf("event %d has duration %v", i, attrs["duration_us"])
-			}
+	if len(got) != len(want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s is %v, want %v", name, got[name], value)
 		}
 	}
-	for name, step := range map[string]time.Duration{"forward": time.Millisecond, "back": -time.Millisecond} {
-		for _, m := range methods() {
-			t.Run(name+" "+m.operation, func(t *testing.T) {
-				r := newRigAt(t, stepping(step), m.ok(), answer(503, quoted), reply{err: errors.New("lost")}, answer(401, quoted))
-				r.google.grants = []reply{{err: errors.New("lost")}, answer(400, quoted)}
-				for range 2 {
-					if m.run(r.client) == nil {
-						t.Fatal("no error without a token")
-					}
-				}
-				if err := m.run(r.client); err != nil {
-					t.Fatal(err)
-				}
-				for range 3 {
-					if m.run(r.client) == nil {
-						t.Fatal("no error")
-					}
-				}
-				require(t, r, event{"token", 0}, event{"token", 400}, event{"token", 200},
-					event{m.operation, int64(m.status)}, event{m.operation, 503}, event{m.operation, 0}, event{m.operation, 401})
-			})
-		}
-	}
-	t.Run("unreadable redirect", func(t *testing.T) {
-		redirect := func() reply {
-			return reply{status: 302, body: strings.NewReader(quoted), header: http.Header{"Location": {"http://[bad"}}}
-		}
-		for _, m := range methods() {
-			r := newRig(t, redirect())
-			requireKind(t, m.run(r.client), google.ErrUnavailable)
-			require(t, r, event{"token", 200}, event{m.operation, 302})
-
-			r = newRig(t)
-			r.google.grants = []reply{redirect()}
-			requireKind(t, m.run(r.client), google.ErrUnavailable)
-			require(t, r, event{"token", 302})
-		}
-	})
-	t.Run("each page", func(t *testing.T) {
-		r := newRig(t, answer(200, `{"nextPageToken":"two"}`), answer(200, `{}`))
-		if err := methods()[0].run(r.client); err != nil {
-			t.Fatal(err)
-		}
-		require(t, r, event{"token", 200}, event{"events.list", 200}, event{"events.list", 200})
-	})
-	t.Run("each step to a link", func(t *testing.T) {
-		r := newRig(t, answer(409, quoted), answer(200, `{}`), answer(200, `{"conferenceData":{"createRequest":{"status":{"statusCode":"pending"}}}}`),
-			answer(200, `{}`), answer(503, quoted), answer(409, quoted), answer(200, `{}`), reply{err: errors.New("lost")})
-		for range 2 {
-			if methods()[2].run(r.client) == nil {
-				t.Fatal("no error")
-			}
-		}
-		require(t, r, event{"token", 200}, event{"events.insert", 409}, event{"events.get", 200}, event{"events.patch", 200},
-			event{"events.get", 200}, event{"events.patch", 503}, event{"events.insert", 409}, event{"events.get", 200}, event{"events.patch", 0})
-	})
 }

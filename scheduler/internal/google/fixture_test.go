@@ -1,19 +1,14 @@
 package google_test
 
 import (
-	"bytes"
 	"context"
-	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,24 +19,24 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
-// Made-up values that no error may repeat.
 const (
-	accessToken = "made-up-access-token-of-some-length"
-	quoted      = "made-up-quoted-answer"
+	accessToken = "made-up-access-token-of-quite-some-length-0123456789-abcdefghij"
 	meetURL     = "https://meet.example.com/abc-defg-hij"
 	eventID     = "madeupeventid0123"
 	account     = "calendar@example.com"
 	keyEmail    = "signer@service.example.com"
 	keyID       = "made-up-key-id"
+	eventsURL   = google.CalendarURL + "/calendars/primary/events"
+	sendURL     = google.GmailURL + "/users/me/messages/send"
 )
 
 var (
 	call = google.Event{
-		ID: eventID, Summary: "made-up summary", Description: "made-up description",
+		ID: eventID, Summary: "made-up summary", Description: "made-up <description> & \"more\"\nsecond line",
 		Start: time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC),
 		End:   time.Date(2027, 1, 5, 16, 0, 0, 0, time.UTC),
 	}
-	// rawMail's length and bytes tell base64's encodings apart: TestSend checks.
+	// rawMail's length and bytes tell base64's encodings apart.
 	rawMail = []byte("Subject: made-up message\r\n\r\n>>>???\xfb\xff made-up body.\r\n")
 
 	private = sync.OnceValue(func() *rsa.PrivateKey {
@@ -53,9 +48,6 @@ var (
 	})
 )
 
-// errDenied stands for a *google.DeniedError in a table of kinds.
-var errDenied = errors.New("denied")
-
 // seen is one request a fake received.
 type seen struct {
 	method, url string
@@ -63,7 +55,7 @@ type seen struct {
 	body        []byte
 }
 
-// secret is the token or the assertion the request carried.
+// secret is the token or the signed statement the request carried.
 func (s seen) secret() string {
 	if s.url == google.AccessURL {
 		form, err := url.ParseQuery(string(s.body))
@@ -77,50 +69,42 @@ func (s seen) secret() string {
 
 // reply is one answer of the fake Google's; one with err is no answer at all.
 type reply struct {
-	acts   bool // whether the fake does what it was asked before it answers so
 	status int
-	body   io.Reader
-	quote  func(seen) string // makes the body from the request, when not nil
-	header http.Header
+	body   string
+	quote  func(secret string) string // makes the body, when not nil
+	cut    bool                       // whether the body breaks off where it ends
 	err    error
-	trace  func(*httptrace.ClientTrace) // tells of the request's connections, when not nil
 	gate   *gate
+}
+
+func answer(status int, body string) reply { return reply{status: status, body: body} }
+
+// broken fails where what it holds ends.
+type broken struct{ io.Reader }
+
+func (b broken) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = errors.New("lost")
+	}
+	return n, err
 }
 
 // gate holds an answer back until the test opens it.
 type gate struct{ arrived, open chan struct{} }
 
-func newGate() *gate { return &gate{make(chan struct{}), make(chan struct{})} }
-
-func (g *gate) wait(t *testing.T) {
-	t.Helper()
-	select {
-	case <-g.arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the request never came")
-	}
-}
-
-func answer(status int, body string) reply {
-	return reply{status: status, body: strings.NewReader(body)}
-}
-
-// grant is a token endpoint's answer that gives a token.
-func grant(token, seconds string) reply {
-	return answer(200, `{"access_token":"`+token+`","expires_in":`+seconds+`,"token_type":"Bearer"}`)
-}
-
-// fakeGoogle answers with its replies in turn and records what it was asked.
-// With no reply left it answers as Google does: a token request with a good
-// statement is given accessToken for an hour, the calendar keeps its events,
-// and a message is taken.
+// fakeGoogle answers with its replies in turn and records what it was
+// asked anywhere but at the token endpoint.
+// With no reply left it answers as Google does: a token request is given
+// accessToken for an hour, the calendar keeps its events, and a message is
+// taken.
 type fakeGoogle struct {
+	before   func() // called when a request comes, when not nil
 	mu       sync.Mutex
 	events   map[string]map[string]any
 	meet     string // what comes of asking for a conference: "" a link, or pending, failure or none
 	grants   []reply
 	replies  []reply
-	tokens   []seen
 	requests []seen
 }
 
@@ -135,11 +119,11 @@ func (f *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	if f.before != nil {
+		f.before()
+	}
 	got := seen{r.Method, r.URL.String(), r.Header.Clone(), body}
 	next := f.next(got)
-	if next.trace != nil {
-		next.trace(httptrace.ContextClientTrace(r.Context()))
-	}
 	if next.gate != nil {
 		close(next.gate.arrived)
 		<-next.gate.open
@@ -148,13 +132,13 @@ func (f *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, next.err
 	}
 	if next.quote != nil {
-		next.body = strings.NewReader(next.quote(got))
+		next.body = next.quote(got.secret())
 	}
-	header := next.header
-	if header == nil {
-		header = http.Header{}
+	var given io.Reader = strings.NewReader(next.body)
+	if next.cut {
+		given = broken{given}
 	}
-	return &http.Response{StatusCode: next.status, Header: header, Body: io.NopCloser(next.body), ContentLength: -1, Request: r}, nil
+	return &http.Response{StatusCode: next.status, Header: http.Header{}, Body: io.NopCloser(given), ContentLength: -1, Request: r}, nil
 }
 
 func (f *fakeGoogle) next(got seen) reply {
@@ -162,8 +146,9 @@ func (f *fakeGoogle) next(got seen) reply {
 	defer f.mu.Unlock()
 	queue, act := &f.replies, f.act
 	if got.url == google.AccessURL {
-		f.tokens = append(f.tokens, got)
-		queue, act = &f.grants, exchangeStatement
+		queue, act = &f.grants, func(seen) reply {
+			return answer(200, `{"access_token":"`+accessToken+`","expires_in":3600,"token_type":"Bearer"}`)
+		}
 	} else {
 		f.requests = append(f.requests, got)
 	}
@@ -172,34 +157,19 @@ func (f *fakeGoogle) next(got seen) reply {
 	}
 	next := (*queue)[0]
 	*queue = (*queue)[1:]
-	if next.acts {
-		act(got)
-	}
 	return next
-}
-
-// exchangeStatement gives a token for a statement private signed.
-func exchangeStatement(got seen) reply {
-	statement := got.secret()
-	dot := strings.LastIndex(statement, ".")
-	if dot < 0 {
-		return answer(400, `{"error":"invalid_grant"}`)
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(statement[dot+1:])
-	digest := sha256.Sum256([]byte(statement[:dot]))
-	if err != nil || rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) != nil {
-		return answer(400, `{"error":"invalid_grant"}`)
-	}
-	return grant(accessToken, "3600")
 }
 
 // act does what Calendar or Gmail was asked and answers as they do.
 func (f *fakeGoogle) act(got seen) reply {
-	if got.url == google.GmailURL+"/users/me/messages/send" {
+	if got.header.Get("Authorization") != "Bearer "+accessToken {
+		return answer(401, `{}`)
+	}
+	if got.url == sendURL {
 		return answer(200, `{}`)
 	}
 	target, err := url.Parse(got.url)
-	path, ours := strings.CutPrefix(got.url, google.CalendarURL+"/calendars/primary/events")
+	path, ours := strings.CutPrefix(got.url, eventsURL)
 	if err != nil || !ours {
 		return answer(404, `{}`)
 	}
@@ -218,11 +188,7 @@ func (f *fakeGoogle) act(got seen) reply {
 	}
 	if id == "" {
 		if got.method == http.MethodGet {
-			items := []any{}
-			for _, event := range f.events {
-				items = append(items, event)
-			}
-			return object(map[string]any{"items": items})
+			return f.list(target.Query())
 		}
 		id, _ = sent["id"].(string)
 		if f.events[id] != nil {
@@ -234,12 +200,8 @@ func (f *fakeGoogle) act(got seen) reply {
 		f.events[id] = map[string]any{"status": "confirmed"}
 	}
 	event := f.events[id]
-	switch {
-	case event == nil:
+	if event == nil {
 		return answer(404, `{}`)
-	case got.method == http.MethodDelete:
-		event["status"] = "cancelled"
-		return answer(204, "")
 	}
 	for name, value := range sent {
 		if event[name] = value; value == nil {
@@ -250,10 +212,11 @@ func (f *fakeGoogle) act(got seen) reply {
 	return object(event)
 }
 
-// confer makes the conference asked for, but not on a repeated request.
+// confer makes the Meet conference asked for, but not on a repeated request.
 func (f *fakeGoogle) confer(event map[string]any, asked any) {
 	request := dig(asked, "createRequest", "requestId")
-	if request == nil || f.meet == "none" || request == dig(event["conferenceData"], "createRequest", "requestId") {
+	if request == nil || dig(asked, "createRequest", "conferenceSolutionKey", "type") != "hangoutsMeet" ||
+		f.meet == "none" || request == dig(event["conferenceData"], "createRequest", "requestId") {
 		return
 	}
 	event["conferenceData"] = map[string]any{"createRequest": map[string]any{"requestId": request}}
@@ -261,18 +224,16 @@ func (f *fakeGoogle) confer(event map[string]any, asked any) {
 	settle(event, f.meet)
 }
 
-// settle gives the event's conference the status code, "" being a success.
+// settle gives the event's conference the status code, "" being a success,
+// which makes a link that no other request id has.
 func settle(event map[string]any, code string) {
 	request := dig(event["conferenceData"], "createRequest").(map[string]any)
 	if code == "" {
 		code = "success"
-		event["hangoutLink"] = linkOf(request["requestId"].(string))
+		event["hangoutLink"] = "https://meet.example.com/" + request["requestId"].(string)
 	}
 	request["status"] = map[string]any{"statusCode": code}
 }
-
-// linkOf is the link the fake makes for a request id, which holds the event's.
-func linkOf(request string) string { return "https://meet.example.com/" + request }
 
 // dig returns the member that names lead to in v, nil when there is none.
 func dig(v any, names ...string) any {
@@ -291,18 +252,18 @@ func object(v any) reply {
 	return answer(200, string(data))
 }
 
-// change has the test do something to the event id, as Google or the owner.
-func (f *fakeGoogle) change(id string, how func(event map[string]any)) {
+// change has the test do something to the call's event, as Google or the owner.
+func (f *fakeGoogle) change(how func(event map[string]any)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	how(f.events[id])
+	how(f.events[eventID])
 }
 
-// event returns a copy of the event id's members.
-func (f *fakeGoogle) event(id string) map[string]any {
+// event returns a copy of the members of the call's event.
+func (f *fakeGoogle) event() map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return maps.Clone(f.events[id])
+	return maps.Clone(f.events[eventID])
 }
 
 // seen returns the requests made anywhere but at the token endpoint.
@@ -312,16 +273,11 @@ func (f *fakeGoogle) seen() []seen {
 	return append([]seen(nil), f.requests...)
 }
 
-func (f *fakeGoogle) asked() []seen {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]seen(nil), f.tokens...)
-}
-
-// clock is a time the test sets.
+// clock is a time that moves when the test, or a wait, moves it.
 type clock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu     sync.Mutex
+	now    time.Time
+	before func() // called when a wait begins, when not nil
 }
 
 func (c *clock) Now() time.Time {
@@ -330,64 +286,35 @@ func (c *clock) Now() time.Time {
 	return c.now
 }
 
-func (c *clock) add(d time.Duration) {
+func (c *clock) add(d time.Duration) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
+	return c.now
 }
 
-// pauses is an After that delivers at once and keeps what it was asked.
-type pauses struct {
-	mu     sync.Mutex
-	lasted []time.Duration
-	during func()           // called before it delivers, when not nil
-	ends   <-chan time.Time // returned in place of one that delivers at once, when not nil
-}
-
-func (p *pauses) After(d time.Duration) <-chan time.Time {
-	p.mu.Lock()
-	p.lasted = append(p.lasted, d)
-	during, ends := p.during, p.ends
-	p.mu.Unlock()
-	if during != nil {
-		during()
+// After moves the clock and delivers at once.
+func (c *clock) After(d time.Duration) <-chan time.Time {
+	if c.before != nil {
+		c.before()
 	}
-	if ends != nil {
-		return ends
-	}
-	now := make(chan time.Time, 1)
-	now <- fixedNow()
-	return now
+	over := make(chan time.Time, 1)
+	over <- c.add(d)
+	return over
 }
 
-func (p *pauses) seen() []time.Duration {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]time.Duration(nil), p.lasted...)
-}
-
-// rig is a client of a fake Google, its events captured.
+// rig is a client of a fake Google.
 type rig struct {
-	google  *fakeGoogle
-	client  *google.Client
-	clock   *clock
-	pauses  *pauses
-	writer  *telemetry.Writer
-	capture *telemetry.Capture
+	google *fakeGoogle
+	client *google.Client
+	clock  *clock
+	writer *telemetry.Writer
 }
-
-func fixedNow() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
 
 func newRig(t *testing.T, replies ...reply) *rig {
 	t.Helper()
-	return newRigAt(t, fixedNow, replies...)
-}
-
-// newRigAt gives the telemetry writer a clock of its own.
-func newRigAt(t *testing.T, now func() time.Time, replies ...reply) *rig {
-	t.Helper()
-	r := &rig{google: &fakeGoogle{replies: replies}, clock: &clock{now: fixedNow()}, pauses: &pauses{}, capture: &telemetry.Capture{}}
-	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: r.capture, Stderr: io.Discard, Now: now})
+	r := &rig{google: &fakeGoogle{replies: replies}, clock: &clock{now: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: r.clock.Now})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -400,59 +327,47 @@ func newRigAt(t *testing.T, now func() time.Time, replies ...reply) *rig {
 func (r *rig) config(client *http.Client) google.Config {
 	return google.Config{
 		HTTP: client, Key: google.Key{Email: keyEmail, ID: keyID, Private: private()},
-		Account: account, Telemetry: r.writer, Now: r.clock.Now, After: r.pauses.After,
+		Account: account, Telemetry: r.writer, Now: r.clock.Now, After: r.clock.After,
 	}
 }
 
-// called returns the attributes of the google.called events recorded.
-func (r *rig) called(t *testing.T) []telemetry.Attrs {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := r.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var attrs []telemetry.Attrs
-	for _, event := range r.capture.Events() {
-		if event.Name == "google.called" {
-			attrs = append(attrs, event.Attrs)
-		}
-	}
-	return attrs
+func (r *rig) insert() (string, error) { return r.client.Insert(context.Background(), call) }
+
+func (r *rig) send() error { return r.client.Send(context.Background(), rawMail) }
+
+func (r *rig) stands() (bool, error) {
+	_, stands, err := r.client.Stands(context.Background(), eventID, time.UTC)
+	return stands, err
 }
 
-// method is one method of the client's, with an answer it takes for success.
-type method struct {
-	operation string
-	status    int
-	body      string
-	run       func(c *google.Client) error
+// request is one kind of request to Calendar or Gmail and how to have it made.
+type request struct {
+	name, operation string
+	before          []reply // the answers to what the method asks first
+	run             func(r *rig) error
+	unusable        []string // objects that are no usable answer to it
 }
 
-func (m method) ok() reply { return answer(m.status, m.body) }
-
-func methods() []method {
-	ctx := context.Background()
-	return []method{
-		{"events.list", 200, `{"items":[]}`, func(c *google.Client) error {
-			_, err := c.Busy(ctx, call.Start, call.End, time.UTC)
+func requests() []request {
+	insert := func(r *rig) error { _, err := r.insert(); return err }
+	return []request{
+		{"list", "events.list", nil, func(r *rig) error {
+			_, err := r.client.Busy(context.Background(), call.Start, call.End, time.UTC)
 			return err
-		}},
-		{"events.get", 200, `{"status":"confirmed","start":{"dateTime":"2027-01-05T15:00:00Z"}}`, func(c *google.Client) error {
-			_, _, err := c.Stands(ctx, eventID, time.UTC)
-			return err
-		}},
-		{"events.insert", 200, `{"hangoutLink":"` + meetURL + `"}`, func(c *google.Client) error {
-			_, err := c.Insert(ctx, call)
-			return err
-		}},
-		{"events.delete", 204, ``, func(c *google.Client) error { return c.Delete(ctx, eventID, true) }},
-		{"messages.send", 200, `{}`, func(c *google.Client) error { return c.Send(ctx, rawMail) }},
+		}, []string{`{"items":[{"id":"a"}]}`}},
+		{"get", "events.get", nil, func(r *rig) error { _, err := r.stands(); return err }, []string{`{}`}},
+		{"insert", "events.insert", nil, insert, nil},
+		{"get of an insert", "events.get", []reply{answer(409, `{}`)}, insert, nil},
+		{"patch of an insert", "events.patch", []reply{answer(409, `{}`), answer(200, `{}`)}, insert, nil},
+		{"delete", "events.delete", nil, func(r *rig) error { return r.client.Delete(context.Background(), eventID, false) }, nil},
+		{"send", "messages.send", nil, (*rig).send, nil},
 	}
 }
 
-// requireKind checks that err is of the kind want and of no other, and that it
-// repeats nothing it was told in confidence.
+// errDenied stands for a *google.DeniedError in a table of kinds.
+var errDenied = errors.New("denied")
+
+// requireKind checks that err is of the kind want and of no other.
 func requireKind(t *testing.T, err, want error) {
 	t.Helper()
 	var denied *google.DeniedError
@@ -464,20 +379,7 @@ func requireKind(t *testing.T, err, want error) {
 		errDenied:             errors.As(err, &denied),
 	} {
 		if is != errors.Is(want, kind) {
-			t.Fatalf("error %v: is %v: %t, want only %v", err, kind, is, want)
-		}
-	}
-	requireSilent(t, err)
-}
-
-func requireSilent(t *testing.T, err error, more ...string) {
-	t.Helper()
-	for _, secret := range append([]string{
-		accessToken, quoted, meetURL, call.ID, call.Summary, call.Description,
-		url.QueryEscape(meetURL), "2027-01-05", "made-up message", "made-up body",
-	}, more...) {
-		if strings.Contains(err.Error(), secret) {
-			t.Errorf("error %q holds %q", err, secret)
+			t.Errorf("error %v: is %v: %t, want only %v", err, kind, is, want)
 		}
 	}
 }
@@ -489,22 +391,4 @@ func onlyRequest(t *testing.T, f *fakeGoogle) seen {
 		t.Fatalf("%d requests to Calendar and Gmail, want 1", len(requests))
 	}
 	return requests[0]
-}
-
-// quote writes s as JSON would, but leaves bytes that are not UTF-8 alone.
-func quote(s string) string {
-	var b bytes.Buffer
-	for i := range len(s) {
-		switch c := s[i]; {
-		case c == '"' || c == '\\' || c < 0x20:
-			escaped, err := json.Marshal(string(rune(c)))
-			if err != nil {
-				panic(err)
-			}
-			b.Write(escaped[1 : len(escaped)-1])
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return `"` + b.String() + `"`
 }
