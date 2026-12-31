@@ -9,7 +9,6 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -147,25 +146,6 @@ func (w *world) rounds(c *fakeCampaigns) {
 		w.pass()
 		c.await(c.stuck, n+1)
 	}
-}
-
-// settled waits until no telling run is there any more, nor any errands that
-// were asked for: again begins the goroutines of both.
-func (w *world) settled() {
-	w.t.Helper()
-	deadline := time.Now().Add(patience)
-	for again() {
-		if time.Now().After(deadline) {
-			w.t.Fatal("a telling run does not end")
-		}
-		runtime.Gosched()
-	}
-}
-
-// again says whether a goroutine of a telling run or of errands is there.
-func again() bool {
-	stacks := make([]byte, 1<<22)
-	return strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "calls.(*Engine).again")
 }
 
 // with holds an hour for somebody who came with the code, all by the engine.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
@@ -199,7 +200,7 @@ func TestMidnight(t *testing.T) {
 }
 
 func TestConfirm(t *testing.T) {
-	// R-ZFRP-KYRJ
+	// R-ZFRP-KYRJ R-VJDE-I66Q
 	w := newWorld(t)
 	w.open(thursday, hourAfter(1))
 	w.start()
@@ -216,7 +217,10 @@ func TestConfirm(t *testing.T) {
 		w.confirm(b)
 		w.google.mu.Lock()
 		from, to := w.google.events[b.ID].span()
+		said := []any{w.google.events[b.ID]["summary"], w.google.events[b.ID]["description"]}
 		w.google.mu.Unlock()
+		title, description := mails.Event(b)
+		wantEqual(t, "the event's words", said, []any{title, description})
 		wantEqual(t, "the event's hour", []time.Time{from.UTC(), to.UTC()}, []time.Time{start, start.Add(time.Hour)})
 		link := w.booking(b.ID).MeetURL
 		wantEqual(t, "links made for its event", w.google.made(b.ID), []string{link})

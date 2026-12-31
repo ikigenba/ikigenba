@@ -7,14 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -22,7 +19,6 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -47,9 +43,6 @@ const (
 	patience = 20 * time.Second
 	notice   = 2 // in days
 	client   = "192.0.2.1"
-
-	// standingCode tells the owner's standing link, however it is spelled.
-	standingCode = "abc-defg-hij"
 )
 
 // The operations of the fake Google, as its log and a refusal name them.
@@ -125,8 +118,6 @@ type fakeGoogle struct {
 	links    map[string][]string // each link made for an event
 	sent     []string            // each message's decoded bytes
 	rules    map[string]func(ctx context.Context, r request) verdict
-	busy     map[string]int // requests now in progress by operation
-	most     map[string]int // and the most there were
 }
 
 func newGoogle() *fakeGoogle {
@@ -136,8 +127,6 @@ func newGoogle() *fakeGoogle {
 		meet:    meetMade,
 		links:   map[string][]string{},
 		rules:   map[string]func(context.Context, request) verdict{},
-		busy:    map[string]int{},
-		most:    map[string]int{},
 	}
 }
 
@@ -308,15 +297,12 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	g.mu.Lock()
 	g.requests = append(g.requests, q)
-	g.busy[q.op]++
-	g.most[q.op] = max(g.most[q.op], g.busy[q.op])
 	rule := g.rules[q.op]
 	g.notify()
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.busy[q.op]--
 		g.notify()
 	}()
 
@@ -499,33 +485,6 @@ func (g *fakeGoogle) logged(ops []string) []request {
 	return out
 }
 
-// ops returns the operations of all requests, in order.
-func (g *fakeGoogle) ops() []string {
-	var ops []string
-	for _, r := range g.log() {
-		ops = append(ops, r.op)
-	}
-	return ops
-}
-
-func (g *fakeGoogle) mostAtOnce(op string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.most[op]
-}
-
-func (g *fakeGoogle) forget() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.requests = nil
-}
-
-// await waits until n requests of op have been received.
-func (g *fakeGoogle) await(t *testing.T, op string, n int) {
-	t.Helper()
-	g.until(t, op, func() bool { return len(g.logged([]string{op})) >= n })
-}
-
 // awaitSent waits until n emails have been accepted.
 func (g *fakeGoogle) awaitSent(t *testing.T, n int) {
 	t.Helper()
@@ -564,17 +523,25 @@ func (g *fakeGoogle) recipients(t *testing.T) []string {
 	defer g.mu.Unlock()
 	out := []string{}
 	for _, raw := range g.sent {
-		m, err := mail.ReadMessage(bytes.NewReader([]byte(raw)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		to, err := m.Header.AddressList("To")
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, to[0].Address)
+		out = append(out, addressee(t, raw))
 	}
 	return out
+}
+
+// addressee is whom an email is to.
+func addressee(t *testing.T, raw string) string {
+	t.Helper()
+	m, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Error(err)
+		return ""
+	}
+	to, err := m.Header.AddressList("To")
+	if err != nil {
+		t.Error(err)
+		return ""
+	}
+	return to[0].Address
 }
 
 // gate holds the requests of one operation until it is opened, or until their
@@ -671,15 +638,11 @@ type world struct {
 	ended    chan time.Duration // what After was asked for, once a pass
 	runTick  chan time.Time     // delivers to After's channel for a starting run
 	runEnded chan struct{}      // receives once a starting run
-
-	mu     sync.Mutex
-	waited func() <-chan time.Time // the wait for a link, nil for none
 }
 
 // after is the one timer of the engine and its client: it delivers a wait for a
-// link at once, unless waiting says otherwise, never one for an answer of
-// campaigns', and those of the passes and of the starting runs when the test
-// does.
+// link at once, never one for an answer of campaigns', and those of the passes
+// and of the starting runs when the test does.
 func (w *world) after(d time.Duration) <-chan time.Time {
 	if d == campaigns.TellWithin || d == campaigns.FindWithin {
 		return nil
@@ -692,33 +655,9 @@ func (w *world) after(d time.Duration) <-chan time.Time {
 		w.ended <- d
 		return w.tick
 	}
-	w.mu.Lock()
-	waited := w.waited
-	w.mu.Unlock()
-	if waited != nil {
-		return waited()
-	}
 	now := make(chan time.Time, 1)
 	now <- w.clock.Now()
 	return now
-}
-
-// waiting has each wait for a link last until the gate it returns is opened.
-func (w *world) waiting() *gate {
-	w.t.Helper()
-	h := newGate(w.t)
-	delivers := make(chan time.Time)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.waited = func() <-chan time.Time {
-		h.arrived <- struct{}{}
-		return delivers
-	}
-	go func() {
-		<-h.open
-		close(delivers)
-	}()
-	return h
 }
 
 // newWorld builds one where no pass has run.
@@ -882,47 +821,6 @@ func (w *world) scheduled(start time.Time, email string) store.Booking {
 	return b
 }
 
-// holdWriter keeps every other write to the database waiting until the gate it
-// returns is opened.
-func (w *world) holdWriter() *gate {
-	w.t.Helper()
-	h := newGate(w.t)
-	done := make(chan error, 1)
-	go func() {
-		done <- w.db.Write(context.Background(), func(*sql.Tx) error {
-			h.arrived <- struct{}{}
-			<-h.open
-			return nil
-		})
-	}()
-	w.t.Cleanup(func() {
-		h.release()
-		w.must(<-done)
-	})
-	h.wait(w.t)
-	return h
-}
-
-// awaitStack waits until one goroutine is in all of those functions at once.
-func awaitStack(t *testing.T, alternatives ...[]string) {
-	t.Helper()
-	deadline := time.Now().Add(patience)
-	stacks := make([]byte, 1<<22)
-	for {
-		for _, stack := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
-			for _, functions := range alternatives {
-				if !slices.ContainsFunc(functions, func(f string) bool { return !strings.Contains(stack, f+"(") }) {
-					return
-				}
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no goroutine came to be in any of %v", alternatives)
-		}
-		runtime.Gosched()
-	}
-}
-
 // drain removes the emails that are due and returns their kinds, in order. No
 // errands may be running.
 func (w *world) drain() []string {
@@ -1010,43 +908,6 @@ func (w *world) built(kind string, b store.Booking) string {
 	raw, err := mails.Build(w.settings, kind, b, w.clock.Now())
 	w.must(err)
 	return string(raw)
-}
-
-// texts returns the two texts of a sent email, decoded, one after the other.
-func texts(t *testing.T, raw string) string {
-	t.Helper()
-	m, err := mail.ReadMessage(strings.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var all strings.Builder
-	for parts := multipart.NewReader(m.Body, params["boundary"]); ; {
-		part, err := parts.NextPart()
-		if errors.Is(err, io.EOF) {
-			return all.String()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.Copy(&all, part); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {
-	w.t.Helper()
-	got := []telemetry.Attrs{}
-	for _, e := range w.recorded(name) {
-		got = append(got, e.Attrs)
-	}
-	if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
-		w.t.Errorf("%s events %v, want %v", name, got, want)
-	}
 }
 
 func parse(t *testing.T, s string) time.Time {
