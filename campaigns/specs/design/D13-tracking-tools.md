@@ -8,7 +8,7 @@ The seven tools agents keep tracking ids with, and the check of a campaign's pag
 - `tracking_id` (read) is one id: its code, link, candidate, label and page, where its link leads now, how its page's check went, the piece and campaign that point at it, and the same counts.
 - `create_tracking_ids` (additive) makes 1 to 100 at once, each for a candidate, a label or both and with a page of its own if one is given, and answers each with its link. All are made or none.
 - `edit_tracking_id` (additive) changes the label, the page or, until the first visit or call and never for a piece's id, the candidate. An empty text takes the value away.
-- `tracking_visits` (read) lists an id's visits and `tracking_calls` its calls, each newest first. A call is the scheduler's id for it, when it is for, and when it was confirmed and cancelled. campaigns is never told who the visitor is, so no answer can say.
+- `tracking_visits` (read) lists an id's visits and `tracking_calls` its calls, each newest first. A visit carries `page`, the page it landed on, empty where none was told, and the tool's description says so. A call is the scheduler's id for it, when it is for, and when it was confirmed and cancelled. campaigns is never told who the visitor is, so no answer can say.
 - `unknown_codes` (read) lists the codes that matched no id, the last seen first.
 
 ## Businesses that were merged
