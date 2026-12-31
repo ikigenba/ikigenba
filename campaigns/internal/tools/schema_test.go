@@ -67,6 +67,10 @@ func schemaCases(t *testing.T, list []mcp.ToolInfo) {
 		{"tracking_calls", []string{"tracking_id", "page", "limit"}, []string{"tracking_id"}},
 		// R-ZP0X-62R9
 		{"unknown_codes", []string{"page", "limit"}, []string{}},
+		// R-K5MG-6CHE
+		{"send_email", []string{"piece", "to", "subject", "body"}, []string{"piece", "to", "subject", "body"}},
+		// R-K5MG-6CHE
+		{"unsubscribed", []string{"page", "limit"}, []string{}},
 	}
 	for i, c := range cases {
 		var s struct {

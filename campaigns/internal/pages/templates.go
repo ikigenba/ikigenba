@@ -14,7 +14,7 @@ type Set struct{ templates *template.Template }
 
 // Load prepares a fresh set without depending on the working directory.
 func Load() (*Set, error) {
-	t, err := page.Templates().ParseFS(campaigns.Assets(), "*.html")
+	t, err := page.Templates().ParseFS(campaigns.Assets(), "landing.html", "campaign.html", "tools.html", "about.html", "notfound.html")
 	if err != nil {
 		return nil, err
 	}

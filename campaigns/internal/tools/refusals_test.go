@@ -74,7 +74,7 @@ func TestEditCampaignDestination(t *testing.T) {
 	equal(t, len(f.site.take()), 0)
 }
 
-// R-WJM9-LESO R-T4U5-D3X4 R-WTDG-NKQ8
+// R-NP0N-NGVK R-JDKR-DMFF R-JESN-RE64
 func TestRefusalsOfEveryToolChangeNothing(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2)}}
@@ -117,6 +117,7 @@ func TestRefusalsOfEveryToolChangeNothing(t *testing.T) {
 		{"edit_tracking_id", EditTrackingIDArgs{TrackingID: planned.TrackingID, Candidate: &other}, RefusalInvalid, RefuseState},
 		{"tracking_visits", TrackingListArgs{TrackingID: "bad"}, RefusalNotFound, RefuseNotFound},
 		{"tracking_calls", TrackingListArgs{TrackingID: "bad"}, RefusalNotFound, RefuseNotFound},
+		{"send_email", SendEmailArgs{kept.ID, recipient, "subject", "body"}, RefusalInvalid, RefuseNotEmail},
 	} {
 		f.refuse(c.name, c.args, c.word, c.text)
 		f.unchanged(t, before, c.name)
@@ -147,6 +148,7 @@ func TestRefusalsOfEveryToolChangeNothing(t *testing.T) {
 		"tracking_ids": TrackingIDsArgs{}, "tracking_id": TrackingIDArgs{kept.TrackingID},
 		"create_tracking_ids": CreateTrackingIDsArgs{[]NewTrackingID{{Label: "ad"}}}, "edit_tracking_id": EditTrackingIDArgs{TrackingID: kept.TrackingID},
 		"tracking_visits": TrackingListArgs{TrackingID: kept.TrackingID}, "tracking_calls": TrackingListArgs{TrackingID: kept.TrackingID}, "unknown_codes": UnknownCodesArgs{},
+		"send_email": SendEmailArgs{planned.ID, recipient, "subject", "body"}, "unsubscribed": UnsubscribedArgs{},
 	}
 	f.d.SetFailing(true)
 	for _, entry := range Catalog() {
@@ -164,7 +166,7 @@ func TestRefusalsOfEveryToolChangeNothing(t *testing.T) {
 	equal(t, len(changeTrail(f.log.Events())), traced)
 }
 
-// R-WTDG-NKQ8
+// R-JESN-RE64
 func TestOtherToolsEmitNothing(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1)}, merged: map[string][]string{id(1): {}}}
@@ -197,7 +199,7 @@ func TestOtherToolsEmitNothing(t *testing.T) {
 		{"merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true}}, {"engagement", EngagementArgs{Piece: piece.ID}}, {"engagement", EngagementArgs{Campaign: k.ID, Candidate: id(1)}},
 		{"add_member", MemberArgs{k.ID, id(1)}}, {"add_members", MembersArgs{k.ID, []string{id(1), "bad", id(8)}}}, {"reject", RejectArgs{k.ID, id(1), "again"}},
 		{"deliver", PieceArgs{piece.ID}}, {"deliver_channel", ChannelArgs{k.ID, "mail"}},
-		{"tracking_ids", TrackingIDsArgs{Candidate: id(1)}}, {"tracking_id", TrackingIDArgs{ad.ID}}, {"tracking_visits", TrackingListArgs{TrackingID: ad.ID}},
+		{"tracking_ids", TrackingIDsArgs{Candidate: id(1)}}, {"tracking_id", TrackingIDArgs{ad.ID}}, {"tracking_visits", TrackingListArgs{TrackingID: ad.ID}}, {"unsubscribed", UnsubscribedArgs{}},
 	} {
 		f.ok(c.name, c.args)
 	}

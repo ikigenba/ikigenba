@@ -43,7 +43,10 @@ type fixture struct {
 	bus    *events.Capture
 	log    *telemetry.Capture
 	site   *site
+	google *google
 	at     *time.Time
+	// around wraps the served handler, when a test watches the calls.
+	around func(http.Handler) http.Handler
 }
 
 func setup(t *testing.T) *fixture {
@@ -61,14 +64,19 @@ func setup(t *testing.T) *fixture {
 	at := fixtureTime()
 	s := store.New(d, store.Config{Now: func() time.Time { return at }, Rand: &fixtureEntropy{counter: 1}})
 	pages := &site{answers: map[string]siteAnswer{}}
-	cfg := Config{s, w, em, nil, nil, homepage + "c/?t=", homepage, checks.New(&http.Client{Transport: pages}, homepage)}
-	f := &fixture{t: t, cfg: cfg, d: d, bus: bus, log: log, site: pages, at: &at}
+	mail := &google{}
+	cfg := Config{s, w, em, nil, nil, homepage + "c/?t=", homepage, checks.New(&http.Client{Transport: pages}, homepage), mail.sender()}
+	f := &fixture{t: t, cfg: cfg, d: d, bus: bus, log: log, site: pages, google: mail, at: &at}
 	return f
 }
 func (f *fixture) start() {
 	f.server = mcp.NewServer(mcp.ServerConfig{Name: "campaigns", Telemetry: f.cfg.Telemetry})
 	Register(f.server, f.cfg)
-	srv := httptest.NewServer(events.Middleware(identity.Require(f.server)))
+	h := events.Middleware(identity.Require(f.server))
+	if f.around != nil {
+		h = f.around(h)
+	}
+	srv := httptest.NewServer(h)
 	f.t.Cleanup(srv.Close)
 	f.client = mcp.NewClient(mcp.ClientConfig{Endpoint: srv.URL, HTTPClient: &http.Client{Transport: causeTransport{http.DefaultTransport}}})
 }
@@ -266,10 +274,10 @@ func business(n int) map[string]any {
 	return map[string]any{"id": id(n), "status": "active", "name": fmt.Sprintf("business %d", n), "names": []string{"alias"}, "street": "street", "city": "city", "state": "state", "zip": "zip", "county": "county", "phone": "phone", "email": "mgreenly+fake01@gmail.com", "people": []any{map[string]any{"name": "person", "role": "owner"}}}
 }
 
-// R-W9V2-J8V4 R-F0LP-8C8W R-F1TL-M3ZL R-F31H-ZVQA R-F49E-DNGZ
+// R-J8P5-UJGN R-F0LP-8C8W R-F1TL-M3ZL R-F31H-ZVQA R-F49E-DNGZ
 // R-SBKK-6M4G R-SCSG-KDV5 R-3BPU-NKEA R-SF89-BXCJ R-Q4KM-NRC6
-// R-WB2Y-X0LT R-SIVY-H8KM R-WCAV-ASCI R-3GLG-6ND2 R-ZSOM-BDZC
-// R-ZV4F-2XGQ
+// R-J9X2-8B7C R-SIVY-H8KM R-JB4Y-M2Y1 R-3GLG-6ND2 R-ZSOM-BDZC
+// R-ZV4F-2XGQ R-NK52-4DWS
 func TestCatalogAndSchemas(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -284,11 +292,11 @@ func TestCatalogAndSchemas(t *testing.T) {
 		t.Fatal("catalog shares storage")
 	}
 	cat = copyCat
-	if len(cat) != 23 || len(list) != 23 || len(f.server.Tools()) != 23 {
+	if len(cat) != 25 || len(list) != 25 || len(f.server.Tools()) != 25 {
 		t.Fatal("catalog length")
 	}
-	names := []string{"campaigns", "campaign", "create_campaign", "edit_campaign", "delete_campaign", "add_prospect_list", "add_member", "add_members", "reject", "drop", "deliver", "deliver_channel", "add_material", "remove_material", "merge_list", "engagement", "tracking_ids", "tracking_id", "create_tracking_ids", "edit_tracking_id", "tracking_visits", "tracking_calls", "unknown_codes"}
-	descriptions := []string{DescribeCampaigns, DescribeCampaign, DescribeCreateCampaign, DescribeEditCampaign, DescribeDeleteCampaign, DescribeAddProspectList, DescribeAddMember, DescribeAddMembers, DescribeReject, DescribeDrop, DescribeDeliver, DescribeDeliverChannel, DescribeAddMaterial, DescribeRemoveMaterial, DescribeMergeList, DescribeEngagement, DescribeTrackingIDs, DescribeTrackingID, DescribeCreateTrackingIDs, DescribeEditTrackingID, DescribeTrackingVisits, DescribeTrackingCalls, DescribeUnknownCodes}
+	names := []string{"campaigns", "campaign", "create_campaign", "edit_campaign", "delete_campaign", "add_prospect_list", "add_member", "add_members", "reject", "drop", "deliver", "deliver_channel", "add_material", "remove_material", "merge_list", "engagement", "tracking_ids", "tracking_id", "create_tracking_ids", "edit_tracking_id", "tracking_visits", "tracking_calls", "unknown_codes", "send_email", "unsubscribed"}
+	descriptions := []string{DescribeCampaigns, DescribeCampaign, DescribeCreateCampaign, DescribeEditCampaign, DescribeDeleteCampaign, DescribeAddProspectList, DescribeAddMember, DescribeAddMembers, DescribeReject, DescribeDrop, DescribeDeliver, DescribeDeliverChannel, DescribeAddMaterial, DescribeRemoveMaterial, DescribeMergeList, DescribeEngagement, DescribeTrackingIDs, DescribeTrackingID, DescribeCreateTrackingIDs, DescribeEditTrackingID, DescribeTrackingVisits, DescribeTrackingCalls, DescribeUnknownCodes, DescribeSendEmail, DescribeUnsubscribed}
 	seen := map[string]bool{}
 	for i, x := range cat {
 		line := FirstLine(x.Description)
@@ -300,7 +308,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 			t.Fatal("registered order/copy")
 		}
 		want := mcp.Additive
-		if i < 2 || i > 13 && i != 18 && i != 19 {
+		if i < 2 || i > 13 && i != 18 && i != 19 && i != 23 {
 			want = mcp.Read
 		}
 		if i == 4 || i == 13 {
@@ -317,7 +325,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 		t.Fatal("machine constants")
 	}
 	seen = map[string]bool{store.Unreachable: true}
-	for _, x := range []string{RefuseNotFound, RefuseNoCandidate, RefuseNoProspectList, RefuseNoArtifact, RefuseInvalid, RefuseState, RefuseCandidates, RefuseArtifacts, RefusePageOutside, RefusePageUnreachable, RefusePageStatus, RefusePageRedirect, RefusePageNotHTML, RefuseTooMany} {
+	for _, x := range []string{RefuseNotFound, RefuseNoCandidate, RefuseNoProspectList, RefuseNoArtifact, RefuseInvalid, RefuseState, RefuseCandidates, RefuseArtifacts, RefusePageOutside, RefusePageUnreachable, RefusePageStatus, RefusePageRedirect, RefusePageNotHTML, RefuseTooMany, RefuseUnsubscribed, RefuseDelivered, RefuseNotEmail, RefuseDenied, RefuseEmail, RefuseGoogle, RefuseMaybeSent} {
 		if x == "" || strings.Contains(x, "\n") || seen[x] {
 			t.Fatal("refusal copy")
 		}
@@ -332,7 +340,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 	}
 }
 
-// R-3J18-Y6UG R-T4U5-D3X4 R-3LH1-PQBU R-3MOY-3I2J
+// R-3J18-Y6UG R-JDKR-DMFF R-3LH1-PQBU R-3MOY-3I2J
 func TestPagingPrecedenceAndUnavailable(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -430,7 +438,7 @@ func TestCampaignLifecycleAndWindows(t *testing.T) {
 // R-XFBN-JG2Q R-XGJJ-X7TF R-T8HU-IF57 R-WKU5-Z6JD R-XE3R-5OC1
 // R-XLF5-GAS7 R-WM22-CYA2 R-XMN1-U2IW R-XK79-2J1I R-3HTC-KF3R
 // R-403U-AZ86 R-41BQ-OQYV R-42JN-2IPK R-3XO1-JFQS R-WS5K-9SZJ
-// R-XNUY-7U9L R-XP2U-LM0A R-XQAQ-ZDQZ R-WTDG-NKQ8 R-WULD-1CGX
+// R-XNUY-7U9L R-XP2U-LM0A R-XQAQ-ZDQZ R-JESN-RE64 R-WULD-1CGX
 func TestMembersPiecesEngagementAndEvents(t *testing.T) {
 	f := setup(t)
 	s := &sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2), id(3): business(3)}}

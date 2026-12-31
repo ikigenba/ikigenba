@@ -139,14 +139,14 @@ func TestConstants(t *testing.T) {
 	}
 }
 
-// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-44ZF-U26Y R-W6KG-1CGK
+// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-J7H9-GRPY R-W6KG-1CGK
 func TestEmbeddedTemplatesAndData(t *testing.T) {
 	t.Chdir(t.TempDir())
 	set, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	independent, err := page.Templates().ParseFS(campaigns.Assets(), "*.html")
+	independent, err := page.Templates().ParseFS(campaigns.Assets(), "landing.html", "campaign.html", "tools.html", "about.html", "notfound.html")
 	if err != nil {
 		t.Fatal(err)
 	}

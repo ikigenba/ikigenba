@@ -9,6 +9,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
+	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
@@ -21,6 +22,7 @@ type Config struct {
 	Artifacts                      *artifacts.Client
 	LinkPrefix, DefaultDestination string
 	Pages                          *checks.Checker
+	Email                          *email.Sender
 }
 
 // Refusal categories are stable machine words.
@@ -47,6 +49,14 @@ const (
 	RefusePageRedirect    string = "The page redirects too often, or to an address a link may not lead to."
 	RefusePageNotHTML     string = "The page is empty or is not HTML."
 	RefuseTooMany         string = "The call takes more ids, pages or merged businesses than one call may."
+
+	RefuseUnsubscribed string = "The address has unsubscribed."
+	RefuseDelivered    string = "The piece is already delivered."
+	RefuseNotEmail     string = "The piece is not an email piece."
+	RefuseDenied       string = "Google does not let campaigns send email."
+	RefuseEmail        string = "Google refused this email."
+	RefuseGoogle       string = "Google is unavailable, and the email was not sent."
+	RefuseMaybeSent    string = "The email may have been sent, and the piece was not marked delivered."
 )
 
 // Skip reasons explain why a channel has no piece.
@@ -88,6 +98,9 @@ const (
 	DescribeTrackingVisits    string = "Lists a tracking id's visits, newest first."
 	DescribeTrackingCalls     string = "Lists the calls scheduled from a tracking id, newest first."
 	DescribeUnknownCodes      string = "Lists the codes visited that match no tracking id, the last seen first."
+
+	DescribeSendEmail    string = "Sends one campaign email, for one email piece, to one address.\n\nCall it only once the owner has approved this very email: its address, subject and body. Approval of another email, or of the campaign, isn't approval of this one. The body is plain text: blank lines part its paragraphs, and a link is written [words](https://...). campaigns adds the unsubscribe line itself. An address that has unsubscribed is refused. A success marks the piece delivered. If the answer says the email may have been sent, ask the owner before sending it again."
+	DescribeUnsubscribed string = "Lists the addresses that have unsubscribed, the last added first."
 )
 
 // Catalog returns an independent ordered catalog.
@@ -116,6 +129,8 @@ func Catalog() []Entry {
 		{"tracking_visits", DescribeTrackingVisits},
 		{"tracking_calls", DescribeTrackingCalls},
 		{"unknown_codes", DescribeUnknownCodes},
+		{"send_email", DescribeSendEmail},
+		{"unsubscribed", DescribeUnsubscribed},
 	}
 }
 
@@ -124,7 +139,7 @@ func FirstLine(description string) string { line, _, _ := strings.Cut(descriptio
 
 // Register installs the tools in catalog order.
 func Register(srv *mcp.Server, cfg Config) {
-	h := handlers{cfg}
+	h := handlers{cfg, make(chan struct{}, 1)}
 	mcp.AddTool(srv, mcp.Tool[CampaignsArgs, CampaignList]{Name: "campaigns", Description: DescribeCampaigns, Effect: mcp.Read, Handler: h.campaigns})
 	mcp.AddTool(srv, mcp.Tool[CampaignArgs, CampaignRead]{Name: "campaign", Description: DescribeCampaign, Effect: mcp.Read, Handler: h.campaign})
 	mcp.AddTool(srv, mcp.Tool[CreateArgs, Campaign]{Name: "create_campaign", Description: DescribeCreateCampaign, Effect: mcp.Additive, Handler: h.createCampaign})
@@ -148,6 +163,11 @@ func Register(srv *mcp.Server, cfg Config) {
 	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingVisits]{Name: "tracking_visits", Description: DescribeTrackingVisits, Effect: mcp.Read, Handler: h.trackingVisits})
 	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingCalls]{Name: "tracking_calls", Description: DescribeTrackingCalls, Effect: mcp.Read, Handler: h.trackingCalls})
 	mcp.AddTool(srv, mcp.Tool[UnknownCodesArgs, UnknownCodes]{Name: "unknown_codes", Description: DescribeUnknownCodes, Effect: mcp.Read, Handler: h.unknownCodes})
+	mcp.AddTool(srv, mcp.Tool[SendEmailArgs, PieceChange]{Name: "send_email", Description: DescribeSendEmail, Effect: mcp.Additive, Handler: h.sendEmail})
+	mcp.AddTool(srv, mcp.Tool[UnsubscribedArgs, UnsubscribedList]{Name: "unsubscribed", Description: DescribeUnsubscribed, Effect: mcp.Read, Handler: h.unsubscribed})
 }
 
-type handlers struct{ Config }
+type handlers struct {
+	Config
+	sending chan struct{} // full while an email is sent, so they go one at a time
+}

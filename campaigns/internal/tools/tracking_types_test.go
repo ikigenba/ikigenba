@@ -104,7 +104,7 @@ func derived[A, R any](name string) derivation {
 	}}
 }
 
-// R-ZRGP-XM8N
+// R-ZRGP-XM8N R-K828-XVYS
 func TestTrackingRegisteredTypes(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -121,6 +121,8 @@ func TestTrackingRegisteredTypes(t *testing.T) {
 		derived[TrackingListArgs, TrackingVisits]("tracking_visits"),
 		derived[TrackingListArgs, TrackingCalls]("tracking_calls"),
 		derived[UnknownCodesArgs, UnknownCodes]("unknown_codes"),
+		derived[SendEmailArgs, PieceChange]("send_email"),
+		derived[UnsubscribedArgs, UnsubscribedList]("unsubscribed"),
 	}
 	srv := mcp.NewServer(mcp.ServerConfig{Name: "sample", Telemetry: f.cfg.Telemetry})
 	for _, d := range want {
@@ -145,9 +147,10 @@ func TestTrackingRegisteredTypes(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		args any
-	}{{"tracking_ids", TrackingIDsArgs{}}, {"tracking_id", TrackingIDArgs{id}}, {"edit_tracking_id", EditTrackingIDArgs{TrackingID: id}}, {"tracking_visits", TrackingListArgs{TrackingID: id}}, {"tracking_calls", TrackingListArgs{TrackingID: id}}, {"unknown_codes", UnknownCodesArgs{}}} {
+	}{{"tracking_ids", TrackingIDsArgs{}}, {"tracking_id", TrackingIDArgs{id}}, {"edit_tracking_id", EditTrackingIDArgs{TrackingID: id}}, {"tracking_visits", TrackingListArgs{TrackingID: id}}, {"tracking_calls", TrackingListArgs{TrackingID: id}}, {"unknown_codes", UnknownCodesArgs{}}, {"send_email", SendEmailArgs{f.emailPiece().ID, recipient, "subject", "body"}}, {"unsubscribed", UnsubscribedArgs{}}} {
 		f.ok(c.name, c.args)
 	}
 	f.refuse("tracking_id", TrackingIDArgs{"bad"}, RefusalNotFound, RefuseNotFound)
+	f.refuse("send_email", SendEmailArgs{"bad", recipient, "subject", "body"}, RefusalNotFound, RefuseNotFound)
 	f.refuse("create_tracking_ids", CreateTrackingIDsArgs{[]NewTrackingID{}}, RefusalInvalid, RefuseInvalid)
 }
