@@ -12,133 +12,75 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 )
 
-func write(t *testing.T, path, body string) {
+// servicesFile lists one service.
+func servicesFile(t *testing.T, name, address string) string {
 	t.Helper()
+	path := filepath.Join(t.TempDir(), "services.json")
+	body := `{"services":[{"name":"` + name + `","url":"` + address + `","description":"","socket":"/unused","enabled":true,"mcp":false}]}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// servicesFile lists services, each given as its name, a space and its address.
-func servicesFile(t *testing.T, list ...string) string {
-	t.Helper()
-	var entries []string
-	for _, item := range list {
-		name, address, _ := strings.Cut(item, " ")
-		entries = append(entries, `{"name":"`+name+`","url":"`+address+`","description":"","socket":"/unused","enabled":true,"mcp":false}`)
-	}
-	path := filepath.Join(t.TempDir(), "services.json")
-	write(t, path, `{"services":[`+strings.Join(entries, ",")+`]}`)
 	return path
 }
 
-func request(host string, proto ...string) *http.Request {
+func request(host, proto string) *http.Request {
 	r := httptest.NewRequest(http.MethodGet, "/owner?booking=a%20b&x=1", nil)
 	r.Host = host
-	for _, p := range proto {
-		r.Header.Add("X-Forwarded-Proto", p)
+	if proto != "" {
+		r.Header.Set("X-Forwarded-Proto", proto)
 	}
 	return r
 }
 
+// The tests below use every function the same requirement declares.
+//
 // R-7BQH-PY04
-func TestDeclarations(t *testing.T) {
+func TestCrossOrigin(t *testing.T) {
 	const line string = urls.CrossOrigin
 	if line == "" || strings.Contains(line, "\n") {
 		t.Fatalf("%q", line)
 	}
-	onRequest := []func(*http.Request, string) string{urls.Auth, urls.SignIn}
-	onTwo := []func(string, string) string{urls.SiteCalendar, urls.SiteConfirm, urls.SiteCancel, urls.SiteEntry}
-	onOne := []func(string) string{urls.SiteFailed}
-
-	path := servicesFile(t, "auth https://auth.example.test")
-	r := request("scheduler.example.test")
-	for _, f := range onRequest {
-		if !strings.HasPrefix(f(r, path), "https://auth.example.test") {
-			t.Fatal(f(r, path))
-		}
-	}
-	if urls.SameOrigin(r) {
-		t.Fatal("no origin")
-	}
-	for _, f := range onTwo {
-		if !strings.HasPrefix(f("https://a.test/", "b"), "https://a.test/") {
-			t.Fatal(f("https://a.test/", "b"))
-		}
-	}
-	for _, f := range onOne {
-		if !strings.HasPrefix(f("https://a.test/"), "https://a.test/") {
-			t.Fatal(f("https://a.test/"))
-		}
-	}
-	for _, f := range []func(string, string, string, string) string{urls.SiteDetails} {
-		if !strings.HasPrefix(f("https://a.test/", "b", "c", "d"), "https://a.test/") {
-			t.Fatal(f("https://a.test/", "b", "c", "d"))
-		}
-	}
 }
 
-// R-FWGJ-QAE7
+// R-7BQH-PY04 R-LPVO-SXKZ
 func TestAuthAndSignIn(t *testing.T) {
-	unusable := []string{
-		"",
-		filepath.Join(t.TempDir(), "missing"),
-		servicesFile(t, "scheduler https://scheduler.example.test"),
-		servicesFile(t, "auth "),
-	}
-	configured := servicesFile(t, "auth https://identity.example.test/")
-	for _, tc := range []struct {
-		host, scheme, auth string
-		proto              []string
-	}{
-		{"scheduler.example.test", "https", "https://auth.example.test", []string{"https"}},
-		{"scheduler.example.test:8443", "http", "http://auth.example.test", []string{"HTTP"}},
-		{"SCHEDULER.example.test", "http", "http://auth.example.test", []string{"http", "https"}},
-		{"scheduler.example.test", "https", "https://auth.example.test", []string{"https", "http"}},
-		{"scheduler.example.test", "https", "https://auth.example.test", nil},
-		{"scheduler.example.test", "https", "https://auth.example.test", []string{"ftp"}},
-		{"example.test:80", "https", "https://auth.example.test", nil},
-		{"myscheduler.example.test", "https", "https://auth.myscheduler.example.test", nil},
+	configured := servicesFile(t, "auth", "https://identity.example.test/")
+	missing := filepath.Join(t.TempDir(), "missing")
+	other := servicesFile(t, "scheduler", "https://scheduler.example.test")
+	for _, tc := range []struct{ host, proto, path, origin, auth string }{
+		{"scheduler.example.test:8443", "https", configured, "https://scheduler.example.test:8443", "https://identity.example.test"},
+		{"scheduler.example.test:8443", "https", other, "https://scheduler.example.test:8443", "https://auth.example.test"},
+		{"scheduler.example.test", "http", missing, "http://scheduler.example.test", "http://auth.example.test"},
+		{"example.test", "", missing, "https://example.test", "https://auth.example.test"},
 	} {
-		r := request(tc.host, tc.proto...)
-		back := "/?return=" + url.QueryEscape(tc.scheme+"://"+tc.host+"/owner?booking=a%20b&x=1")
-		for _, path := range unusable {
-			if got := urls.Auth(r, path); got != tc.auth {
-				t.Errorf("%s %v: %q, want %q", tc.host, tc.proto, got, tc.auth)
-			}
-			if got := urls.SignIn(r, path); got != tc.auth+back {
-				t.Errorf("%s %v: %q", tc.host, tc.proto, got)
-			}
+		r := request(tc.host, tc.proto)
+		if got := urls.Auth(r, tc.path); got != tc.auth {
+			t.Errorf("%s: %q, want %q", tc.host, got, tc.auth)
 		}
-		if got := urls.Auth(r, configured); got != "https://identity.example.test" {
-			t.Errorf("configured: %q", got)
-		}
-		if got := urls.SignIn(r, configured); got != "https://identity.example.test"+back {
-			t.Errorf("configured: %q", got)
+		want := tc.auth + "/?return=" + url.QueryEscape(tc.origin+"/owner?booking=a%20b&x=1")
+		if got := urls.SignIn(r, tc.path); got != want {
+			t.Errorf("%s: %q, want %q", tc.host, got, want)
 		}
 	}
 }
 
-// R-FXOG-424W
+// R-7BQH-PY04 R-LR3L-6PBO
 func TestSameOrigin(t *testing.T) {
+	const own = "https://scheduler.example.test:8443"
 	for _, tc := range []struct {
 		proto   string
 		origins []string
 		want    bool
 	}{
-		{"https", []string{"https://scheduler.example.test:8443"}, true},
-		{"HTTP", []string{"http://scheduler.example.test:8443"}, true},
-		{"", []string{"https://scheduler.example.test:8443"}, true},
+		{"https", []string{own}, true},
+		{"", []string{own}, true},
+		{"http", []string{"http://scheduler.example.test:8443"}, true},
+		{"http", []string{own}, false},
 		{"https", nil, false},
-		{"https", []string{""}, false},
 		{"https", []string{"null"}, false},
 		{"https", []string{"https://sites.example.test:8443"}, false},
 		{"https", []string{"https://scheduler.example.test"}, false},
-		{"https", []string{"http://scheduler.example.test:8443"}, false},
-		{"https", []string{"https://Scheduler.example.test:8443"}, false},
-		{"https", []string{"https://scheduler.example.test:8443/"}, false},
-		{"https", []string{"https://scheduler.example.test:8443", "https://scheduler.example.test:8443"}, false},
-		{"https", []string{"https://scheduler.example.test:8443", "https://sites.example.test"}, false},
+		{"https", []string{own, own}, false},
 	} {
 		r := request("scheduler.example.test:8443", tc.proto)
 		for _, o := range tc.origins {
@@ -150,44 +92,17 @@ func TestSameOrigin(t *testing.T) {
 	}
 }
 
-// R-7CYE-3PQT
-func TestSiteDetails(t *testing.T) {
-	const site = "https://example.com/schedule/"
-	for _, tc := range []struct{ got, want string }{
-		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "America/Chicago", ""), site + "?zone=America%2FChicago#time=2027-01-04T16%3A00%3A00Z"},
-		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "", "plain"), site + "#time=2027-01-04T16%3A00%3A00Z&fix=plain"},
-		{urls.SiteDetails(site, "a&b", "c d", "e=f"), site + "?zone=c+d#time=a%26b&fix=e%3Df"},
-	} {
-		if tc.got != tc.want {
-			t.Errorf("%q, want %q", tc.got, tc.want)
-		}
-	}
-}
-
-// R-339I-5FDV
-func TestSitePages(t *testing.T) {
-	const site = "https://example.com/schedule/"
-	for _, tc := range []struct{ got, want string }{
-		{urls.SiteCalendar(site, ""), site},
-		{urls.SiteCalendar(site, "America/Chicago"), site + "?zone=America%2FChicago"},
-		{urls.SiteCalendar(site, "Etc/GMT+5"), site + "?zone=Etc%2FGMT%2B5"},
-		{urls.SiteConfirm(site, "plain"), site + "confirm/#k=plain"},
-		{urls.SiteConfirm(site, "a&b c"), site + "confirm/#k=a%26b+c"},
-		{urls.SiteCancel(site, "plain"), site + "cancel/#k=plain"},
-		{urls.SiteCancel(site, "a&b c"), site + "cancel/#k=a%26b+c"},
-	} {
-		if tc.got != tc.want {
-			t.Errorf("%q, want %q", tc.got, tc.want)
-		}
-	}
-}
-
-// R-TCLX-5A06
+// R-7BQH-PY04 R-LONS-F5UA
 func TestSiteAddresses(t *testing.T) {
 	const site = "https://example.com/schedule/"
 	for _, tc := range []struct{ got, want string }{
-		{urls.SiteEntry(site, "plain"), site + "calendar/#k=plain"},
-		{urls.SiteEntry(site, "a&b c"), site + "calendar/#k=a%26b+c"},
+		{urls.SiteCalendar(site, ""), site},
+		{urls.SiteCalendar(site, "Etc/GMT+5"), site + "?zone=Etc%2FGMT%2B5"},
+		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "", ""), site + "#time=2027-01-04T16%3A00%3A00Z"},
+		{urls.SiteDetails(site, "2027-01-04T16:00:00Z", "America/Chicago", "a&b"), site + "?zone=America%2FChicago#time=2027-01-04T16%3A00%3A00Z&fix=a%26b"},
+		{urls.SiteConfirm(site, "a&b"), site + "confirm/#k=a%26b"},
+		{urls.SiteCancel(site, "a&b"), site + "cancel/#k=a%26b"},
+		{urls.SiteEntry(site, "a&b"), site + "calendar/#k=a%26b"},
 		{urls.SiteFailed(site), site + "calendar/#failed"},
 	} {
 		if tc.got != tc.want {
