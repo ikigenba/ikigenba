@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -97,12 +98,17 @@ func emailEnv(more map[string]string) map[string]string {
 	return env
 }
 
-// checkMessage requires the message to be the one emailTo asks for, by the settings emailEnv gives.
+// checkMessage requires the message to be the one emailTo asks for, by the settings emailEnv gives and
+// the run's clock.
 func checkMessage(t *testing.T, raw string) {
 	t.Helper()
 	m, err := mail.ReadMessage(strings.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
+	}
+	date, err := m.Header.Date()
+	if err != nil || !date.Equal(integrationTime.Truncate(time.Second)) {
+		t.Errorf("date %v %v", date, err)
 	}
 	from, err := mail.ParseAddress(m.Header.Get("From"))
 	if err != nil || from.Address != integrationAccount {
@@ -164,12 +170,18 @@ func TestRunInASandboxKeepsEveryEmail(t *testing.T) {
 					t.Errorf("sent %+v", sent)
 				}
 				integrationTree(t, dir, "sandbox-google")
+				// A page is still asked for through HTTP.
+				want := []string{}
+				if !noHTTP {
+					r.create("checked")
+					want = append(want, "GET "+integrationPage)
+				}
 				if code := r.stop(); code != cli.ExitSuccess {
 					t.Fatal(code)
 				}
 				integrationTree(t, dir, "sandbox-google")
-				if asked := r.site.requests(); len(asked) != 0 {
-					t.Errorf("asked %v", asked)
+				if asked := r.site.requests(); !slices.Equal(asked, want) {
+					t.Errorf("asked %v, want %v", asked, want)
 				}
 				kept := folder(t, filepath.Join(dir, "state", "sandbox-google", "mails"))
 				if len(kept) != 1 {

@@ -264,8 +264,17 @@ func TestStartFailures(t *testing.T) {
 
 // R-INYV-CFUU R-UYAZ-M6Y1
 func TestProcessByPositionAndMinimalCommands(t *testing.T) {
-	var p = cli.Process{[]string{"--help"}, nil, nil, 0, io.Discard, io.Discard, "", nil, nil, nil, nil, nil, nil, nil, t.TempDir(), nil, nil, nil, nil}
-	if cli.Run(context.Background(), p) != cli.ExitSuccess {
+	v, out, errout := inert(t, []string{"--help"})
+	swept, checked := make(chan time.Time), make(chan time.Time)
+	sweepAfter := func(time.Duration) <-chan time.Time { return swept }
+	checkAfter := func(time.Duration) <-chan time.Time { return checked }
+	// By position and typed, so that a field out of place does not compile.
+	p := cli.Process{v.Args, v.LookupEnv, v.Unsetenv, v.Pid, v.Stdout, v.Stderr, v.Version, v.Inherit, v.Now, v.Sleep, sweepAfter, checkAfter, v.HTTP, v.Rand, v.Dir, v.Sink, v.EventSink, v.Banner, v.MCP}
+	// Fields of one type could still have changed places.
+	if p.Stdout != v.Stdout || p.Stderr != v.Stderr || p.Version != v.Version || p.Dir != v.Dir || p.SweepAfter(0) != (<-chan time.Time)(swept) || p.CheckAfter(0) != (<-chan time.Time)(checked) {
+		t.Fatal("fields out of order")
+	}
+	if cli.Run(context.Background(), p) != cli.ExitSuccess || out.String() != cli.Usage || errout.Len() != 0 {
 		t.Fatal("positional process")
 	}
 	for _, args := range [][]string{{"--version"}, {"manifest"}, {"--help"}, {"db", "status"}, {"unknown"}} {
