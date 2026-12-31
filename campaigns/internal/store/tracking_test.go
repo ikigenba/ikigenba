@@ -994,7 +994,7 @@ func TestListTrackingIDs(t *testing.T) {
 
 // R-YUJF-LT7W R-YWZ8-DCPA
 func TestVisitOfAPiecesID(t *testing.T) {
-	in := store.VisitInput{UserAgent: "agent \xff " + strings.Repeat("a", 3*store.MaxFieldBytes), Referrer: " https://referrer.invalid/?q=\u00e9 ", Address: "198.51.100.3"}
+	in := store.VisitInput{UserAgent: "agent \xff " + strings.Repeat("a", 3*store.MaxFieldBytes), Referrer: " https://referrer.invalid/?q=\u00e9 ", Address: "198.51.100.3", Page: " /schedule/?q=\u00e9#top "}
 	for _, state := range []string{store.StatePlanned, store.StateDropped, store.StateDelivered, "rejected", "deleted", "deleted with a page"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFixture(t)
@@ -1026,7 +1026,7 @@ func TestVisitOfAPiecesID(t *testing.T) {
 			for i := range 2 {
 				v, e := f.s.Visit(ctx, p.Token, in)
 				eq(t, must(t, v, e), store.Visited{TrackingID: p.TrackingID, Campaign: c.ID, Candidate: candidate(1), Piece: p.ID, Page: page, Opened: i == 0, First: firstWhen(i == 0, first)})
-				want = append([]store.Visit{{Seq: int64(i + 1), Piece: p.ID, TrackingID: p.TrackingID, At: stamp(f), UserAgent: in.UserAgent, Referrer: in.Referrer, Address: in.Address}}, want...)
+				want = append([]store.Visit{{Seq: int64(i + 1), Piece: p.ID, TrackingID: p.TrackingID, At: stamp(f), UserAgent: in.UserAgent, Referrer: in.Referrer, Address: in.Address, Page: in.Page}}, want...)
 				f.now = f.now.Add(time.Minute)
 			}
 			got := f.visitsOf(p.TrackingID)

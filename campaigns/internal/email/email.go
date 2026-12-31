@@ -47,9 +47,9 @@ var (
 // Config supplies the sender's dependencies. Without HTTP or a valid Key every
 // send fails.
 type Config struct {
-	HTTP               *http.Client
-	Key, Account, Page string
-	Now                func() time.Time
+	HTTP                     *http.Client
+	Key, Account, Name, Page string
+	Now                      func() time.Time
 }
 
 // Message is one email as an agent gave it.

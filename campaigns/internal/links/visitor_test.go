@@ -285,6 +285,46 @@ func TestVisitorTellsAVisitAsTheRouteDoes(t *testing.T) {
 	}
 }
 
+// R-63Y5-PWVB
+func TestVisitKeepsThePageItsCallNames(t *testing.T) {
+	for _, piece := range []bool{true, false} {
+		t.Run(fmt.Sprint(piece), func(t *testing.T) {
+			f := setup(t)
+			code, id, destination := f.piece.Token, f.piece.TrackingID, campaignPage
+			if !piece {
+				made := tracking(t, f, store.TrackingInput{Label: "an ad"})
+				code, id, destination = made.Code, made.ID, homepage
+			}
+			recorded := 0
+			kept := func(from, want string) {
+				t.Helper()
+				recorded++
+				got := trackingVisits(t, f, id)
+				if len(got) != recorded || got[0].Page != want {
+					t.Fatalf("%s: visits %+v, want page %q", from, got, want)
+				}
+			}
+			for _, page := range []string{"/schedule/", "/", "/#youtube", " /A?b=<c>&d=\u00e9\n", "https://other.example/", strings.Repeat("p", 5000), ""} {
+				body, err := json.Marshal(map[string]string{"code": code, "referrer": "https://mail.example/", "page": page})
+				if err != nil {
+					t.Fatal(err)
+				}
+				visitorAnswer(t, tell(f, string(body), nil), true, destination)
+				kept(string(body), page)
+			}
+			for _, member := range []string{"", ",\"page\":7", ",\"page\":null", ",\"page\":true", ",\"page\":[\"/\"]", ",\"page\":{\"page\":\"/\"}", ",\"Page\":\"/\""} {
+				body := "{\"code\":\"" + code + "\"" + member + "}"
+				visitorAnswer(t, tell(f, body, nil), true, destination)
+				kept(body, "")
+			}
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				answer(t, request(t, f, method, "/t/"+code+"?page=/schedule/", nil, nil), destination)
+				kept(method, "")
+			}
+		})
+	}
+}
+
 // R-7P45-H6NT
 func TestVisitorKeepsLongUnknownCodes(t *testing.T) {
 	for _, letter := range []string{"a", "\u754c", "\"", "\x01"} {

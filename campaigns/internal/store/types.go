@@ -110,16 +110,17 @@ type Material struct {
 	AddedUserID, AddedUserEmail     string
 }
 
-// Visit is one visit to a tracking id's link; Piece is empty when no piece points at the id.
+// Visit is one visit to a tracking id's link; Piece is empty when no piece points
+// at the id, and Page when nobody told which page the visitor landed on.
 type Visit struct {
-	Seq                          int64
-	Piece, TrackingID            string
-	At                           time.Time
-	UserAgent, Referrer, Address string
+	Seq                                int64
+	Piece, TrackingID                  string
+	At                                 time.Time
+	UserAgent, Referrer, Address, Page string
 }
 
 // VisitInput holds request data preserved verbatim.
-type VisitInput struct{ UserAgent, Referrer, Address string }
+type VisitInput struct{ UserAgent, Referrer, Address, Page string }
 
 // Visited identifies what was visited, the page in use and the first-open change.
 type Visited struct {

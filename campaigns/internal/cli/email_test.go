@@ -231,15 +231,66 @@ func TestRunSendsEmailThroughHTTP(t *testing.T) {
 	if err = json.Unmarshal(claims, &claimed); err != nil || claimed.Iss != "campaigns@project.example.com" || claimed.Sub != integrationAccount {
 		t.Errorf("claimed %+v %v", claimed, err)
 	}
+	checkMessage(t, postedMessage(t, r.site))
+}
+
+// postedMessage is the one message the site was asked to send.
+func postedMessage(t *testing.T, site *integrationSite) string {
+	t.Helper()
+	posted := site.posted(email.SendURL)
+	if len(posted) != 1 {
+		t.Fatalf("%d messages were posted", len(posted))
+	}
 	var sent struct{ Raw string }
-	if err = json.Unmarshal([]byte(r.site.posted(email.SendURL)[0]), &sent); err != nil {
+	if err := json.Unmarshal([]byte(posted[0]), &sent); err != nil {
 		t.Fatal(err)
 	}
 	message, err := base64.URLEncoding.DecodeString(sent.Raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkMessage(t, string(message))
+	return string(message)
+}
+
+// R-5VEV-1IOG
+func TestRunSendsEmailUnderTheOwnersName(t *testing.T) {
+	const owner = "Zoë Fixture, \"Owner\""
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"set":                {map[string]string{"CAMPAIGNS_OWNER_NAME": owner}, owner},
+		"unset":              {nil, ""},
+		"set in a sandbox":   {map[string]string{"CAMPAIGNS_OWNER_NAME": owner, "IKIGENBA_SANDBOX": "1"}, owner},
+		"unset in a sandbox": {map[string]string{"IKIGENBA_SANDBOX": "1"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			piece := seedEmailPiece(t, dir)
+			r := startIntegration(t, integrationOptions{dir: dir, env: emailEnv(tc.env)})
+			r.call("send_email", emailTo(piece), nil)
+			if code := r.stop(); code != cli.ExitSuccess {
+				t.Fatal(code)
+			}
+			var raw string
+			if _, sandboxed := tc.env["IKIGENBA_SANDBOX"]; sandboxed {
+				raw = folder(t, filepath.Join(dir, "state", "sandbox-google", "mails"))["000001.eml"]
+			} else {
+				raw = postedMessage(t, r.site)
+			}
+			m, err := mail.ReadMessage(strings.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, err := mail.ParseAddress(m.Header.Get("From"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if from.Name != tc.want {
+				t.Errorf("from %q, want %q", from.Name, tc.want)
+			}
+		})
+	}
 }
 
 // R-K4EJ-SKQP R-NIX5-QM63

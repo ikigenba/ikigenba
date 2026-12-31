@@ -116,9 +116,9 @@ func TestTrackingReadsAndUnknownIDs(t *testing.T) {
 	visits := []Visit{}
 	for n := range 3 {
 		*f.at = fixtureTime().Add(time.Duration(n) * time.Second)
-		in := store.VisitInput{UserAgent: fmt.Sprint("ua ", n), Referrer: fmt.Sprint("ref ", n), Address: fmt.Sprint("address ", n)}
+		in := store.VisitInput{UserAgent: fmt.Sprint("ua ", n), Referrer: fmt.Sprint("ref ", n), Address: fmt.Sprint("address ", n), Page: fmt.Sprint("/page ", n)}
 		f.visit(ad.Code, in)
-		visits = append([]Visit{{timeText(*f.at), in.UserAgent, in.Referrer, in.Address}}, visits...)
+		visits = append([]Visit{{timeText(*f.at), in.UserAgent, in.Referrer, in.Address, in.Page}}, visits...)
 	}
 	f.recordCall(ad.Code, store.Call{Call: "first", Start: fixtureTime().Add(time.Hour), Confirmed: fixtureTime().Add(time.Minute)})
 	f.recordCall(ad.Code, store.Call{Call: "second", Start: fixtureTime().Add(2 * time.Hour), Confirmed: fixtureTime().Add(2 * time.Minute), Cancelled: fixtureTime().Add(3 * time.Minute)})

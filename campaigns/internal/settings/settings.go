@@ -28,8 +28,8 @@ const Hidden = "[secret]"
 
 // Settings holds the service's startup configuration.
 type Settings struct {
-	DrainSeconds                                                              int64
-	DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, UnsubscribePage string
+	DrainSeconds                                                                         int64
+	DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, OwnerName, UnsubscribePage string
 }
 
 // Error identifies the first invalid setting.
@@ -39,7 +39,7 @@ func (e *Error) Error() string { return e.Name + " is '" + e.Value + "', not " +
 
 // Defaults returns the settings used when variables are absent or empty.
 func Defaults() Settings {
-	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t=", "", "mike@michaelgreenly.dev", "https://michaelgreenly.dev/unsubscribe/"}
+	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t=", "", "mike@michaelgreenly.dev", "", "https://michaelgreenly.dev/unsubscribe/"}
 }
 
 // Read validates settings in their declared order.
@@ -71,6 +71,7 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"CAMPAIGNS_LINK_PREFIX", &s.LinkPrefix, validURL, WantURL},
 		{"CAMPAIGNS_GOOGLE_KEY", &s.GoogleKey, email.ValidKey, WantKey},
 		{"CAMPAIGNS_GOOGLE_ACCOUNT", &s.GoogleAccount, store.ValidAddress, WantEmail},
+		{"CAMPAIGNS_OWNER_NAME", &s.OwnerName, anyName, ""},
 		{"CAMPAIGNS_UNSUBSCRIBE_PAGE", &s.UnsubscribePage, validURL, WantURL},
 	} {
 		v, ok := lookup(item.name)
@@ -87,6 +88,10 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 	}
 	return s, nil
 }
+
+// anyName accepts every value: the owner's name is never refused.
+func anyName(string) bool { return true }
+
 func validURL(v string) bool {
 	for _, b := range []byte(v) {
 		if b < 0x21 || b > 0x7e {

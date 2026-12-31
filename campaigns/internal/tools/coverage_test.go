@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 		piece   string
 		seconds int
 		input   store.VisitInput
-	}{{mail, 8, store.VisitInput{UserAgent: "ua-one", Referrer: "ref-one", Address: "address-one"}}, {mail, 5, store.VisitInput{UserAgent: "ua-two", Referrer: "ref-two", Address: "address-two"}}, {email, 12, store.VisitInput{UserAgent: "ua-three", Referrer: "ref-three", Address: "address-three"}}}
+	}{{mail, 8, store.VisitInput{UserAgent: "ua-one", Referrer: "ref-one", Address: "address-one", Page: "/page-one"}}, {mail, 5, store.VisitInput{UserAgent: "ua-two", Referrer: "ref-two", Address: "address-two", Page: "/page-two"}}, {email, 12, store.VisitInput{UserAgent: "ua-three", Referrer: "ref-three", Address: "address-three", Page: "/page-three"}}}
 	for _, v := range visits {
 		*f.at = fixtureTime().Add(time.Duration(v.seconds) * time.Second)
 		p := pieceRow(t, f, v.piece).Piece
@@ -117,7 +118,7 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	first, last := timeText(fixtureTime().Add(5*time.Second)), timeText(fixtureTime().Add(8*time.Second))
 	limit := 1
 	e := decode[Engagement](t, f.ok("engagement", EngagementArgs{Piece: mail, Limit: &limit}))
-	wantVisits := []Visit{{first, "ua-two", "ref-two", "address-two"}}
+	wantVisits := []Visit{{first, "ua-two", "ref-two", "address-two", "/page-two"}}
 	if e.Next == nil {
 		t.Fatal("no continuation")
 	}
@@ -129,7 +130,7 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	e.Next = nil
 	equal(t, e, Engagement{k.ID, id(1), mail, true, 2, first, last, &wantVisits, nil})
 	e = decode[Engagement](t, f.ok("engagement", EngagementArgs{Piece: mail, Page: &nextPage, Limit: &limit}))
-	wantVisits = []Visit{{last, "ua-one", "ref-one", "address-one"}}
+	wantVisits = []Visit{{last, "ua-one", "ref-one", "address-one", "/page-one"}}
 	equal(t, e, Engagement{k.ID, id(1), mail, true, 2, first, last, &wantVisits, nil})
 	me := decode[Engagement](t, f.ok("engagement", EngagementArgs{Campaign: k.ID, Candidate: id(1)}))
 	equal(t, me, Engagement{Campaign: k.ID, Candidate: id(1), Opened: true, Opens: 3, First: first, Last: timeText(fixtureTime().Add(12 * time.Second))})
@@ -145,14 +146,14 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	rows := decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit}))
 	p := r1.Pieces[0].Piece
 	wantNext = (paging.Token{Tool: "merge_list"}).Encode(timeText(p.Created), id(1))
-	equal(t, rows, MergeList{[]MergeRow{{p.ID, id(1), "mail", "delivered", true, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(1)}}, &wantNext})
+	equal(t, rows, MergeList{[]MergeRow{{p.ID, id(1), "mail", "delivered", true, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(1), MergeValues{p.Token}}}, &wantNext})
 	calls := s.calls()[before:]
 	equal(t, len(calls), 1)
 	equal(t, calls[0].Args, map[string]string{"candidate": id(1)})
 	before = len(s.calls())
 	rows = decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit, Page: rows.Next}))
 	p = r2.Pieces[0].Piece
-	equal(t, rows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(2)}}})
+	equal(t, rows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, expectBusiness(2), MergeValues{p.Token}}}})
 	calls = s.calls()[before:]
 	equal(t, len(calls), 1)
 	equal(t, calls[0].Args, map[string]string{"candidate": id(2)})
@@ -160,7 +161,7 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	delete(s.businesses, id(2))
 	s.mu.Unlock()
 	missingRows := decode[MergeList](t, f.ok("merge_list", MergeArgs{Campaign: k.ID, Channel: "mail", All: true, Limit: &limit, Page: &wantNext}))
-	equal(t, missingRows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, Business{Names: []string{}, People: []Person{}}}}})
+	equal(t, missingRows, MergeList{Rows: []MergeRow{{p.ID, id(2), "mail", "planned", false, f.cfg.LinkPrefix + p.Token, p.TrackingID, Business{Names: []string{}, People: []Person{}}, MergeValues{p.Token}}}})
 
 	f.flush()
 	expected := setup(t)
@@ -174,6 +175,61 @@ func TestCompleteAnswersVisitsAndTrail(t *testing.T) {
 	equal(t, f.bus.Events(), expected.bus.Events())
 	equal(t, changeTrail(f.log.Events()), changeTrail(expected.log.Events()))
 }
+
+// R-68TR-8ZU3
+func TestMergeRowsCarryTheirPiecesCode(t *testing.T) {
+	f := setup(t)
+	f.sibling(&sibling{businesses: map[string]map[string]any{id(1): business(1), id(2): business(2), id(3): business(3)}}, "candidates")
+	f.start()
+	k := f.create("mail", "email")
+	for n := range 3 {
+		f.ok("add_member", MemberArgs{k.ID, id(n + 1)})
+	}
+	f.ok("deliver", PieceArgs{memberRow(t, f, k.ID, id(1)).Pieces[0].Piece.ID})
+	f.ok("reject", RejectArgs{k.ID, id(2), "why"})
+	limit, codes := 2, map[string]bool{}
+	for _, channel := range []string{"mail", "email"} {
+		args := MergeArgs{Campaign: k.ID, Channel: channel, All: true, Limit: &limit}
+		for {
+			list := decode[MergeList](t, f.ok("merge_list", args))
+			for _, row := range list.Rows {
+				equal(t, row.Values.TrackingCode, pieceRow(t, f, row.Piece).Piece.Token)
+				codes[row.Values.TrackingCode] = true
+			}
+			if list.Next == nil {
+				break
+			}
+			args.Page = list.Next
+		}
+	}
+	equal(t, len(codes), 6)
+}
+
+// R-67LU-V83E
+func TestEngagementVisitsCarryTheirPage(t *testing.T) {
+	f := setup(t)
+	f.start()
+	piece := f.pieceID(f.campaignAt(homepage), id(1))
+	told := []string{"/schedule/", "", "/#youtube", " /A?b=<c>&d=\u00e9 "}
+	for _, page := range told {
+		f.visit(piece.Token, store.VisitInput{Page: page})
+	}
+	limit, got := 3, []string{}
+	args := EngagementArgs{Piece: piece.ID, Limit: &limit}
+	for {
+		e := decode[Engagement](t, f.ok("engagement", args))
+		for _, v := range *e.Visits {
+			got = append(got, v.Page)
+		}
+		if e.Next == nil {
+			break
+		}
+		args.Page = e.Next
+	}
+	slices.Reverse(got)
+	equal(t, got, told)
+}
+
 func changeTrail(in []telemetry.Event) []telemetry.Event {
 	out := []telemetry.Event{}
 	for _, e := range in {

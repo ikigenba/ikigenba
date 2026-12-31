@@ -45,7 +45,7 @@ const (
 const Usage string = "Usage: campaigns [--version|manifest|--help|db status]\n\nKeep outreach campaigns and track their visits.\nWith no arguments, serve on the socket systemd passes in.\ndb status reports database migrations.\n--version prints the release identity; manifest prints deployment settings.\n--help prints this help.\n\nExit codes: 0 success, 1 server or database failure, 2 usage error.\n"
 
 // Manifest is the deployment contract.
-const Manifest = "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = [\"CAMPAIGNS_GOOGLE_KEY\"]\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"mike@michaelgreenly.dev\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"https://michaelgreenly.dev/unsubscribe/\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
+const Manifest = "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = [\"CAMPAIGNS_GOOGLE_KEY\"]\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"mike@michaelgreenly.dev\"\nCAMPAIGNS_OWNER_NAME = \"Michael Greenly\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"https://michaelgreenly.dev/unsubscribe/\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
 
 // NginxConf hides the bus's and the scheduler's routes from public ingress.
 const NginxConf = "location = /events { return 404; }\nlocation = /declarations { return 404; }\nlocation = /calls { return 404; }\nlocation = /tracking { return 404; }\n"
@@ -169,7 +169,7 @@ func Run(ctx context.Context, p Process) int {
 	if _, sandboxed := p.LookupEnv("IKIGENBA_SANDBOX"); sandboxed {
 		google = standin.Client(filepath.Join(p.Dir, "state", "sandbox-google"))
 	}
-	sender := email.New(email.Config{HTTP: google, Key: s.GoogleKey, Account: s.GoogleAccount, Page: s.UnsubscribePage, Now: p.Now})
+	sender := email.New(email.Config{HTTP: google, Key: s.GoogleKey, Account: s.GoogleAccount, Name: s.OwnerName, Page: s.UnsubscribePage, Now: p.Now})
 	w.Ready()
 	h := web.Handler(web.Config{Banner: p.Banner, MCP: p.MCP(w), ServicesPath: path, Store: st, Telemetry: w, Events: em, Candidates: cc, Artifacts: ac, Settings: s, Unknown: links.NewLimiter(p.Now), Pages: checker, Email: sender})
 	if socket, _ := p.LookupEnv("NOTIFY_SOCKET"); socket != "" {

@@ -108,7 +108,7 @@ func stamp(f *fixture) time.Time { return f.now.UTC().Truncate(time.Second) }
 
 // Conversions compile only between structs with the same fields in the same order.
 //
-// R-60VW-LG5X R-63BP-CZNB R-23TG-VTPA R-V4EH-J1NI R-66ZE-IAVE R-V5MD-WTE7 R-69F7-9UCS R-6AN3-NM3H
+// R-60VW-LG5X R-63BP-CZNB R-23TG-VTPA R-V4EH-J1NI R-66ZE-IAVE R-60AG-KLN8 R-69F7-9UCS R-6AN3-NM3H
 var (
 	_ = struct {
 		Now  func() time.Time
@@ -157,12 +157,12 @@ var (
 		AddedUserID, AddedUserEmail     string
 	}(store.Material{})
 	_ = struct {
-		Seq                          int64
-		Piece, TrackingID            string
-		At                           time.Time
-		UserAgent, Referrer, Address string
+		Seq                                int64
+		Piece, TrackingID                  string
+		At                                 time.Time
+		UserAgent, Referrer, Address, Page string
 	}(store.Visit{})
-	_ = struct{ UserAgent, Referrer, Address string }(store.VisitInput{})
+	_ = struct{ UserAgent, Referrer, Address, Page string }(store.VisitInput{})
 	_ = struct {
 		TrackingID, Campaign, Candidate, Piece string
 		Page                                   store.PageState
@@ -768,7 +768,7 @@ func TestVisitsEngagement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	in := store.VisitInput{UserAgent: "whole user agent", Referrer: "https://referrer.invalid/path", Address: "198.51.100.3"}
+	in := store.VisitInput{UserAgent: "whole user agent", Referrer: "https://referrer.invalid/path", Address: "198.51.100.3", Page: "/#youtube"}
 	times := []time.Time{}
 	for i := range 5 {
 		f.now = f.now.Add(-time.Hour)
@@ -804,6 +804,7 @@ func TestVisitsEngagement(t *testing.T) {
 		eq(t, v.UserAgent, in.UserAgent)
 		eq(t, v.Referrer, in.Referrer)
 		eq(t, v.Address, in.Address)
+		eq(t, v.Page, in.Page)
 		eq(t, v.Piece, a.Pieces[0].Piece.ID)
 	}
 	if visits[0].Seq <= visits[1].Seq {

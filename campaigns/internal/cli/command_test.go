@@ -60,7 +60,7 @@ func inert(t *testing.T, args []string) (cli.Process, *writes, *writes) {
 	return p, out, errout
 }
 
-// R-UYAZ-M6Y1 R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY
+// R-UYAZ-M6Y1 R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY R-5RR5-W7GD
 func TestCommands(t *testing.T) {
 	if cli.ExitSuccess != 0 || cli.ExitServerFailed != 1 || cli.ExitUsage != 2 {
 		t.Fatal("exit codes")
@@ -108,7 +108,7 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-// R-J05V-659S R-V2DY-FCEO R-J1DR-JX0H R-93PO-A5VQ R-X6SC-V1VV R-IIAG-HRSN
+// R-5WMR-FAF5 R-V2DY-FCEO R-5XUN-T25U R-93PO-A5VQ R-X6SC-V1VV R-IIAG-HRSN
 func TestManifestAndFragment(t *testing.T) {
 	if strings.TrimSpace(pages.Description) == "" || strings.ContainsAny(pages.Description, "\"\\") {
 		t.Fatal("description")
@@ -118,13 +118,13 @@ func TestManifestAndFragment(t *testing.T) {
 			t.Fatal("description control")
 		}
 	}
-	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = [\"CAMPAIGNS_GOOGLE_KEY\"]\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"mike@michaelgreenly.dev\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"https://michaelgreenly.dev/unsubscribe/\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
-	if cli.Manifest != want {
+	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = [\"CAMPAIGNS_GOOGLE_KEY\"]\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"mike@michaelgreenly.dev\"\nCAMPAIGNS_OWNER_NAME = \"Michael Greenly\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"https://michaelgreenly.dev/unsubscribe/\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
+	const manifestText string = cli.Manifest
+	if manifestText != want {
 		t.Fatal("manifest bytes")
 	}
 	s := settings.Defaults()
-	expectedEnvironment := "[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"" + s.DefaultDestination + "\"\nCAMPAIGNS_LINK_PREFIX = \"" + s.LinkPrefix + "\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"" + s.GoogleAccount + "\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"" + s.UnsubscribePage + "\"\n\n"
-	manifestText := cli.Manifest
+	expectedEnvironment := "[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"" + s.DefaultDestination + "\"\nCAMPAIGNS_LINK_PREFIX = \"" + s.LinkPrefix + "\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"" + s.GoogleAccount + "\"\nCAMPAIGNS_OWNER_NAME = \"Michael Greenly\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"" + s.UnsubscribePage + "\"\n\n"
 	if !strings.Contains(manifestText, expectedEnvironment) {
 		t.Fatal("manifest defaults")
 	}
@@ -139,7 +139,7 @@ func TestManifestAndFragment(t *testing.T) {
 	}
 }
 
-// R-V61N-KNMR R-V79J-YFDG R-9B12-KSBW R-9C8Y-YK2L
+// R-V61N-KNMR R-V79J-YFDG R-9B12-KSBW R-9C8Y-YK2L R-5RR5-W7GD
 func TestDatabaseStatus(t *testing.T) {
 	for _, mode := range []string{"empty", "database", "invalid"} {
 		t.Run(mode, func(t *testing.T) {

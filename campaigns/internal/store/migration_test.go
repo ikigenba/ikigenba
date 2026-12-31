@@ -18,7 +18,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
-var migrationFiles = []string{"0001_campaigns.sql", "0002_prospect_lists.sql", "0003_opened.sql", "0004_tracking_ids.sql", "0005_unsubscribed.sql"}
+var migrationFiles = []string{"0001_campaigns.sql", "0002_prospect_lists.sql", "0003_opened.sql", "0004_tracking_ids.sql", "0005_unsubscribed.sql", "0006_visit_page.sql"}
 
 func migration(t *testing.T, name string) string {
 	t.Helper()
@@ -26,7 +26,7 @@ func migration(t *testing.T, name string) string {
 	return string(must(t, b, e))
 }
 
-// R-J3TK-BGHV
+// R-61IC-YDDX
 func TestMigrationFiles(t *testing.T) {
 	entries, e := fs.ReadDir(campaigns.Migrations(), ".")
 	names := []string{}
@@ -92,6 +92,11 @@ CREATE INDEX unknown_codes_evict ON unknown_codes((count > 1),last,code);
 // R-JOJU-TK3O
 func TestUnsubscribedMigrationBytes(t *testing.T) {
 	eq(t, migration(t, migrationFiles[4]), "CREATE TABLE unsubscribed (address TEXT PRIMARY KEY, added TEXT NOT NULL);\nCREATE INDEX unsubscribed_window ON unsubscribed(added,address);\n")
+}
+
+// R-62Q9-C54M
+func TestVisitPageMigrationBytes(t *testing.T) {
+	eq(t, migration(t, migrationFiles[5]), "ALTER TABLE visits ADD COLUMN page TEXT NOT NULL DEFAULT '';\n")
 }
 
 func tokenOf(b byte) string { return tokenFrom(bytes.Repeat([]byte{b}, 16)) }

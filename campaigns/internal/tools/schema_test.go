@@ -256,17 +256,34 @@ func TestOutputBusiness(t *testing.T) {
 	outputValue(t, Business{}, []string{"name", "names", "street", "city", "state", "zip", "county", "phone", "email", "people"})
 }
 
-// R-WIED-7N1Z
+// R-66DY-HGCP
 func TestOutputMergeRow(t *testing.T) {
-	outputValue(t, MergeRow{}, []string{"piece", "candidate", "channel", "state", "rejected", "link", "tracking_id", "business"})
+	// Conversions compile only between structs with the same fields in the same order.
+	_ = struct {
+		Piece, Candidate, Channel, State string
+		Rejected                         bool
+		Link, TrackingID                 string
+		Business                         Business
+		Values                           MergeValues
+	}(MergeRow{})
+	_ = struct{ TrackingCode string }(MergeValues{})
+	outputValue(t, MergeValues{}, []string{"tracking_code"})
+	equal(t, encoded(t, MergeValues{"1"}), `{"tracking_code":"1"}`)
+	row := outputValue(t, MergeRow{"1", "2", "3", "4", true, "5", "6", Business{Name: "7"}, MergeValues{"8"}}, []string{"piece", "candidate", "channel", "state", "rejected", "link", "tracking_id", "business", "values"})
+	for name, want := range map[string]string{"piece": `"1"`, "candidate": `"2"`, "channel": `"3"`, "state": `"4"`, "rejected": "true", "link": `"5"`, "tracking_id": `"6"`, "values": `{"tracking_code":"8"}`} {
+		equal(t, string(row[name]), want)
+	}
+	equal(t, decode[MergeRow](t, row).Business.Name, "7")
 }
 
 // R-GELK-WXND
 func TestOutputMergeList(t *testing.T) { outputValue(t, MergeList{}, []string{"rows"}) }
 
-// R-GH1D-OH4R
+// R-6562-3OM0
 func TestOutputVisit(t *testing.T) {
-	outputValue(t, Visit{}, []string{"at", "user_agent", "referrer", "address"})
+	_ = struct{ At, UserAgent, Referrer, Address, Page string }(Visit{})
+	outputValue(t, Visit{}, []string{"at", "user_agent", "referrer", "address", "page"})
+	equal(t, encoded(t, Visit{"1", "2", "3", "4", "5"}), `{"at":"1","user_agent":"2","referrer":"3","address":"4","page":"5"}`)
 }
 
 // R-GI9A-28VG

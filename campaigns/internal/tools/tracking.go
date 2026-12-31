@@ -282,7 +282,7 @@ func (h handlers) trackingVisits(ctx context.Context, _ identity.Caller, in Trac
 			out.Next = next("tracking_visits", rows[i-1].Seq)
 			break
 		}
-		out.Visits = append(out.Visits, Visit{stamp(v.At), v.UserAgent, v.Referrer, v.Address})
+		out.Visits = append(out.Visits, Visit{stamp(v.At), v.UserAgent, v.Referrer, v.Address, v.Page})
 	}
 	return out, nil
 }

@@ -30,6 +30,7 @@ import (
 	"testing"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ikigenba/ikigenba/campaigns"
 	"github.com/ikigenba/ikigenba/campaigns/internal/email"
@@ -126,12 +127,17 @@ func granted() func(*http.Request) (*http.Response, error) {
 
 func working() *google { return &google{token: granted(), send: answers(http.StatusOK, "{}")} }
 
-func sender(t *testing.T, transport http.RoundTripper) *email.Sender {
+func config(t *testing.T, transport http.RoundTripper) email.Config {
 	t.Helper()
-	return email.New(email.Config{
+	return email.Config{
 		HTTP: &http.Client{Transport: transport}, Key: keyText(t), Account: account, Page: pageURL,
 		Now: func() time.Time { return now },
-	})
+	}
+}
+
+func sender(t *testing.T, transport http.RoundTripper) *email.Sender {
+	t.Helper()
+	return email.New(config(t, transport))
 }
 
 // sent returns the message the one send carried.
@@ -154,13 +160,13 @@ func sent(t *testing.T, g *google) []byte {
 	return message
 }
 
-// R-NLCY-I5NH
+// R-6A1N-MRKS
 func TestExports(t *testing.T) {
 	t.Parallel()
 	_ = struct {
-		HTTP               *http.Client
-		Key, Account, Page string
-		Now                func() time.Time
+		HTTP                     *http.Client
+		Key, Account, Name, Page string
+		Now                      func() time.Time
 	}(email.Config{})
 	_ = struct{ To, Subject, Body string }(email.Message{})
 	_ = struct {
@@ -234,10 +240,13 @@ func TestValidKey(t *testing.T) {
 	}
 }
 
-// counted counts what is read of an endless answer.
+// counted counts what is read of an answer far longer than one may be.
 type counted struct{ read int }
 
 func (c *counted) Read(p []byte) (int, error) {
+	if c.read >= 1<<20 {
+		return 0, io.EOF
+	}
 	for i := range p {
 		p[i] = ' '
 	}
@@ -246,116 +255,342 @@ func (c *counted) Read(p []byte) (int, error) {
 }
 func (c *counted) Close() error { return nil }
 
-func (c *counted) answer(r *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: c, Request: r}, nil
+func (c *counted) answer(status int) func(*http.Request) (*http.Response, error) {
+	return func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: c, Request: r}, nil
+	}
 }
 
-func TestSendAsksForATokenAndSendsOnce(t *testing.T) {
-	t.Parallel()
-	g := working()
-	if err := sender(t, g).Send(t.Context(), email.Message{To: to, Subject: "s", Body: "b"}); err != nil {
+// urls lists where Google was asked, in order.
+func (g *google) urls() []string {
+	var all []string
+	for _, r := range g.asked {
+		all = append(all, r.url)
+	}
+	return all
+}
+
+// tokenForm sends one email and returns the form its token was asked with.
+func tokenForm(t *testing.T, cfg email.Config, g *google) url.Values {
+	t.Helper()
+	if err := email.New(cfg).Send(t.Context(), email.Message{To: to, Subject: "s", Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(sent(t, g)) == 0 {
-		t.Error("no message was sent")
+	if len(g.asked) == 0 || g.asked[0].url != email.AccessURL {
+		t.Fatalf("asked %v, want a token first", g.urls())
 	}
-	token, send := g.asked[0], g.asked[1]
-	for _, r := range g.asked {
-		if r.method != http.MethodPost || r.left <= 0 || r.left > email.Timeout {
-			t.Errorf("%s %s with %v left", r.method, r.url, r.left)
-		}
-	}
-	if token.url != email.AccessURL || send.url != email.SendURL {
-		t.Errorf("asked %s and then %s", token.url, send.url)
-	}
-	if got := send.header.Get("Authorization"); got != "Bearer "+bearer {
-		t.Errorf("the send's authorization is %q", got)
-	}
-	if got := token.header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
-		t.Errorf("the token request's type is %q", got)
-	}
-
-	form, err := url.ParseQuery(string(token.body))
+	form, err := url.ParseQuery(string(g.asked[0].body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := form.Get("grant_type"); len(form) != 2 || got != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
-		t.Errorf("%d members and the grant type %q", len(form), got)
-	}
-	pieces := strings.Split(form.Get("assertion"), ".")
+	return form
+}
+
+// statement is the JWT a token was asked with: the text its signature covers,
+// the signature, and the members of its header and its claims.
+type statement struct {
+	signed         string
+	signature      []byte
+	header, claims map[string]json.RawMessage
+}
+
+func parseStatement(t *testing.T, assertion string) statement {
+	t.Helper()
+	pieces := strings.Split(assertion, ".")
 	if len(pieces) != 3 {
-		t.Fatalf("the statement has %d parts", len(pieces))
+		t.Fatalf("the statement has %d parts, want 3", len(pieces))
 	}
 	var decoded [3][]byte
 	for i, piece := range pieces {
+		var err error
 		if decoded[i], err = base64.RawURLEncoding.DecodeString(piece); err != nil {
 			t.Fatal(err)
 		}
 	}
-	digest := sha256.Sum256([]byte(pieces[0] + "." + pieces[1]))
-	if err := rsa.VerifyPKCS1v15(&signer().PublicKey, crypto.SHA256, digest[:], decoded[2]); err != nil {
-		t.Error(err)
-	}
-	var header map[string]string
-	if err := json.Unmarshal(decoded[0], &header); err != nil {
+	s := statement{signed: pieces[0] + "." + pieces[1], signature: decoded[2]}
+	if err := json.Unmarshal(decoded[0], &s.header); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"alg": "RS256", "typ": "JWT", "kid": keyID}; !reflect.DeepEqual(header, want) {
-		t.Errorf("the statement's header is %v", header)
-	}
-	var claims struct {
-		Iss, Sub, Scope, Aud string
-		Iat, Exp             int64
-	}
-	if err := json.Unmarshal(decoded[1], &claims); err != nil {
+	if err := json.Unmarshal(decoded[1], &s.claims); err != nil {
 		t.Fatal(err)
 	}
-	if claims.Iss != clientEmail || claims.Sub != account || claims.Scope != email.Scope || claims.Aud != email.AccessURL {
-		t.Errorf("the statement claims %+v", claims)
+	return s
+}
+
+// stated returns the statement of one email sent with the test's config at the
+// time at.
+func stated(t *testing.T, at time.Time) statement {
+	t.Helper()
+	g := working()
+	cfg := config(t, g)
+	cfg.Now = func() time.Time { return at }
+	return parseStatement(t, tokenForm(t, cfg, g).Get("assertion"))
+}
+
+// member reads one member of a statement, which must be there.
+func member[T any](t *testing.T, members map[string]json.RawMessage, name string) T {
+	t.Helper()
+	var value *T
+	if err := json.Unmarshal(members[name], &value); err != nil || value == nil {
+		t.Fatalf("the statement's %s is %q, %v", name, members[name], err)
 	}
-	if claims.Iat > now.Unix() || claims.Exp <= now.Unix() || claims.Exp-claims.Iat > 3600 {
-		t.Errorf("the statement runs from %d to %d", claims.Iat, claims.Exp)
+	return *value
+}
+
+// times are far on both sides of the real clock, which must play no part.
+func times() []time.Time {
+	return []time.Time{
+		time.Date(2001, 2, 3, 4, 5, 6, 999_999_999, time.UTC),
+		time.Date(2100, 2, 3, 4, 5, 6, 0, time.UTC),
 	}
 }
 
+// R-6CHG-EB26
+func TestTokenIsAskedWithAForm(t *testing.T) {
+	t.Parallel()
+	g := working()
+	form := tokenForm(t, config(t, g), g)
+	asked := g.asked[0]
+	if asked.method != http.MethodPost {
+		t.Errorf("the token is asked for with a %s", asked.method)
+	}
+	if media, _, err := mime.ParseMediaType(asked.header.Get("Content-Type")); err != nil || media != "application/x-www-form-urlencoded" {
+		t.Errorf("the token request's type is %q, %v", media, err)
+	}
+	if got, want := form["grant_type"], []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the grant type is %q", got)
+	}
+	if got := form["assertion"]; len(got) != 1 {
+		t.Fatalf("%d assertions, want 1", len(got))
+	}
+	parseStatement(t, form.Get("assertion"))
+}
+
+// R-6DPC-S2SV
+func TestStatementIsSigned(t *testing.T) {
+	t.Parallel()
+	s := stated(t, now)
+	if got := member[string](t, s.header, "alg"); got != "RS256" {
+		t.Errorf("the statement says it is signed %q", got)
+	}
+	digest := sha256.Sum256([]byte(s.signed))
+	if err := rsa.VerifyPKCS1v15(&signer().PublicKey, crypto.SHA256, digest[:], s.signature); err != nil {
+		t.Error(err)
+	}
+}
+
+// R-6EX9-5UJK
+func TestStatementIssuer(t *testing.T) {
+	t.Parallel()
+	if got := member[string](t, stated(t, now).claims, "iss"); got != clientEmail {
+		t.Errorf("iss is %q, want %q", got, clientEmail)
+	}
+}
+
+// R-6G55-JMA9
+func TestStatementAudience(t *testing.T) {
+	t.Parallel()
+	if got := member[string](t, stated(t, now).claims, "aud"); got != email.AccessURL {
+		t.Errorf("aud is %q, want %q", got, email.AccessURL)
+	}
+}
+
+// R-6URY-4V6L
+func TestStatementIsNotIssuedAhead(t *testing.T) {
+	t.Parallel()
+	for _, at := range times() {
+		if iat := time.Unix(member[int64](t, stated(t, at).claims, "iat"), 0); iat.After(at) {
+			t.Errorf("iat is %v, after %v", iat, at)
+		}
+	}
+}
+
+// R-6VZU-IMXA
+func TestStatementHasNotExpired(t *testing.T) {
+	t.Parallel()
+	for _, at := range times() {
+		if exp := time.Unix(member[int64](t, stated(t, at).claims, "exp"), 0); !exp.After(at) {
+			t.Errorf("exp is %v, not after %v", exp, at)
+		}
+	}
+}
+
+// R-Z06L-L1ZL
+func TestStatementLastsAnHourAtMost(t *testing.T) {
+	t.Parallel()
+	for _, at := range times() {
+		claims := stated(t, at).claims
+		if lasts := member[int64](t, claims, "exp") - member[int64](t, claims, "iat"); lasts > 3600 {
+			t.Errorf("exp is %d seconds after iat", lasts)
+		}
+	}
+}
+
+// R-6IKY-B5RN
+func TestStatementSubject(t *testing.T) {
+	t.Parallel()
+	if got := member[string](t, stated(t, now).claims, "sub"); got != account {
+		t.Errorf("sub is %q, want %q", got, account)
+	}
+}
+
+// R-6L0R-2P91
+func TestStatementScope(t *testing.T) {
+	t.Parallel()
+	if got := member[string](t, stated(t, now).claims, "scope"); got != email.Scope {
+		t.Errorf("scope is %q, want %q", got, email.Scope)
+	}
+}
+
+// R-6M8N-GGZQ
+func TestSendBearsTheToken(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{bearer, "another-token"} {
+		g := &google{token: answers(http.StatusOK, `{"access_token":"`+token+`"}`), send: answers(http.StatusOK, "{}")}
+		if err := sender(t, g).Send(t.Context(), email.Message{To: to}); err != nil {
+			t.Fatal(err)
+		}
+		posts := 0
+		for _, r := range g.asked {
+			if r.url != email.SendURL {
+				continue
+			}
+			posts++
+			if r.method != http.MethodPost {
+				t.Errorf("the email is handed over with a %s", r.method)
+			}
+			if got, want := r.header["Authorization"], []string{"Bearer " + token}; !reflect.DeepEqual(got, want) {
+				t.Errorf("the authorization is %q, want %q", got, want)
+			}
+		}
+		if posts == 0 {
+			t.Error("no email was handed over")
+		}
+	}
+}
+
+// R-6NGJ-U8QF
+func TestSendBodyIsTheRawMessage(t *testing.T) {
+	t.Parallel()
+	// A run of question marks needs the letters in which the encodings differ,
+	// and subjects one byte apart need every padding.
+	paddings := map[int]bool{}
+	for _, subject := range []string{"a", "ab", "abc"} {
+		g := working()
+		if err := sender(t, g).Send(t.Context(), email.Message{To: to, Subject: subject, Body: "?????????"}); err != nil {
+			t.Fatal(err)
+		}
+		raw := sent(t, g)
+		paddings[len(raw)%3] = true
+		message, err := mail.ReadMessage(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := message.Header.Get("Subject"); got != subject {
+			t.Errorf("raw is a message about %q, want %q", got, subject)
+		}
+	}
+	if len(paddings) != 3 {
+		t.Errorf("the messages need %d paddings, want all 3", len(paddings))
+	}
+}
+
+// R-6OOG-80H4
+func TestSendSucceedsOn200(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"id":"one"}`, "", "not JSON"} {
+		g := &google{token: granted(), send: answers(http.StatusOK, body)}
+		if err := sender(t, g).Send(t.Context(), email.Message{To: to}); err != nil {
+			t.Errorf("a 200 with the body %q gives %v", body, err)
+		}
+	}
+}
+
+// R-6PWC-LS7T
+func TestSendMakesTwoRequests(t *testing.T) {
+	t.Parallel()
+	both := []string{email.AccessURL, email.SendURL}
+	for name, c := range map[string]struct {
+		g    *google
+		want []string
+	}{
+		"sent":          {working(), both},
+		"send failing":  {&google{token: granted(), send: answers(http.StatusServiceUnavailable, "")}, both},
+		"send denied":   {&google{token: granted(), send: answers(http.StatusUnauthorized, "")}, both},
+		"send lost":     {&google{token: granted(), send: fails(errors.New("lost"))}, both},
+		"token failing": {&google{token: answers(http.StatusServiceUnavailable, ""), send: answers(http.StatusOK, "{}")}, both[:1]},
+		"token lost":    {&google{token: fails(errors.New("lost")), send: answers(http.StatusOK, "{}")}, both[:1]},
+	} {
+		_ = sender(t, c.g).Send(t.Context(), email.Message{To: to})
+		if got := c.g.urls(); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: asked %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// R-6R48-ZJYI
 func TestSendFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
-	redirects := func(r *http.Request) (*http.Response, error) {
-		res, err := answers(http.StatusTemporaryRedirect, "")(r)
-		res.Header.Set("Location", "https://elsewhere.example.com/")
-		return res, err
-	}
-	for want, g := range map[int]*google{
-		1: {token: redirects, send: answers(http.StatusOK, "{}")},
-		2: {token: granted(), send: redirects},
+	const elsewhere = "https://elsewhere.example.com/"
+	for _, status := range []int{
+		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
 	} {
-		if err := sender(t, g).Send(t.Context(), email.Message{To: to}); err == nil {
-			t.Error("a redirect passed for a success")
+		redirects := func(r *http.Request) (*http.Response, error) {
+			res, err := answers(status, "")(r)
+			res.Header.Set("Location", elsewhere)
+			return res, err
 		}
-		if len(g.asked) != want {
-			t.Errorf("%d requests, want %d", len(g.asked), want)
+		for name, c := range map[string]struct {
+			g    *google
+			want string // the last address asked, which answered the redirect
+		}{
+			"token": {&google{token: redirects, send: answers(http.StatusOK, "{}")}, email.AccessURL},
+			"send":  {&google{token: granted(), send: redirects}, email.SendURL},
+		} {
+			_ = sender(t, c.g).Send(t.Context(), email.Message{To: to})
+			if got := c.g.urls(); len(got) == 0 || got[len(got)-1] != c.want {
+				t.Errorf("%s answered %d: asked %v, want %s last", name, status, got, c.want)
+			}
 		}
 	}
 }
 
+// R-6SC5-DBP7
+func TestSendGivesEachRequestATimeout(t *testing.T) {
+	t.Parallel()
+	patient, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"no deadline": t.Context(), "a later deadline": patient} {
+		g := working()
+		if err := sender(t, g).Send(ctx, email.Message{To: to}); err != nil {
+			t.Fatal(err)
+		}
+		if len(g.asked) != 2 {
+			t.Fatalf("Google was asked %d times, want 2", len(g.asked))
+		}
+		for _, r := range g.asked {
+			if r.left <= 0 || r.left > email.Timeout {
+				t.Errorf("%s: %s has %v left", name, r.url, r.left)
+			}
+		}
+	}
+}
+
+// R-6TK1-R3FW
 func TestSendReadsLittleOfAnAnswer(t *testing.T) {
 	t.Parallel()
-	const most = 64 << 10
-	var long counted
-	g := &google{token: long.answer, send: answers(http.StatusOK, "{}")}
-	if err := sender(t, g).Send(t.Context(), email.Message{To: to}); !errors.Is(err, email.ErrUnavailable) {
-		t.Errorf("an endless token answer gives %v", err)
-	}
-	if long.read > most {
-		t.Errorf("%d bytes were read of the token's answer", long.read)
-	}
-	long = counted{}
-	g = &google{token: granted(), send: long.answer}
-	if err := sender(t, g).Send(t.Context(), email.Message{To: to}); err != nil {
-		t.Error(err)
-	}
-	if long.read > most {
-		t.Errorf("%d bytes were read of the send's answer", long.read)
+	const most = 65_536
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusServiceUnavailable} {
+		var token, send counted
+		for _, g := range []*google{
+			{token: token.answer(status), send: answers(http.StatusOK, "{}")},
+			{token: granted(), send: send.answer(status)},
+		} {
+			_ = sender(t, g).Send(t.Context(), email.Message{To: to})
+		}
+		if token.read > most || send.read > most {
+			t.Errorf("answered %d: %d bytes were read of the token's answer and %d of the send's", status, token.read, send.read)
+		}
 	}
 }
 
@@ -372,7 +607,7 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 // R-JZIY-9HRX
 func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	t.Parallel()
-	statement := func(status int) func(*http.Request) (*http.Response, error) {
+	repeats := func(status int) func(*http.Request) (*http.Response, error) {
 		// An answer that repeats what it was asked with, as Google's may.
 		return func(r *http.Request) (*http.Response, error) {
 			return answers(status, r.Header.Get("Authorization")+" "+keyID)(r)
@@ -407,7 +642,7 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 		cases["token "+http.StatusText(status)] = struct {
 			g    *google
 			want error
-		}{&google{token: statement(status), send: ok}, want}
+		}{&google{token: repeats(status), send: ok}, want}
 	}
 	for status, want := range map[int]error{
 		204: email.ErrUnavailable, 302: email.ErrUnavailable, 400: email.ErrRefused, 401: email.ErrDenied, 403: email.ErrDenied,
@@ -417,7 +652,7 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 		cases["send "+http.StatusText(status)] = struct {
 			g    *google
 			want error
-		}{&google{token: granted(), send: statement(status)}, want}
+		}{&google{token: granted(), send: repeats(status)}, want}
 	}
 	for name, c := range cases {
 		only(t, name, sender(t, c.g).Send(t.Context(), email.Message{To: to}), c.want)
@@ -426,11 +661,7 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 		if strings.HasPrefix(name, "send ") {
 			want = append(want, email.SendURL)
 		}
-		var asked []string
-		for _, r := range c.g.asked {
-			asked = append(asked, r.url)
-		}
-		if !reflect.DeepEqual(asked, want) {
+		if asked := c.g.urls(); !reflect.DeepEqual(asked, want) {
 			t.Errorf("%s: asked %v, want %v", name, asked, want)
 		}
 	}
@@ -603,6 +834,59 @@ func TestOneAddressAlone(t *testing.T) {
 		only(t, bad, sender(t, g).Send(t.Context(), email.Message{To: bad}), email.ErrUnavailable)
 		if len(g.asked) != 0 {
 			t.Errorf("Google was asked to send to %q", bad)
+		}
+	}
+}
+
+// R-6B9K-0JBH
+func TestFromBearsTheName(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"", "Dana", "Dana Owner", "é", "Owner, Dana", `Dana "D" Owner`, `back\slash\`, "D. (Dana) Owner", "Dana <b@example.com>", "b@example.com",
+		" spaces  around ", " ", "=?utf-8?q?words?=", "é =?utf-8?q?words?=", `é, "D"`, "a\tb", "a\r\nBcc: b@example.com",
+		strings.Repeat("long ", 500) + "end", strings.Repeat(`"`, 800), strings.Repeat("aé€😀", 300),
+	} {
+		g := working()
+		cfg := config(t, g)
+		cfg.Name = name
+		if err := email.New(cfg).Send(t.Context(), email.Message{To: to, Subject: "s", Body: "b"}); err != nil {
+			t.Fatal(err)
+		}
+		raw := sent(t, g)
+		message, err := mail.ReadMessage(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, err := message.Header.AddressList("From")
+		if want := []*mail.Address{{Name: name, Address: account}}; err != nil || len(message.Header["From"]) != 1 || !reflect.DeepEqual(from, want) {
+			t.Errorf("the name %q gives %q, %v", name, message.Header["From"], err)
+		}
+		written := message.Header.Get("From")
+		if name == "" && written != account && written != "<"+account+">" {
+			t.Errorf("without a name From is %q, want the account alone", written)
+		}
+		// Each encoded word holds whole characters, so it decodes by itself.
+		for _, word := range strings.Fields(written) {
+			if !strings.HasPrefix(word, "=?") {
+				continue
+			}
+			if got, err := new(mime.WordDecoder).Decode(word); err != nil || !utf8.ValidString(got) {
+				t.Errorf("the word %q of the name %q gives %q, %v", word, name, got, err)
+			}
+		}
+		if message.Header.Get("Bcc") != "" {
+			t.Errorf("the name %q became another field", name)
+		}
+		// RFC 5322 bounds a line, and RFC 2047 one that holds an encoded word.
+		head, _, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
+		for line := range bytes.SplitSeq(head, []byte("\r\n")) {
+			most := 998
+			if bytes.Contains(line, []byte("=?")) {
+				most = 76
+			}
+			if len(line) > most || bytes.ContainsFunc(line, func(r rune) bool { return r > '~' }) {
+				t.Errorf("a line mail can't carry: %q", line)
+			}
 		}
 	}
 }

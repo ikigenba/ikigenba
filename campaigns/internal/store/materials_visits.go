@@ -85,7 +85,7 @@ func (s *Store) Visit(ctx context.Context, token string, in VisitInput) (Visited
 			return Visited{}, e
 		}
 		at := rfc(s.stamp())
-		if e = exec(ctx, tx, "INSERT INTO visits(piece,tracking_id,at,user_agent,referrer,address)VALUES(?,?,?,?,?,?)", p.Piece, t.ID, at, in.UserAgent, in.Referrer, in.Address); e != nil {
+		if e = exec(ctx, tx, "INSERT INTO visits(piece,tracking_id,at,user_agent,referrer,address,page)VALUES(?,?,?,?,?,?,?)", p.Piece, t.ID, at, in.UserAgent, in.Referrer, in.Address, in.Page); e != nil {
 			return Visited{}, e
 		}
 		// The earliest visit is read only by the one that sets the mark, so that a

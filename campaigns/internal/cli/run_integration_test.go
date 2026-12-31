@@ -506,7 +506,7 @@ func (r *integrationRun) stop() int {
 }
 func (r *integrationRun) assertKeys() {
 	r.t.Helper()
-	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, "CAMPAIGNS_GOOGLE_KEY": true, "CAMPAIGNS_GOOGLE_ACCOUNT": true, "CAMPAIGNS_UNSUBSCRIBE_PAGE": true, "IKIGENBA_SANDBOX": true, services.Variable: true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
+	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, "CAMPAIGNS_GOOGLE_KEY": true, "CAMPAIGNS_GOOGLE_ACCOUNT": true, "CAMPAIGNS_OWNER_NAME": true, "CAMPAIGNS_UNSUBSCRIBE_PAGE": true, "IKIGENBA_SANDBOX": true, "IKIGENBA_SERVICES": true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
 	for _, k := range r.keys {
 		if !allowed[k] {
 			r.t.Errorf("unexpected environment read %q", k)
@@ -646,7 +646,7 @@ func integrationTree(t *testing.T, d string, folders ...string) {
 	}
 }
 
-// R-AFLX-GRUQ R-AI1Q-8BC4 R-NNSR-9P4V R-IP6R-Q7LJ R-QC0W-ZYIO R-QEGP-RI02 R-QFOM-59QR R-QO7W-TNXM R-ZGSL-30QA
+// R-AFLX-GRUQ R-AI1Q-8BC4 R-NNSR-9P4V R-QC0W-ZYIO R-QEGP-RI02 R-QFOM-59QR R-QO7W-TNXM R-ZGSL-30QA
 func TestRunIntegrationPersistence(t *testing.T) {
 	d := t.TempDir()
 	r := startIntegration(t, integrationOptions{dir: d, acceptNotify: true})
@@ -893,7 +893,7 @@ func integrationToken(t *testing.T, link string) string {
 	return token
 }
 
-// R-UVV6-UNGN R-IP6R-Q7LJ R-NIX5-QM63 R-WVT9-F47M R-JH8G-IXNI R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
+// R-UVV6-UNGN R-5RR5-W7GD R-NIX5-QM63 R-WVT9-F47M R-JH8G-IXNI R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
 func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake, artifactsFake := newIntegrationFake(t, false), newIntegrationFake(t, true)
 	markers := []string{}

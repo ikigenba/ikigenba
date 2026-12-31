@@ -58,15 +58,13 @@ func Visitor(cfg Config) http.Handler {
 }
 
 func (cfg Config) answerVisit(w http.ResponseWriter, r *http.Request, fields map[string]json.RawMessage) {
-	var code, referrer string
+	var code string
 	if json.Unmarshal(fields["code"], &code) != nil || code == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if json.Unmarshal(fields["referrer"], &referrer) != nil {
-		referrer = ""
-	}
-	in := visitInput(r, referrer)
+	in := visitInput(r, textOf(fields["referrer"]))
+	in.Page = textOf(fields["page"])
 	answer := visitAnswer{Known: true}
 	var err error
 	answer.Destination, err = cfg.visit(r.Context(), code, in)
@@ -85,6 +83,15 @@ func (cfg Config) answerVisit(w http.ResponseWriter, r *http.Request, fields map
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+// textOf reads a member's string, empty when it is absent or no string.
+func textOf(member json.RawMessage) string {
+	var s string
+	if json.Unmarshal(member, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 func (cfg Config) answerUnsubscribe(w http.ResponseWriter, r *http.Request, fields map[string]json.RawMessage) {

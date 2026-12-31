@@ -312,14 +312,20 @@ type Business struct {
 
 // MergeRow is one piece with its current business and tracking link.
 type MergeRow struct {
-	Piece      string   `json:"piece"`
-	Candidate  string   `json:"candidate"`
-	Channel    string   `json:"channel"`
-	State      string   `json:"state"`
-	Rejected   bool     `json:"rejected"`
-	Link       string   `json:"link"`
-	TrackingID string   `json:"tracking_id"`
-	Business   Business `json:"business"`
+	Piece      string      `json:"piece"`
+	Candidate  string      `json:"candidate"`
+	Channel    string      `json:"channel"`
+	State      string      `json:"state"`
+	Rejected   bool        `json:"rejected"`
+	Link       string      `json:"link"`
+	TrackingID string      `json:"tracking_id"`
+	Business   Business    `json:"business"`
+	Values     MergeValues `json:"values"`
+}
+
+// MergeValues are the values a letter or an email is written with.
+type MergeValues struct {
+	TrackingCode string `json:"tracking_code"`
 }
 
 // MergeList is a window of merge rows.
@@ -334,6 +340,7 @@ type Visit struct {
 	UserAgent string `json:"user_agent"`
 	Referrer  string `json:"referrer"`
 	Address   string `json:"address"`
+	Page      string `json:"page"`
 }
 
 // Engagement reports opens for a piece or member.

@@ -24,8 +24,8 @@ const (
 	// boundary parts a message's two bodies. A quoted-printable body never
 	// holds "=_", so no text can end its part early.
 	boundary = "=_ikigenba_campaigns"
-	// maxPlain is the longest subject left as it is; a header line holds 998
-	// bytes at most.
+	// maxPlain is the longest subject or quoted name left as it is; a header
+	// line holds 998 bytes at most.
 	maxPlain = 900
 	name     = "email"
 )
@@ -52,6 +52,7 @@ func (s *Sender) compose(m Message, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	from = named(s.cfg.Name, from)
 	to, err := address(m.To)
 	if err != nil {
 		return nil, err
@@ -157,15 +158,39 @@ func address(s string) (string, error) {
 	return a.String(), nil
 }
 
-// encodeHeader spells a header's text so that it decodes to exactly s. Text
-// that would itself be read as an encoded word is encoded too, which the
-// standard encoder leaves as it is, and the words are folded one to a line.
+// named puts a display name before a spelled address, or nothing when it is
+// empty.
+func named(display, spelled string) string {
+	if display == "" {
+		return spelled
+	}
+	if plain(display) {
+		quoted := `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(display) + `"`
+		if len(quoted) <= maxPlain {
+			return quoted + "\r\n " + spelled
+		}
+	}
+	return encodeWords(display) + "\r\n " + spelled
+}
+
+// encodeHeader spells a header's text so that it decodes to exactly s.
 func encodeHeader(s string) string {
-	odd := func(r rune) bool { return r < ' ' || r > '~' }
-	if len(s) <= maxPlain && !strings.Contains(s, "=?") && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, odd) {
+	if len(s) <= maxPlain && plain(s) && strings.TrimSpace(s) == s {
 		return s
 	}
-	const most = 45 // bytes a word of 75 characters holds in base64
+	return encodeWords(s)
+}
+
+// plain reports whether s needs no encoded word: it is printable ASCII, and
+// holds nothing that would itself be read as one, which the standard encoder
+// leaves as it is.
+func plain(s string) bool {
+	return !strings.Contains(s, "=?") && !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
+// encodeWords spells s in encoded words, folded one to a line.
+func encodeWords(s string) string {
+	const most = 39 // bytes a word holds in base64 on a line of 76 characters with its field's name
 	var words []string
 	for len(s) > 0 {
 		n := min(most, len(s))

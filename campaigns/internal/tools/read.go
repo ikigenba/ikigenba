@@ -102,7 +102,7 @@ func (h handlers) mergeList(ctx context.Context, _ identity.Caller, in MergeArgs
 			business = businessAnswer(b)
 		}
 		p := x.Piece
-		out.Rows = append(out.Rows, MergeRow{p.ID, p.Candidate, p.Channel, p.State, x.Rejected, h.LinkPrefix + p.Token, p.TrackingID, business})
+		out.Rows = append(out.Rows, MergeRow{p.ID, p.Candidate, p.Channel, p.State, x.Rejected, h.LinkPrefix + p.Token, p.TrackingID, business, MergeValues{p.Token}})
 	}
 	return out, nil
 }
@@ -147,7 +147,7 @@ func (h handlers) engagement(ctx context.Context, _ identity.Caller, in Engageme
 			out.Next = next("engagement", w[j-1].Seq)
 			break
 		}
-		vs = append(vs, Visit{stamp(v.At), v.UserAgent, v.Referrer, v.Address})
+		vs = append(vs, Visit{stamp(v.At), v.UserAgent, v.Referrer, v.Address, v.Page})
 	}
 	out.Visits = &vs
 	return out, nil

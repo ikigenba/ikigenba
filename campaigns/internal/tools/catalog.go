@@ -89,14 +89,14 @@ const (
 	DescribeDeliverChannel  string = "Marks a channel delivered by hand."
 	DescribeAddMaterial     string = "Adds a material reference."
 	DescribeRemoveMaterial  string = "Removes a material reference."
-	DescribeMergeList       string = "Reads a channel merge list."
+	DescribeMergeList       string = "Reads a channel merge list.\n\nEach row carries values.tracking_code, the piece's tracking code, which is written into a link as ?t=<code>."
 	DescribeEngagement      string = "Reads recorded engagement."
 
 	DescribeTrackingIDs       string = "Lists tracking ids, newest first.\n\nNarrow by candidate, which finds the businesses merged into it too, by campaign, and by label, every word of which must be there. Each comes with its link, where it leads, and its visits and calls counted."
 	DescribeTrackingID        string = "Reads one tracking id."
 	DescribeCreateTrackingIDs string = "Creates tracking ids, each with a link of its own.\n\nGive each of up to 100 a candidate, a label or both, and a page of the homepage's site to lead to instead of the homepage if it needs one. At most 5 different pages, each checked first. All are made or none."
 	DescribeEditTrackingID    string = "Changes a tracking id's label, page or candidate.\n\nAn empty text takes the value away. The candidate is fixed from the first visit or call, and always for a campaign piece's id. A new page is checked first."
-	DescribeTrackingVisits    string = "Lists a tracking id's visits, newest first."
+	DescribeTrackingVisits    string = "Lists a tracking id's visits, newest first.\n\nThe page of each is the page the visit landed on, empty where none was told."
 	DescribeTrackingCalls     string = "Lists the calls scheduled from a tracking id, newest first."
 	DescribeUnknownCodes      string = "Lists the codes visited that match no tracking id, the last seen first."
 

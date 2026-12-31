@@ -9,6 +9,7 @@ secrets = ["CAMPAIGNS_GOOGLE_KEY"]
 CAMPAIGNS_DEFAULT_DESTINATION = "https://michaelgreenly.dev/"
 CAMPAIGNS_LINK_PREFIX = "https://michaelgreenly.dev/c/?t="
 CAMPAIGNS_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"
+CAMPAIGNS_OWNER_NAME = "Michael Greenly"
 CAMPAIGNS_UNSUBSCRIBE_PAGE = "https://michaelgreenly.dev/unsubscribe/"
 
 [database]
