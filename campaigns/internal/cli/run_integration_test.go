@@ -32,6 +32,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/version"
 	"github.com/ikigenba/ikigenba/campaigns"
 	"github.com/ikigenba/ikigenba/campaigns/internal/cli"
+	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
@@ -217,10 +218,12 @@ var (
 	integrationPage = integrationHome + "offer"
 )
 
-// integrationSite stands in for the owner's site and keeps what it was asked.
+// integrationSite stands in for the owner's site and for Google, and keeps what
+// it was asked.
 type integrationSite struct {
 	mu     sync.Mutex
 	asked  []string
+	bodies map[string][]string // what was posted to each address
 	answer func(*http.Request) (int, error)
 }
 
@@ -228,6 +231,17 @@ func (s *integrationSite) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	s.asked = append(s.asked, r.Method+" "+r.URL.String())
 	answer := s.answer
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		if s.bodies == nil {
+			s.bodies = map[string][]string{}
+		}
+		s.bodies[r.URL.String()] = append(s.bodies[r.URL.String()], string(body))
+	}
 	s.mu.Unlock()
 	status := http.StatusOK
 	if answer != nil {
@@ -236,7 +250,17 @@ func (s *integrationSite) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("page")), Request: r}, nil
+	page := "page"
+	if r.URL.String() == email.AccessURL {
+		page = `{"access_token":"` + integrationAccess + `"}`
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(page)), Request: r}, nil
+}
+
+func (s *integrationSite) posted(address string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.bodies[address]...)
 }
 
 func (s *integrationSite) requests() []string {
@@ -482,7 +506,7 @@ func (r *integrationRun) stop() int {
 }
 func (r *integrationRun) assertKeys() {
 	r.t.Helper()
-	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, services.Variable: true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
+	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, "CAMPAIGNS_GOOGLE_KEY": true, "CAMPAIGNS_GOOGLE_ACCOUNT": true, "CAMPAIGNS_UNSUBSCRIBE_PAGE": true, "IKIGENBA_SANDBOX": true, services.Variable: true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
 	for _, k := range r.keys {
 		if !allowed[k] {
 			r.t.Errorf("unexpected environment read %q", k)
@@ -590,7 +614,10 @@ func (r *integrationRun) create(name string) tools.Campaign {
 	r.call("create_campaign", map[string]any{"name": name, "description": name, "channels": []string{"mail"}, "destination": integrationPage}, &c)
 	return c
 }
-func integrationTree(t *testing.T, d string) {
+
+// integrationTree requires that d holds the state directory alone, and that one
+// nothing but the database and the folders named.
+func integrationTree(t *testing.T, d string, folders ...string) {
 	t.Helper()
 	entries, e := os.ReadDir(d)
 	if e != nil {
@@ -605,17 +632,21 @@ func integrationTree(t *testing.T, d string) {
 	}
 	found := false
 	for _, x := range entries {
+		if x.IsDir() && len(folders) > 0 && x.Name() == folders[0] {
+			folders = folders[1:]
+			continue
+		}
 		if !strings.HasPrefix(x.Name(), "campaigns.db") || !x.Type().IsRegular() {
 			t.Errorf("unexpected state entry %s", x.Name())
 		}
 		found = found || x.Name() == "campaigns.db"
 	}
-	if !found {
-		t.Fatal("database missing")
+	if !found || len(folders) != 0 {
+		t.Fatalf("missing from the state directory: database %t, folders %v", !found, folders)
 	}
 }
 
-// R-AFLX-GRUQ R-AI1Q-8BC4 R-AJ9M-M32T R-AKHI-ZUTI R-QC0W-ZYIO R-QEGP-RI02 R-QFOM-59QR R-QO7W-TNXM R-ZGSL-30QA
+// R-AFLX-GRUQ R-AI1Q-8BC4 R-NNSR-9P4V R-IP6R-Q7LJ R-QC0W-ZYIO R-QEGP-RI02 R-QFOM-59QR R-QO7W-TNXM R-ZGSL-30QA
 func TestRunIntegrationPersistence(t *testing.T) {
 	d := t.TempDir()
 	r := startIntegration(t, integrationOptions{dir: d, acceptNotify: true})
@@ -862,7 +893,7 @@ func integrationToken(t *testing.T, link string) string {
 	return token
 }
 
-// R-UVV6-UNGN R-YC8X-V93H R-WVT9-F47M R-81CZ-ODGA R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
+// R-UVV6-UNGN R-IP6R-Q7LJ R-NIX5-QM63 R-WVT9-F47M R-JH8G-IXNI R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
 func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake, artifactsFake := newIntegrationFake(t, false), newIntegrationFake(t, true)
 	markers := []string{}
@@ -913,7 +944,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		return http.StatusOK, nil
 	}}
 	timer := newIntegrationTimer(time.Minute)
-	r := startIntegration(t, integrationOptions{path: path, site: site, checkAfter: timer.after})
+	r := startIntegration(t, integrationOptions{path: path, site: site, checkAfter: timer.after, env: map[string]string{"CAMPAIGNS_GOOGLE_KEY": integrationKey()}})
 	r.http.Transport = integrationHeaderTransport{r.http.Transport}
 	var campaign tools.Campaign
 	r.call("create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{"mail", "email"}, "destination": destination}, &campaign)
@@ -954,6 +985,18 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	deletedToken := integrationToken(t, doomedMerge.Rows[0].Link)
 	tokens = append(tokens, deletedToken)
 	r.call("delete_campaign", map[string]any{"campaign": doomed.ID}, nil)
+	const recipient, leaver = "mgreenly+fake02@gmail.com", "mgreenly+fake03@gmail.com"
+	var mailing tools.Campaign
+	r.call("create_campaign", map[string]any{"name": name, "description": desc, "channels": []string{"email"}, "destination": destination}, &mailing)
+	r.call("add_member", map[string]any{"campaign": mailing.ID, "candidate": "cand_0000000000000006"}, nil)
+	var mailingMerge tools.MergeList
+	r.call("merge_list", map[string]any{"campaign": mailing.ID, "channel": "email"}, &mailingMerge)
+	tokens = append(tokens, integrationToken(t, mailingMerge.Rows[0].Link))
+	var sent tools.PieceChange
+	r.call("send_email", map[string]any{"piece": mailingMerge.Rows[0].Piece, "to": recipient, "subject": "the subject sent", "body": "See [my page](" + mailingMerge.Rows[0].Link + ")."}, &sent)
+	if !sent.Changed || sent.Piece.State != store.StateDelivered || sent.Piece.How != store.HowSystem {
+		t.Errorf("sent %+v", sent)
+	}
 	// Read the email links too: secrecy covers every token minted, including those not visited.
 	var emailMerge tools.MergeList
 	r.call("merge_list", map[string]any{"campaign": id, "channel": "email", "all": true}, &emailMerge)
@@ -1075,6 +1118,11 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 			trackingVisits[q] = tc.tracking
 		}
 	}
+	if status, _, body := r.send("POST", "/visitor/unsubscribe", `{"address":"`+leaver+`"}`, "", "told-address", visitHeaders); status != 200 || body != "" {
+		t.Errorf("unsubscribe: %d %s", status, body)
+	}
+	statuses["told-address"] = 200
+	requests["told-address"] = integrationRequest{Method: "POST", Path: "/visitor/unsubscribe", ID: "told-address"}
 	for i, tc := range []struct{ method, path string }{{"GET", "/t/unknown"}, {"HEAD", "/t/unknown"}, {"GET", "/t/" + strings.Repeat("a", 26)}, {"GET", "/t/" + unknownCode}, {"GET", "/t/%47" + unknownCode[1:]}, {"GET", "/t/" + unknownCode + "%2F" + unknownCode}, {"GET", "/t%2F" + unknownCode}, {"POST", "/t/" + unknownCode}, {"POST", "/t/" + token}, {"GET", "/t/" + token + "/x"}, {"GET", "/t/" + token + "a"}, {"GET", "/t/"}} {
 		q := fmt.Sprintf("no-visit-%d", i)
 		r.request(tc.method, tc.path+"?r="+queryMarker, "", q, visitHeaders)
@@ -1125,7 +1173,11 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	}
 	var unknown tools.UnknownCodes
 	r.call("unknown_codes", map[string]any{}, &unknown)
-	r.call("unsubscribed", map[string]any{}, nil)
+	var listed tools.UnsubscribedList
+	r.call("unsubscribed", map[string]any{}, &listed)
+	if len(listed.Unsubscribed) != 1 || listed.Unsubscribed[0].Address != leaver {
+		t.Errorf("unsubscribed %+v", listed)
+	}
 	counts := map[string]int{}
 	for _, c := range unknown.Codes {
 		counts[c.Code] = c.Count
@@ -1136,8 +1188,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	timer.next(t) <- integrationTime
 	timer.next(t)
 	for _, entry := range tools.Catalog() {
-		// Nothing hands the tools a sender yet, so no email can be sent.
-		if !r.answered[entry.Name] && entry.Name != "send_email" || !r.refused[entry.Name] {
+		if !r.answered[entry.Name] || !r.refused[entry.Name] {
 			t.Errorf("%s answered %t refused %t", entry.Name, r.answered[entry.Name], r.refused[entry.Name])
 		}
 	}
@@ -1150,7 +1201,8 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	if len(candidatesFake.snapshot()) == 0 || len(artifactsFake.snapshot()) != 2 {
 		t.Fatal("sibling fakes not exercised")
 	}
-	set := map[string]bool{}
+	integrationTree(t, r.dir)
+	set := map[string]bool{"POST " + email.AccessURL: false, "POST " + email.SendURL: false}
 	for _, page := range []string{destination, trackingPage, otherPage, brokenPage, integrationHome} {
 		set["GET "+page] = false
 	}
@@ -1354,11 +1406,13 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		}
 	}
 	secrets := append(append(append([]string{}, markers...), phone), tokens...)
+	secrets = append(secrets, recipient, leaver, "the subject sent", integrationAccess)
 	for _, event := range trail {
 		b, e := json.Marshal(event)
 		if e != nil {
 			t.Fatal(e)
 		}
+		integrationNoKey(t, b)
 		integrationNoSecrets(t, b, secrets)
 	}
 	for _, event := range bus {
@@ -1366,8 +1420,11 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		integrationNoKey(t, b)
 		integrationNoSecrets(t, b, secrets)
 	}
+	integrationNoKey(t, r.out.Bytes())
+	integrationNoKey(t, r.err.Bytes())
 	integrationNoSecrets(t, r.out.Bytes(), secrets)
 	integrationNoSecrets(t, r.err.Bytes(), secrets)
 }

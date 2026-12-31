@@ -65,7 +65,7 @@ func (r *integrationRun) leads(token, want string) {
 	}
 }
 
-// R-Y9T5-3PM3 R-YC8X-V93H
+// R-Y9T5-3PM3 R-NIX5-QM63
 func TestRunChecksPages(t *testing.T) {
 	dir := t.TempDir()
 	token, piece := seedMember(t, dir)
@@ -109,7 +109,7 @@ func TestRunChecksPages(t *testing.T) {
 	}
 }
 
-// R-YC8X-V93H
+// R-NIX5-QM63
 func TestRunWithoutHTTPFailsEveryCheck(t *testing.T) {
 	dir := t.TempDir()
 	token, _ := seedMember(t, dir)

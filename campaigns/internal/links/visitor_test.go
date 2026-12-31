@@ -62,6 +62,7 @@ func visitorAnswer(t *testing.T, w *httptest.ResponseRecorder, known bool, desti
 	}
 }
 
+// refused requires the status with an empty body and no header of its own.
 func refused(t *testing.T, w *httptest.ResponseRecorder, status int, allow string) {
 	t.Helper()
 	want := http.Header{"Cache-Control": {"no-store"}}
@@ -84,21 +85,53 @@ func (e *endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// R-7RJY-8Q57
-func TestVisitorRefusesWhatIsNoVisitCall(t *testing.T) {
+func unsubscribe(f *fixture, body string, headers http.Header) *httptest.ResponseRecorder {
+	return visitorRequest(f, http.MethodPost, "/visitor/unsubscribe", strings.NewReader(body), headers)
+}
+
+func addressBody(t *testing.T, address string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"address": address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// listed returns the do-not-mail list, latest added first.
+func listed(t *testing.T, f *fixture) []string {
+	t.Helper()
+	rows, err := f.st.ListUnsubscribed(context.Background(), "", "", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, row := range rows {
+		out = append(out, row.Address)
+	}
+	return out
+}
+
+// R-J51G-P88K R-JUNC-QET5
+func TestVisitorRefusesWhatIsNoCall(t *testing.T) {
 	f := setup(t)
 	good := callBody(t, f.piece.Token, "")
 	unknown := callBody(t, "unknown", "")
-	for _, path := range []string{"/visitor/", "/visitor/visit/", "/visitor/visits", "/visit"} {
-		refused(t, visitorRequest(f, http.MethodPost, path, strings.NewReader(good), nil), http.StatusNotFound, "")
+	address := addressBody(t, "mgreenly+one@gmail.com")
+	for _, path := range []string{"/visitor/", "/visitor/visit/", "/visitor/visits", "/visit", "/visitor/unsubscribe/", "/visitor/Unsubscribe", "/unsubscribe"} {
+		for _, body := range []string{good, address} {
+			refused(t, visitorRequest(f, http.MethodPost, path, strings.NewReader(body), nil), http.StatusNotFound, "")
+		}
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions} {
 		refused(t, visitorRequest(f, method, "/visitor/visit", strings.NewReader(good), nil), http.StatusMethodNotAllowed, http.MethodPost)
+		refused(t, visitorRequest(f, method, "/visitor/unsubscribe", strings.NewReader(address), nil), http.StatusMethodNotAllowed, http.MethodPost)
 	}
 	for _, origin := range []string{"https://other.example", "http://site.example", "https://www.site.example", "https://site.example:8443", "https://site.example.other.example", "null"} {
 		for _, body := range []string{good, unknown} {
 			for _, origins := range [][]string{{origin}, {"https://site.example", origin}, {origin, "https://site.example"}} {
 				refused(t, tell(f, body, http.Header{"Origin": origins}), http.StatusForbidden, "")
+				refused(t, unsubscribe(f, address, http.Header{"Origin": origins}), http.StatusForbidden, "")
 			}
 		}
 	}
@@ -109,18 +142,67 @@ func TestVisitorRefusesWhatIsNoVisitCall(t *testing.T) {
 	} {
 		refused(t, tell(f, body, nil), http.StatusBadRequest, "")
 	}
-	body := &endless{}
-	refused(t, visitorRequest(f, http.MethodPost, "/visitor/visit", body, nil), http.StatusBadRequest, "")
-	if body.read > links.MaxBody+1 {
-		t.Fatalf("read %d bytes", body.read)
+	for _, body := range []string{
+		"", "not json", "null", "[]", "\"mgreenly+one@gmail.com\"", "[" + address + "]", address + address, address + "x", address[:len(address)-1],
+		"{}", "{\"address\":null}", "{\"address\":7}", "{\"address\":[\"mgreenly+one@gmail.com\"]}", "{\"Address\":\"mgreenly+one@gmail.com\"}", good,
+		address + strings.Repeat(" ", links.MaxBody+1-len(address)),
+	} {
+		refused(t, unsubscribe(f, body, nil), http.StatusBadRequest, "")
+	}
+	for _, path := range []string{"/visitor/visit", "/visitor/unsubscribe"} {
+		body := &endless{}
+		refused(t, visitorRequest(f, http.MethodPost, path, body, nil), http.StatusBadRequest, "")
+		if body.read > links.MaxBody+1 {
+			t.Fatalf("%s read %d bytes", path, body.read)
+		}
 	}
 	flushBoth(t, f)
-	if len(visits(t, f)) != 0 || len(unknownCodes(t, f)) != 0 || len(f.capture.Events()) != 0 || len(f.bus.Events()) != 0 {
+	if len(listed(t, f)) != 0 || len(visits(t, f)) != 0 || len(unknownCodes(t, f)) != 0 || len(f.capture.Events()) != 0 || len(f.bus.Events()) != 0 {
 		t.Fatal("a refused request was recorded")
 	}
 }
 
-// R-7RJY-8Q57
+// R-J51G-P88K R-JUNC-QET5
+func TestVisitorRecordsAnAddress(t *testing.T) {
+	f := setup(t)
+	good := addressBody(t, "mgreenly+one@gmail.com")
+	// Each is answered alike, the first and those already on the list.
+	for _, item := range []struct {
+		body    string
+		headers http.Header
+	}{
+		{good, nil},
+		{good, nil},
+		{good + strings.Repeat(" ", links.MaxBody-len(good)), nil},
+		{addressBody(t, " MGreenly+One@Gmail.com "), nil},
+		{good, http.Header{"Origin": {"https://site.example"}}},
+		{good, http.Header{"Content-Type": {"text/plain"}}},
+		{good, http.Header{"X-User-Id": {"owner"}, "X-User-Email": {"mgreenly+fake00@gmail.com"}, "Authorization": {"Bearer fixture"}, "Cookie": {"fixture=value"}}},
+	} {
+		refused(t, unsubscribe(f, item.body, item.headers), http.StatusOK, "")
+		if got := listed(t, f); !reflect.DeepEqual(got, []string{"mgreenly+one@gmail.com"}) {
+			t.Fatalf("listed %v", got)
+		}
+	}
+	for _, address := range []string{"", "mgreenly", "a@b", "<a@example.com>", "a@example.com, b@example.com"} {
+		refused(t, unsubscribe(f, addressBody(t, address), nil), http.StatusBadRequest, "")
+	}
+	if got := listed(t, f); len(got) != 1 {
+		t.Fatalf("listed %v", got)
+	}
+	f.d.SetFailing(true)
+	refused(t, unsubscribe(f, addressBody(t, "mgreenly+two@gmail.com"), nil), http.StatusServiceUnavailable, "")
+	f.d.SetFailing(false)
+	if got := listed(t, f); len(got) != 1 {
+		t.Fatalf("listed %v", got)
+	}
+	flushBoth(t, f)
+	if len(f.capture.Events()) != 0 || len(f.bus.Events()) != 0 {
+		t.Fatal("an address was told")
+	}
+}
+
+// R-J51G-P88K
 func TestVisitorAnswersAVisitCallWhateverItsHeaders(t *testing.T) {
 	f := setup(t)
 	if limit := 65536; links.MaxBody != limit {

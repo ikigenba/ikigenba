@@ -1,9 +1,15 @@
 package settings_test
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,16 +17,53 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
 )
 
-// R-AO58-561L R-APD4-IXSA R-AQL0-WPIZ R-AVGM-FSHR R-AZ4B-L3PU
+// order is every setting in the order they are read.
+var order = []string{"DRAIN_SECONDS", "CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX", "CAMPAIGNS_GOOGLE_KEY", "CAMPAIGNS_GOOGLE_ACCOUNT", "CAMPAIGNS_UNSUBSCRIBE_PAGE"}
+
+// googleKey is the members of a key made for the test.
+func googleKey(t *testing.T) map[string]string {
+	t.Helper()
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"client_email": "sender@project.example.com", "private_key_id": "one", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
+}
+
+func object(t *testing.T, members map[string]string) string {
+	t.Helper()
+	text, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+// R-IQEO-3ZC8 R-IRMK-HR2X R-ISUG-VITM R-IVA9-N2B0 R-AZ4B-L3PU
 func TestDefaultsAndAcceptedSettings(t *testing.T) {
-	want := settings.Settings{DrainSeconds: 5, DefaultDestination: "https://michaelgreenly.dev/", LinkPrefix: "https://michaelgreenly.dev/c/?t="}
+	want := settings.Settings{DrainSeconds: 5, DefaultDestination: "https://michaelgreenly.dev/", LinkPrefix: "https://michaelgreenly.dev/c/?t=", GoogleAccount: "mike@michaelgreenly.dev", UnsubscribePage: "https://michaelgreenly.dev/unsubscribe/"}
+	// By position, so that a field out of place does not compile.
+	if want != (settings.Settings{int64(5), want.DefaultDestination, want.LinkPrefix, "", want.GoogleAccount, want.UnsubscribePage}) {
+		t.Fatal("fields out of order")
+	}
 	for range 2 {
 		if settings.Defaults() != want {
 			t.Fatal("defaults differ")
 		}
 	}
-	if settings.WantSeconds == "" || settings.WantURL == "" || settings.WantSeconds == settings.WantURL || strings.ContainsAny(settings.WantSeconds+settings.WantURL, "\n") {
-		t.Fatal("invalid explanation constants")
+	explained := map[string]bool{}
+	for _, text := range []string{settings.WantSeconds, settings.WantURL, settings.WantKey, settings.WantEmail} {
+		if text == "" || strings.Contains(text, "\n") || explained[text] {
+			t.Fatalf("invalid explanation %q", text)
+		}
+		explained[text] = true
+	}
+	if settings.Hidden != "[secret]" {
+		t.Fatal(settings.Hidden)
 	}
 	for _, empty := range []bool{false, true} {
 		var keys []string
@@ -28,15 +71,16 @@ func TestDefaultsAndAcceptedSettings(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("defaults: %+v %v", got, err)
 		}
-		if !reflect.DeepEqual(keys, []string{"DRAIN_SECONDS", "CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX"}) {
+		if !reflect.DeepEqual(keys, order) {
 			t.Fatal(keys)
 		}
 	}
+	key := object(t, googleKey(t))
 	got, err := settings.Read(func(k string) (string, bool) {
-		return map[string]string{"DRAIN_SECONDS": "999999999999999999999999999999999999", "CAMPAIGNS_DEFAULT_DESTINATION": "HTTPS://Example.test", "CAMPAIGNS_LINK_PREFIX": "https://example.test/t/"}[k], true
+		return map[string]string{"DRAIN_SECONDS": "999999999999999999999999999999999999", "CAMPAIGNS_DEFAULT_DESTINATION": "HTTPS://Example.test", "CAMPAIGNS_LINK_PREFIX": "https://example.test/t/", "CAMPAIGNS_GOOGLE_KEY": key, "CAMPAIGNS_GOOGLE_ACCOUNT": "Owner@Example.com", "CAMPAIGNS_UNSUBSCRIBE_PAGE": "HTTPS://Example.test/Leave"}[k], true
 	})
-	if err != nil || got.DrainSeconds != math.MaxInt64 || got.DefaultDestination != "HTTPS://Example.test" || got.LinkPrefix != "https://example.test/t/" {
-		t.Fatalf("values: %+v %v", got, err)
+	if err != nil || got != (settings.Settings{DrainSeconds: math.MaxInt64, DefaultDestination: "HTTPS://Example.test", LinkPrefix: "https://example.test/t/", GoogleKey: key, GoogleAccount: "Owner@Example.com", UnsubscribePage: "HTTPS://Example.test/Leave"}) {
+		t.Fatalf("values not read verbatim: %v", err)
 	}
 	for _, n := range []int64{0, 1, 5, math.MaxInt64 / int64(time.Second), math.MaxInt64/int64(time.Second) + 1, math.MaxInt64} {
 		expected := time.Duration(math.MaxInt64)
@@ -49,7 +93,7 @@ func TestDefaultsAndAcceptedSettings(t *testing.T) {
 	}
 }
 
-// R-AT0T-O90D R-AWOI-TK8G R-AXWF-7BZ5 R-AVGM-FSHR
+// R-AT0T-O90D R-IWI6-0U1P R-AXWF-7BZ5 R-IVA9-N2B0
 func TestSecondsAndErrorOrder(t *testing.T) {
 	for _, v := range []string{"0", "00", "-1", "+5", "2.5", "5s", "1e9", "05", " 5", "5 ", "abc", "١", "1\n"} {
 		_, err := settings.Read(func(k string) (string, bool) {
@@ -76,32 +120,77 @@ func TestSecondsAndErrorOrder(t *testing.T) {
 	}
 }
 
-// R-AU8Q-20R2 R-AWOI-TK8G R-AXWF-7BZ5
+// refusal reads v for the setting and a value no setting accepts for every later one.
+func refusal(t *testing.T, key, v string) *settings.Error {
+	t.Helper()
+	_, err := settings.Read(func(k string) (string, bool) {
+		if k == key {
+			return v, true
+		}
+		return "bad", slices.Index(order, k) > slices.Index(order, key)
+	})
+	var e *settings.Error
+	if !errors.As(err, &e) || e.Name != key {
+		t.Fatalf("%s: %v", key, err)
+	}
+	return e
+}
+
+// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
 func TestAddresses(t *testing.T) {
-	for _, key := range []string{"CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX"} {
+	for key, field := range map[string]func(*settings.Settings) *string{
+		"CAMPAIGNS_DEFAULT_DESTINATION": func(s *settings.Settings) *string { return &s.DefaultDestination },
+		"CAMPAIGNS_LINK_PREFIX":         func(s *settings.Settings) *string { return &s.LinkPrefix },
+		"CAMPAIGNS_UNSUBSCRIBE_PAGE":    func(s *settings.Settings) *string { return &s.UnsubscribePage },
+	} {
 		for _, v := range []string{"https://michaelgreenly.dev/c/?t=", "https://example.test/t/", "http://localhost:8080/", "HTTPS://example.test"} {
 			got, err := settings.Read(func(k string) (string, bool) { return v, k == key })
-			if err != nil {
-				t.Fatalf("%s %q: %v", key, v, err)
-			}
-			if key == "CAMPAIGNS_DEFAULT_DESTINATION" && got.DefaultDestination != v || key == "CAMPAIGNS_LINK_PREFIX" && got.LinkPrefix != v {
-				t.Fatal(got)
+			want := settings.Defaults()
+			*field(&want) = v
+			if err != nil || got != want {
+				t.Fatalf("%s %q: %+v %v", key, v, got, err)
 			}
 		}
 		for _, v := range []string{"michaelgreenly.dev/", "/c/?t=", "ftp://example.test/", "mailto:x@example.test", "https://", "https:///path", "https://:80/", "https://example.test/ a", " https://example.test/", "https://example.test/\x7f", "https://example.test/é", "https://example.test/%zz"} {
-			_, err := settings.Read(func(k string) (string, bool) {
-				if k == key {
-					return v, true
-				}
-				if k == "CAMPAIGNS_LINK_PREFIX" {
-					return "bad", true
-				}
-				return "", false
-			})
-			var e *settings.Error
-			if !errors.As(err, &e) || e.Name != key || e.Value != v || e.Want != settings.WantURL || e.Error() != key+" is '"+v+"', not "+settings.WantURL {
-				t.Fatalf("%s %q: %v", key, v, err)
+			if e := refusal(t, key, v); e.Value != v || e.Want != settings.WantURL || e.Error() != key+" is '"+v+"', not "+settings.WantURL {
+				t.Fatalf("%s %q: %v", key, v, e)
 			}
+		}
+	}
+}
+
+// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P
+func TestGoogleAccount(t *testing.T) {
+	const key = "CAMPAIGNS_GOOGLE_ACCOUNT"
+	got, err := settings.Read(func(k string) (string, bool) { return "owner@example.com", k == key })
+	want := settings.Defaults()
+	want.GoogleAccount = "owner@example.com"
+	if err != nil || got != want {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, v := range []string{"owner", "a@b", "<a@example.com>", " owner@example.com", "a@example.com, b@example.com"} {
+		if e := refusal(t, key, v); e.Value != v || e.Want != settings.WantEmail {
+			t.Fatalf("%q: %v", v, e)
+		}
+	}
+}
+
+// R-IU2D-9AKB R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
+func TestGoogleKeyIsNeverQuoted(t *testing.T) {
+	const key = "CAMPAIGNS_GOOGLE_KEY"
+	members := googleKey(t)
+	whole := object(t, members)
+	got, err := settings.Read(func(k string) (string, bool) { return whole, k == key })
+	want := settings.Defaults()
+	want.GoogleKey = whole
+	if err != nil || got != want {
+		t.Fatalf("a whole key is not read verbatim: %v", err)
+	}
+	private := members["private_key"]
+	delete(members, "private_key_id")
+	for i, v := range []string{"not a key", "{}", " ", private, object(t, members), whole[:len(whole)-1], whole + whole} {
+		if e := refusal(t, key, v); *e != (settings.Error{Name: key, Value: settings.Hidden, Want: settings.WantKey}) {
+			t.Fatalf("refusal %d names something else", i)
 		}
 	}
 }

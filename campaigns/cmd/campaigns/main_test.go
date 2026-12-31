@@ -32,7 +32,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
 
-// R-B1K4-CN78 R-B2S0-QEXX R-B3ZX-46OM R-B57T-HYFB R-B6FP-VQ60 R-B7NM-9HWP R-B8VI-N9NE R-YDGU-90U6
+// R-B1K4-CN78 R-B2S0-QEXX R-B3ZX-46OM R-IXQ2-ELSE R-B6FP-VQ60 R-B7NM-9HWP R-B8VI-N9NE R-YDGU-90U6
 func TestBinary(t *testing.T) {
 	t.Setenv(services.Variable, "")
 	const commit = "abcdeff01234567890-dirty"

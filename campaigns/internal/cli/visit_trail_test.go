@@ -18,7 +18,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
 
-// R-81CZ-ODGA R-X0OU-Y76E R-X1WR-BYX3 R-X34N-PQNS R-YEOQ-MSKV
+// R-JH8G-IXNI R-X0OU-Y76E R-X1WR-BYX3 R-X34N-PQNS R-YEOQ-MSKV
 func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 	fake := newIntegrationFake(t, false)
 	path := filepath.Join(t.TempDir(), "services")
@@ -76,6 +76,9 @@ func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 		{"POST", "/visitor/visit", body("unknown"), 200, nil},
 		{"POST", "/visitor/visit", "{", 400, nil},
 		{"GET", "/visitor/visit", "", 405, nil},
+		{"POST", "/visitor/unsubscribe", `{"address":"mgreenly+fake03@gmail.com"}`, 200, nil},
+		{"POST", "/visitor/unsubscribe", "{", 400, nil},
+		{"GET", "/visitor/unsubscribe", "", 405, nil},
 		{"POST", "/visitor/other", body(ad.Code), 404, nil},
 		{"POST", "/tracking", `{"codes":["` + ad.Code + `"]}`, 200, nil},
 		{"POST", "/calls", "{", 400, nil},
@@ -129,7 +132,7 @@ func TestRunRecordsVisitsBetweenTheRequestPair(t *testing.T) {
 // addressesWith are addresses a code can stand in, or not, and what may be recorded of each.
 func addressesWith(code string) [][2]string {
 	out := [][2]string{}
-	for _, path := range []string{"/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/calls", "/tracking"} {
+	for _, path := range []string{"/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/visitor/unsubscribe", "/calls", "/tracking"} {
 		out = append(out, [2]string{path, path}, [2]string{path + "?r=" + code, path})
 	}
 	for _, c := range []string{code, strings.ToUpper(code)} {
@@ -159,7 +162,7 @@ func madeCode(r *integrationRun) string {
 	return made.TrackingIDs[0].Code
 }
 
-// R-7AHC-VXRH R-81CZ-ODGA
+// R-JG0K-55WT R-JH8G-IXNI
 func TestRunRecordsOnlyThePathsItServes(t *testing.T) {
 	r := startIntegration(t, integrationOptions{})
 	code := madeCode(r)
@@ -201,7 +204,7 @@ func (refusingTrail) Deliver(context.Context, telemetry.Event) error {
 	return fmt.Errorf("fixture: %w", telemetry.ErrRejected)
 }
 
-// R-7BP9-9PI6
+// R-JIGC-WPE7
 func TestRunKeepsCodesOffStandardError(t *testing.T) {
 	r := startIntegration(t, integrationOptions{sink: refusingTrail{}})
 	code := madeCode(r)

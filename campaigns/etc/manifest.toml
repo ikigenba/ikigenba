@@ -3,11 +3,13 @@ description = "Keep outreach campaigns, prepare their pieces and follow engageme
 default = false
 mcp = true
 guests = true
-secrets = []
+secrets = ["CAMPAIGNS_GOOGLE_KEY"]
 
 [env]
 CAMPAIGNS_DEFAULT_DESTINATION = "https://michaelgreenly.dev/"
 CAMPAIGNS_LINK_PREFIX = "https://michaelgreenly.dev/c/?t="
+CAMPAIGNS_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"
+CAMPAIGNS_UNSUBSCRIBE_PAGE = "https://michaelgreenly.dev/unsubscribe/"
 
 [database]
 engine = "sqlite"

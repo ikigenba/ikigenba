@@ -108,7 +108,7 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-// R-UX33-8F7C R-V2DY-FCEO R-92HR-WE51 R-93PO-A5VQ R-X6SC-V1VV R-IIAG-HRSN
+// R-J05V-659S R-V2DY-FCEO R-J1DR-JX0H R-93PO-A5VQ R-X6SC-V1VV R-IIAG-HRSN
 func TestManifestAndFragment(t *testing.T) {
 	if strings.TrimSpace(pages.Description) == "" || strings.ContainsAny(pages.Description, "\"\\") {
 		t.Fatal("description")
@@ -118,12 +118,12 @@ func TestManifestAndFragment(t *testing.T) {
 			t.Fatal("description control")
 		}
 	}
-	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = []\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
+	want := "app = \"campaigns\"\ndescription = \"" + pages.Description + "\"\ndefault = false\nmcp = true\nguests = true\nsecrets = [\"CAMPAIGNS_GOOGLE_KEY\"]\n\n[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"https://michaelgreenly.dev/\"\nCAMPAIGNS_LINK_PREFIX = \"https://michaelgreenly.dev/c/?t=\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"mike@michaelgreenly.dev\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"https://michaelgreenly.dev/unsubscribe/\"\n\n[database]\nengine = \"sqlite\"\npath = \"state/campaigns.db\"\n\n[resources]\nmemory_max = \"128M\"\n\n[home]\ngroup = \"application\"\n\n[pages]\norigin = \"https://michaelgreenly.dev\"\npath = \"/visitor/\"\n"
 	if cli.Manifest != want {
 		t.Fatal("manifest bytes")
 	}
 	s := settings.Defaults()
-	expectedEnvironment := "[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"" + s.DefaultDestination + "\"\nCAMPAIGNS_LINK_PREFIX = \"" + s.LinkPrefix + "\"\n\n"
+	expectedEnvironment := "[env]\nCAMPAIGNS_DEFAULT_DESTINATION = \"" + s.DefaultDestination + "\"\nCAMPAIGNS_LINK_PREFIX = \"" + s.LinkPrefix + "\"\nCAMPAIGNS_GOOGLE_ACCOUNT = \"" + s.GoogleAccount + "\"\nCAMPAIGNS_UNSUBSCRIBE_PAGE = \"" + s.UnsubscribePage + "\"\n\n"
 	manifestText := cli.Manifest
 	if !strings.Contains(manifestText, expectedEnvironment) {
 		t.Fatal("manifest defaults")
@@ -189,9 +189,9 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-B0C7-YVGJ R-QAT0-M6RZ R-QD8T-DQ9D R-QFHC-RSKN
+// R-B0C7-YVGJ R-QAT0-M6RZ R-QD8T-DQ9D R-QFHC-RSKN R-IWI6-0U1P
 func TestStartFailures(t *testing.T) {
-	for _, mode := range []string{"setting", "absent", "multiple", "database"} {
+	for _, mode := range []string{"setting", "key", "absent", "multiple", "database"} {
 		t.Run(mode, func(t *testing.T) {
 			p, out, errout := inert(t, nil)
 			p.Pid = 42
@@ -201,8 +201,12 @@ func TestStartFailures(t *testing.T) {
 					if mode == "setting" {
 						return "bad", true
 					}
+				case "CAMPAIGNS_GOOGLE_KEY":
+					if mode == "key" {
+						return "chosen key", true
+					}
 				case "LISTEN_PID":
-					if mode == "setting" {
+					if mode == "setting" || mode == "key" {
 						t.Fatal("socket checked before settings")
 					}
 					return "42", true
@@ -221,6 +225,9 @@ func TestStartFailures(t *testing.T) {
 			if mode == "setting" {
 				_, e := settings.Read(p.LookupEnv)
 				want = "campaigns: " + e.Error() + "\n"
+			}
+			if mode == "key" {
+				want = "campaigns: " + (&settings.Error{Name: "CAMPAIGNS_GOOGLE_KEY", Value: settings.Hidden, Want: settings.WantKey}).Error() + "\n"
 			}
 			if mode == "multiple" {
 				want = "campaigns: 2 sockets were passed in, expected 1\n\nrun it under systemd, with a listening socket passed in\n"
@@ -255,7 +262,7 @@ func TestStartFailures(t *testing.T) {
 	var _ error = &settings.Error{}
 }
 
-// R-UUNA-GVPY R-UYAZ-M6Y1
+// R-INYV-CFUU R-UYAZ-M6Y1
 func TestProcessByPositionAndMinimalCommands(t *testing.T) {
 	var p = cli.Process{[]string{"--help"}, nil, nil, 0, io.Discard, io.Discard, "", nil, nil, nil, nil, nil, nil, nil, t.TempDir(), nil, nil, nil, nil}
 	if cli.Run(context.Background(), p) != cli.ExitSuccess {

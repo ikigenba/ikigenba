@@ -25,6 +25,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns"
 	"github.com/ikigenba/ikigenba/campaigns/internal/calls"
 	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
+	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
@@ -69,7 +70,7 @@ func fixture(t *testing.T) (web.Config, *telemetry.Capture, *events.Capture) {
 	t.Cleanup(func() { em.Shutdown(context.Background()); w.Shutdown(context.Background(), "test") })
 	return web.Config{Banner: func(u page.User) page.Banner {
 		return page.Banner{Email: u.Email, ProfileURL: u.ProfileURL, LogoutURL: u.LogoutURL}
-	}, MCP: mcp.NewServer(mcp.ServerConfig{Name: pages.ServiceName, Telemetry: w}), Store: store.New(d, store.Config{Now: now, Rand: rnd}), Telemetry: w, Events: em, Settings: settings.Defaults(), Unknown: links.NewLimiter(now), Pages: checks.New(&http.Client{Transport: site{}}, settings.Defaults().DefaultDestination)}, tc, ec
+	}, MCP: mcp.NewServer(mcp.ServerConfig{Name: pages.ServiceName, Telemetry: w}), Store: store.New(d, store.Config{Now: now, Rand: rnd}), Telemetry: w, Events: em, Settings: settings.Defaults(), Unknown: links.NewLimiter(now), Pages: checks.New(&http.Client{Transport: site{}}, settings.Defaults().DefaultDestination), Email: email.New(email.Config{Now: now})}, tc, ec
 }
 func request(h http.Handler, method, path, user string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://campaigns.test"+path, nil)
@@ -198,6 +199,7 @@ type kept struct {
 	Visits  [][]store.Visit
 	Calls   [][]store.Call
 	Unknown []store.UnknownCode
+	Listed  []store.Unsubscribed
 	Trail   []telemetry.Event
 	Bus     []telemetry.Attrs
 }
@@ -229,6 +231,9 @@ func (s *side) kept(t *testing.T) kept {
 		t.Fatal(e)
 	}
 	k.Unknown = unknown
+	if k.Listed, e = s.cfg.Store.ListUnsubscribed(ctx, "", "", 1000); e != nil {
+		t.Fatal(e)
+	}
 	for _, event := range s.trail.Events() {
 		if event.Name != "request.started" && event.Name != "request.finished" {
 			k.Trail = append(k.Trail, event)
@@ -269,12 +274,12 @@ func identities() []http.Header {
 	}
 }
 
-// R-UZIV-ZYOQ R-V1YO-RI64
+// R-J2LN-XOR6 R-V1YO-RI64
 func TestGuestTrackingDispatch(t *testing.T) {
 	a, b := newSide(t), newSide(t)
 	// By position, so that a field out of place does not compile.
 	c := a.cfg
-	a.cfg = web.Config{c.Banner, c.MCP, c.ServicesPath, c.Store, c.Telemetry, c.Events, c.Candidates, c.Artifacts, c.Settings, c.Unknown, c.Pages}
+	a.cfg = web.Config{c.Banner, c.MCP, c.ServicesPath, c.Store, c.Telemetry, c.Events, c.Candidates, c.Artifacts, c.Settings, c.Unknown, c.Pages, c.Email}
 	token, code := a.piece.Token, a.ids[0].Code
 	if token != b.piece.Token || code != b.ids[0].Code {
 		t.Fatal("the sides differ")
@@ -330,6 +335,9 @@ func TestVisitorDispatch(t *testing.T) {
 			for _, body := range []string{`{"code":"` + token + `","referrer":"https://referrer.test/"}`, `{"code":"` + strings.ToUpper(code) + `"}`, `{"code":"unknown"}`, "{", ""} {
 				requests = append(requests, told{method, "/visitor/visit", body, headers})
 			}
+			for _, body := range []string{`{"address":"mgreenly+one@gmail.com"}`, `{"address":"mgreenly"}`, "{"} {
+				requests = append(requests, told{method, "/visitor/unsubscribe", body, headers})
+			}
 			for _, path := range []string{"/visitor/", "/visitor/visit/", "/visitor/other", "/visitor/%76isit", "/visitor/t/" + token} {
 				requests = append(requests, told{method, path, `{"code":"` + token + `"}`, headers})
 			}
@@ -351,6 +359,9 @@ func TestVisitorDispatch(t *testing.T) {
 	left := compare(t, a, b, direct, requests)
 	if len(left.Visits[0]) != 6 || len(left.Visits[1]) != 3 {
 		t.Fatalf("visits %+v", left.Visits)
+	}
+	if len(left.Listed) != 1 || left.Listed[0].Address != "mgreenly+one@gmail.com" {
+		t.Fatalf("listed %+v", left.Listed)
 	}
 	flooded := 0
 	for _, u := range left.Unknown {

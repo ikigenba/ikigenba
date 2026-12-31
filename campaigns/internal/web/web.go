@@ -16,6 +16,7 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/campaigns/internal/calls"
 	"github.com/ikigenba/ikigenba/campaigns/internal/checks"
+	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
@@ -36,13 +37,14 @@ type Config struct {
 	Settings     settings.Settings
 	Unknown      *links.Limiter
 	Pages        *checks.Checker
+	Email        *email.Sender
 }
 
 type addressKey struct{}
 
 // Handler builds the service's routes, registering its tools once.
 func Handler(cfg Config) http.Handler {
-	tools.Register(cfg.MCP, tools.Config{Store: cfg.Store, Telemetry: cfg.Telemetry, Events: cfg.Events, Candidates: cfg.Candidates, Artifacts: cfg.Artifacts, LinkPrefix: cfg.Settings.LinkPrefix, DefaultDestination: cfg.Settings.DefaultDestination, Pages: cfg.Pages})
+	tools.Register(cfg.MCP, tools.Config{Store: cfg.Store, Telemetry: cfg.Telemetry, Events: cfg.Events, Candidates: cfg.Candidates, Artifacts: cfg.Artifacts, LinkPrefix: cfg.Settings.LinkPrefix, DefaultDestination: cfg.Settings.DefaultDestination, Pages: cfg.Pages, Email: cfg.Email})
 	ps, err := pages.Load()
 	if err != nil {
 		panic(err)
@@ -82,7 +84,7 @@ func Handler(cfg Config) http.Handler {
 // never gets there however it was written.
 func recordedPath(path string) string {
 	switch path {
-	case "/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/calls", "/tracking":
+	case "/", "/about", "/tools", "/mcp", "/events", "/declarations", "/visitor/visit", "/visitor/unsubscribe", "/calls", "/tracking":
 		return path
 	}
 	switch {

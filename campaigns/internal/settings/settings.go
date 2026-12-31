@@ -6,6 +6,9 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/ikigenba/ikigenba/campaigns/internal/email"
+	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
 // WantSeconds describes accepted drain values.
@@ -14,10 +17,19 @@ const WantSeconds string = "a positive whole number of seconds"
 // WantURL describes accepted address values.
 const WantURL string = "an absolute http or https URL with a host and printable ASCII without spaces"
 
+// WantKey describes the accepted Google key.
+const WantKey string = "a service account's key: a JSON object with client_email, private_key_id and private_key, an RSA key of at least 2048 bits"
+
+// WantEmail describes the accepted account.
+const WantEmail string = "an email address"
+
+// Hidden stands in a refusal for the value of the Google key.
+const Hidden = "[secret]"
+
 // Settings holds the service's startup configuration.
 type Settings struct {
-	DrainSeconds                   int64
-	DefaultDestination, LinkPrefix string
+	DrainSeconds                                                              int64
+	DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, UnsubscribePage string
 }
 
 // Error identifies the first invalid setting.
@@ -27,7 +39,7 @@ func (e *Error) Error() string { return e.Name + " is '" + e.Value + "', not " +
 
 // Defaults returns the settings used when variables are absent or empty.
 func Defaults() Settings {
-	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t="}
+	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t=", "", "mike@michaelgreenly.dev", "https://michaelgreenly.dev/unsubscribe/"}
 }
 
 // Read validates settings in their declared order.
@@ -52,16 +64,24 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 	for _, item := range []struct {
 		name  string
 		field *string
+		valid func(string) bool
+		want  string
 	}{
-		{"CAMPAIGNS_DEFAULT_DESTINATION", &s.DefaultDestination},
-		{"CAMPAIGNS_LINK_PREFIX", &s.LinkPrefix},
+		{"CAMPAIGNS_DEFAULT_DESTINATION", &s.DefaultDestination, validURL, WantURL},
+		{"CAMPAIGNS_LINK_PREFIX", &s.LinkPrefix, validURL, WantURL},
+		{"CAMPAIGNS_GOOGLE_KEY", &s.GoogleKey, email.ValidKey, WantKey},
+		{"CAMPAIGNS_GOOGLE_ACCOUNT", &s.GoogleAccount, store.ValidAddress, WantEmail},
+		{"CAMPAIGNS_UNSUBSCRIBE_PAGE", &s.UnsubscribePage, validURL, WantURL},
 	} {
 		v, ok := lookup(item.name)
 		if !ok || v == "" {
 			continue
 		}
-		if !validURL(v) {
-			return Settings{}, &Error{item.name, v, WantURL}
+		if !item.valid(v) {
+			if item.field == &s.GoogleKey {
+				v = Hidden
+			}
+			return Settings{}, &Error{item.name, v, item.want}
 		}
 		*item.field = v
 	}
