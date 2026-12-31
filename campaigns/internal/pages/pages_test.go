@@ -139,7 +139,7 @@ func TestConstants(t *testing.T) {
 	}
 }
 
-// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-J7H9-GRPY R-W6KG-1CGK
+// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-W6KG-1CGK
 func TestEmbeddedTemplatesAndData(t *testing.T) {
 	t.Chdir(t.TempDir())
 	set, err := Load()
