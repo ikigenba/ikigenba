@@ -1434,3 +1434,153 @@ func TestMailFinishedAndWorkFailed(t *testing.T) {
 		})
 	}
 }
+
+func TestEventsBlockHours(t *testing.T) {
+	// R-Z78E-WKKO
+	w := newWorld(t)
+	at := func(h, m int) time.Time { return time.Date(2027, 1, 7, h, m, 0, 0, chicago()) }
+	nine, ten, eleven := at(9, 0), at(10, 0), at(11, 0)
+	w.open(nine, ten, eleven)
+	w.start()
+	wantBlocked := func(what string, want ...time.Time) {
+		t.Helper()
+		for _, h := range []time.Time{nine, ten, eleven} {
+			state := calls.Open
+			if slices.Contains(want, h) {
+				state = calls.Blocked
+			}
+			wantEqual(t, what+" at "+h.Format(time.Kitchen), w.state(h), state)
+		}
+	}
+	for what, c := range map[string]struct {
+		from, to time.Time
+		want     []time.Time
+	}{
+		"an event 10:00 to 11:00":   {ten, eleven, []time.Time{ten}},
+		"an event 10:30 to 10:45":   {at(10, 30), at(10, 45), []time.Time{ten}},
+		"an event 9:59 to 11:01":    {at(9, 59), at(11, 1), []time.Time{nine, ten, eleven}},
+		"an event 10:59 to 11:00":   {at(10, 59), eleven, []time.Time{ten}},
+		"an event all over the day": {at(0, 0), at(23, 0), []time.Time{nine, ten, eleven}},
+	} {
+		w.google.put("theirs", c.from, c.to)
+		w.pass()
+		wantBlocked(what, c.want...)
+		w.google.remove("theirs")
+		wantBlocked(what+", before a pass finds it gone", c.want...)
+		w.pass()
+		wantBlocked(what + ", once it is gone")
+	}
+
+	call := w.scheduled(hourAfter(24), "eve@example.com")
+	w.google.move(call.ID, ten)
+	w.pass()
+	wantBlocked("a call's own event, moved there")
+
+	// Once the call has begun, its event counts as any other.
+	w.open(hourAfter(120))
+	w.clock.set(call.Start)
+	w.pass()
+	wantEqual(t, "a later hour", w.state(hourAfter(120)), calls.Open)
+	w.google.move(call.ID, hourAfter(120))
+	w.pass()
+	wantEqual(t, "a later hour the event of a call that has begun was moved to", w.state(hourAfter(120)), calls.Blocked)
+}
+
+func TestGoogle(t *testing.T) {
+	// R-E934-7RRF
+	// visit has a visitor ask for an hour that is blocked, so that it makes one
+	// calendar contact and nothing else.
+	visit := func(w *world) {
+		w.t.Helper()
+		if _, err := w.request(thursday, "dana@example.com", ""); err == nil {
+			w.t.Error("a blocked hour was held")
+		}
+	}
+	blocked := func(t *testing.T) *world {
+		w := newWorld(t)
+		w.open(thursday)
+		w.google.put("theirs", thursday, thursday.Add(time.Hour))
+		return w
+	}
+	t.Run("before a pass has read the calendar", func(t *testing.T) {
+		w := blocked(t)
+		w.wantGoogle("before any contact", calls.GoogleUnknown)
+		visit(w)
+		w.wantGoogle("after a contact", calls.GoogleUnknown)
+		w.google.fail(opList, 503)
+		visit(w)
+		w.wantGoogle("after one that failed", calls.GoogleUnavailable)
+		w.google.refuse(opList, 401, "authError")
+		visit(w)
+		w.wantDenied("after one refused", opList, 401, "authError")
+	})
+	t.Run("the calendar", func(t *testing.T) {
+		w := blocked(t)
+		w.start()
+		w.wantGoogle("after a pass", calls.GoogleWorking)
+		w.clock.advance(calls.Fresh - time.Second)
+		w.wantGoogle("just before the reading is stale", calls.GoogleWorking)
+		w.clock.advance(time.Second)
+		w.wantGoogle("once it is", calls.GoogleUnavailable)
+		w.pass()
+		w.wantGoogle("after another pass", calls.GoogleWorking)
+		w.google.fail(opList, 500)
+		w.pass()
+		w.wantGoogle("while the list fails", calls.GoogleUnavailable)
+		w.google.refuse(opToken, 400, "invalid_grant")
+		w.google.fail(opList, 401) // which has the token thrown away
+		w.pass()
+		w.pass()
+		w.wantDenied("while a token is refused", opToken, 400, "invalid_grant")
+		w.google.on(opToken, nil)
+		w.google.on(opList, nil)
+		w.pass()
+		w.wantGoogle("once it answers", calls.GoogleWorking)
+	})
+	t.Run("Gmail", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		w.held(thursday, "dana@example.com")
+		w.google.refuse(opSend, 403, "accessNotConfigured")
+		w.pass()
+		w.wantDenied("while Gmail refuses", opSend, 403, "accessNotConfigured")
+		w.google.fail(opList, 500)
+		w.pass()
+		w.wantDenied("with the calendar out", opSend, 403, "accessNotConfigured")
+		w.google.on(opList, nil)
+		w.google.on(opSend, nil)
+		w.pass()
+		w.wantGoogle("once Gmail takes an email", calls.GoogleWorking)
+	})
+	t.Run("what concerns one email or event alone", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		for n, status := range []int{400, 503} {
+			w.held(hourAfter(n), []string{"a@example.com", "b@example.com"}[n])
+			w.google.fail(opSend, status)
+			w.pass()
+			w.wantGoogle("after an email that failed", calls.GoogleWorking)
+		}
+		w.google.on(opSend, nil)
+		b := w.held(hourAfter(2), "c@example.com")
+		w.google.fail(opInsert, 400)
+		_, _ = w.engine.Confirm(t.Context(), b.Link)
+		w.wantGoogle("after an event was not taken", calls.GoogleWorking)
+		w.google.on(opInsert, nil)
+		w.linkless(b)
+		w.wantGoogle("after an event got no link", calls.GoogleWorking)
+		w.google.remove(b.ID)
+		_, _ = w.engine.Confirm(t.Context(), b.Link)
+		w.wantGoogle("after an event was gone", calls.GoogleWorking)
+		call := w.scheduled(hourAfter(3), "d@example.com")
+		w.google.remove(call.ID)
+		w.google.fail(opGet, 400)
+		w.pass()
+		w.wantGoogle("after no answer about an event", calls.GoogleWorking)
+		w.google.fail(opDelete, 400)
+		_, err := w.engine.CancelCall(t.Context(), call.ID)
+		w.must(err)
+		w.pass()
+		w.wantGoogle("after a removal failed", calls.GoogleWorking)
+	})
+}

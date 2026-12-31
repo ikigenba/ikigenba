@@ -46,6 +46,10 @@ const (
 	token    = "made-up-access-token-of-some-length"
 	patience = 20 * time.Second
 	notice   = 2 // in days
+	client   = "192.0.2.1"
+
+	// standingCode tells the owner's standing link, however it is spelled.
+	standingCode = "abc-defg-hij"
 )
 
 // The operations of the fake Google, as its log and a refusal name them.
@@ -241,11 +245,6 @@ func (g *fakeGoogle) made(id string) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.links[id])
-}
-
-// conference is what an event tells of one with that status and entry points.
-func conference(status string, points ...event) event {
-	return event{"conferenceData": event{"createRequest": event{"status": event{"statusCode": status}}, "entryPoints": points}}
 }
 
 // free marks an event as one that takes no time.
@@ -1039,16 +1038,6 @@ func texts(t *testing.T, raw string) string {
 	}
 }
 
-// putOff has the email due now wait for its next attempt, none of the engine's
-// doing.
-func (w *world) putOff() {
-	w.t.Helper()
-	m, due, err := w.store.NextMail(w.t.Context())
-	w.must(err)
-	wantEqual(w.t, "an email is due", due, true)
-	w.must(w.store.MailFailed(w.t.Context(), m, false))
-}
-
 func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {
 	w.t.Helper()
 	got := []telemetry.Attrs{}
@@ -1058,6 +1047,31 @@ func (w *world) wantRecorded(name string, want ...telemetry.Attrs) {
 	if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
 		w.t.Errorf("%s events %v, want %v", name, got, want)
 	}
+}
+
+func parse(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at.UTC()
+}
+
+// together runs n calls started at the same moment and returns their errors.
+func together(n int, call func(i int) error) []error {
+	errs := make([]error, n)
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-begin
+			errs[i] = call(i)
+		})
+	}
+	close(begin)
+	wg.Wait()
+	return errs
 }
 
 func wantErr(t *testing.T, got, want error) {
