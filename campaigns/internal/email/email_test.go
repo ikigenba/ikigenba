@@ -160,7 +160,6 @@ func sent(t *testing.T, g *google) []byte {
 	return message
 }
 
-// R-6A1N-MRKS
 func TestExports(t *testing.T) {
 	t.Parallel()
 	_ = struct {
