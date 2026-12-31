@@ -411,8 +411,15 @@ func (c waitingContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// R-KAI1-PFG6
-func TestSendEmailAtOnceWhenThePieceCannotBeMarked(t *testing.T) {
+// R-KAI1-PFG6 R-SZJB-VZ3F
+func TestSendEmailAtOnceWhenThePieceIsNotMarked(t *testing.T) {
+	t.Run("the piece cannot be marked", func(t *testing.T) { atOnceUnmarked(t, 0, true) })
+	t.Run("the answer is lost", func(t *testing.T) { atOnceUnmarked(t, http.StatusGatewayTimeout, false) })
+}
+
+// atOnceUnmarked makes calls at once while the first's send is answered with status.
+func atOnceUnmarked(t *testing.T, status int, unmarkable bool) {
+	t.Helper()
 	f := setup(t)
 	piece, other := f.emailPiece(), f.emailPiece()
 	alter := func(statement string) {
@@ -421,7 +428,9 @@ func TestSendEmailAtOnceWhenThePieceCannotBeMarked(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	alter("CREATE TRIGGER unmarkable BEFORE UPDATE ON pieces WHEN OLD.id='" + piece.ID + "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+	if unmarkable {
+		alter("CREATE TRIGGER unmarkable BEFORE UPDATE ON pieces WHEN OLD.id='" + piece.ID + "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+	}
 	// The handler is called itself, since only its own wait shows that a call has come.
 	h := newHandlers(f.cfg)
 	begin := func(id string) (<-chan struct{}, <-chan error) {
@@ -434,7 +443,7 @@ func TestSendEmailAtOnceWhenThePieceCannotBeMarked(t *testing.T) {
 		return waits, done
 	}
 	sending, release := make(chan struct{}), make(chan struct{})
-	f.google.answer(0, 0, func() { close(sending); <-release })
+	f.google.answer(0, status, func() { close(sending); <-release })
 	_, first := begin(piece.ID)
 	<-sending
 	f.google.answer(0, 0, nil)
@@ -453,10 +462,11 @@ func TestSendEmailAtOnceWhenThePieceCannotBeMarked(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, mails := f.google.take()
+	// One for the piece and one for the other.
 	equal(t, len(mails), 2)
 
 	// One that comes afterwards may send.
-	alter("DROP TRIGGER unmarkable")
+	alter("DROP TRIGGER IF EXISTS unmarkable")
 	_, later := begin(piece.ID)
 	if e := <-later; e != nil {
 		t.Fatal(e)

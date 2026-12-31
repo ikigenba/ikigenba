@@ -38,9 +38,9 @@ type UnsubscribedList struct {
 	Next         *string               `json:"next" description:"Present when more entries follow; pass it back as page to get them."`
 }
 
-// unmarked is a piece whose email Google took and that could not be marked. The
-// latest is still blank: a call holds the one it came at, and those filled in
-// from there on happened while it waited.
+// unmarked is a piece whose email Google took, or may have taken, and that was
+// not marked. The latest is still blank: a call holds the one it came at, and
+// those filled in from there on happened while it waited.
 type unmarked struct {
 	piece string
 	next  *unmarked
@@ -79,19 +79,27 @@ func (h handlers) sendEmail(ctx context.Context, c identity.Caller, in SendEmail
 	}
 	// A caller that goes away now must not lose what became of the email.
 	ctx = context.WithoutCancel(ctx)
-	if e = h.Email.Send(ctx, email.Message{To: to, Subject: in.Subject, Body: in.Body}); e != nil {
+	if e = h.Email.Send(ctx, email.Message{To: to, Subject: in.Subject, Body: in.Body}); errors.Is(e, email.ErrMaybeSent) {
+		return PieceChange{}, h.maybeSent(came, in.Piece)
+	} else if e != nil {
 		return PieceChange{}, sendError(e)
 	}
 	p, ch, e := h.Store.PieceSent(ctx, store.PieceAction{Piece: in.Piece, UserID: c.UserID, UserEmail: c.Email})
 	if e != nil {
-		came.piece, came.next = in.Piece, &unmarked{}
-		h.latest.Store(came.next)
-		return PieceChange{}, refusal(RefusalUnavailable, RefuseMaybeSent)
+		return PieceChange{}, h.maybeSent(came, in.Piece)
 	}
 	if ch {
 		trail.PieceDelivered(ctx, h.Telemetry, h.Events, p.Campaign, p.Candidate, p.ID, p.Channel, p.How)
 	}
 	return PieceChange{record(p), ch}, nil
+}
+
+// maybeSent fills in the latest unmarked piece, so that the calls waiting for it
+// send nothing, and refuses the call whose email it was.
+func (h handlers) maybeSent(latest *unmarked, piece string) error {
+	latest.piece, latest.next = piece, &unmarked{}
+	h.latest.Store(latest.next)
+	return refusal(RefusalUnavailable, RefuseMaybeSent)
 }
 
 // sendable refuses a piece no email may be sent for.
@@ -125,10 +133,8 @@ func sendError(err error) error {
 		return refusal(RefusalUnavailable, RefuseDenied)
 	case errors.Is(err, email.ErrRefused):
 		return refusal(RefusalInvalid, RefuseEmail)
-	case errors.Is(err, email.ErrUnavailable):
-		return refusal(RefusalUnavailable, RefuseGoogle)
 	default:
-		return refusal(RefusalUnavailable, RefuseMaybeSent)
+		return refusal(RefusalUnavailable, RefuseGoogle)
 	}
 }
 
