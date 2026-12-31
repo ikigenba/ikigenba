@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	mathrand "math/rand/v2"
@@ -23,14 +24,17 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
+	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -75,6 +79,7 @@ type fixture struct {
 	engine   *calls.Engine
 	settings settings.Settings
 	handler  http.Handler
+	trail    *telemetry.Writer
 	tick     chan time.Time
 	passed   chan struct{}
 }
@@ -104,15 +109,15 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 	}
 	t.Cleanup(func() { _ = f.db.Close() })
 	f.store = store.New(f.db, store.Config{Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), Notice: f.settings.Notice(), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
-	writer := telemetry.New(telemetry.Config{Service: "scheduler", Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
-	t.Cleanup(func() { writer.Shutdown(context.Background(), "test") })
+	f.trail = telemetry.New(telemetry.Config{Service: "scheduler", Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
+	t.Cleanup(func() { f.trail.Shutdown(context.Background(), "test") })
 	f.engine = calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
+			Account: account, Telemetry: f.trail, Now: f.now, After: atOnce,
 		}),
-		Settings: f.settings, Telemetry: writer, Now: f.now,
+		Settings: f.settings, Telemetry: f.trail, Now: f.now,
 		After: func(d time.Duration) <-chan time.Time {
 			if d == calls.StartingEvery {
 				return nil
@@ -123,6 +128,16 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 	})
 	f.handler = visitor.New(visitor.Config{Calls: f.engine, Settings: f.settings, Now: f.now})
 	return f
+}
+
+// everything is the handler of the whole scheduler, the pages and the tools
+// with the calls.
+func (f *fixture) everything() http.Handler {
+	return web.Handler(web.Config{
+		MCP:     mcp.NewServer(mcp.ServerConfig{Name: pages.ServiceName, Version: "test", Telemetry: f.trail}),
+		Pages:   pages.New(pages.Config{Calls: f.engine, Settings: f.settings, Now: f.now}),
+		Visitor: f.handler, Calls: f.engine, Settings: f.settings, Telemetry: f.trail, Now: f.now,
+	})
 }
 
 // atOnce is a timer that is over as soon as it is set, for the wait for a Meet
@@ -326,8 +341,7 @@ func (f *fixture) want(w *httptest.ResponseRecorder, state string, members data)
 type slots map[string][]data
 
 var (
-	wholeWeek = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
-	workdays  = wholeWeek[:5]
+	workdays  = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"}
 	firstWeek = [][]string{{"January 4", "January 5", "January 6", "January 7", "January 8"}}
 )
 
@@ -386,6 +400,7 @@ func secret(value string) data { return data{"secret": value} }
 type event struct {
 	start, end    time.Time
 	request, link string
+	deleted       bool // by the owner, which Google tells by its status
 }
 
 // confer gives the event the conference a request asks for, unless it is the
@@ -400,7 +415,11 @@ func (e event) confer(request string) event {
 // shown is the event as the calendar answers it.
 func (e event) shown(id string) map[string]any {
 	at := func(moment time.Time) map[string]any { return map[string]any{"dateTime": moment.Format(time.RFC3339)} }
-	return map[string]any{"id": id, "status": "confirmed", "start": at(e.start), "end": at(e.end), "hangoutLink": e.link}
+	status := "confirmed"
+	if e.deleted {
+		status = "cancelled"
+	}
+	return map[string]any{"id": id, "status": status, "start": at(e.start), "end": at(e.end), "hangoutLink": e.link}
 }
 
 // private is the key every test signs with, made by the run.
@@ -437,8 +456,20 @@ type fakeGoogle struct {
 	mu       sync.Mutex
 	events   map[string]event
 	contacts int
-	mailed   int // the emails taken
-	failing  int // the status every request is answered with, unless 0
+	mailed   int  // the emails taken
+	failing  int  // the status every request is answered with, unless 0
+	unmailed bool // Gmail refuses the scheduler
+	linkless bool // no Meet link is made
+}
+
+// noAnswer is the status of a request that gets none.
+const noAnswer = -1
+
+// rig changes how it answers from now on.
+func (g *fakeGoogle) rig(change func(g *fakeGoogle)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	change(g)
 }
 
 func (g *fakeGoogle) count() int {
@@ -459,19 +490,8 @@ func (g *fakeGoogle) add(id string, start, end time.Time) {
 	g.events[id] = event{start: start, end: end}
 }
 
-func (g *fakeGoogle) has(id string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, ok := g.events[id]
-	return ok
-}
-
 // fail has every request answered with status, until it is told 0.
-func (g *fakeGoogle) fail(status int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.failing = status
-}
+func (g *fakeGoogle) fail(status int) { g.rig(func(g *fakeGoogle) { g.failing = status }) }
 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	var sent struct {
@@ -501,17 +521,19 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	request := sent.ConferenceData.CreateRequest.RequestID
-	if r.URL.Query().Get("conferenceDataVersion") != "1" {
-		request = ""
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.contacts++
+	if g.linkless || r.URL.Query().Get("conferenceDataVersion") != "1" {
+		request = ""
+	}
 	status, answer := http.StatusOK, any(map[string]any{})
 	const events = "/calendar/v3/calendars/primary/events"
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
 	standing, exists := g.events[id]
 	switch {
+	case g.failing == noAnswer:
+		return nil, errors.New("no answer")
 	case g.failing != 0:
 		status = g.failing
 	case forToken && signed(body):
@@ -520,6 +542,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = http.StatusBadRequest
 	case r.Header.Get("Authorization") != "Bearer "+token:
 		status = http.StatusUnauthorized
+	case r.URL.Path == "/gmail/v1/users/me/messages/send" && g.unmailed:
+		status = http.StatusForbidden
 	case r.URL.Path == "/gmail/v1/users/me/messages/send":
 		g.mailed++
 	case r.URL.Path == events && r.Method == http.MethodGet:

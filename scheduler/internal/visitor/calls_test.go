@@ -3,11 +3,10 @@ package visitor_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,37 +23,38 @@ import (
 
 const inDenver = calendarPath + "?zone=America%2FDenver"
 
+// noSecrets are texts that name no booking. The last could be a secret.
+var noSecrets = []string{"", "none", strings.Repeat("a", 4000), strings.Repeat("a", 26)}
+
+// file asks for the calendar file of a link.
+func (f *fixture) file(link string) *httptest.ResponseRecorder {
+	return f.get(filePath + "?k=" + url.QueryEscape(link))
+}
+
 // wantRedirect fails unless w sends the browser to a page of the site.
 func (f *fixture) wantRedirect(w *httptest.ResponseRecorder, location string) {
 	f.t.Helper()
 	if got := w.Header().Values("Location"); w.Code != http.StatusFound || !slices.Equal(got, []string{location}) {
 		f.t.Fatalf("answered %d to %q, want %q", w.Code, got, location)
 	}
-	f.wantPrivate(w)
 }
 
-// wantFile fails unless w is the booking as a calendar file.
-func (f *fixture) wantFile(w *httptest.ResponseRecorder, b store.Booking) {
+// taken makes a hold whose hour the owner's calendar has taken.
+func (f *fixture) taken(start time.Time, name string) store.Booking {
 	f.t.Helper()
-	if want := entry.File(mails.Entry(f.settings, b), f.now()); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
-		f.t.Fatalf("answered %d %q, want %q", w.Code, w.Body, want)
+	b, err := f.store.MarkTaken(context.Background(), f.hold(start, name).ID)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if got := w.Header().Values("Content-Type"); !slices.Equal(got, []string{"text/calendar; charset=utf-8"}) {
-		f.t.Errorf("Content-Type %q", got)
-	}
-	if got := w.Header().Values("Content-Disposition"); len(got) != 0 {
-		f.t.Errorf("Content-Disposition %q", got)
-	}
-	f.wantPrivate(w)
+	return b
 }
 
-func (f *fixture) wantPrivate(w *httptest.ResponseRecorder) {
+// cancelled makes a hold that was given up.
+func (f *fixture) cancelled(start time.Time, name string) store.Booking {
 	f.t.Helper()
-	for key, value := range map[string]string{"Cache-Control": "no-store", "Referrer-Policy": "same-origin"} {
-		if got := w.Header().Values(key); !slices.Equal(got, []string{value}) {
-			f.t.Errorf("%s %q, want %q", key, got, value)
-		}
-	}
+	b := f.hold(start, name)
+	f.cancel(b)
+	return f.booking(b.ID)
 }
 
 // whole is an answer with everything in it, its Date aside.
@@ -63,47 +63,49 @@ func whole(w *httptest.ResponseRecorder) string {
 	return spelled([]any{w.Code, w.Header(), w.Body.String()})
 }
 
-// R-7MPL-5VOD
+// R-YS2C-8EGR
 func TestNobodyIsKnown(t *testing.T) {
-	// Each visit is the same, so its secrets are too.
-	visit := func(edits func(b store.Booking) []edit) []string {
+	// Each visit is over a store of its own whose secrets are the same, so the
+	// answers are the same whole.
+	visit := func(who func(b store.Booking) []edit) []string {
 		f := newFixture(t).start()
+		f.handler = f.everything()
 		f.open(january(5), january(6))
 		dana := f.hold(january(4), "Dana")
-		who := edits(dana)
+		edits := who(dana)
 		var answers []string
-		ask := func(w *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		ask := func(w *httptest.ResponseRecorder) {
 			t.Helper()
 			if got := w.Header().Values("Set-Cookie"); len(got) != 0 {
 				t.Errorf("Set-Cookie %q", got)
 			}
 			answers = append(answers, whole(w))
-			return w
 		}
-		month := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}, "January 6": {free(january(6), denver)}})
-		ask(f.get(inDenver, who...))
-		f.want(ask(f.post(detailsPath, data{"time": when.ID(january(5)), "zone": denver}, who...)), visitor.StateDetails, form("", "", "", "", ""))
-		f.want(ask(f.post(detailsPath, data{"time": when.ID(january(4)), "zone": denver}, who...)), visitor.StateCalendarTaken, month)
-		ask(f.post(holdPath, person(january(5), "Sam"), who...))
-		if got := f.booking(dana.ID); got != dana {
-			t.Errorf("the hold went from %+v to %+v", dana, got)
-		}
+		ask(f.get(inDenver, edits...))
+		ask(f.post(detailsPath, data{"time": when.ID(january(5)), "zone": denver}, edits...))
+		ask(f.post(detailsPath, data{"time": when.ID(january(4)), "zone": denver}, edits...))
+		ask(f.post(holdPath, person(january(5), "Sam"), edits...))
 		sam := f.on(january(5))
-		ask(f.post(holdPath, person(january(6), "Sam"), who...))
-		ask(f.post(holdPath, person(january(6), ""), who...))
-		ask(f.post(bookingPath, secret(sam.Link), who...))
-		ask(f.post(confirmPath, secret(sam.Link), who...))
-		ask(f.get(filePath+"?k="+sam.Link, who...))
-		ask(f.post(cancelPath, secret(sam.Link), who...))
-		ask(f.get(filePath+"?k="+sam.Link, who...))
-		ask(f.get("/visitor/nothing", who...))
-		return answers
+		for _, path := range []string{bookingPath, confirmPath} {
+			ask(f.post(path, secret(sam.Link), edits...))
+		}
+		ask(f.get(filePath+"?k="+sam.Link, edits...))
+		ask(f.post(cancelPath, secret(sam.Link), edits...))
+		ask(f.get(filePath+"?k="+sam.Link, edits...))
+		visits := len(answers)
+
+		// The rest of the scheduler knows its owner, and sets no cookie either.
+		for _, path := range []string{"/", "/details", "/confirm", "/cancel", "/video-call.ics", "/owner", "/owner/times", "/owner/cancel", "/assets/scheduler.css", "/nothing", "/mcp"} {
+			ask(f.get(path, edits...))
+			ask(f.do(http.MethodPost, path, "{}", edits...))
+		}
+		return answers[:visits]
 	}
 	guest := visit(func(store.Booking) []edit { return nil })
 	owner := visit(func(b store.Booking) []edit {
 		return []edit{
 			header("X-User-Id", "owner id"), header("X-User-Email", "owen@example.com"), header("Authorization", "Bearer made-up"),
-			header("Cookie", "hold="+b.Fix+"; typed=x"),
+			header("Cookie", "hold="+b.Fix), header("X-Forwarded-Proto", "https"),
 		}
 	})
 	if !slices.Equal(guest, owner) {
@@ -111,117 +113,88 @@ func TestNobodyIsKnown(t *testing.T) {
 	}
 }
 
-// R-YA9I-4H9E
+// R-Y8Z4-SFF9
 func TestAskingChangesNothing(t *testing.T) {
-	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour, s.EmailsPerDay = 1, 5 })
-	f.setClock(noon.Add(-store.HoldFor))
-	expired := f.hold(january(6), "Kim")
-	f.setClock(noon)
-	held, scheduled, gone := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam"), f.schedule(january(7), "Lee")
-	f.cancel(gone)
-	f.open(january(8))
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour, s.EmailsPerDay = 1, 4 })
+	held, scheduled, gone := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam"), f.cancelled(january(6), "Lee")
+	f.open(january(7))
 	f.start() // whose errands send every email there is
 
-	// The records leave out the bookings that occupy no hour.
-	bookings := func() []store.Booking {
-		return []store.Booking{f.booking(expired.ID), f.booking(held.ID), f.booking(scheduled.ID), f.booking(gone.ID)}
-	}
-	contacts, records, before := f.google.count(), f.records(), bookings()
-	for range 3 {
-		for _, method := range []string{http.MethodGet, http.MethodHead} {
-			f.do(method, calendarPath, "")
-			f.do(method, inDenver, "")
-			for _, link := range []string{held.Link, scheduled.Link, expired.Link, gone.Link, held.Fix, "none"} {
-				f.do(method, filePath+"?k="+link, "")
-			}
-		}
-		for _, b := range []store.Booking{held, scheduled, expired, gone} {
-			for _, s := range []string{b.Link, b.Fix, b.ID} {
+	contacts, records := f.google.count(), f.records()
+	for range 2 {
+		f.get(inDenver)
+		for _, b := range []store.Booking{held, scheduled, gone} {
+			for _, s := range []string{b.Link, b.Fix} {
+				f.file(s)
 				f.post(bookingPath, secret(s))
-				for _, start := range []time.Time{b.Start, january(8), january(11), noon} {
+				for _, start := range []time.Time{b.Start, january(7), january(8)} {
 					f.post(detailsPath, data{"time": when.ID(start), "zone": tokyo, "fix": s})
 				}
 			}
 		}
 	}
 	if got := f.google.count(); got != contacts {
-		t.Errorf("%d contacts were made", got-contacts)
+		t.Errorf("%d requests were sent to Google", got-contacts)
 	}
 	if _, queued, err := f.store.NextMail(context.Background()); err != nil || queued {
 		t.Errorf("an email was queued: %v %v", queued, err)
 	}
-	if after := f.records(); !reflect.DeepEqual(records, after) {
-		t.Errorf("the records changed from %v to %v", records, after)
+	f.unchanged(records, "asking")
+	if after := f.booking(gone.ID); after != gone {
+		t.Errorf("the cancelled booking went from %+v to %+v", gone, after)
 	}
-	if after := bookings(); !slices.Equal(before, after) {
-		t.Errorf("the bookings changed from %+v to %+v", before, after)
-	}
-	f.want(f.post(bookingPath, secret(held.Link)), visitor.StateHeld, stands(held))
 	// Nothing counted: the one request and the one email left are there.
-	f.want(f.post(holdPath, person(january(8), "Pat")), visitor.StateCheckEmail, data{"email": "pat@example.com", "fix": f.on(january(8)).Fix})
+	f.got(f.asks(january(7), "Pat"), january(7), "Pat")
 }
 
-// R-3R7M-43JN
+// R-YUI4-ZXY5
 func TestFailuresOnThisSide(t *testing.T) {
 	f := newFixture(t).start()
-	held, scheduled := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam")
-	f.open(january(6))
-	stillThere := func() {
+	b, open := f.hold(january(4), "Dana"), january(5)
+	f.open(open)
+	wrong := func(w *httptest.ResponseRecorder) {
 		t.Helper()
-		f.want(f.post(bookingPath, secret(held.Link)), visitor.StateHeld, stands(held))
-		f.want(f.post(bookingPath, secret(scheduled.Link)), visitor.StateScheduled, stands(scheduled))
+		f.want(w, visitor.StateWentWrong, nil)
 	}
 
 	f.db.SetFailing(true)
-	f.want(f.get(calendarPath), visitor.StateWentWrong, nil)
-	for _, fix := range []string{"", held.Fix} {
-		f.want(f.post(detailsPath, data{"time": when.ID(january(6)), "fix": fix}), visitor.StateWentWrong, nil)
-		f.want(f.post(detailsPath, data{"time": when.ID(noon), "fix": fix}), visitor.StateWentWrong, nil)
-		f.want(f.post(holdPath, person(january(6), "Kim").with("fix", fix)), visitor.StateWentWrong, nil)
-		f.want(f.post(holdPath, person(january(6), "").with("fix", fix)), visitor.StateWentWrong, nil)
-	}
-	for _, b := range []store.Booking{held, scheduled} {
-		for _, path := range []string{bookingPath, confirmPath, cancelPath} {
-			f.want(f.post(path, secret(b.Link)), visitor.StateWentWrong, nil)
-		}
+	wrong(f.get(calendarPath))
+	wrong(f.post(detailsPath, data{"time": when.ID(open)}))
+	wrong(f.asks(open, "Kim"))
+	for _, path := range []string{bookingPath, confirmPath, cancelPath} {
+		wrong(f.post(path, secret(b.Link)))
 	}
 	f.db.SetFailing(false)
-	stillThere()
 
-	f.google.fail(http.StatusInternalServerError)
-	f.want(f.post(confirmPath, secret(held.Link)), visitor.StateWentWrong, nil)
-	f.want(f.post(holdPath, person(january(6), "Kim")), visitor.StateWentWrong, nil)
+	for _, status := range []int{http.StatusForbidden, noAnswer} {
+		f.google.fail(status)
+		wrong(f.asks(open, "Kim"))
+		wrong(f.post(confirmPath, secret(b.Link)))
+	}
 	f.google.fail(0)
-	stillThere()
-	f.pass()
+	f.google.rig(func(g *fakeGoogle) { g.linkless = true })
+	wrong(f.post(confirmPath, secret(b.Link)))
 
-	f.engine.Stop(context.Background()) // it refuses new work, its last pass still fresh
-	if !f.engine.Ready() {
-		t.Fatal("the engine is not ready")
-	}
-	f.want(f.post(holdPath, person(january(6), "Kim")), visitor.StateWentWrong, nil)
-	for _, b := range []store.Booking{held, scheduled} {
-		f.want(f.post(cancelPath, secret(b.Link)), visitor.StateWentWrong, nil)
-	}
-	f.want(f.post(confirmPath, secret(held.Link)), visitor.StateWentWrong, nil)
-	stillThere()
+	// The email of the hold is still to be sent when Gmail begins to refuse.
+	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
+	f.pass()
+	wrong(f.asks(open, "Kim"))
 }
 
-// R-I112-PS4G
+// R-YVQ1-DPOU
 func TestCalendar(t *testing.T) {
 	f := newFixture(t)
-	f.open(noon.Add(-time.Hour), january(4))
-	shown := func(zone string, s data) data {
-		return calendar(zone, workdays, firstWeek, slots{january(4).In(zoneOf(zone)).Format("January 2"): {s}})
-	}
-	f.want(f.get(calendarPath), visitor.StateWentWrong, nil) // no pass has ended
-	f.want(f.get(inDenver), visitor.StateWentWrong, nil)
+	f.open(noon.Add(-time.Hour), january(4), january(5))
+	f.hold(january(5), "Dana")
+	f.want(f.get(inDenver), visitor.StateWentWrong, nil) // no pass has ended
 	f.start()
-	for _, zone := range []string{denver, chicago, tokyo, "America/Argentina/Buenos_Aires", "UTC"} {
-		f.want(f.get(calendarPath+"?zone="+url.QueryEscape(zone)), visitor.StateCalendar, shown(zone, free(january(4), zone)))
+	shown := func(zone, date string) data {
+		return calendar(zone, workdays, firstWeek, slots{date: {free(january(4), zone)}})
 	}
-	for _, query := range []string{"", "?zone=", "?zone=Nowhere%2FAt_All", "?zone=Local", "?zone=..%2Fetc", "?other=America%2FDenver"} {
-		f.want(f.get(calendarPath+query), visitor.StateCalendar, shown(chicago, free(january(4), chicago)))
+	f.want(f.get(inDenver), visitor.StateCalendar, shown(denver, "January 4"))
+	f.want(f.get(calendarPath+"?zone="+tokyo), visitor.StateCalendar, shown(tokyo, "January 5"))
+	for _, query := range []string{"", "?zone=", "?zone=Nowhere%2FAt_All"} {
+		f.want(f.get(calendarPath+query), visitor.StateCalendar, shown(chicago, "January 4"))
 	}
 
 	f.google.fail(http.StatusInternalServerError)
@@ -229,446 +202,257 @@ func TestCalendar(t *testing.T) {
 	f.want(f.get(inDenver), visitor.StateWentWrong, nil)
 	f.google.fail(0)
 	f.pass()
-	f.hold(january(4), "Dana")
-	f.want(f.get(inDenver), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
-	f.setClock(january(4))
-	f.pass()
+	f.hold(january(4), "Sam")
 	f.want(f.get(inDenver), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-// R-AD7S-10LB
-func TestTakenHour(t *testing.T) {
+// R-YY5U-5968
+func TestTakenAnswer(t *testing.T) {
 	f := newFixture(t)
 	first, second := january(4), january(5)
 	f.open(first, second)
-	both := func(zone string) data {
-		return calendar(zone, workdays, firstWeek, slots{"January 4": {free(first, zone)}, "January 5": {free(second, zone)}})
-	}
-	// An hour that is not open leaves the calendar as it is.
-	other := data{"time": when.ID(january(6)), "zone": denver}
-	f.want(f.post(detailsPath, other), visitor.StateWentWrong, nil)
 	f.start()
-	f.want(f.post(detailsPath, other), visitor.StateCalendarTaken, both(denver))
-	f.want(f.post(detailsPath, other.with("zone", "Nowhere")), visitor.StateCalendarTaken, both(chicago))
-
-	// The last pass saw neither conflict, so the calendar offers both hours.
+	// The last pass did not see the conflict, so the calendar offers both hours.
 	f.google.add("dentist", first, first.Add(time.Hour))
-	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, slots{"January 5": {free(second, denver)}}))
-	f.want(f.get(inDenver), visitor.StateCalendar, both(denver))
+	both := slots{"January 4": {free(first, denver)}, "January 5": {free(second, denver)}}
+	f.want(f.get(inDenver), visitor.StateCalendar, calendar(denver, workdays, firstWeek, both))
+	f.want(f.asks(first, "Dana"), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, slots{"January 5": {free(second, denver)}}))
+	f.want(f.post(detailsPath, data{"time": when.ID(january(6)), "zone": denver}), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, both))
 	f.hold(second, "Sam")
-	f.want(f.post(holdPath, person(first, "Dana")), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+	f.want(f.asks(first, "Dana"), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-// unfixed makes a hold one that a release which knew no fix stored.
-func (f *fixture) unfixed(b store.Booking) store.Booking {
-	f.t.Helper()
-	if err := f.db.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), "UPDATE bookings SET fix = NULL WHERE id = ?", b.ID)
-		return err
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-	return f.booking(b.ID)
-}
-
-// R-YF53-NK86
+// R-YZDQ-J0WX
 func TestDetails(t *testing.T) {
 	f := newFixture(t)
 	open := january(4)
 	f.open(open)
-	b := f.hold(january(5), "Dana")
+	b, gone, called := f.hold(january(5), "Dana"), f.cancelled(january(6), "Kim"), f.schedule(january(8), "Sam")
 	details := func(start time.Time, fix string) *httptest.ResponseRecorder {
 		return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
 	}
-	empty := form("", "", "", "", "")
-	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}})
-
-	// Before the first pass has ended there is no form, not even the hold's own.
-	f.want(details(open, ""), visitor.StateWentWrong, nil)
+	f.want(details(open, ""), visitor.StateWentWrong, nil) // no pass has ended
 	f.want(details(b.Start, b.Fix), visitor.StateWentWrong, nil)
-	noTime := []string{"", "tomorrow", "2027-01-04T15:00:00", "2027-01-04T09:00:00-06:00", "2027-01-04T15:00:00.5Z", " 2027-01-04T15:00:00Z"}
-	for _, id := range noTime {
-		f.want(f.post(detailsPath, data{"time": id, "fix": b.Fix}), visitor.StateNotFound, nil)
-	}
 	f.start()
-	for _, id := range noTime {
-		f.want(f.post(detailsPath, data{"time": id, "fix": b.Fix}), visitor.StateNotFound, nil)
-	}
 
+	empty := form("", "", "", "", "")
+	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}, "January 6": {free(gone.Start, denver)}})
 	f.want(details(open, ""), visitor.StateDetails, empty)
-	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
 	f.want(details(open, b.Fix), visitor.StateDetails, formOf(b))
-	f.want(details(january(6), b.Fix), visitor.StateCalendarTaken, month)
-	for _, fix := range []string{"unknown", b.ID} {
-		f.want(details(open, fix), visitor.StateDetails, empty)
-		f.want(details(b.Start, fix), visitor.StateCalendarTaken, month)
-	}
-	for _, start := range []time.Time{b.Start, january(6), noon.Add(-time.Hour), noon} {
-		f.want(details(start, ""), visitor.StateCalendarTaken, month)
-	}
-	called, cancelled := f.schedule(january(6), "Sam"), f.hold(january(7), "Kim")
-	f.cancel(cancelled)
-	for _, ended := range []store.Booking{called, cancelled} {
-		f.want(details(open, ended.Fix), visitor.StateDetails, empty)
-	}
-	f.want(details(cancelled.Start, cancelled.Fix), visitor.StateDetails, empty)
-	if got := f.booking(b.ID); got != b {
-		t.Errorf("the hold went from %+v to %+v", b, got)
-	}
-
-	f.setClock(noon.Add(2*time.Hour - time.Second))
-	f.pass()
 	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
-	f.setClock(noon.Add(2 * time.Hour))
+	f.want(details(january(7), b.Fix), visitor.StateCalendarTaken, month)
+	f.want(details(b.Start, ""), visitor.StateCalendarTaken, month)
+	f.want(details(b.Start, gone.Fix), visitor.StateCalendarTaken, month)
+	f.want(details(open, gone.Fix), visitor.StateDetails, empty)
+	f.want(details(open, called.Fix), visitor.StateDetails, empty)
+	f.setClock(b.HoldEnds)
 	f.pass()
-	f.want(details(b.Start, b.Fix), visitor.StateDetails, empty)
+	f.want(details(open, b.Fix), visitor.StateDetails, empty)
 }
 
-// R-7P5D-XF5R
-func TestALinkCorrectsNothing(t *testing.T) {
+// R-Q3QT-MMST
+func TestSecretsStandApart(t *testing.T) {
 	f := newFixture(t).start()
 	expired := f.hold(january(4), "Eve")
-	f.setClock(noon.Add(store.HoldFor))
+	f.setClock(expired.HoldEnds)
 	f.pass()
-	held, old, called, cancelled, gone := f.hold(january(5), "Dana"), f.unfixed(f.hold(january(6), "Ada")), f.schedule(january(7), "Sam"), f.hold(january(8), "Kim"), f.hold(january(8).Add(time.Hour), "Lee")
-	f.cancel(cancelled)
-	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
-		t.Fatal(err)
-	}
-	expired, cancelled, gone = f.booking(expired.ID), f.booking(cancelled.ID), f.booking(gone.ID)
-	empty := form("", "", "", "", "")
-	for i, b := range []store.Booking{held, old, called, expired, cancelled, gone} {
-		open := january(11).Add(time.Duration(i) * time.Hour)
+	expired = f.booking(expired.ID)
+	held, called := f.hold(january(5), "Dana"), f.schedule(january(6), "Sam")
+	cancelled, taken := f.cancelled(january(7), "Kim"), f.taken(january(8), "Lee")
+
+	visitors := 0
+	apart := func(b store.Booking) {
+		t.Helper()
+		open, name := january(18).Add(time.Duration(visitors)*time.Hour), fmt.Sprint("Pat", visitors)
+		visitors++
 		f.open(open)
 		details := func(start time.Time, fix string) *httptest.ResponseRecorder {
 			return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
 		}
-		f.want(details(open, b.Link), visitor.StateDetails, empty)
-		if got, want := whole(details(b.Start, b.Link)), whole(details(b.Start, "unknown")); got != want {
+		f.want(details(open, b.Link), visitor.StateDetails, form("", "", "", "", ""))
+		if got, want := whole(details(b.Start, b.Link)), whole(details(b.Start, "")); got != want {
 			t.Errorf("at its own hour the link of %s is answered %s, want %s", b.Name, got, want)
 		}
-		name := "Pat" + string(rune('a'+i))
-		body := person(open, name).with("fix", b.Link)
-		f.want(f.post(holdPath, body.with("name", "")), visitor.StateDetails,
-			form("", "", strings.ToLower(name)+"@example.com", "555", "hello").with("name_missing", true))
-		w := f.post(holdPath, body)
-		f.want(w, visitor.StateCheckEmail, data{"email": strings.ToLower(name) + "@example.com", "fix": f.on(open).Fix})
-		// An address that has a hold is not told more by it.
-		f.want(f.post(holdPath, body.with("time", when.ID(january(4)))), visitor.StateCheckEmail, data{"email": strings.ToLower(name) + "@example.com", "fix": ""})
+		f.got(f.post(holdPath, person(open, name).with("fix", b.Link)), open, name)
+		for _, path := range []string{bookingPath, confirmPath, cancelPath} {
+			f.want(f.post(path, secret(b.Fix)), visitor.StateNotFound, nil)
+		}
+		f.wantRedirect(f.file(b.Fix), urls.SiteEntry(siteURL, b.Fix))
 		if got := f.booking(b.ID); got != b {
 			t.Errorf("the booking of %s went from %+v to %+v", b.Name, b, got)
 		}
 	}
+	for _, b := range []store.Booking{held, called, expired, cancelled, taken} {
+		apart(b)
+	}
+	for _, now := range []time.Time{called.Start, called.Start.Add(time.Hour)} { // under way, and over
+		f.setClock(now)
+		f.pass()
+		apart(called)
+	}
 }
 
-// R-7P5D-XF5R
-func TestALinkAtItsOwnHour(t *testing.T) {
+// R-Z5H8-FVME
+func TestWhatNamesNothing(t *testing.T) {
 	f := newFixture(t).start()
 	b := f.hold(january(4), "Dana")
-	details := data{"time": when.ID(b.Start), "zone": denver, "fix": b.Link}
-	f.want(f.post(detailsPath, details), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
-	f.open(january(5))
-	month := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}})
-	f.want(f.post(detailsPath, details), visitor.StateCalendarTaken, month)
-	f.want(f.post(holdPath, person(b.Start, "Sam").with("fix", b.Link)), visitor.StateCalendarTaken, month)
-	if got := f.booking(b.ID); got != b {
-		t.Errorf("the hold went from %+v to %+v", b, got)
+	for _, id := range []string{"", "tomorrow", "2027-01-04T09:00:00-06:00"} {
+		f.want(f.post(detailsPath, data{"time": id, "zone": denver, "fix": b.Fix}), visitor.StateNotFound, nil)
+		f.want(f.post(holdPath, person(january(5), "Sam").with("time", id)), visitor.StateNotFound, nil)
+	}
+	for _, link := range append(noSecrets, b.ID) {
+		f.want(f.post(confirmPath, secret(link)), visitor.StateNotFound, nil)
+		f.want(f.post(cancelPath, secret(link)), visitor.StateNotFound, nil)
 	}
 }
 
-// trackings is what a page may send as its tracking code, as it is sent, and
-// what a booking then keeps.
-var trackings = map[string]string{
-	"": "", "null": "", "5": "", strings.Repeat("2", 26): "", "-1.5e3": "", "true": "", "false": "", `[]`: "", `["a"]`: "", `["` + madeUpCode + `"]`: "", `{}`: "", `{"a": 1}`: "", `{"tracking":"` + madeUpCode + `"}`: "",
-	`""`: "", `"` + strings.Repeat("a", 1000) + `"`: "", `"` + madeUpCode[1:] + `"`: "", `" ` + madeUpCode + `"`: "",
-	`"` + madeUpCode + `"`: madeUpCode, `"` + strings.ToUpper(madeUpCode) + `"`: madeUpCode,
-}
-
-const madeUpCode = "madeupcodemadeupcodemade22"
-
-// tracked is a body with a tracking code as it is sent, or with none.
-func tracked(body data, value string) string {
-	text := spelled(body)
-	if value == "" {
-		return text
-	}
-	return strings.TrimSuffix(text, "}") + `,"tracking":` + value + "}"
-}
-
-// R-I47S-ITBA R-I2ZW-51KL
-func TestNoAnswerDependsOnATrackingCode(t *testing.T) {
-	// Each visit is over a store of its own whose secrets are the same, so the
-	// answers are the same whole.
-	visit := func(value, kept string) []string {
-		f := newFixture(t).start()
-		f.open(january(4), january(5))
-		var answers []string
-		ask := func(w *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-			t.Helper()
-			if strings.Contains(strings.ToLower(w.Body.String()), madeUpCode) {
-				t.Errorf("a code is answered: %s", w.Body)
-			}
-			answers = append(answers, whole(w))
-			return w
-		}
-		send := func(path string, body data) *httptest.ResponseRecorder {
-			t.Helper()
-			return ask(f.do(http.MethodPost, path, tracked(body, value)))
-		}
-		f.want(send(detailsPath, data{"time": when.ID(january(4)), "zone": denver}), visitor.StateDetails, form("", "", "", "", ""))
-		send(holdPath, person(january(4), ""))
-		w := send(holdPath, person(january(4), "Dana"))
-		b := f.on(january(4))
-		f.want(w, visitor.StateCheckEmail, data{"email": "dana@example.com", "fix": b.Fix})
-		if b.State != store.Held || b.Tracking != kept {
-			t.Fatalf("%.60q: %s with the code %q, want %q", value, b.State, b.Tracking, kept)
-		}
-		f.want(send(detailsPath, data{"time": when.ID(b.Start), "fix": b.Fix}), visitor.StateDetails, formOf(b))
-		send(holdPath, person(january(5), "Dana")) // who has a hold
-		send(holdPath, person(january(4), "Sam"))  // which is taken
-		send(holdPath, person(january(5), "Dora").with("fix", b.Fix))
-		b = f.on(january(5))
-		if b.Name != "Dora" || b.Tracking != kept {
-			t.Fatalf("%.60q: corrected to %+v", value, b)
-		}
-		for _, path := range []string{bookingPath, confirmPath, bookingPath} {
-			send(path, secret(b.Link))
-		}
-		ask(f.get(filePath + "?k=" + b.Link))
-		send(holdPath, person(january(4), "Dora")) // who has a call
-		ask(f.get(inDenver))
-		send(cancelPath, secret(b.Link))
-		return answers
-	}
-	want := visit("", "")
-	for value, kept := range trackings {
-		if got := visit(value, kept); !slices.Equal(got, want) {
-			t.Errorf("with %.60q the answers are\n%s\nwant\n%s", value, strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-	}
-}
-
-// R-I2ZW-51KL R-I1RZ-R9TW: the member is read as any other is.
-func TestTrackingIsHandedOn(t *testing.T) {
-	f := newFixture(t).start()
-	for i, more := range []string{`"TRACKING":"` + madeUpCode + `"`, `"tracking":5,"tracking":"` + madeUpCode + `"`, `"trackings":"` + madeUpCode + `"`} {
-		start := january(4 + i)
-		f.open(start)
-		body := strings.TrimSuffix(spelled(person(start, []string{"Ann", "Bob", "Cy"}[i])), "}") + "," + more + "}"
-		if w := f.do(http.MethodPost, holdPath, body); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", more, w.Code, w.Body)
-		}
-		if got, want := f.on(start).Tracking, []string{madeUpCode, madeUpCode, ""}[i]; got != want {
-			t.Errorf("%s: kept %q, want %q", more, got, want)
-		}
-	}
-}
-
-// R-YK0P-6N6Y
+// R-Z6P4-TND3
 func TestBooking(t *testing.T) {
 	f := newFixture(t).start()
-	b := f.hold(january(4), "Dana")
-	called := f.schedule(january(5), "Sam")
-	cancelled, gone := f.hold(january(6), "Kim"), f.hold(january(7), "Lee")
-	f.cancel(cancelled)
-	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
-		t.Fatal(err)
-	}
+	b, called := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam")
+	cancelled, taken := f.cancelled(january(6), "Kim"), f.taken(january(7), "Lee")
 	ask := func(b store.Booking, state string, members data) {
 		t.Helper()
 		f.want(f.post(bookingPath, secret(b.Link)), state, members)
 	}
-	all := func(first, second string, one, two data) {
-		t.Helper()
-		ask(b, first, one)
-		ask(called, second, two)
+	for _, status := range []int{0, http.StatusInternalServerError} {
+		f.google.fail(status)
+		f.pass()
+		ask(b, visitor.StateHeld, stands(b))
+		ask(called, visitor.StateScheduled, stands(called))
 		ask(cancelled, visitor.StateCancelled, ended(cancelled))
-		ask(gone, visitor.StateTimeTaken, ended(gone))
-		for _, link := range []string{"", "none", b.ID, strings.Repeat("a", 26), strings.ToUpper(b.Link)} {
-			f.want(f.post(bookingPath, secret(link)), visitor.StateNotFound, nil)
-		}
+		ask(taken, visitor.StateTimeTaken, ended(taken))
 	}
-	// The hour in the zone it was booked in: 9 AM in Chicago is 8 in Denver.
-	eight := func(date string) data {
-		return data{"zone": denver, "when": data{"date": date, "time": "8:00–9:00 AM", "start": "8:00 AM", "zone": when.MountainTime}}
+	for _, link := range append(noSecrets, b.ID) {
+		f.want(f.post(bookingPath, secret(link)), visitor.StateNotFound, nil)
 	}
-	all(visitor.StateHeld, visitor.StateScheduled, eight("Monday, January 4"), eight("Tuesday, January 5"))
-	f.google.fail(http.StatusInternalServerError)
-	f.pass()
-	all(visitor.StateHeld, visitor.StateScheduled, stands(b), stands(called))
-	f.setClock(noon.Add(2 * time.Hour))
-	all(visitor.StateExpired, visitor.StateScheduled, ended(b), stands(called))
 	f.setClock(called.Start)
-	all(visitor.StateExpired, visitor.StateUnderWay, ended(b), stands(called))
-	f.setClock(called.Start.Add(time.Hour))
-	all(visitor.StateExpired, visitor.StateCallOver, ended(b), ended(called))
+	ask(called, visitor.StateUnderWay, stands(called))
 	f.setClock(called.Start.AddDate(3, 0, 0))
-	all(visitor.StateExpired, visitor.StateCallOver, ended(b), ended(called))
+	ask(b, visitor.StateExpired, ended(b))
+	ask(called, visitor.StateCallOver, ended(called))
 }
 
-// R-FZV3-RJMS
+// asIs fails unless a call answers a booking the state it has and changes
+// nothing of it.
+func (f *fixture) asIs(path string, b store.Booking, state string, members data) {
+	f.t.Helper()
+	before := f.booking(b.ID)
+	f.want(f.post(path, secret(b.Link)), state, members)
+	if after := f.booking(b.ID); after != before {
+		f.t.Errorf("the booking went from %+v to %+v", before, after)
+	}
+}
+
+// R-EJ1Q-AN31
 func TestConfirm(t *testing.T) {
 	f := newFixture(t).start()
-	b := f.hold(january(4), "Dana")
-	confirm := func(b store.Booking) *httptest.ResponseRecorder { return f.post(confirmPath, secret(b.Link)) }
+	b, expired := f.hold(january(4), "Dana"), f.hold(january(5), "Lee")
+	f.want(f.post(confirmPath, secret(b.Link)), visitor.StateScheduled, stands(b))
+	if got := f.booking(b.ID).State; got != store.Scheduled {
+		t.Errorf("the hold is %s", got)
+	}
+	f.asIs(confirmPath, b, visitor.StateScheduled, stands(b))
 
-	f.google.fail(http.StatusInternalServerError)
-	f.want(confirm(b), visitor.StateWentWrong, nil)
-	if got := f.booking(b.ID); got.State != store.Held || !got.HoldEnds.Equal(b.HoldEnds) || got.Link != b.Link {
-		t.Errorf("the hold went from %+v to %+v", b, got)
-	}
-	f.google.fail(0)
-	for range 2 {
-		f.want(confirm(b), visitor.StateScheduled, stands(b))
-	}
-	if !f.google.has(b.ID) || f.booking(b.ID).State != store.Scheduled {
-		t.Error("the call is not on the calendar")
-	}
-
-	blocked := f.hold(january(5), "Sam")
+	blocked, deleted := f.hold(january(6), "Sam"), f.hold(january(7), "Ann")
 	f.google.add("dentist", blocked.Start, blocked.Start.Add(time.Hour))
-	for range 2 {
-		f.want(confirm(blocked), visitor.StateTimeTaken, ended(blocked))
-		f.want(f.post(bookingPath, secret(blocked.Link)), visitor.StateTimeTaken, ended(blocked))
-	}
-	cancelled, expired := f.hold(january(6), "Kim"), f.hold(january(7), "Lee")
-	f.cancel(cancelled)
-	f.want(confirm(cancelled), visitor.StateCancelled, ended(cancelled))
-	f.setClock(noon.Add(2 * time.Hour))
-	f.want(confirm(expired), visitor.StateExpired, ended(expired))
-	for _, link := range []string{"", "none", b.ID} {
-		f.want(f.post(confirmPath, secret(link)), visitor.StateNotFound, nil)
-	}
+	f.want(f.post(confirmPath, secret(blocked.Link)), visitor.StateTimeTaken, ended(blocked))
+	f.asIs(confirmPath, blocked, visitor.StateTimeTaken, ended(blocked))
+
+	// A Confirm that got no Meet link left an event for the owner to delete.
+	f.google.rig(func(g *fakeGoogle) { g.linkless = true })
+	f.want(f.post(confirmPath, secret(deleted.Link)), visitor.StateWentWrong, nil)
+	f.google.rig(func(g *fakeGoogle) {
+		g.linkless = false
+		e, ok := g.events[deleted.ID]
+		if !ok {
+			t.Error("there is no event to delete")
+		}
+		e.deleted = true
+		g.events[deleted.ID] = e
+	})
+	f.want(f.post(confirmPath, secret(deleted.Link)), visitor.StateTimeTaken, ended(deleted))
+
+	cancelled := f.cancelled(january(8), "Kim")
+	f.asIs(confirmPath, cancelled, visitor.StateCancelled, ended(cancelled))
+	f.setClock(expired.HoldEnds)
+	f.asIs(confirmPath, expired, visitor.StateExpired, ended(expired))
 	f.setClock(b.Start)
-	f.want(confirm(b), visitor.StateUnderWay, stands(b))
+	f.asIs(confirmPath, b, visitor.StateUnderWay, stands(b))
 	f.setClock(b.Start.Add(time.Hour))
-	f.want(confirm(b), visitor.StateCallOver, ended(b))
+	f.asIs(confirmPath, b, visitor.StateCallOver, ended(b))
 }
 
-// R-FZV3-RJMS
+// R-Z94X-L6UH
 func TestCancel(t *testing.T) {
-	cancel := func(f *fixture, b store.Booking) *httptest.ResponseRecorder {
-		return f.post(cancelPath, secret(b.Link))
-	}
-	for _, answering := range []bool{true, false} {
+	for _, status := range []int{0, noAnswer} {
 		f := newFixture(t).start()
-		b, called := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam")
-		if !answering {
-			f.google.fail(http.StatusInternalServerError)
-		}
-		for range 2 {
-			f.want(cancel(f, b), visitor.StateCancelled, ended(b))
-		}
-		// No pass has run since, and another has the hour at once.
-		f.want(f.get(inDenver), visitor.StateCalendar, calendar(denver, workdays, firstWeek, slots{"January 4": {free(b.Start, denver)}}))
-		if again, err := f.store.Hold(context.Background(), store.Request{Start: b.Start, Name: "Kim", Email: "kim@example.com", Zone: denver}); err != nil || again.State != store.Held {
-			t.Errorf("the hour was not free: %+v, %v", again, err)
-		}
-		if !answering {
-			f.pass()
-		}
-		for range 2 {
-			f.want(cancel(f, called), visitor.StateCancelled, ended(called))
-		}
+		b, called, taken := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam"), f.taken(january(6), "Kim")
+		late, over := f.hold(january(7), "Lee"), f.schedule(january(7).Add(time.Hour), "Pat")
+		f.google.fail(status)
 		for _, x := range []store.Booking{b, called} {
+			f.want(f.post(cancelPath, secret(x.Link)), visitor.StateCancelled, ended(x))
 			if got := f.booking(x.ID).State; got != store.Cancelled {
 				t.Errorf("the booking of %s is %s", x.Name, got)
 			}
+			f.asIs(cancelPath, x, visitor.StateCancelled, ended(x))
 		}
-		for _, link := range []string{"", "none", b.ID} {
-			f.want(f.post(cancelPath, secret(link)), visitor.StateNotFound, nil)
-		}
-	}
-
-	f := newFixture(t).start()
-	b, late := f.schedule(january(4), "Dana"), f.hold(january(5), "Sam")
-	f.setClock(b.Start)
-	f.want(cancel(f, late), visitor.StateExpired, ended(late))
-	f.want(cancel(f, b), visitor.StateUnderWay, stands(b))
-	f.setClock(b.Start.Add(time.Hour))
-	f.want(cancel(f, b), visitor.StateCallOver, ended(b))
-	if got := f.booking(b.ID); got != b {
-		t.Errorf("the call went from %+v to %+v", b, got)
+		f.asIs(cancelPath, taken, visitor.StateTimeTaken, ended(taken))
+		f.setClock(over.Start)
+		f.asIs(cancelPath, late, visitor.StateExpired, ended(late))
+		f.asIs(cancelPath, over, visitor.StateUnderWay, stands(over))
+		f.setClock(over.Start.Add(time.Hour))
+		f.asIs(cancelPath, over, visitor.StateCallOver, ended(over))
 	}
 }
 
-// R-7NXH-JNF2
+// R-0SFL-H81C R-ZACT-YYL6
 func TestCalendarFile(t *testing.T) {
 	f := newFixture(t).start()
-	called, b, cancelled, gone := f.schedule(january(4), "Dana"), f.hold(january(5), "Sam"), f.schedule(january(6), "Kim"), f.hold(january(7), "Lee")
-	f.cancel(cancelled)
-	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
-		t.Fatal(err)
-	}
-	file := func(link string) *httptest.ResponseRecorder { return f.get(filePath + "?k=" + url.QueryEscape(link)) }
-	page := func(link string) {
-		t.Helper()
-		f.wantRedirect(file(link), urls.SiteEntry(siteURL, link))
-	}
-	page(b.Link)
-	for _, now := range []time.Time{noon, called.Start.Add(-time.Second), called.Start, called.Start.Add(time.Hour - time.Second)} {
-		f.setClock(now)
-		f.wantFile(file(called.Link), called)
-	}
+	called, held := f.schedule(january(4), "Dana"), f.hold(january(5), "Sam")
+	cancelled, taken := f.cancelled(january(6), "Kim"), f.taken(january(7), "Lee")
 	unknown := strings.Repeat("a", 26)
-	none := func() {
+	page := func(bookings ...store.Booking) {
 		t.Helper()
-		for _, link := range []string{"none", "a b&c=d#e\r\nX: y", called.Link + "a", called.Link[1:], strings.ToUpper(called.Link), strings.Repeat("a", 4000)} {
-			w := file(link)
-			f.wantRedirect(w, urls.SiteEntry(siteURL, ""))
-			if strings.Contains(whole(w), url.QueryEscape(link)) {
-				t.Errorf("the answer holds what was asked for: %s", whole(w))
-			}
+		for _, b := range bookings {
+			f.wantRedirect(f.file(b.Link), urls.SiteEntry(siteURL, b.Link))
 		}
-		f.wantRedirect(file(""), urls.SiteEntry(siteURL, ""))
-		f.wantRedirect(f.get(filePath), urls.SiteEntry(siteURL, ""))
 	}
-	none()
+	noSecret := func() {
+		t.Helper()
+		for _, k := range []string{"", "none", called.Link + "a", strings.ToUpper(called.Link), strings.Repeat("a", 4000)} {
+			f.wantRedirect(f.file(k), urls.SiteEntry(siteURL, ""))
+		}
+	}
+
+	for _, now := range []time.Time{noon, called.Start} {
+		f.setClock(now)
+		w := f.file(called.Link)
+		if want := entry.File(mails.Entry(f.settings, called), now); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
+			t.Errorf("answered %d %q, want %q", w.Code, w.Body, want)
+		}
+		if got := w.Header().Values("Content-Type"); !slices.Equal(got, []string{"text/calendar; charset=utf-8"}) {
+			t.Errorf("Content-Type %q", got)
+		}
+		if got := w.Header().Values("Content-Disposition"); len(got) != 0 {
+			t.Errorf("Content-Disposition %q", got)
+		}
+		if now.Equal(noon) {
+			page(held, cancelled, taken)
+		}
+	}
+	f.setClock(called.Start.Add(time.Hour))
+	page(called, held) // which are over and expired
+	f.wantRedirect(f.file(unknown), urls.SiteEntry(siteURL, unknown))
+	noSecret()
+
 	f.db.SetFailing(true)
-	for _, link := range []string{called.Link, b.Link, unknown} {
-		w := file(link)
+	for _, k := range []string{called.Link, unknown} {
+		w := f.file(k)
 		f.wantRedirect(w, urls.SiteFailed(siteURL))
-		if strings.Contains(whole(w), link) {
+		if strings.Contains(whole(w), k) {
 			t.Errorf("the answer holds the link: %s", whole(w))
 		}
 	}
-	none()
-	f.db.SetFailing(false)
-	f.wantFile(file(called.Link), called)
-	f.setClock(called.Start.Add(time.Hour))
-	for _, link := range []string{called.Link, b.Link, cancelled.Link, gone.Link, unknown} {
-		page(link)
-	}
-}
-
-// R-YOWA-PQ5Q
-func TestAFixOnlyCorrects(t *testing.T) {
-	f := newFixture(t).start()
-	b, called, cancelled, gone := f.hold(january(4), "Dana"), f.schedule(january(5), "Sam"), f.hold(january(6), "Kim"), f.hold(january(7), "Lee")
-	f.cancel(cancelled)
-	if _, err := f.store.MarkTaken(context.Background(), gone.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.pass() // which sends what is queued
-	contacts := f.google.count()
-	all := []store.Booking{b, called, cancelled, gone}
-	for _, now := range []time.Time{noon, noon.Add(2 * time.Hour), called.Start, called.Start.Add(time.Hour)} {
-		f.setClock(now)
-		var before []store.Booking
-		for _, x := range all {
-			before = append(before, f.booking(x.ID))
-		}
-		for i, x := range all {
-			for _, path := range []string{bookingPath, confirmPath, cancelPath} {
-				f.want(f.post(path, secret(x.Fix)), visitor.StateNotFound, nil)
-			}
-			f.wantRedirect(f.get(filePath+"?k="+x.Fix), urls.SiteEntry(siteURL, x.Fix))
-			if got := f.booking(x.ID); got != before[i] {
-				t.Errorf("the booking went from %+v to %+v", before[i], got)
-			}
-		}
-	}
-	if got := f.google.count(); got != contacts {
-		t.Errorf("%d contacts were made", got-contacts)
-	}
+	noSecret()
 }

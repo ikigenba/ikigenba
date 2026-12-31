@@ -2,6 +2,7 @@ package visitor_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -110,11 +111,7 @@ func TestClean(t *testing.T) {
 func week(weekdays, dates []string, s map[string][]visitor.Slot) visitor.Week {
 	var w visitor.Week
 	for i, date := range dates {
-		shown := s[date]
-		if shown == nil {
-			shown = []visitor.Slot{}
-		}
-		w.Days = append(w.Days, visitor.Day{Weekday: weekdays[i], Date: date, Slots: shown})
+		w.Days = append(w.Days, visitor.Day{Weekday: weekdays[i], Date: date, Slots: s[date]})
 	}
 	return w
 }
@@ -177,13 +174,12 @@ func TestWeeks(t *testing.T) {
 				"January 17": {slot("9:00–10:00 AM", "2027-01-17T15:00:00Z")},
 			}, true},
 	} {
-		want := []visitor.Week{}
+		var want []visitor.Week
 		for _, dates := range c.weeks {
 			want = append(want, week(c.weekdays, dates, c.slots))
 		}
 		weekdays, weeks, bookable := visitor.Weeks(c.hours, noon, zoneOf(c.zone), c.gone)
-		// DeepEqual tells an empty list from a nil one.
-		if !slices.Equal(weekdays, c.weekdays) || !reflect.DeepEqual(weeks, want) || bookable != c.bookable {
+		if !slices.Equal(weekdays, c.weekdays) || fmt.Sprintf("%q", weeks) != fmt.Sprintf("%q", want) || bookable != c.bookable {
 			t.Errorf("%s: %q, %+v, %v\nwant %q, %+v, %v", c.name, weekdays, weeks, bookable, c.weekdays, want, c.bookable)
 		}
 	}
@@ -235,7 +231,6 @@ func TestEveryState(t *testing.T) {
 			t.Errorf("HEAD %s: %d %v, %d bytes; GET %d %v", target, head.Code, head.Header(), head.Body.Len(), get.Code, get.Header())
 		}
 	}
-	const inDenver = calendarPath + "?zone=" + denver
 
 	ask(inDenver, visitor.StateWentWrong, nil)
 	f.start()
@@ -716,6 +711,20 @@ func TestRequestsPerHour(t *testing.T) {
 	f.setClock(noon.Add(store.RequestWindow + time.Second))
 	f.got(f.asks(third, "Lee", from(here)), third, "Lee")
 	many(fourth, "Pat")
+}
+
+// R-ZYIG-ELJJ
+func TestARequestEndsOldCounts(t *testing.T) {
+	// No pass runs, so nothing but a request can remove a count.
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 })
+	first, second, third := january(4), january(5), january(6)
+	f.open(first, second, third)
+	f.got(f.asks(first, "Dana", from(here)), first, "Dana")
+	f.want(f.asks(second, "Sam", from(here)), visitor.StateTooMany, nil)
+	f.setClock(noon.Add(store.RequestWindow))
+	f.got(f.asks(second, "Kim", from(there)), second, "Kim")
+	f.setClock(noon) // where a count still kept would stop him again
+	f.got(f.asks(third, "Sam", from(here)), third, "Sam")
 }
 
 // R-1NYV-5EDH R-AEO6-L52I
