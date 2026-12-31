@@ -622,6 +622,7 @@ type world struct {
 	store    *store.Store
 	google   *fakeGoogle
 	settings settings.Settings
+	zone     string // the visitors'
 	writer   *telemetry.Writer
 	capture  *telemetry.Capture
 	cfg      calls.Config
@@ -662,7 +663,7 @@ func newWorld(t *testing.T) *world {
 func newWorldWith(t *testing.T, days int) *world {
 	t.Helper()
 	w := &world{
-		t: t, clock: &clock{now: monday}, google: newGoogle(),
+		t: t, clock: &clock{now: monday}, google: newGoogle(), zone: "America/New_York",
 		capture: &telemetry.Capture{},
 		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
 		runTick: make(chan time.Time), runEnded: make(chan struct{}, 100),
@@ -796,7 +797,9 @@ func ask(start time.Time, email string) store.Request {
 func (w *world) held(start time.Time, email string) store.Booking {
 	w.t.Helper()
 	w.open(start)
-	b, err := w.store.Hold(w.t.Context(), ask(start, email))
+	r := ask(start, email)
+	r.Zone = w.zone
+	b, err := w.store.Hold(w.t.Context(), r)
 	w.must(err)
 	return b
 }
