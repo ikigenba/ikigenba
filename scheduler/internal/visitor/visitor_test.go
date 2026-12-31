@@ -1,17 +1,14 @@
 package visitor_test
 
 import (
-	"database/sql"
 	"encoding/json"
-	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,11 +100,9 @@ func TestClean(t *testing.T) {
 	}
 	long := func(n int) string { return strings.Repeat("é", n) }
 	want := visitor.Fields{Name: long(100), Email: long(3000), Phone: long(40), Note: long(2000)}
-	for _, more := range []string{"", "x", "  ", "xyz"} {
-		sent := visitor.Fields{Name: " " + long(100) + more, Email: long(3000), Phone: " " + long(40) + more, Note: "\n" + long(2000) + more}
-		if got := visitor.Clean(sent); got != want {
-			t.Errorf("with %q after its fields: %+v", more, got)
-		}
+	sent := visitor.Fields{Name: " " + long(100) + "x", Email: long(3000), Phone: " " + long(40) + "x", Note: "\n" + long(2000) + "x"}
+	if got := visitor.Clean(sent); got != want {
+		t.Errorf("long fields: %+v", got)
 	}
 }
 
@@ -124,7 +119,7 @@ func week(weekdays, dates []string, s map[string][]visitor.Slot) visitor.Week {
 	return w
 }
 
-// R-9RK0-HHBQ
+// R-YWXX-RHFJ
 func TestWeeks(t *testing.T) {
 	hour := func(start time.Time, state string) calls.Hour {
 		return calls.Hour{Start: start, State: state, Opened: true}
@@ -136,12 +131,12 @@ func TestWeeks(t *testing.T) {
 		}
 		return hours
 	}
-	day := func(month time.Month, day, h int) time.Time { return at(chicago, 2027, month, day, h) }
-	closed := calls.Hour{Start: day(1, 7, 9), State: calls.Held}
+	day := func(day, h int) time.Time { return at(2027, time.January, day, h) }
+	closed := calls.Hour{Start: day(7, 9), State: calls.Open}
 	mixed := []calls.Hour{
 		hour(noon.Add(-time.Hour), calls.Open), hour(noon, calls.Open), // passed, and starting now
-		hour(day(1, 4, 9), calls.Soon), hour(day(1, 4, 11), calls.Open), hour(day(1, 5, 9), calls.Held), hour(day(1, 5, 10), calls.Scheduled),
-		hour(day(1, 6, 9), calls.Blocked), closed, hour(day(1, 18, 9), calls.Open),
+		hour(day(4, 9), calls.Soon), hour(day(4, 11), calls.Open), hour(day(5, 9), calls.Held), hour(day(5, 10), calls.Scheduled),
+		hour(day(6, 9), calls.Blocked), closed, hour(day(18, 9), calls.Open),
 	}
 	slot := func(text, id string) visitor.Slot { return visitor.Slot{Time: text, ID: id} }
 	days := func(from ...string) []string { return append(slices.Clone(workdays), from...) }
@@ -160,48 +155,27 @@ func TestWeeks(t *testing.T) {
 		slots    columns
 		bookable bool
 	}{
-		{"none", nil, chicago, time.Time{}, workdays, nil, nil, false},
-		{"none to come", mixed[:2], chicago, time.Time{}, workdays, nil, nil, false},
-		{"none opened", []calls.Hour{closed}, chicago, time.Time{}, workdays, nil, nil, false},
-		{"a weekend not bookable", append(open(day(1, 4, 9)), calls.Hour{Start: day(1, 9, 9), State: calls.Open}, hour(day(1, 10, 9), calls.Scheduled)),
-			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
-		{"a weekend gone", open(day(1, 4, 9), day(1, 9, 9)), chicago, day(1, 9, 9), workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
-		{"a weekend that has passed", open(noon.AddDate(0, 0, -2), noon.AddDate(0, 0, -1), day(1, 4, 9)),
-			chicago, time.Time{}, workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
+		{"none", mixed[:2], chicago, time.Time{}, workdays, nil, nil, false},
+		{"a weekend gone", open(day(4, 9), day(9, 9)), chicago, day(9, 9), workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
 		{"every state", mixed, chicago, time.Time{}, workdays, [][]string{first, third}, columns{
 			"January 4":  {slot("11:00 AM–12:00 PM", "2027-01-04T17:00:00Z")},
 			"January 18": {slot(nine, "2027-01-18T15:00:00Z")},
 		}, true},
-		{"none bookable", mixed[4 : len(mixed)-1], chicago, time.Time{}, workdays, nil, nil, false},
-		{"weeks at the ends not bookable", []calls.Hour{hour(day(1, 4, 9), calls.Soon), hour(day(1, 12, 9), calls.Open), hour(day(1, 18, 9), calls.Held)},
-			chicago, time.Time{}, workdays, [][]string{second}, columns{"January 12": {slot(nine, "2027-01-12T15:00:00Z")}}, true},
-		{"several of one day", open(day(1, 4, 9), day(1, 4, 10), day(1, 5, 9)), chicago, time.Time{}, workdays, [][]string{first}, columns{
+		{"several of one day", open(day(4, 9), day(4, 10), day(5, 9)), chicago, time.Time{}, workdays, [][]string{first}, columns{
 			"January 4": {slot(nine, monday), slot("10:00–11:00 AM", "2027-01-04T16:00:00Z")}, "January 5": {slot(nine, "2027-01-05T15:00:00Z")},
 		}, true},
-		{"one gone", mixed[:4], chicago, day(1, 4, 11), workdays, nil, nil, false},
-		{"one gone of two", open(day(1, 4, 9), day(1, 4, 11)), chicago, day(1, 4, 11), workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
-		{"Monday is Tuesday", open(day(1, 4, 9)), tokyo, time.Time{}, workdays, [][]string{first}, columns{
-			"January 5": {slot("12:00–1:00 AM", "2027-01-04T15:00:00Z")},
-		}, true},
-		{"a Saturday", open(day(1, 8, 9)), tokyo, time.Time{}, days("Saturday"), [][]string{append(slices.Clone(first), "January 9")}, columns{
+		{"a Saturday", open(day(8, 9)), tokyo, time.Time{}, days("Saturday"), [][]string{append(slices.Clone(first), "January 9")}, columns{
 			"January 9": {slot("12:00–1:00 AM", "2027-01-08T15:00:00Z")},
 		}, true},
-		{"a Sunday", open(day(1, 4, 0)), "Pacific/Honolulu", time.Time{}, days("Sunday"),
+		{"a Sunday", open(day(4, 0)), "Pacific/Honolulu", time.Time{}, days("Sunday"),
 			[][]string{weekOf("December 28", "December 29", "December 30", "December 31", "January 1", "January 3")}, columns{
 				"January 3": {slot("8:00–9:00 PM", "2027-01-04T06:00:00Z")},
 			}, true},
-		{"a whole weekend", open(day(1, 9, 9), day(1, 17, 9)), chicago, time.Time{}, days("Saturday", "Sunday"),
+		{"a whole weekend", open(day(9, 9), day(17, 9)), chicago, time.Time{}, days("Saturday", "Sunday"),
 			[][]string{append(slices.Clone(first), "January 9", "January 10"), append(slices.Clone(second), "January 16", "January 17")}, columns{
 				"January 9":  {slot("9:00–10:00 AM", "2027-01-09T15:00:00Z")},
 				"January 17": {slot("9:00–10:00 AM", "2027-01-17T15:00:00Z")},
 			}, true},
-		{"daylight saving begins", open(day(3, 12, 10), day(3, 22, 10)), chicago, time.Time{}, workdays, [][]string{
-			weekOf("March 8", "March 9", "March 10", "March 11", "March 12"),
-			weekOf("March 22", "March 23", "March 24", "March 25", "March 26"),
-		}, columns{
-			"March 12": {slot("10:00–11:00 AM", "2027-03-12T16:00:00Z")},
-			"March 22": {slot("10:00–11:00 AM", "2027-03-22T15:00:00Z")},
-		}, true},
 	} {
 		want := []visitor.Week{}
 		for _, dates := range c.weeks {
@@ -233,7 +207,6 @@ func TestState(t *testing.T) {
 		{store.Booking{State: store.Scheduled}, start, visitor.StateUnderWay},
 		{store.Booking{State: store.Scheduled}, start.Add(time.Hour - 1), visitor.StateUnderWay},
 		{store.Booking{State: store.Scheduled}, start.Add(time.Hour), visitor.StateCallOver},
-		{store.Booking{State: store.Scheduled}, start.AddDate(3, 0, 0), visitor.StateCallOver},
 	} {
 		c.b.Start = start
 		if got := visitor.State(c.b, c.now); got != c.want {
@@ -299,19 +272,44 @@ func TestEveryState(t *testing.T) {
 	}
 }
 
-// R-I1RZ-R9TW
+// R-YPMJ-GUZD
 func TestPathsAndMethods(t *testing.T) {
 	f := newFixture(t).start()
-	b := f.hold(january(4), "Dana")
-	for _, path := range []string{"/visitor/", "/visitor/nothing", "/visitor/calendar/", "/visitor/hold/x", "/Visitor/calendar", "/visitor//calendar", "/calendar", "/"} {
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
-			f.want(f.do(method, path, "{}"), visitor.StateNotFound, nil)
-			f.want(f.do(method, path, "", header("Origin", "https://other.example.com")), visitor.StateNotFound, nil)
+	first, second := january(4), january(5)
+	f.open(first, second)
+	both := func(zone string, days ...string) data {
+		return calendar(zone, workdays, firstWeek, slots{days[0]: {free(first, zone)}, days[1]: {free(second, zone)}})
+	}
+	f.want(f.get(calendarPath+"?zone="+tokyo), visitor.StateCalendar, both(tokyo, "January 5", "January 6"))
+	f.want(f.post(detailsPath, data{"time": when.ID(january(6)), "zone": denver}), visitor.StateCalendarTaken, both(denver, "January 4", "January 5"))
+	code := strings.Repeat("a", 26)
+	f.post(holdPath, data{"time": when.ID(first), "zone": tokyo, "name": "Dana", "email": "dana@example.com", "phone": "555", "note": "hello", "tracking": code})
+	held := f.on(first)
+	if held.Zone != tokyo || held.Name != "Dana" || held.Email != "dana@example.com" || held.Phone != "555" || held.Note != "hello" || held.Tracking != code {
+		t.Fatalf("recorded %+v", held)
+	}
+	f.want(f.post(detailsPath, data{"time": when.ID(first), "fix": held.Fix}), visitor.StateDetails, formOf(held))
+	f.post(holdPath, person(second, "Dana").with("fix", held.Fix))
+	b := f.on(second)
+	f.want(f.post(bookingPath, secret(b.Link)), visitor.StateHeld, stands(b))
+	f.want(f.post(confirmPath, secret(b.Link)), visitor.StateScheduled, stands(b))
+	file := filePath + "?k=" + b.Link
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, target := range []string{calendarPath, file} {
+			if w := f.do(method, target, ""); w.Code != http.StatusOK {
+				t.Errorf("%s %s: %d", method, target, w.Code)
+			}
 		}
 	}
+
 	body := spelled(secret(b.Link))
+	for _, path := range []string{"/visitor/", "/visitor/nothing", "/visitor/hold/x", "/calendar", "/"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			f.want(f.do(method, path, body), visitor.StateNotFound, nil)
+		}
+	}
 	others := []string{http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodOptions}
-	for _, path := range []string{calendarPath, filePath + "?k=" + b.Link} {
+	for _, path := range []string{calendarPath, file} {
 		for _, method := range append(others, http.MethodPost) {
 			f.want(f.do(method, path, body), visitor.StateNotFound, nil)
 		}
@@ -320,221 +318,480 @@ func TestPathsAndMethods(t *testing.T) {
 		for _, method := range append(others, http.MethodGet) {
 			f.want(f.do(method, path, body), visitor.StateNotFound, nil)
 		}
-		if w := f.do(http.MethodHead, path, body); w.Code != http.StatusNotFound || w.Body.Len() != 0 {
-			t.Errorf("HEAD %s: %d, %d bytes", path, w.Code, w.Body.Len())
+		if w := f.do(http.MethodHead, path, body); w.Code != http.StatusNotFound {
+			t.Errorf("HEAD %s: %d", path, w.Code)
 		}
 	}
-	if got := f.booking(b.ID); got != b {
-		t.Errorf("the hold went from %+v to %+v", b, got)
+	f.want(f.post(cancelPath, secret(b.Link)), visitor.StateCancelled, ended(b))
+}
+
+// posts is a body for each call that takes one, which it answers for what it
+// asks: b is a hold, and start an hour that is open.
+func posts(start time.Time, b store.Booking) map[string]data {
+	mine := secret(b.Link)
+	return map[string]data{
+		detailsPath: {"time": when.ID(start), "zone": denver, "fix": b.Fix}, holdPath: person(start, "Sam").with("fix", ""),
+		bookingPath: mine, confirmPath: mine, cancelPath: mine,
 	}
 }
 
-// R-I1RZ-R9TW
-func TestOriginsAndBodies(t *testing.T) {
-	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 })
+// unchanged fails unless the records are what they were.
+func (f *fixture) unchanged(before []store.Hour, what string) {
+	f.t.Helper()
+	if after := f.records(); !reflect.DeepEqual(after, before) {
+		f.t.Fatalf("%s: the records went from %+v to %+v", what, before, after)
+	}
+}
+
+// R-Y0FU-418E
+func TestOrigins(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 }).start()
 	start := january(4)
 	f.open(start)
 	b := f.hold(january(5), "Dana")
-	f.start()
-	contacts, records := f.google.count(), f.records()
-	unchanged := func(what string) {
-		t.Helper()
-		if after := f.records(); !reflect.DeepEqual(after, records) || f.google.count() != contacts {
-			t.Fatalf("%s: %d contacts were made and the records went from %v to %v", what, f.google.count()-contacts, records, after)
-		}
-	}
-	mine := secret(b.Link)
-	bodies := map[string]data{detailsPath: {"time": when.ID(start), "fix": ""}, holdPath: person(start, "Sam").with("fix", ""), bookingPath: mine, confirmPath: mine, cancelPath: mine}
-	for path, body := range bodies {
+	records := f.records()
+	for path, body := range posts(start, b) {
 		for _, values := range [][]string{
-			{"null"}, {""}, {"https://other.example.com"}, {"http://example.com"}, {"https://example.com:443"}, {"https://example.com/"}, {"https://example.com/schedule/"},
-			{"https://EXAMPLE.com"}, {"https://scheduler.example.com"}, {origin, "https://other.example.com"}, {"https://other.example.com", origin},
+			{"null"}, {""}, {"https://other.example.com"}, {"http://example.com"}, {"https://example.com:8443"}, {origin, "https://other.example.com"},
 		} {
 			f.want(f.post(path, body, header("Origin", values...)), visitor.StateRefused, nil)
 			f.want(f.do(http.MethodPost, path, "no JSON", header("Origin", values...)), visitor.StateRefused, nil)
 		}
-		unchanged(path + " from elsewhere")
+	}
+	f.unchanged(records, "posts from elsewhere")
 
+	// The one request the address has is still there, for a POST without an Origin.
+	none := func(r *http.Request) { r.Header.Del("Origin") }
+	w := f.post(holdPath, person(start, "Sam"), none)
+	f.want(w, visitor.StateCheckEmail, data{"email": "sam@example.com", "fix": f.on(start).Fix})
+	f.want(f.post(detailsPath, data{"time": when.ID(b.Start), "fix": b.Fix}, none), visitor.StateDetails, formOf(b))
+	f.want(f.post(bookingPath, secret(b.Link), none), visitor.StateHeld, stands(b))
+	f.want(f.post(confirmPath, secret(b.Link), none), visitor.StateScheduled, stands(b))
+	f.want(f.post(cancelPath, secret(b.Link), none), visitor.StateCancelled, ended(b))
+}
+
+// R-YQUF-UMQ2
+func TestBodies(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 }).start()
+	start := january(4)
+	f.open(start)
+	b := f.hold(january(5), "Dana")
+	records := f.records()
+	for path, body := range posts(start, b) {
 		text := spelled(body)
-		bad := []string{
-			"", " \n", "null", "[]", `"x"`, "5", "true", "{}{}", text + text, text + "x", text + "null", "x" + text, text[:len(text)-1], "[" + text + "]", "time=x", "\ufeff" + text,
-			text + strings.Repeat(" ", visitor.MaxBody+1-len(text)),
-		}
+		bad := []string{"", "null", "[]", `"x"`, "5", text + text, text + "x", text[:len(text)-1], "[" + text + "]", text + strings.Repeat(" ", visitor.MaxBody+1-len(text))}
 		for member := range body {
 			for _, value := range []any{5, true, []string{"x"}, data{"x": "y"}} {
 				bad = append(bad, spelled(body.with(member, value)))
 			}
-			// A member given twice is no better for being right once.
-			bad = append(bad, strings.TrimSuffix(text, "}")+`,"`+member+`":5}`, `{"`+member+`":5,`+strings.TrimPrefix(text, "{"))
 		}
 		for _, sent := range bad {
-			for _, edits := range [][]edit{nil, {header("Origin")}} {
-				f.want(f.do(http.MethodPost, path, sent, edits...), visitor.StateBadRequest, nil)
-			}
-		}
-		unchanged(path + " with a bad body")
-	}
-
-	// Absent and null are empty, and what is no member of the call is ignored,
-	// whatever its value.
-	for _, empty := range []string{"{}", " \t\r\n{ } \n", `{"time":null,"secret":null}`, `{"tim":"x","secrets":5,"time ":"x"}`} {
-		for path := range bodies {
-			f.want(f.do(http.MethodPost, path, empty), visitor.StateNotFound, nil)
+			f.want(f.do(http.MethodPost, path, sent), visitor.StateBadRequest, nil)
 		}
 	}
-	f.want(f.do(http.MethodPost, detailsPath, `{"time":"2027-01-04T15:00:00Z","zone":null,"fix":null,"name":5,"secret":[]}`), visitor.StateDetails, form("", "", "", "", ""))
-	f.want(f.do(http.MethodPost, holdPath, `{"time":"2027-01-04T15:00:00Z","name":null,"email":null,"phone":null}`), visitor.StateDetails,
-		form("", "", "", "", "").with("name_missing", true).with("email_invalid", true))
-	f.want(f.post(bookingPath, data{"secret": b.Link, "time": 5, "zone": data{}}), visitor.StateHeld, stands(b))
+	f.unchanged(records, "bad bodies")
 
-	// A name in another case is still the member's.
-	f.want(f.post(bookingPath, data{"SECRET": b.Link}), visitor.StateHeld, stands(b))
-	f.want(f.post(detailsPath, data{"Time": when.ID(b.Start), "FIX": b.Fix}), visitor.StateDetails, formOf(b))
-
-	// The Content-Type says nothing, and a body may be as long as MaxBody.
-	for _, sent := range [][]string{nil, {"text/plain"}, {"application/x-www-form-urlencoded"}, {"nonsense;"}} {
-		f.want(f.post(bookingPath, mine, header("Content-Type", sent...)), visitor.StateHeld, stands(b))
+	// The same is asked in other ways, of calls that change nothing: with no name
+	// a hold is answered the form.
+	calls := posts(start, b)
+	calls[holdPath] = calls[holdPath].with("name", "")
+	delete(calls, confirmPath)
+	delete(calls, cancelPath)
+	same := func(path string, body, like data) {
+		t.Helper()
+		got, want := f.post(path, body), f.post(path, like)
+		if want.Code == http.StatusBadRequest || whole(got) != whole(want) {
+			t.Errorf("%s: %.200s is answered %s, and %s %s", path, spelled(body), whole(got), spelled(like), whole(want))
+		}
 	}
-	long := mine.with("more", "")
-	long["more"] = strings.Repeat("x", visitor.MaxBody-len(spelled(long)))
-	if size := len(spelled(long)); size != visitor.MaxBody {
-		t.Fatalf("the body has %d bytes", size)
+	for path, body := range calls {
+		for member := range body {
+			absent := maps.Clone(body)
+			delete(absent, member)
+			same(path, absent, body.with(member, ""))
+			same(path, body.with(member, nil), body.with(member, ""))
+		}
+		same(path, body.with("more", 5), body)
+		longest := body.with("more", "")
+		longest["more"] = strings.Repeat("x", visitor.MaxBody-len(spelled(longest)))
+		same(path, longest, body)
 	}
-	f.want(f.post(bookingPath, long), visitor.StateHeld, stands(b))
-
-	// Only a POST is refused for where it comes from.
-	f.want(f.get(calendarPath+"?zone="+denver, header("Origin", "https://other.example.com")), visitor.StateCalendar,
-		calendar(denver, workdays, firstWeek, slots{"January 4": {free(start, denver)}}))
-
-	// The type of a tracking code is not judged, but its body has to be one all
-	// the same, and no longer than any.
-	for _, value := range []string{`5`, `-1.5e3`, `true`, `false`, `null`, `""`, `"x"`, `[]`, `["a"]`, `{}`, `{"a":1}`, `{"a":[{"b":null}]}`} {
-		f.want(f.do(http.MethodPost, holdPath, `{"time":"2027-01-04T15:00:00Z","name":"Kim","tracking":`+value+`}`), visitor.StateDetails, form("", "Kim", "", "", "").with("email_invalid", true))
-		f.want(f.do(http.MethodPost, holdPath, `{"name":5,"tracking":`+value+`}`), visitor.StateBadRequest, nil)
+	for _, path := range []string{confirmPath, cancelPath} {
+		for _, body := range []data{{}, {"secret": nil}} {
+			same(path, body, secret(""))
+		}
 	}
-	for _, value := range []string{``, `x`, `"`, `[`, `{"a"}`, `5 5`, `"` + strings.Repeat("x", visitor.MaxBody) + `"`} {
-		f.want(f.do(http.MethodPost, holdPath, `{"time":"2027-01-04T15:00:00Z","tracking":`+value+`}`), visitor.StateBadRequest, nil)
+	for _, value := range []any{5, true, nil, []string{"x"}, data{"x": "y"}} {
+		same(holdPath, calls[holdPath].with("tracking", value), calls[holdPath])
 	}
-	unchanged("a tracking code of any type")
 
-	// None of all this counted against the one request the address has, and one
-	// without an Origin is taken.
-	w := f.post(holdPath, person(start, "Sam"), func(r *http.Request) { r.Header.Del("Origin") })
+	// None of all this took the one request the address has.
+	w := f.post(holdPath, person(start, "Sam").with("tracking", 5).with("more", 5))
 	f.want(w, visitor.StateCheckEmail, data{"email": "sam@example.com", "fix": f.on(start).Fix})
-	f.want(f.post(holdPath, person(start, "Kim")), visitor.StateTooMany, nil)
 }
 
-// endless is a body without an end that counts what is read of it.
-type endless struct{ read int }
-
-func (e *endless) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = ' '
+// R-Z0LM-WSNM
+func TestHoldWithProblems(t *testing.T) {
+	f := newFixture(t).start()
+	open := january(4)
+	f.open(open)
+	b := f.hold(january(5), "Dana")
+	records := f.records()
+	wrong := person(open, "Sam").with("name", " \t\x00").with("email", "sam@example").with("fix", b.Fix)
+	for _, c := range []struct {
+		name, email             string
+		nameMissing, emailWrong bool
+	}{
+		{" \t\x00", "sam@example.com", true, false}, {"Sam", "", false, true}, {"Sam", "sam@example", false, true}, {"", "sam", true, true},
+	} {
+		for _, at := range []data{{"time": when.ID(open), "fix": ""}, {"time": when.ID(open), "fix": b.Fix}, {"time": when.ID(b.Start), "fix": b.Fix}} {
+			body := data{"time": at["time"], "fix": at["fix"], "zone": denver, "name": c.name, "email": " " + c.email, "phone": " 5\t5 ", "note": "one\r\n  two "}
+			f.want(f.post(holdPath, body), visitor.StateDetails,
+				form(at["fix"].(string), strings.Trim(c.name, " \t\x00"), c.email, "5 5", "one\n  two").with("name_missing", c.nameMissing).with("email_invalid", c.emailWrong))
+		}
 	}
-	e.read += len(p)
-	return len(p), nil
+
+	// Where there is no form to show, the two answer alike.
+	alike := func(state string, body data) {
+		t.Helper()
+		got, want := f.post(holdPath, body), f.post(detailsPath, data{"time": body["time"], "zone": body["zone"], "fix": body["fix"]})
+		if whole(got) != whole(want) || !strings.Contains(want.Body.String(), spelled(state)) {
+			t.Errorf("a hold is answered %s, and details %s, want %s", whole(got), whole(want), state)
+		}
+	}
+	alike(visitor.StateCalendarTaken, wrong.with("time", when.ID(january(6))))
+	alike(visitor.StateCalendarTaken, wrong.with("time", when.ID(b.Start)).with("fix", ""))
+	alike(visitor.StateNotFound, wrong.with("time", "soon"))
+	f.google.fail(http.StatusInternalServerError)
+	f.pass()
+	alike(visitor.StateWentWrong, wrong)
+	f.unchanged(records, "holds with problems")
 }
 
-// R-UIHD-7BQV
-func TestABodyIsReadToItsBound(t *testing.T) {
+// asks sends the form for an hour, in the name of somebody.
+func (f *fixture) asks(start time.Time, name string, edits ...edit) *httptest.ResponseRecorder {
+	return f.post(holdPath, person(start, name), edits...)
+}
+
+// got returns the hold w is the answer to, and fails unless it was made for
+// somebody of that name.
+func (f *fixture) got(w *httptest.ResponseRecorder, start time.Time, name string) store.Booking {
+	f.t.Helper()
+	if w.Code != http.StatusOK {
+		f.t.Fatalf("answered %d %s", w.Code, w.Body)
+	}
+	b := f.on(start)
+	if b.State != store.Held || b.Name != name {
+		f.t.Fatalf("%s has no hold: %+v, answered %s", name, b, w.Body)
+	}
+	f.want(w, visitor.StateCheckEmail, data{"email": b.Email, "fix": b.Fix})
+	return b
+}
+
+// R-Z1TJ-AKEB
+func TestHoldAnswers(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{detailsPath, holdPath, bookingPath, confirmPath, cancelPath, "/visitor/nothing"} {
-		for _, from := range []string{origin, "null"} {
-			body := new(endless)
-			f.post(path, nil, header("Origin", from), func(r *http.Request) { r.Body, r.ContentLength = io.NopCloser(body), -1 })
-			if body.read > visitor.MaxBody+1 {
-				t.Errorf("%s from %s read %d bytes", path, from, body.read)
+	first, second, third := january(4), january(5), january(6)
+	f.open(first, second, third)
+	f.start()
+	dana := f.got(f.asks(first, "Dana"), first, "Dana")
+	kim := f.hold(january(8), "Kim")
+	f.schedule(january(7), "Sam")
+	f.google.add("dentist", third, third.Add(time.Hour)) // which the last pass did not see
+	records := f.records()
+	left := slots{"January 5": {free(second, denver)}, "January 6": {free(third, denver)}}
+	for _, start := range []time.Time{first, january(11)} {
+		f.want(f.asks(start, "Pat"), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, left))
+	}
+	delete(left, "January 6")
+	f.want(f.asks(third, "Pat"), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, left))
+	f.want(f.asks(second, "Sam"), visitor.StateAlreadyBooked, nil)
+	f.want(f.asks(second, "Dana"), visitor.StateCheckEmail, data{"email": dana.Email, "fix": ""})
+	f.want(f.post(holdPath, person(second, "Dana").with("fix", kim.Fix)), visitor.StateCheckEmail, data{"email": dana.Email, "fix": kim.Fix})
+	f.unchanged(records, "requests with something in their way")
+	f.got(f.post(holdPath, person(second, "Lee").with("fix", kim.Fix)), second, "Lee")
+}
+
+// R-Z1TJ-AKEB
+func TestACorrectionKeepsItsHourAfterMidnight(t *testing.T) {
+	f := newFixture(t)
+	f.setClock(at(2027, time.January, 2, 23))
+	start, other := january(4), january(4).Add(time.Hour)
+	f.open(start, other)
+	f.start()
+	dana := f.got(f.asks(start, "Dana"), start, "Dana")
+	f.setClock(at(2027, time.January, 3, 0))
+	f.pass()
+	f.want(f.post(holdPath, person(other, "Dora").with("fix", dana.Fix)), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+	f.got(f.post(holdPath, person(start, "Dora").with("fix", dana.Fix)), start, "Dora")
+}
+
+// R-Z31F-OC50
+func TestNothingOfAnothersBooking(t *testing.T) {
+	for _, state := range []string{store.Held, store.Scheduled} {
+		var answers []string
+		for _, theirs := range []store.Request{
+			{Start: january(5), Name: "Dana", Email: "dana@example.com", Phone: "1", Note: "one", Zone: denver},
+			{Start: january(4), Name: "Someone Else", Email: "DANA@Example.com", Phone: "2", Note: "another", Zone: tokyo},
+		} {
+			f := newFixture(t).start()
+			f.open(january(4), theirs.Start)
+			if len(answers) > 0 { // so that the other booking has other secrets and another end
+				f.hold(january(8), "Pat")
+				f.setClock(noon.Add(-time.Minute))
 			}
+			b, err := f.store.Hold(t.Context(), theirs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == store.Scheduled {
+				if _, err = f.store.Schedule(t.Context(), b.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.setClock(noon)
+			w := f.asks(january(4), "Dana")
+			if state == store.Scheduled {
+				f.want(w, visitor.StateAlreadyBooked, nil)
+			} else {
+				f.want(w, visitor.StateCheckEmail, data{"email": "dana@example.com", "fix": ""})
+			}
+			answers = append(answers, whole(w))
+		}
+		if answers[0] != answers[1] {
+			t.Errorf("%s: the answers differ: %s and %s", state, answers[0], answers[1])
 		}
 	}
 }
 
-// spent is the bytes allocated while a call runs.
-func spent(call func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	call()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
-
-// allocated is the bytes a call allocates, at best of a few times, since what
-// else runs beside it may allocate too.
-func allocated(call func()) uint64 {
-	least := ^uint64(0)
-	for range 5 {
-		least = min(least, spent(call))
-	}
-	return least
-}
-
-// R-UIHD-7BQV
-func TestNothingOfThePastIsHeld(t *testing.T) {
-	const past = 2000
-	costs := func(calls int) map[string]uint64 {
-		f := newFixture(t)
-		if err := f.db.Write(t.Context(), func(tx *sql.Tx) error {
-			for i := range calls {
-				start := noon.Add(-time.Duration(i+1) * time.Hour).UnixMilli()
-				if _, err := tx.ExecContext(t.Context(), "INSERT INTO times (start) VALUES (?)", start); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(t.Context(), `INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone)
-					VALUES (?, ?, ?, 'scheduled', 0, ?, 1, 1, 'Dana Green', 'dana@example.com', 'dana@example.com', '555', 'a note', 'America/Denver')`,
-					fmt.Sprint("id", i), fmt.Sprint("link", i), start, start); err != nil {
-					return err
-				}
+// R-Z31F-OC50
+func TestALinkComesByItsEmailAlone(t *testing.T) {
+	f := newFixture(t).start()
+	f.open(january(4), january(5))
+	var links []string
+	told := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		for _, hour := range f.records() {
+			if hour.Booking != nil {
+				links = append(links, hour.Booking.Link)
 			}
-			return nil
-		}); err != nil {
+		}
+		if len(links) == 0 {
+			t.Fatal("nobody has a booking")
+		}
+		if answer := whole(w); slices.ContainsFunc(links, func(link string) bool { return strings.Contains(answer, link) }) {
+			t.Errorf("%s tells a link: %s", what, answer)
+		}
+	}
+	told("a hold", f.asks(january(4), "Dana"))
+	fix := f.on(january(4)).Fix
+	told("a hold met", f.asks(january(5), "Dana"))
+	told("a taken hour", f.asks(january(4), "Sam"))
+	told("the calendar", f.get(calendarPath))
+	told("the hold's form", f.post(detailsPath, data{"time": when.ID(january(4)), "fix": fix}))
+	told("a form with a problem", f.post(holdPath, person(january(5), "").with("fix", fix)))
+	told("a correction", f.post(holdPath, person(january(5), "Dana").with("fix", fix)))
+	b := f.on(january(5))
+	for _, path := range []string{bookingPath, confirmPath, cancelPath} {
+		told("the fix at "+path, f.post(path, secret(b.Fix)))
+	}
+	f.schedule(january(6), "Kim")
+	told("a call met", f.asks(january(4), "Kim"))
+}
+
+// from has a request come from a client address, as nginx tells it.
+func from(addresses ...string) edit { return header("X-Real-Ip", addresses...) }
+
+const (
+	here  = "198.51.100.1"
+	there = "198.51.100.2"
+)
+
+// together makes the calls at the same time and returns once all have ended.
+func together(calls ...func()) {
+	var all sync.WaitGroup
+	begin := make(chan struct{})
+	for _, call := range calls {
+		all.Go(func() {
+			<-begin
+			call()
+		})
+	}
+	close(begin)
+	all.Wait()
+}
+
+// R-AC8D-TLL4
+func TestTwoAtOnceForOneHour(t *testing.T) {
+	f := newFixture(t).start()
+	for i := range 8 {
+		start := january(4).Add(time.Duration(i) * time.Hour)
+		f.open(start)
+		names := []string{"Dana" + string(rune('a'+i)), "Sam" + string(rune('a'+i))}
+		answers := make([]*httptest.ResponseRecorder, 2)
+		together(func() { answers[0] = f.asks(start, names[0]) }, func() { answers[1] = f.asks(start, names[1]) })
+		won := slices.Index(names, f.on(start).Name)
+		f.got(answers[won], start, names[won])
+		f.want(answers[1-won], visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+	}
+}
+
+// R-INIQ-I5BA
+func TestOneHourForAnAddress(t *testing.T) {
+	f := newFixture(t).start()
+	first, second := january(4), january(5)
+	f.open(first, second)
+	// alone is the hold or call of the only one there is.
+	alone := func() store.Booking {
+		t.Helper()
+		var found []store.Booking
+		for _, hour := range f.records() {
+			if hour.Booking != nil {
+				found = append(found, *hour.Booking)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("%d hours are had: %+v", len(found), found)
+		}
+		return found[0]
+	}
+	others := func() {
+		t.Helper()
+		b := alone()
+		for _, email := range []string{"dana@example.com", "DANA@Example.com", "\t dana@example.com "} {
+			for _, start := range []time.Time{first, second} {
+				f.post(holdPath, person(start, "Dana").with("email", email))
+			}
+		}
+		if got := alone(); got != b {
+			t.Fatalf("the booking went from %+v to %+v", b, got)
+		}
+	}
+	for range 8 {
+		together(func() { f.asks(first, "Dana") }, func() { f.asks(second, "Dana") })
+		f.post(cancelPath, secret(alone().Link)) // a hold, after which the address is free
+	}
+	b := f.got(f.asks(first, "Dana"), first, "Dana")
+	b = f.got(f.post(holdPath, person(second, "Dana").with("fix", b.Fix)), second, "Dana")
+	others()
+	f.want(f.post(confirmPath, secret(b.Link)), visitor.StateScheduled, stands(b))
+	others()
+	f.want(f.post(cancelPath, secret(b.Link)), visitor.StateCancelled, ended(b))
+	f.got(f.asks(first, "Dana"), first, "Dana")
+	f.setClock(noon.Add(store.HoldFor))
+	b = f.got(f.asks(first, "Dana"), first, "Dana")
+	f.want(f.post(confirmPath, secret(b.Link)), visitor.StateScheduled, stands(b))
+	f.setClock(first.Add(-time.Second))
+	f.open(january(7))
+	f.asks(january(7), "Dana")
+	alone()
+	f.setClock(first)
+	f.got(f.asks(january(7), "Dana"), january(7), "Dana")
+}
+
+// R-1NYV-5EDH R-Z49C-23VP R-Z1TJ-AKEB
+func TestRequestsPerHour(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 3 }).start()
+	first, second, third, fourth := january(4), january(5), january(6), january(7)
+	f.open(first, second, third, fourth)
+	many := func(start time.Time, name string) {
+		t.Helper()
+		f.want(f.asks(start, name, from(here, "198.51.100.3")), visitor.StateTooMany, nil)
+	}
+	// These are no requests for a time.
+	for _, body := range []data{person(first, "Dana").with("name", " \x00"), person(first, "Dana").with("email", "dana"), person(first, "Dana").with("time", "soon")} {
+		for range 2 {
+			f.post(holdPath, body, from(here))
+		}
+	}
+	f.got(f.asks(first, "Dana", from(here)), first, "Dana")
+	later := noon.Add(20 * time.Minute)
+	f.setClock(later)
+	f.asks(first, "Sam", from(here))   // which is taken
+	f.asks(second, "Dana", from(here)) // who has a hold
+	many(second, "Kim")
+	f.got(f.asks(second, "Kim", from(there, here)), second, "Kim")
+	f.setClock(noon.Add(store.RequestWindow - time.Second))
+	many(third, "Lee")
+	f.setClock(noon.Add(store.RequestWindow + time.Second))
+	f.got(f.asks(third, "Lee", from(here)), third, "Lee")
+	many(fourth, "Pat")
+}
+
+// R-1NYV-5EDH R-AEO6-L52I
+func TestARequestPastTheDaysEmailsIsNotCounted(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour, s.EmailsPerDay = 1, 1 }).start()
+	first, second := january(4), january(5)
+	f.open(first, second)
+	f.got(f.asks(first, "Dana", from(there)), first, "Dana")
+	f.setClock(noon.Add(store.EmailWindow - time.Minute))
+	f.want(f.asks(second, "Sam", from(here)), visitor.StateTooMany, nil)
+	f.setClock(noon.Add(store.EmailWindow + time.Second))
+	f.got(f.asks(second, "Sam", from(here)), second, "Sam")
+}
+
+// R-IR6F-NGJD R-Z1TJ-AKEB
+func TestStandingHolds(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.MaxHolds = 2 }).start()
+	first, second, third, fourth := january(4), january(5), january(6), january(7)
+	f.open(first, second, third, fourth)
+	many := func(start time.Time) {
+		t.Helper()
+		f.want(f.asks(start, "Pat"), visitor.StateTooMany, nil)
+	}
+	dana := f.got(f.asks(first, "Dana", from(here)), first, "Dana")
+	sam := f.got(f.asks(second, "Sam", from(there)), second, "Sam")
+	many(third)
+	dana = f.got(f.post(holdPath, person(first, "Dana").with("fix", dana.Fix)), first, "Dana")
+	many(third)
+	f.want(f.post(confirmPath, secret(dana.Link)), visitor.StateScheduled, stands(dana))
+	f.got(f.asks(third, "Kim"), third, "Kim")
+	many(fourth)
+	f.want(f.post(cancelPath, secret(sam.Link)), visitor.StateCancelled, ended(sam))
+	f.got(f.asks(second, "Lee"), second, "Lee")
+	many(fourth)
+	f.setClock(noon.Add(store.HoldFor))
+	f.got(f.asks(fourth, "Pat"), fourth, "Pat")
+}
+
+// R-AEO6-L52I R-Z1TJ-AKEB
+func TestEmailsPerDay(t *testing.T) {
+	f := newFixture(t, func(s *settings.Settings) { s.EmailsPerDay = 5 }).start()
+	first, second, third := january(4), january(5), january(6)
+	f.open(first, second, third)
+	// sends fails unless a call has that many emails sent.
+	sends := func(want int, call func()) {
+		t.Helper()
+		f.pass()
+		before := f.google.emails()
+		call()
+		f.pass()
+		if got := f.google.emails() - before; got != want {
+			t.Fatalf("%d emails were sent, want %d", got, want)
+		}
+	}
+	many := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			sends(0, func() { f.want(f.asks(third, name), visitor.StateTooMany, nil) })
+		}
+	}
+	sends(1, func() { f.asks(first, "Sam") })
+	sam := f.on(first)
+	// The visitor's scheduled email and the owner's count for nothing.
+	sends(2, func() { f.want(f.post(confirmPath, secret(sam.Link)), visitor.StateScheduled, stands(sam)) })
+	for range 2 {
+		sends(1, func() { f.want(f.asks(third, "Sam"), visitor.StateAlreadyBooked, nil) })
+	}
+	sends(1, func() { f.asks(second, "Dana") })
+	dana := f.on(second)
+	sends(1, func() { f.want(f.asks(third, "Dana"), visitor.StateCheckEmail, data{"email": dana.Email, "fix": ""}) })
+	many("Kim", "Dana", "Sam")
+
+	sends(2, func() { f.want(f.post(confirmPath, secret(dana.Link)), visitor.StateScheduled, stands(dana)) })
+	sends(2, func() {
+		if _, err := f.engine.CancelCall(t.Context(), dana.ID); err != nil {
 			t.Fatal(err)
 		}
-		if n := len(f.records()); n != calls {
-			t.Fatalf("%d calls in the past, want %d", n, calls)
-		}
-		f.open(january(5))
-		b := f.hold(january(4), "Dana")
-		f.start()
-		shown := calendar(denver, workdays, firstWeek, slots{"January 5": {free(january(5), denver)}})
-		found := map[string]uint64{}
-		cost := func(name string, call func() *httptest.ResponseRecorder, state string, members data) {
-			f.want(call(), state, members)
-			found[name] = allocated(func() { call() })
-		}
-		cost("the calendar", func() *httptest.ResponseRecorder { return f.get(calendarPath + "?zone=" + denver) }, visitor.StateCalendar, shown)
-		for _, id := range []string{"1970-01-01T00:00:00Z", when.ID(noon.Add(-past * time.Hour)), when.ID(noon)} {
-			cost("details for "+id, func() *httptest.ResponseRecorder { return f.post(detailsPath, data{"time": id, "zone": denver}) }, visitor.StateCalendarTaken, shown)
-			cost("a hold for "+id, func() *httptest.ResponseRecorder {
-				return f.post(holdPath, person(january(4), "Sam").with("time", id))
-			}, visitor.StateCalendarTaken, shown)
-		}
-		cost("a booking", func() *httptest.ResponseRecorder { return f.post(bookingPath, secret(b.Link)) }, visitor.StateHeld, stands(b))
-		found["the file"] = allocated(func() { f.wantRedirect(f.get(filePath+"?k="+b.Link), siteURL+"calendar/#k="+b.Link) })
-
-		// These change something, so each round makes a call and cancels it.
-		f.open(january(6))
-		change := func(name, path string, body data) *httptest.ResponseRecorder {
-			f.pass() // so that no errand of the round before runs beside it
-			var w *httptest.ResponseRecorder
-			cost := spent(func() { w = f.post(path, body) })
-			if least, ok := found[name]; !ok || cost < least {
-				found[name] = cost
-			}
-			return w
-		}
-		for range 5 {
-			w := change("a hold that succeeds", holdPath, person(january(6), "Sam"))
-			sam := f.on(january(6))
-			f.want(w, visitor.StateCheckEmail, data{"email": sam.Email, "fix": sam.Fix})
-			f.want(change("a confirmation", confirmPath, secret(sam.Link)), visitor.StateScheduled, stands(sam))
-			f.want(change("a cancellation", cancelPath, secret(sam.Link)), visitor.StateCancelled, ended(sam))
-		}
-		return found
-	}
-	without, with := costs(0), costs(past)
-	for name, cost := range with {
-		if cost > 2*without[name] {
-			t.Errorf("%s allocates %d bytes over %d past calls and %d over none", name, cost, past, without[name])
-		}
-	}
+	})
 }

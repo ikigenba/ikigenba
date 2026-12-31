@@ -46,7 +46,7 @@ const (
 )
 
 // noon of a Monday in the owner's zone, the time most tests start at.
-var noon = at(chicago, 2026, time.December, 28, 12)
+var noon = at(2026, time.December, 28, 12)
 
 func zoneOf(name string) *time.Location {
 	l, ok := when.Zone(name)
@@ -56,13 +56,14 @@ func zoneOf(name string) *time.Location {
 	return l
 }
 
-func at(zone string, year int, month time.Month, day, hour int) time.Time {
-	return time.Date(year, month, day, hour, 0, 0, 0, zoneOf(zone))
+// at is an hour in the owner's zone.
+func at(year int, month time.Month, day, hour int) time.Time {
+	return time.Date(year, month, day, hour, 0, 0, 0, zoneOf(chicago))
 }
 
 // january is 9 AM in the owner's zone on a day of January 2027, whose 4th is a
 // Monday.
-func january(day int) time.Time { return at(chicago, 2027, time.January, day, 9) }
+func january(day int) time.Time { return at(2027, time.January, day, 9) }
 
 type fixture struct {
 	t        *testing.T
@@ -436,6 +437,7 @@ type fakeGoogle struct {
 	mu       sync.Mutex
 	events   map[string]event
 	contacts int
+	mailed   int // the emails taken
 	failing  int // the status every request is answered with, unless 0
 }
 
@@ -443,6 +445,12 @@ func (g *fakeGoogle) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.contacts
+}
+
+func (g *fakeGoogle) emails() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.mailed
 }
 
 func (g *fakeGoogle) add(id string, start, end time.Time) {
@@ -512,7 +520,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = http.StatusBadRequest
 	case r.Header.Get("Authorization") != "Bearer "+token:
 		status = http.StatusUnauthorized
-	case r.URL.Path == "/gmail/v1/users/me/messages/send": // taken, as it is
+	case r.URL.Path == "/gmail/v1/users/me/messages/send":
+		g.mailed++
 	case r.URL.Path == events && r.Method == http.MethodGet:
 		from, err := time.Parse(time.RFC3339, r.URL.Query().Get("timeMin"))
 		if err != nil {
