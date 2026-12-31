@@ -794,7 +794,9 @@ has a name, a description, its channels (`mail`, `email` or both) and a
 destination; its members are candidate businesses, added from a prospect list or
 one at a time, each with one piece per channel the campaign uses, planned,
 delivered or dropped; each piece carries its own link, and every visit to it
-is kept. The service sends nothing: pieces are marked delivered by hand.
+is kept. The owner sends each letter himself and marks the piece delivered;
+campaigns sends an email when an agent asks for it, one at a time, and marks the
+piece delivered.
 Every change goes through the tools; the pages are listings only, and the
 tracking route answers a redirect with no page. Campaigns belong to no one:
 every signed-in user sees every campaign. Two levels: the landing page and
@@ -803,8 +805,9 @@ service `campaigns` with the Tabler `speakerphone` icon (added to
 `icons/tabler/` on 2026-10-20 for this app). No form but sign out. The
 sample data is made-up carriers from candidates' prospect list.
 - The landing: `h1` campaigns, a lede, then `section#campaigns` whose
-  header says the campaigns are the space's, newest first, and that nothing
-  here sends, with `table#campaign-list` of Name / Campaign / Channels /
+  header says the campaigns are the space's, newest first, and that agents
+  send their emails with the tools, with `table#campaign-list` of Name /
+  Campaign / Channels /
   Created / Members / Delivered / Opened, a window of 25 with
   `nav.paging#paging` below it, `tr[data-campaign=<id>]`: one on both
   channels, one email only with nothing delivered, one mail only. Each name
