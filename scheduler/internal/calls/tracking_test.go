@@ -51,6 +51,7 @@ var (
 type fakeCampaigns struct {
 	t     *testing.T
 	stuck string
+	late  chan time.Time // ends the wait for the answer under way
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed at each request
@@ -63,7 +64,7 @@ type fakeCampaigns struct {
 // knows it.
 func (w *world) withCampaigns(answer reply) *fakeCampaigns {
 	w.t.Helper()
-	c := &fakeCampaigns{t: w.t, changed: make(chan struct{}), stuck: w.call(hourAfter(30), "stuck@example.com").ID}
+	c := &fakeCampaigns{t: w.t, changed: make(chan struct{}), late: make(chan time.Time), stuck: w.call(hourAfter(30), "stuck@example.com").ID}
 	c.answers(answer)
 	dir, err := os.MkdirTemp("", "sc")
 	w.must(err)
@@ -78,7 +79,7 @@ func (w *world) withCampaigns(answer reply) *fakeCampaigns {
 	raw, err := json.Marshal(event{"services": []event{{"name": "campaigns", "url": "https://campaigns.example.com", "socket": socket, "description": "fixture", "enabled": true, "mcp": false}}})
 	w.must(err)
 	w.must(os.WriteFile(services, raw, 0600))
-	w.cfg.Campaigns = campaigns.New(campaigns.Config{ServicesPath: services, Telemetry: w.writer, After: w.after})
+	w.cfg.Campaigns = campaigns.New(campaigns.Config{ServicesPath: services, Telemetry: w.writer, After: func(time.Duration) <-chan time.Time { return c.late }})
 	w.engine = w.newEngine()
 	return c
 }
@@ -90,6 +91,28 @@ func (c *fakeCampaigns) by(rule func() reply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rule = rule
+}
+
+// expire ends the wait for the answer that campaigns holds.
+func (c *fakeCampaigns) expire() {
+	c.t.Helper()
+	select {
+	case c.late <- time.Time{}:
+	case <-time.After(patience):
+		c.t.Fatal("nothing waits for an answer of campaigns'")
+	}
+}
+
+// holds has every answer from now on wait at a gate, and then be r.
+func (c *fakeCampaigns) holds(r reply) *gate {
+	c.t.Helper()
+	gate := newGate(c.t)
+	c.by(func() reply {
+		gate.arrived <- struct{}{}
+		<-gate.open
+		return r
+	})
+	return gate
 }
 
 func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -137,10 +160,13 @@ func (c *fakeCampaigns) await(id string, n int) []told {
 	}
 }
 
-// rounds runs two passes and waits until the stuck call was told in both.
-// Between the two every other call that is to be told had its turn.
+// rounds runs a pass, which finds what the calendar has, then two more, and
+// waits until the stuck call was told in both. Between the two every other call
+// that is to be told had its turn, as it stood after the first pass: a telling
+// run already under way when rounds is called may have read it before.
 func (w *world) rounds(c *fakeCampaigns) {
 	w.t.Helper()
+	w.pass()
 	for range 2 {
 		n := len(c.of(c.stuck))
 		w.pass()
@@ -295,35 +321,95 @@ func TestWhatCampaignsIsNotTold(t *testing.T) {
 }
 
 func TestTellingUntilCampaignsAnswers(t *testing.T) {
-	for name, answer := range map[string]reply{"fails": fails, "has its answer lost": cut} {
-		t.Run("campaigns "+name, func(t *testing.T) {
-			w := newWorld(t)
-			c := w.withCampaigns(answer)
-			b := w.call(thursday, "dana@example.com")
-			w.start()
-			want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
-			for n := range 3 {
-				wantEqual(t, "told at a pass", c.await(b.ID, n+1)[n], want)
+	// R-2BOJ-PAWN
+	// Campaigns gives answer until, in the end, it gives settles.
+	for name, tc := range map[string]struct{ answer, settles reply }{
+		"fails":               {fails, knows},
+		"has its answer lost": {cut, knowsNot},
+	} {
+		for what, change := range map[string]func(w *world, b store.Booking, want *told){
+			"scheduled": func(w *world, b store.Booking, _ *told) { w.confirm(b) },
+			"moved": func(w *world, b store.Booking, want *told) {
+				w.google.move(b.ID, hourAfter(3))
 				w.pass()
-			}
+				want.Start = spelled(hourAfter(3))
+			},
+			"cancelled": func(w *world, b store.Booking, want *told) {
+				cancels["by the visitor"](w, b)
+				cancelled := spelled(monday)
+				want.Cancelled = &cancelled
+			},
+		} {
+			t.Run("campaigns "+name+" about a call "+what, func(t *testing.T) {
+				w := newWorld(t)
+				c := w.withCampaigns(knows)
+				w.start()
+				b := w.with(thursday, "dana@example.com", tracking, "")
+				if what != "scheduled" {
+					w.confirm(b)
+				}
+				w.rounds(c)
+				n := len(c.of(b.ID))
+				want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
+				// inHand has a pass tell of the call and campaigns hold its answer.
+				inHand := func() *gate {
+					t.Helper()
+					gate := c.holds(tc.settles)
+					w.pass()
+					gate.wait(t)
+					n = len(c.of(b.ID))
+					return gate
+				}
+				// tried has three passes tell of the call, the first begun before.
+				tried := func() {
+					t.Helper()
+					for i := range 3 {
+						if i > 0 {
+							w.pass()
+						}
+						n++
+						wantEqual(t, "told at a pass", c.await(b.ID, n)[n-1], want)
+					}
+				}
+				restart := func() {
+					t.Helper()
+					w.engine.Stop(t.Context())
+					w.engine = w.newEngine()
+					w.start()
+				}
+				c.answers(tc.answer)
+				change(w, b, &want)
+				tried()
+				inHand()
 
-			// It goes on after a restart and after the call, as the call then is.
-			w.google.move(b.ID, hourAfter(3))
-			w.rounds(c)
-			w.engine.Stop(t.Context())
-			w.clock.set(hourAfter(48))
-			c.answers(knows)
-			n := len(c.of(b.ID))
-			w.engine = w.newEngine()
-			w.start()
-			w.rounds(c)
-			want.Start = spelled(hourAfter(3))
-			wantEqual(t, "told until it was answered", c.of(b.ID)[n:], []told{want})
-		})
+				// It goes on after a restart and after the call. As campaigns has the
+				// call in hand, the stop leaves no telling that is yet to reach it.
+				w.clock.set(hourAfter(48))
+				c.answers(tc.answer)
+				restart()
+				tried()
+
+				// Whether the answer never comes or settles the call, the other is
+				// told in the same telling run.
+				inHand()
+				others := len(c.of(c.stuck))
+				c.expire()
+				c.await(c.stuck, others+1)
+				gate := inHand()
+				others = len(c.of(c.stuck))
+				gate.release()
+				c.await(c.stuck, others+1)
+				w.rounds(c)
+				restart()
+				w.rounds(c)
+				wantEqual(t, "told until it was answered", c.of(b.ID)[n-1:], []told{want})
+			})
+		}
 	}
 }
 
 func TestTellingOfAMoveTakenBack(t *testing.T) {
+	// R-2BOJ-PAWN
 	// Each case has campaigns answer about first, and then take the move to away
 	// with an answer that never arrives whole. moves returns how many tellings
 	// that took.
@@ -333,12 +419,7 @@ func TestTellingOfAMoveTakenBack(t *testing.T) {
 		moves func(w *world, c *fakeCampaigns, id string) int
 	}{
 		"to the call's own time, answered about after the move": {thursday, func(w *world, c *fakeCampaigns, id string) int {
-			gate := newGate(t)
-			c.by(func() reply {
-				gate.arrived <- struct{}{}
-				<-gate.open
-				return knows
-			})
+			gate := c.holds(knows)
 			w.start()
 			gate.wait(t)
 			c.answers(cut) // but to the one that is held
@@ -383,14 +464,10 @@ func TestTellingOfAMoveTakenBack(t *testing.T) {
 }
 
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
+	// R-2BOJ-PAWN
 	w := newWorld(t)
 	c := w.withCampaigns(knows)
-	gate := newGate(t)
-	c.by(func() reply {
-		gate.arrived <- struct{}{}
-		<-gate.open
-		return knows
-	})
+	gate := c.holds(knows)
 	b := w.call(thursday, "dana@example.com")
 	w.start()
 	gate.wait(t)
