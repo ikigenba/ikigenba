@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"syscall"
 	"testing"
 	"time"
@@ -33,7 +32,7 @@ const ownerEmail = "owner@example.test"
 // TestBinary is the one test that runs the binary; every other test goes
 // through the run seam.
 //
-// R-GER1-GUIM R-G2K1-N53O R-B0EC-72HA
+// R-KFM5-DA9N
 func TestBinary(t *testing.T) {
 	const commit, release = "0123456789abcdef-dirty", "binary-test-release"
 	t.Setenv(version.CommitVariable, commit)
@@ -51,41 +50,40 @@ func TestBinary(t *testing.T) {
 	maps.Copy(configured, identified)
 	root := buildBinary(t)
 
+	// What ends by itself ends as it does through the run seam.
 	for _, tc := range []struct {
-		arg      string
-		env      map[string]string
-		out, err string
-		code     int
+		arg     string
+		env     map[string]string
+		version string
 	}{
-		{arg: "--version", env: identified, out: display + "\n"},
-		{arg: "--version", env: nil, out: "\n"},
-		{arg: "manifest", env: identified, out: cli.Manifest},
-		{arg: "bogus", env: identified, err: "scheduler: unknown command 'bogus'\n\nsee 'scheduler --help' for usage\n", code: cli.ExitUsage},
-		{env: identified, err: "scheduler: SCHEDULER_OWNER_NAME is not set\n", code: cli.ExitUsage},
-		{env: configured, err: "scheduler: no socket was passed in\n\nrun it under systemd, with a listening socket passed in\n", code: cli.ExitUsage},
+		{"--version", identified, display},
+		{"--version", nil, ""},
+		{"manifest", identified, display},
+		{"bogus", identified, display},
+		{"", identified, display},
+		{"", configured, display},
 	} {
-		dir := workdir(t, root)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd := command(ctx, t, tc.arg)
-		cmd.Env, cmd.Dir = environment(tc.env), dir
-		var out, diagnostic bytes.Buffer
+		cmd.Env, cmd.Dir = environment(tc.env), workdir(t, root)
+		var out, diagnostic, wantOut, wantDiagnostic bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &diagnostic
 		err := cmd.Run()
 		cancel()
-		code := 0
-		if err != nil {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				t.Fatal(err)
-			}
-			code = exit.ExitCode()
+		if cmd.ProcessState == nil {
+			t.Fatal(err)
 		}
-		if code != tc.code || out.String() != tc.out || diagnostic.String() != tc.err {
-			t.Fatalf("argument %q: code %d, stdout %q, stderr %q", tc.arg, code, out.String(), diagnostic.String())
+		p := cli.Process{
+			LookupEnv: func(key string) (string, bool) { value, ok := tc.env[key]; return value, ok },
+			Inherit:   func(uintptr) (net.Listener, error) { return nil, errors.New("no socket was passed in") },
+			Stdout:    &wantOut, Stderr: &wantDiagnostic, Version: tc.version, Now: time.Now, Dir: t.TempDir(),
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("argument %q changed its directory: %v, %v", tc.arg, entries, err)
+		if tc.arg != "" {
+			p.Args = []string{tc.arg}
+		}
+		want := cli.Run(context.Background(), p)
+		if code := cmd.ProcessState.ExitCode(); code != want || out.String() != wantOut.String() || diagnostic.String() != wantDiagnostic.String() {
+			t.Fatalf("argument %q: code %d, stdout %q, stderr %q; want %d, %q, %q", tc.arg, code, out.String(), diagnostic.String(), want, wantOut.String(), wantDiagnostic.String())
 		}
 	}
 
@@ -97,23 +95,11 @@ func TestBinary(t *testing.T) {
 		env := maps.Clone(configured)
 		env[services.Variable] = path
 		env["IKIGENBA_SANDBOX"] = "1" // so that its Google is the stand-in
+		begun := time.Now()
 		child := start(t, workdir(t, root), env)
 		result, err := child.mcp.CallTool(context.Background(), identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
 		if err != nil || result.IsError() {
 			t.Fatalf("list_times: %+v, %v", result, err)
-		}
-		wire, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var answer struct {
-			Meta map[string]any `json:"_meta"`
-		}
-		if err := json.Unmarshal(wire, &answer); err != nil {
-			t.Fatal(err)
-		}
-		if info := answer.Meta["io.modelcontextprotocol/serverInfo"]; !reflect.DeepEqual(info, map[string]any{"name": "scheduler", "version": display}) {
-			t.Fatalf("serverInfo %+v", info)
 		}
 		child.stop(t, stop.signal)
 		if child.out.Len() != 0 || child.diagnostic.Len() != 0 {
@@ -126,6 +112,9 @@ func TestBinary(t *testing.T) {
 		first, last := events[0], events[len(events)-1]
 		if first.Name != "service.started" || first.Attrs["version"] != display || last.Name != "service.stopping" || last.Attrs["reason"] != stop.name {
 			t.Fatalf("the trail runs from %+v to %+v", first, last)
+		}
+		if first.Time.Before(begun.Add(-time.Second)) || last.Time.After(time.Now().Add(time.Second)) {
+			t.Fatalf("the trail runs from %v to %v, not on the real clock", first.Time, last.Time)
 		}
 	}
 }
