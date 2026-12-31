@@ -1387,6 +1387,23 @@ func TestFailuresTakePrecedence(t *testing.T) {
 		eq(t, v, store.Campaign{})
 		eq(t, b, false)
 		return e
+	}}, call{"sent", func(ctx context.Context) error {
+		v, b, e := f.s.PieceSent(ctx, store.PieceAction{Piece: m.Pieces[0].Piece.ID, UserID: "owner"})
+		eq(t, v, store.Piece{})
+		eq(t, b, false)
+		return e
+	}}, call{"unsubscribe", func(ctx context.Context) error {
+		return f.s.Unsubscribe(ctx, "dana@example.com")
+	}}, call{"unsubscribe nothing", func(ctx context.Context) error {
+		return f.s.Unsubscribe(ctx, "")
+	}}, call{"is unsubscribed", func(ctx context.Context) error {
+		v, e := f.s.IsUnsubscribed(ctx, "dana@example.com")
+		eq(t, v, false)
+		return e
+	}}, call{"unsubscribed", func(ctx context.Context) error {
+		v, e := f.s.ListUnsubscribed(ctx, "", "", 2)
+		eq(t, v, []store.Unsubscribed(nil))
+		return e
 	}})
 	done, cancel := context.WithCancel(ctx)
 	cancel()
@@ -1411,6 +1428,7 @@ func TestFailuresTakePrecedence(t *testing.T) {
 	eq(t, must(t, after, e), before)
 	co, e := f.s.Counts(ctx, c.ID)
 	eq(t, must(t, co, e), store.Counts{Members: 1})
+	eq(t, f.unsubscribed(), []store.Unsubscribed{})
 	if e = f.d.Close(); e != nil {
 		t.Fatal(e)
 	}

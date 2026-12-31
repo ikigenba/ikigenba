@@ -111,7 +111,9 @@ func (s *Store) RejectMember(ctx context.Context, in Rejection) (MemberRow, bool
 		return r, b, e
 	})
 }
-func (s *Store) action(ctx context.Context, in PieceAction, deliver bool) (Piece, bool, error) {
+
+// action moves a planned piece to target; how is empty but for a delivery.
+func (s *Store) action(ctx context.Context, in PieceAction, target, how string) (Piece, bool, error) {
 	return change(ctx, s, func(tx *sql.Tx) (Piece, bool, error) {
 		if in.UserID == "" {
 			return Piece{}, false, ErrUnreachable
@@ -120,17 +122,13 @@ func (s *Store) action(ctx context.Context, in PieceAction, deliver bool) (Piece
 		if e != nil {
 			return Piece{}, false, e
 		}
-		target := StateDropped
-		if deliver {
-			target = StateDelivered
-		}
 		if p.State == target {
 			return p, false, nil
 		}
 		if p.State != StatePlanned {
 			return Piece{}, false, ErrInvalid
 		}
-		if deliver {
+		if target == StateDelivered {
 			var m Member
 			m, e = member(ctx, tx, p.Campaign, p.Candidate)
 			if e != nil {
@@ -142,8 +140,8 @@ func (s *Store) action(ctx context.Context, in PieceAction, deliver bool) (Piece
 			p.Delivered = s.stamp()
 			p.DeliveredUserID = in.UserID
 			p.DeliveredUserEmail = in.UserEmail
-			p.How = HowHand
-			e = exec(ctx, tx, "UPDATE pieces SET state=?,delivered=?,delivered_user_id=?,delivered_user_email=?,how=? WHERE id=?", target, text(p.Delivered), in.UserID, in.UserEmail, HowHand, p.ID)
+			p.How = how
+			e = exec(ctx, tx, "UPDATE pieces SET state=?,delivered=?,delivered_user_id=?,delivered_user_email=?,how=? WHERE id=?", target, text(p.Delivered), in.UserID, in.UserEmail, how, p.ID)
 		} else {
 			p.Dropped = s.stamp()
 			p.DroppedUserID = in.UserID
@@ -157,12 +155,17 @@ func (s *Store) action(ctx context.Context, in PieceAction, deliver bool) (Piece
 
 // DropPiece drops a planned piece.
 func (s *Store) DropPiece(ctx context.Context, in PieceAction) (Piece, bool, error) {
-	return s.action(ctx, in, false)
+	return s.action(ctx, in, StateDropped, "")
 }
 
 // DeliverPiece marks a planned piece delivered by hand.
 func (s *Store) DeliverPiece(ctx context.Context, in PieceAction) (Piece, bool, error) {
-	return s.action(ctx, in, true)
+	return s.action(ctx, in, StateDelivered, HowHand)
+}
+
+// PieceSent marks a planned piece delivered by the system.
+func (s *Store) PieceSent(ctx context.Context, a PieceAction) (Piece, bool, error) {
+	return s.action(ctx, a, StateDelivered, HowSystem)
 }
 
 // DeliverChannel delivers the eligible planned pieces in member order.
