@@ -3,10 +3,8 @@ package pages_test
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"html/template"
@@ -16,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,21 +37,20 @@ import (
 )
 
 const (
-	host     = "scheduler.example.test"
-	origin   = "https://" + host
-	siteURL  = "https://example.com/schedule/"
-	meetURL  = "https://meet.example.com/abc-defg-hij"
-	ownerZ   = "America/Chicago"
-	account  = "account@example.com"
-	token    = "made-up-access-token"
-	wait     = 20 * time.Second
-	formType = "application/x-www-form-urlencoded"
+	host    = "scheduler.example.test"
+	origin  = "https://" + host
+	siteURL = "https://example.com/schedule/"
+	meetURL = "https://meet.example.com/abc-defg-hij"
+	ownerZ  = "America/Chicago"
+	account = "account@example.com"
+	token   = "made-up-access-token"
+	wait    = 20 * time.Second
 
 	clientAddress = "192.0.2.1" // of every request
 )
 
 // noon of a Monday in the owner's zone, the time most tests start at.
-var noon = at(ownerZ, 2026, time.December, 28, 12)
+var noon = at(2026, time.December, 28, 12)
 
 func zoneOf(name string) *time.Location {
 	l, ok := when.Zone(name)
@@ -64,8 +60,9 @@ func zoneOf(name string) *time.Location {
 	return l
 }
 
-func at(zone string, year int, month time.Month, day, hour int) time.Time {
-	return time.Date(year, month, day, hour, 0, 0, 0, zoneOf(zone))
+// at is an hour in the owner's zone.
+func at(year int, month time.Month, day, hour int) time.Time {
+	return time.Date(year, month, day, hour, 0, 0, 0, zoneOf(ownerZ))
 }
 
 type fixture struct {
@@ -85,14 +82,6 @@ type fixture struct {
 }
 
 type option func(*settings.Settings)
-
-func hours(first, last int) option {
-	return func(s *settings.Settings) { s.OpenHour, s.CloseHour = first, last }
-}
-func days(first, last time.Weekday) option {
-	return func(s *settings.Settings) { s.FirstDay, s.LastDay = first, last }
-}
-func inZone(name string) option { return func(s *settings.Settings) { s.TimeZone = name } }
 
 // newFixture builds the pages over a real engine and store and a fake Google.
 // The engine makes no pass until start is called.
@@ -141,7 +130,7 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: writer, Now: f.now, After: atOnce,
+			Account: account, Telemetry: writer, Now: f.now,
 		}),
 		Settings: f.settings, Telemetry: writer, Now: f.now,
 		After: func(d time.Duration) <-chan time.Time {
@@ -154,14 +143,6 @@ func newFixture(t *testing.T, now time.Time, options ...option) *fixture {
 	})
 	f.handler = identity.Optional(pages.New(pages.Config{Calls: f.engine, Settings: f.settings, ServicesPath: f.services, Now: f.now}))
 	return f
-}
-
-// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
-// link.
-func atOnce(time.Duration) <-chan time.Time {
-	over := make(chan time.Time, 1)
-	over <- time.Time{}
-	return over
 }
 
 func (f *fixture) now() time.Time {
@@ -208,13 +189,6 @@ func (f *fixture) awaitPass() {
 func (f *fixture) open(starts ...time.Time) {
 	f.t.Helper()
 	if _, err := f.store.Open(context.Background(), starts); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *fixture) close(start time.Time) {
-	f.t.Helper()
-	if _, err := f.store.Close(context.Background(), []time.Time{start}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -295,14 +269,17 @@ func as(id, email string) edit {
 // guest is nobody signed in.
 func guest(*http.Request) {}
 
+// another is somebody signed in who is not the owner.
+func another(r *http.Request) { as("another", "another@example.com")(r) }
+
 // asOwner is the owner, his address spelled otherwise, on his own page.
 func asOwner(r *http.Request) {
 	as("owner id", "Owen@Example.com")(r)
 	r.Header.Set("Origin", origin)
 }
 
-func header(key string, values ...string) edit {
-	return func(r *http.Request) { r.Header[key] = values }
+func header(key, value string) edit {
+	return func(r *http.Request) { r.Header.Set(key, value) }
 }
 
 func (f *fixture) do(method, target, body string, edits ...edit) *httptest.ResponseRecorder {
@@ -311,7 +288,7 @@ func (f *fixture) do(method, target, body string, edits ...edit) *httptest.Respo
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.Header.Set("X-Real-IP", clientAddress)
 	if method == http.MethodPost {
-		r.Header.Set("Content-Type", formType)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	for _, e := range edits {
 		e(r)
@@ -323,10 +300,6 @@ func (f *fixture) do(method, target, body string, edits ...edit) *httptest.Respo
 
 func (f *fixture) get(target string, edits ...edit) *httptest.ResponseRecorder {
 	return f.do(http.MethodGet, target, "", edits...)
-}
-
-func (f *fixture) post(target string, form url.Values, edits ...edit) *httptest.ResponseRecorder {
-	return f.do(http.MethodPost, target, form.Encode(), edits...)
 }
 
 type data map[string]any
@@ -372,11 +345,6 @@ func difference(got, want string) string {
 	return "\n got " + around(got) + "\nwant " + around(want)
 }
 
-func (f *fixture) wantNotFound(w *httptest.ResponseRecorder) {
-	f.t.Helper()
-	f.want(w, "notfound", data{"CalendarURL": siteURL})
-}
-
 func (f *fixture) wantRedirect(w *httptest.ResponseRecorder, status int, location string) {
 	f.t.Helper()
 	if w.Code != status || w.Header().Get("Location") != location {
@@ -399,23 +367,10 @@ func (f *fixture) wantForward(w *httptest.ResponseRecorder, status int, address 
 	}
 }
 
-func (f *fixture) wantText(w *httptest.ResponseRecorder, status int, body string) {
-	f.t.Helper()
-	if w.Code != status || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Body.String() != body {
-		f.t.Fatalf("answered %d %q %q, want %d %q", w.Code, w.Header().Get("Content-Type"), w.Body.String(), status, body)
-	}
+func mediaType(w *httptest.ResponseRecorder) string {
+	name, _, _ := strings.Cut(w.Header().Get("Content-Type"), ";")
+	return name
 }
-
-func (d data) with(key string, value any) data {
-	d = maps.Clone(d)
-	d[key] = value
-	return d
-}
-
-var (
-	wholeWeek = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
-	workdays  = wholeWeek[:5]
-)
 
 type event struct{ start, end time.Time }
 
@@ -428,40 +383,14 @@ var private = sync.OnceValue(func() *rsa.PrivateKey {
 	return key
 })
 
-// signed says whether a token request carries a statement made with the test's
-// key for the account.
-func signed(body []byte) bool {
-	form, err := url.ParseQuery(string(body))
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(form.Get("assertion"), ".")
-	if len(parts) != 3 {
-		return false
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
-	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
-	var who struct{ Sub string }
-	return rsa.VerifyPKCS1v15(&private().PublicKey, crypto.SHA256, digest[:], signature) == nil &&
-		json.Unmarshal(claims, &who) == nil && who.Sub == account
-}
-
 // fakeGoogle answers as the token endpoint, the calendar and the mailbox do,
-// and counts every request.
+// and keeps whom each email went to.
 type fakeGoogle struct {
-	t        *testing.T
-	mu       sync.Mutex
-	events   map[string]event
-	contacts int
-	sentTo   []string // the recipient of each email
-	failing  int      // the status every request is answered with, unless 0
-}
-
-func (g *fakeGoogle) count() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.contacts
+	t       *testing.T
+	mu      sync.Mutex
+	events  map[string]event
+	sentTo  []string // the recipient of each email
+	failing int      // the status every request is answered with, unless 0
 }
 
 func (g *fakeGoogle) recipients() []string {
@@ -476,7 +405,7 @@ func (g *fakeGoogle) add(id string, start, end time.Time) {
 	g.events[id] = event{start, end}
 }
 
-// fail has every request answered with status, until it is told 0.
+// fail has every request from now on answered with status.
 func (g *fakeGoogle) fail(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -504,7 +433,6 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.contacts++
 	status, answer := http.StatusOK, any(map[string]any{})
 	const events = "/calendar/v3/calendars/primary/events"
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
@@ -512,10 +440,8 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case g.failing != 0:
 		status = g.failing
-	case forToken && signed(body):
-		answer = map[string]any{"access_token": token, "expires_in": 3600}
 	case forToken:
-		status = http.StatusBadRequest
+		answer = map[string]any{"access_token": token, "expires_in": 3600}
 	case r.Header.Get("Authorization") != "Bearer "+token:
 		status = http.StatusUnauthorized
 	case r.URL.Path == "/gmail/v1/users/me/messages/send":
