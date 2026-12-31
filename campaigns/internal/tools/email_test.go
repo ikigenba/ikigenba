@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -281,6 +282,7 @@ func TestSendEmailRefusals(t *testing.T) {
 		{delivered.ID, recipient + ", dana@example.com", "subject", "body", RefusalInvalid, RefuseInvalid},
 		{planned.ID, "dana@example.com", "subject", "body", RefusalInvalid, RefuseUnsubscribed},
 		{planned.ID, " DANA@Example.com ", " ", " ", RefusalInvalid, RefuseUnsubscribed},
+		{planned.ID, "dana@example.com", "a\nb", "body", RefusalInvalid, RefuseUnsubscribed},
 		{"bad", "DANA@EXAMPLE.COM", "subject", "body", RefusalInvalid, RefuseUnsubscribed},
 		{mailed.ID, "DANA@EXAMPLE.COM", "subject", "body", RefusalInvalid, RefuseUnsubscribed},
 		{delivered.ID, "DANA@EXAMPLE.COM", "subject", "body", RefusalInvalid, RefuseUnsubscribed},
@@ -396,6 +398,71 @@ func TestSendEmailAtOnceSendsOne(t *testing.T) {
 	equal(t, []int{answered, len(mails)}, []int{1, 1})
 	bus, traced := f.deliveries()
 	equal(t, []int{len(bus), traced}, []int{1, 1})
+}
+
+// waitingContext tells when a call first waits on it.
+type waitingContext struct {
+	context.Context
+	waits func()
+}
+
+func (c waitingContext) Done() <-chan struct{} {
+	c.waits()
+	return c.Context.Done()
+}
+
+// R-KAI1-PFG6
+func TestSendEmailAtOnceWhenThePieceCannotBeMarked(t *testing.T) {
+	f := setup(t)
+	piece, other := f.emailPiece(), f.emailPiece()
+	alter := func(statement string) {
+		t.Helper()
+		if e := f.d.Write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(statement); return e }); e != nil {
+			t.Fatal(e)
+		}
+	}
+	alter("CREATE TRIGGER unmarkable BEFORE UPDATE ON pieces WHEN OLD.id='" + piece.ID + "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+	// The handler is called itself, since only its own wait shows that a call has come.
+	h := newHandlers(f.cfg)
+	begin := func(id string) (<-chan struct{}, <-chan error) {
+		waits, done := make(chan struct{}), make(chan error, 1)
+		ctx := waitingContext{t.Context(), sync.OnceFunc(func() { close(waits) })}
+		go func() {
+			_, e := h.sendEmail(ctx, testCaller, SendEmailArgs{id, recipient, "subject", "body"})
+			done <- e
+		}()
+		return waits, done
+	}
+	sending, release := make(chan struct{}), make(chan struct{})
+	f.google.answer(0, 0, func() { close(sending); <-release })
+	_, first := begin(piece.ID)
+	<-sending
+	f.google.answer(0, 0, nil)
+	waits, second := begin(piece.ID)
+	<-waits
+	waits, third := begin(other.ID)
+	<-waits
+	close(release)
+	want := RefusalUnavailable + ": " + RefuseMaybeSent
+	for _, done := range []<-chan error{first, second} {
+		if e := <-done; e == nil || e.Error() != want {
+			t.Fatalf("answered %v, want %s", e, want)
+		}
+	}
+	if e := <-third; e != nil {
+		t.Fatal(e)
+	}
+	_, mails := f.google.take()
+	equal(t, len(mails), 2)
+
+	// One that comes afterwards may send.
+	alter("DROP TRIGGER unmarkable")
+	_, later := begin(piece.ID)
+	if e := <-later; e != nil {
+		t.Fatal(e)
+	}
+	_, mails = f.google.take()
+	equal(t, len(mails), 1)
 }
 
 // R-KAI1-PFG6

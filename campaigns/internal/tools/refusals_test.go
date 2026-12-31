@@ -159,6 +159,7 @@ func TestRefusalsOfEveryToolChangeNothing(t *testing.T) {
 		f.refuse(entry.Name, args, RefusalUnavailable, store.Unreachable)
 	}
 	f.refuse("create_campaign", CreateArgs{Name: "x", Channels: []string{"mail"}, Destination: homepage + "x/"}, RefusalUnavailable, store.Unreachable)
+	f.refuse("send_email", SendEmailArgs{"bad", recipient, "subject", "body"}, RefusalUnavailable, store.Unreachable)
 	f.d.SetFailing(false)
 	f.unchanged(t, before, "a failing database")
 	f.flush()

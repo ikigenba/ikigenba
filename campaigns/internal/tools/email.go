@@ -38,11 +38,20 @@ type UnsubscribedList struct {
 	Next         *string               `json:"next" description:"Present when more entries follow; pass it back as page to get them."`
 }
 
+// unmarked is a piece whose email Google took and that could not be marked. The
+// latest is still blank: a call holds the one it came at, and those filled in
+// from there on happened while it waited.
+type unmarked struct {
+	piece string
+	next  *unmarked
+}
+
 func (h handlers) sendEmail(ctx context.Context, c identity.Caller, in SendEmailArgs) (PieceChange, error) {
 	to := strings.TrimSpace(in.To)
 	if !store.ValidAddress(to) {
 		return PieceChange{}, invalid()
 	}
+	came := h.latest.Load()
 	// What is read below holds until the piece is marked: no other call sends meanwhile.
 	select {
 	case h.sending <- struct{}{}:
@@ -63,6 +72,11 @@ func (h handlers) sendEmail(ctx context.Context, c identity.Caller, in SendEmail
 	if e = h.sendable(ctx, in.Piece); e != nil {
 		return PieceChange{}, e
 	}
+	for ; came.next != nil; came = came.next {
+		if came.piece == in.Piece {
+			return PieceChange{}, refusal(RefusalUnavailable, RefuseMaybeSent)
+		}
+	}
 	// A caller that goes away now must not lose what became of the email.
 	ctx = context.WithoutCancel(ctx)
 	if e = h.Email.Send(ctx, email.Message{To: to, Subject: in.Subject, Body: in.Body}); e != nil {
@@ -70,6 +84,8 @@ func (h handlers) sendEmail(ctx context.Context, c identity.Caller, in SendEmail
 	}
 	p, ch, e := h.Store.PieceSent(ctx, store.PieceAction{Piece: in.Piece, UserID: c.UserID, UserEmail: c.Email})
 	if e != nil {
+		came.piece, came.next = in.Piece, &unmarked{}
+		h.latest.Store(came.next)
 		return PieceChange{}, refusal(RefusalUnavailable, RefuseMaybeSent)
 	}
 	if ch {

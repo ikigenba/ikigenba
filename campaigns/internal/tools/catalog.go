@@ -2,6 +2,7 @@ package tools
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/ikigenba/ikigenba/appkit/artifacts"
 	"github.com/ikigenba/ikigenba/appkit/candidates"
@@ -139,7 +140,7 @@ func FirstLine(description string) string { line, _, _ := strings.Cut(descriptio
 
 // Register installs the tools in catalog order.
 func Register(srv *mcp.Server, cfg Config) {
-	h := handlers{cfg, make(chan struct{}, 1)}
+	h := newHandlers(cfg)
 	mcp.AddTool(srv, mcp.Tool[CampaignsArgs, CampaignList]{Name: "campaigns", Description: DescribeCampaigns, Effect: mcp.Read, Handler: h.campaigns})
 	mcp.AddTool(srv, mcp.Tool[CampaignArgs, CampaignRead]{Name: "campaign", Description: DescribeCampaign, Effect: mcp.Read, Handler: h.campaign})
 	mcp.AddTool(srv, mcp.Tool[CreateArgs, Campaign]{Name: "create_campaign", Description: DescribeCreateCampaign, Effect: mcp.Additive, Handler: h.createCampaign})
@@ -170,4 +171,11 @@ func Register(srv *mcp.Server, cfg Config) {
 type handlers struct {
 	Config
 	sending chan struct{} // full while an email is sent, so they go one at a time
+	latest  *atomic.Pointer[unmarked]
+}
+
+func newHandlers(cfg Config) handlers {
+	h := handlers{cfg, make(chan struct{}, 1), &atomic.Pointer[unmarked]{}}
+	h.latest.Store(&unmarked{})
+	return h
 }
