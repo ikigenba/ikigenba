@@ -1,10 +1,10 @@
 # D15-email
 
-campaigns sends a campaign's emails itself, one each time an agent asks for one, and never to an address that has unsubscribed. This document holds the whole of it: the do-not-mail list in `internal/store`, the call the owner's site records an address with, `internal/email`, which writes an email and hands it to Google, `internal/standin`, which takes Google's place in a sandbox, and the two tools `send_email` and `unsubscribed`. Nothing is sent by a timer or by itself.
+campaigns sends a campaign's emails itself, one each time an agent asks for one, and never to an address that has unsubscribed. This document holds the whole of it: the do-not-mail list in `internal/store`, the call the owner's site records an address with, `internal/email`, which writes an email and hands it to Google, `internal/standin`, which takes Google's place in a sandbox, and the two tools `send_email` and `unsubscribed`. Nothing is sent by a timer or by itself. The owner wants bulk mail to come from a service and his own Google connection, which the gmail tools use, kept for what he does with an agent himself.
 
 ## The do-not-mail list
 
-One row per address: the address and when it was added. Surrounding white space and the case of letters make no difference; nothing cleverer is done, so an address with a `+` part is one of its own. An address is recorded whether or not campaigns knows it, and recording it again changes nothing. There is no tool that adds or removes one.
+One row per address: the address and when it was added. Surrounding white space and the case of letters make no difference; nothing cleverer is done, so an address with a `+` part is one of its own. An address is recorded whether or not campaigns knows it, and recording it again changes nothing. There is no tool that adds or removes one: none was asked for, and a test address is deleted from the table `unsubscribed` directly.
 
 The page `CAMPAIGNS_UNSUBSCRIBE_PAGE` names is the owner's site's. It tells campaigns an address with `POST /visitor/unsubscribe`, `{"address": "…"}` sent as `text/plain` as a visit is (`D06-links`). A 200 means that the address is on the list, a 400 that it is no email address, and anything else that it was not recorded.
 
@@ -12,7 +12,7 @@ The page `CAMPAIGNS_UNSUBSCRIBE_PAGE` names is the owner's site's. It tells camp
 
 ## The email
 
-An agent gives the piece, the address, the subject and the body. The body is plain text: blank lines part its paragraphs, and a link is written `[words](https://…)`. The two templates `email` make the HTML and the plain text from the one body, so they never disagree, and add the line that leads to the unsubscribe page. That link carries the address after a `#`, which a browser sends to no server.
+An agent gives the piece, the address, the subject and the body. The body is plain text: blank lines part its paragraphs, and a link is written `[words](https://…)`. The two templates `email` make the HTML and the plain text from the one body, so they never disagree, and add the line that leads to the unsubscribe page. The email is HTML so that its links are words to click. That link carries the address after a `#`, which a browser sends to no server; the page fills its form from it, and only the form's button records the address, so opening the link unsubscribes nobody. The link holds no secret, since anyone may type any address there.
 
 The email is from `CAMPAIGNS_GOOGLE_ACCOUNT`, whom the service account of `CAMPAIGNS_GOOGLE_KEY` acts for with the one scope that can send mail and read none. The flow is the one Google documents in "Using OAuth 2.0 for Server to Server Applications", and the send that of its reference for `users.messages.send`. That Google grants this account the token was seen on 2026-12-31. A token is asked for with each email, since emails go one at a time.
 
@@ -22,7 +22,7 @@ campaigns starts without the key, as it starts without a sibling, and then every
 
 An email is sent, or it is refused because the address has unsubscribed, or it is not sent and the sentence says why. The list is looked at before the piece, so an unsubscribed address always gets that answer. Google taking the email marks the piece delivered, by the system, with the agent's caller as who delivered it; a delivered piece is never sent again.
 
-When Google's answer is lost, the email may have gone: the answer says that, and the piece stays as it was. The same is said when Google took the email and the piece could not be marked. Nothing works out later what became of it.
+When Google's answer is lost, the email may have gone: the answer says that, and the piece stays as it was. The same is said when Google took the email and the piece could not be marked. Nothing works out later what became of it: that was left out on purpose, so whoever asks again risks a second email. Calls send one at a time, and one that was waiting while an email for its piece was lost this way is refused too, so that calls made together never send twice.
 
 ## In a sandbox
 
@@ -35,11 +35,14 @@ One email, whose parts the MCP server's limit of 1 MiB on a request bounds, and 
 ## Recorded decisions
 
 - **The owner approves each real email before an agent asks for it.** campaigns can't see that, so `send_email`'s description says it (`D01-layout-and-run-seam`, The hard rule).
-- **A one-to-one email is not checked.** Those go through the suite's gmail tools, and the scheduler sends its own; neither asks campaigns.
+- **A one-to-one email is not checked.** Those go through the suite's gmail tools, and the scheduler sends its own; neither asks campaigns. The list is for bulk mail and must not stop the owner writing to a person.
 - **The agent gives the address.** Reading it from candidates would leave no way to send to a test address without a made-up business.
-- **The sender has no display name**, since no setting gives one.
+- **The sender has no display name**, since no setting gives one and none was asked for. Whether Gmail puts in the account's own name had not been checked when this was written.
 - **Only `https` links become links.** Anything else that looks like one stays as it was typed.
-- **No `List-Unsubscribe` header.** It was not asked for.
+- **No `List-Unsubscribe` header.** It was not asked for. Mail programs show an unsubscribe button of their own from it, and large mail providers require it of bulk senders.
+- **Left out, since none was asked for:** sending in batches, on a schedule or again after a failure; a limit on the addresses a visitor may type or the emails that go out; and a page that shows the list.
+- **The list is only as safe as the backup.** After a restore, addresses that unsubscribed since the backup are off it and can be sent to again.
+- **`internal/email` is campaigns' own**, not shared with the scheduler through appkit, which would have meant changing the scheduler's emails and a library release.
 - **No request to Google is in the trail**, as no page check is; a sent email shows there as `campaign.piece.delivered` with `how` `system`.
 
 ## Consumer tasks
