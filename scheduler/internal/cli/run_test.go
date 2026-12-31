@@ -130,6 +130,9 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the request is answered %v", answer)
 	}
 	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
+	// What a person's action causes is still at work once its email is sent, and
+	// would send what the clock makes due below. A pass waits for that.
+	r.pass(t)
 	// Gmail is silent to the Confirm, so only the timer ends its wait.
 	var silent atomic.Bool
 	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
@@ -154,6 +157,7 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the confirmation is answered %v, %v after %d waits for the link", got.answer, got.err, r.others())
 	}
 	r.sentTo(t, 2) // the owner's
+	r.pass(t)
 
 	// Campaigns is silent, so only the timers end what is asked of it.
 	r.bell.wait(t, "campaigns told", func() bool { return c.told() == 1 })

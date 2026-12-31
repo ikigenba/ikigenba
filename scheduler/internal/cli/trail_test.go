@@ -421,6 +421,7 @@ func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r.clock(runInstant.Add(calls.Fresh))
 	r.press(t, "/visitor/confirm", r.linkTo(t, visitor.email))
 	then(telemetry.Attrs{"state": calls.GoogleUnavailable})
+	r.sentTo(t, 4) // so that the pass waits for what the confirmation caused
 	works()
 	r.clock(runInstant.Add(time.Hour)) // which the token does not outlive
 	r.google.fail(isToken, http.StatusBadRequest)
