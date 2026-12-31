@@ -3,12 +3,14 @@ package calls_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
@@ -543,6 +545,116 @@ func TestGmailHasUntilConfirmWithin(t *testing.T) {
 			w.must(receive(t, done, "Confirm"))
 		}
 	})
+}
+
+// bubble runs a test in a bubble of synctest. Time stands still in there while
+// anything waits for a lock, so one that hangs is ended by the time outside.
+func bubble(t *testing.T, test func(t *testing.T)) {
+	t.Helper()
+	defer time.AfterFunc(patience, func() { panic(t.Name() + " hangs") }).Stop()
+	synctest.Test(t, test)
+}
+
+// confirming has a Confirm of a hold wait for Gmail to take its email until other
+// has ended a booking or waits itself, then has Gmail answer so and both end. In a
+// bubble time goes by only once everything waits.
+func (w *world) confirming(b store.Booking, answer verdict, other func()) {
+	w.t.Helper()
+	gate, confirmed, ended := newGate(w.t), make(chan struct{}), make(chan struct{})
+	w.google.on(opSend, func(context.Context, request) verdict {
+		gate.arrived <- struct{}{}
+		<-gate.open
+		return answer
+	})
+	go func() { _, _ = w.engine.Confirm(context.Background(), b.Link); close(confirmed) }()
+	gate.wait(w.t)
+	go func() { other(); close(ended) }()
+	select {
+	case <-w.ending:
+	case <-time.After(time.Second):
+	}
+	gate.release()
+	receive(w.t, confirmed, "Confirm")
+	receive(w.t, ended, "what came during Confirm")
+	w.google.on(opSend, nil)
+}
+
+func TestAMoveOntoAHoldWhileItsEmailIsSent(t *testing.T) {
+	// R-MP1O-A5MW
+	bubble(t, func(t *testing.T) {
+		w, b := aCall(t)
+		hold := w.held(hourAfter(5), "eve@example.com")
+		w.drain()
+		w.confirming(hold, verdict{}, func() {
+			w.google.move(b.ID, hold.Start)
+			w.pass()
+			w.passAfter(calls.MoveAfter)
+		})
+		w.pass()
+		wantEqual(t, "state of the one confirmed", w.booking(hold.ID).State, store.Scheduled)
+		w.wantStart("while another call has the start", b, thursday)
+		wantEqual(t, "emails sent", w.finished("sent"), []string{store.MailScheduled, store.MailOwnerScheduled})
+	})
+}
+
+func TestWhatGoesOnWhileAnothersEmailIsSent(t *testing.T) {
+	// R-ZI7I-CI8X
+	w, moving := aCall(t)
+	hold := w.held(hourAfter(5), "eve@example.com")
+	w.open(hourAfter(7))
+	w.drain()
+	w.google.move(moving.ID, hourAfter(3))
+	w.pass()
+	w.clock.advance(calls.MoveAfter)
+
+	gate, confirmed := newGate(t), make(chan error, 1)
+	var asked atomic.Bool
+	w.google.on(opSend, func(context.Context, request) verdict {
+		if !asked.Swap(true) {
+			gate.arrived <- struct{}{}
+			<-gate.open
+		}
+		return verdict{}
+	})
+	go func() { _, err := w.engine.Confirm(context.Background(), hold.Link); confirmed <- err }()
+	gate.wait(t)
+	w.pass()
+	w.wantStart("while another's email is sent", moving, hourAfter(3))
+	n := len(w.finished("sent"))
+	_, err := w.request(hourAfter(7), "sam@example.com", "")
+	w.must(err)
+	w.pass()
+	wantEqual(t, "emails sent meanwhile", w.finished("sent")[n:], []string{store.MailConfirm})
+	gate.release()
+	w.must(receive(t, confirmed, "Confirm"))
+}
+
+func TestACorrectionWhileTheEmailIsSent(t *testing.T) {
+	// R-ZDBW-TFA5
+	for name, c := range map[string]struct {
+		answer     verdict
+		err        error // the correction's
+		old, other string
+	}{
+		"which Gmail takes":   {verdict{}, store.ErrAlready, store.Scheduled, calls.Open},
+		"which Gmail refuses": {verdict{status: 400}, nil, store.Cancelled, calls.Held},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				w := newWorld(t)
+				b := w.held(thursday, "dana@example.com")
+				w.open(hourAfter(1))
+				w.drain()
+				w.confirming(b, c.answer, func() {
+					if _, err := w.request(hourAfter(1), b.Email, b.Fix); !errors.Is(err, c.err) {
+						t.Errorf("the correction ended with %v, want %v", err, c.err)
+					}
+				})
+				wantEqual(t, "state of the one corrected", w.booking(b.ID).State, c.old)
+				wantEqual(t, "the other hour", w.state(hourAfter(1)), c.other)
+			})
+		})
+	}
 }
 
 func TestConfirmTwice(t *testing.T) {

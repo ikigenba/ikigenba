@@ -119,7 +119,12 @@ type Engine struct {
 	// changes is held over every hold, scheduling, cancellation and following of
 	// a move and its record, so that the engine knows which call ended a booking and the
 	// trail tells the changes in the order they happened.
+	// It also guards sending, the hold whose scheduled email a Confirm is having
+	// Gmail take, nil for none. A correction or a followed move that would end it
+	// waits for emailed first, and lets changes go meanwhile.
 	changes sync.Mutex
+	sending *store.Booking
+	emailed *sync.Cond
 
 	// mu guards what follows.
 	mu      sync.Mutex
@@ -149,7 +154,7 @@ func New(cfg Config) *Engine {
 	if cfg.Campaigns == nil {
 		cfg.Campaigns = campaigns.New(campaigns.Config{})
 	}
-	return &Engine{
+	e := &Engine{
 		cfg:     cfg,
 		refused: map[string]bool{},
 		zone:    cfg.Settings.Location(),
@@ -159,6 +164,8 @@ func New(cfg Config) *Engine {
 		talk:    talk,
 		hush:    hush,
 	}
+	e.emailed = sync.NewCond(&e.changes)
+	return e
 }
 
 // Start begins a pass and a starting run, and another of each Every and

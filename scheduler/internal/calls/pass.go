@@ -188,7 +188,10 @@ func (e *Engine) follow(ctx context.Context, due []string) {
 // followOne has one call follow its event, unless another has that start, and
 // records the end of a hold that had it.
 func (e *Engine) followOne(ctx context.Context, id string) bool {
-	e.changes.Lock()
+	e.lockTaking(func(hold store.Booking) bool {
+		b, err := e.cfg.Store.ByID(ctx, id)
+		return err != nil || b.Moved.Equal(hold.Start)
+	})
 	defer e.changes.Unlock()
 	followed, ended, err := e.cfg.Store.Follow(ctx, id)
 	e.failed(ctx, stepCalendar, err)

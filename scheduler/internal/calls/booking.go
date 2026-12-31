@@ -106,9 +106,26 @@ func (e *Engine) offered(ctx context.Context, r store.Request) (bool, error) {
 	return len(hours) > 0 && hours[0].Start.Equal(r.Start) && hours[0].Opened, nil
 }
 
+// lockTaking takes changes for a correction or a followed move, which may end a
+// hold for another booking. While a Confirm has the scheduled email of one sent
+// that ends says it may be, it waits for what comes of that. What the hold has
+// become is to be read afterwards.
+func (e *Engine) lockTaking(ends func(hold store.Booking) bool) {
+	e.changes.Lock()
+	for e.sending != nil && ends(*e.sending) {
+		e.emailed.Wait()
+	}
+}
+
+// stopSending lets go of those that wait to end the hold. changes is held.
+func (e *Engine) stopSending() {
+	e.sending = nil
+	e.emailed.Broadcast()
+}
+
 // hold makes the hold and records it, and the end of the one it replaced.
 func (e *Engine) hold(ctx context.Context, r store.Request) (store.Booking, error) {
-	e.changes.Lock()
+	e.lockTaking(func(hold store.Booking) bool { return hold.Fix == r.Fix })
 	defer e.changes.Unlock()
 	fixed, err := e.cfg.Store.ByFix(ctx, r.Fix)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -194,7 +211,7 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 
 // place puts the event of a hold on the calendar, or back when the scheduler took
 // it off itself, and returns the hold with its Meet link, or as it is when it has
-// ended.
+// ended. One that is returned held is sending, which schedule and withdraw end.
 func (e *Engine) place(ctx context.Context, b store.Booking) (store.Booking, error) {
 	restore, err := e.cfg.Store.Withdrawn(ctx, b.ID)
 	if err != nil {
@@ -219,11 +236,16 @@ func (e *Engine) place(ctx context.Context, b store.Booking) (store.Booking, err
 	}
 	// It stands now, with a link or without: when it is gone the next time, that
 	// was the owner.
+	e.changes.Lock()
+	defer e.changes.Unlock()
 	placed, err := e.cfg.Store.SetWithdrawn(ctx, b.ID, false)
 	if err != nil {
 		return marked, err
 	}
 	placed.MeetURL = meetURL
+	if placing == nil && placed.State == store.Held {
+		e.sending = &placed
+	}
 	return placed, placing
 }
 
@@ -268,6 +290,9 @@ func (e *Engine) sendScheduled(ctx context.Context, b store.Booking, late <-chan
 // that seems deleted by the owner. One that cannot be taken off stays for the
 // next Confirm, or goes when the hold ends.
 func (e *Engine) withdraw(ctx context.Context, b store.Booking) {
+	e.changes.Lock()
+	e.stopSending()
+	e.changes.Unlock()
 	if _, err := e.cfg.Store.SetWithdrawn(ctx, b.ID, true); err != nil {
 		return
 	}
@@ -282,6 +307,7 @@ func (e *Engine) withdraw(ctx context.Context, b store.Booking) {
 func (e *Engine) schedule(ctx context.Context, id, meetURL string, sent bool) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
+	e.stopSending()
 	b, err := e.cfg.Store.Schedule(ctx, id, meetURL, sent)
 	if err == nil && b.State == store.Scheduled {
 		e.record(ctx, trail.BookingScheduled, b)

@@ -535,3 +535,55 @@ func TestAFurtherMoveWhileTheEmailWaits(t *testing.T) {
 	w.passAfter(time.Hour)
 	wantEqual(t, "emails", len(w.google.messages()), 1)
 }
+
+func TestAFurtherMoveWhileTheEmailIsOnItsWay(t *testing.T) {
+	// R-Q3CG-JW1B R-Q5S9-BFIP
+	// received returns the emails to b's address, in the order they were sent.
+	received := func(w *world, b store.Booking) []string {
+		return slices.DeleteFunc(w.google.messages(), func(m string) bool { return addressee(w.t, m) != b.Email })
+	}
+	t.Run("to Gmail", func(t *testing.T) {
+		w, b := aCall(t)
+		w.open(hourAfter(8))
+		w.google.fail(opSend, 503)
+		w.google.move(b.ID, hourAfter(5))
+		w.pass()
+		w.passAfter(calls.MoveAfter)
+		w.google.move(b.ID, hourAfter(6))
+		w.pass()
+		w.clock.advance(calls.MoveAfter)
+		sending := w.google.hold(t, opSend)
+		_, err := w.request(hourAfter(8), "eve@example.com", "") // which prompts the errands
+		w.must(err)
+		sending.wait(t)
+		first := w.built(store.MailMoved, w.booking(b.ID))
+
+		asking := w.google.hold(t, opGet)
+		w.begin()
+		asking.wait(t)
+		asking.release()
+		for range 50 { // which gives a pass that does not wait time to go on
+			w.open(hourAfter(9))
+		}
+		w.wantStart("while the email is on its way", b, hourAfter(5))
+		sending.release()
+		w.passed()
+		w.wantStart("once it was sent", b, hourAfter(6))
+		wantEqual(t, "the visitor's emails", received(w, b), []string{first, w.built(store.MailMoved, w.booking(b.ID))})
+	})
+	t.Run("out of the store", func(t *testing.T) {
+		w, b := aCall(t)
+		w.google.move(b.ID, hourAfter(5))
+		w.pass()
+		w.must(w.db.Write(t.Context(), execAll("CREATE TRIGGER keep BEFORE DELETE ON mails BEGIN SELECT RAISE(ABORT, 'kept'); END")))
+		w.passAfter(calls.MoveAfter)
+		first := w.built(store.MailMoved, w.booking(b.ID))
+		wantEqual(t, "the visitor's emails", received(w, b), []string{first})
+		w.google.move(b.ID, hourAfter(6))
+		w.pass()
+		w.must(w.db.Write(t.Context(), execAll("DROP TRIGGER keep")))
+		w.passAfter(calls.MoveAfter)
+		w.wantStart("after the wait", b, hourAfter(6))
+		wantEqual(t, "the visitor's emails", received(w, b), []string{first, w.built(store.MailMoved, w.booking(b.ID))})
+	})
+}

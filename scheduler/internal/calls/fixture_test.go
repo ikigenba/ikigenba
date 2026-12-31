@@ -35,6 +35,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 )
 
 const (
@@ -650,6 +651,7 @@ type world struct {
 	runEnded chan struct{}      // receives once a starting run
 	late     chan time.Time     // delivers to After's channel for Gmail's answer to a Confirm
 	begun    chan struct{}      // receives once a Confirm
+	ending   chan struct{}      // receives once a cancellation is on the trail
 }
 
 // after is the one timer of the engine and its client: it delivers a wait for a
@@ -691,6 +693,7 @@ func newWorldWith(t *testing.T, days int) *world {
 		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
 		runTick: make(chan time.Time), runEnded: make(chan struct{}, 100),
 		late: make(chan time.Time, 1), begun: make(chan struct{}, 100),
+		ending: make(chan struct{}, 100),
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
@@ -714,7 +717,7 @@ func newWorldWith(t *testing.T, days int) *world {
 	t.Cleanup(func() { _ = w.db.Close() })
 	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, Notice: w.settings.Notice(), RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
 
-	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w.capture, Stderr: io.Discard, Now: w.clock.Now})
+	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w, Stderr: io.Discard, Now: w.clock.Now})
 	t.Cleanup(func() { w.writer.Shutdown(context.Background(), "test over") })
 
 	w.cfg = calls.Config{
@@ -727,6 +730,15 @@ func newWorldWith(t *testing.T, days int) *world {
 	}
 	w.engine = w.newEngine()
 	return w
+}
+
+// Deliver keeps an event of the trail, and rings when it tells the end of a
+// booking.
+func (w *world) Deliver(ctx context.Context, e telemetry.Event) error {
+	if e.Name == trail.BookingCancelled {
+		w.ending <- struct{}{}
+	}
+	return w.capture.Deliver(ctx, e)
 }
 
 // newEngine builds another engine over the same store, as a restart would.
