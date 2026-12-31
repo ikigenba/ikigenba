@@ -37,7 +37,7 @@ One email, whose parts the MCP server's limit of 1 MiB on a request bounds, and 
 - **The owner approves each real email before an agent asks for it.** campaigns can't see that, so `send_email`'s description says it (`D01-layout-and-run-seam`, The hard rule).
 - **A one-to-one email is not checked.** Those go through the suite's gmail tools, and the scheduler sends its own; neither asks campaigns. The list is for bulk mail and must not stop the owner writing to a person.
 - **The agent gives the address.** Reading it from candidates would leave no way to send to a test address without a made-up business.
-- **The sender has no display name**, since no setting gives one and none was asked for. Whether Gmail puts in the account's own name had not been checked when this was written.
+- **The sender has no display name**, since no setting gives one and none was asked for. Gmail added none to the copy it kept of an email sent on 2026-12-31: its `From` is `<mike@michaelgreenly.dev>` alone. How the recipient's mailbox shows the sender was not seen.
 - **Only `https` links become links.** Anything else that looks like one stays as it was typed.
 - **No `List-Unsubscribe` header.** It was not asked for. Mail programs show an unsubscribe button of their own from it, and large mail providers require it of bulk senders.
 - **Left out, since none was asked for:** sending in batches, on a schedule or again after a failure; a limit on the addresses a visitor may type or the emails that go out; and a page that shows the list.
