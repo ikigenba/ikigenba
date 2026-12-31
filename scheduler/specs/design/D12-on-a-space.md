@@ -16,7 +16,7 @@ The fragment answers the bus's two paths, `/events` and `/declarations`, 404 at 
 
 nginx writes each request's address, its query included, in the host's access log. So the log holds the secrets in the scheduler's own old addresses, whenever a link from an earlier release is opened, and of the calls only that of the calendar file, whose secret a browser can send in no other way. The secret in a link sent now comes after a `#` and is in no log.
 
-nginx gives up on an answer after its default 60 seconds, and the fragment does not change that: a Confirm, the longest work there is, ends within 50 (`D06-google`). One that first waits for another to finish can take longer; its visitor's page then gets nginx's failure while the Confirm goes on, and pressing again finds how it ended.
+nginx gives up on an answer after its default 60 seconds, and the fragment does not change that: a Confirm, the longest work there is, ends inside them. It waits for Gmail's answer until at most 45 seconds after it began, and may then take the event off the calendar again (`D07-calls`), one deletion of at most ten seconds (`D06-google`). A Confirm that first waits for another to finish can take longer; its visitor's page then gets nginx's failure while the Confirm goes on, and pressing again finds how it ended.
 
 ## Secrets and Google
 
