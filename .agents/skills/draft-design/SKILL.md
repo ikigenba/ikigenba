@@ -50,6 +50,34 @@ issue, or review-file changes. Do not start `build-spec`.
 The root commits the design once verification passes (see "Committing").
 Report blockers and unresolved decisions to the user, not `specs/issues/`.
 
+## Authoring and review
+
+The design format is the most important thing an agent working on design
+knows, so authoring, review and the other checks stay apart, each done by
+agents that do nothing else:
+
+- **An author** writes one design document and nothing else. Its assignment
+  begins by naming `spec`'s `references/design-format.md` by path and telling
+  the author to read it in full before anything else. The author takes no
+  inventory, stubs nothing, runs no gate, counts no coverage and builds
+  nothing. A repair to a document is an author's assignment like any other.
+- **A design reviewer** judges one document against the design format and does
+  nothing else. Its assignment names the format the same way and tells the
+  reviewer to read it in full first. It is a fresh
+  agent that authored nothing. A requirement that names or describes internal
+  code fails the review, and so does any other breach of the format. Every
+  new or changed document needs a reviewer's pass, again after each repair,
+  and no design is committed before every document has passed.
+- **The other verification.** The format criteria below (public contract
+  only, observable outcomes, copy, canonical requirement form) are the design
+  reviewer's. The rest, coverage, provability, memory bounds, gates and
+  agreement across documents, is done by other agents, never by an author or
+  a design reviewer.
+
+What is settled ahead of dependent authors is what "Coverage and design
+work" names, and no more. No one writes an architecture for authors to
+follow: no step order, no storage layout, no algorithm, no code.
+
 ## Coverage and design work
 
 Delegate an inventory of the inputs' outcomes: the stories and their
@@ -118,18 +146,19 @@ evidence or treat an assumption as user-approved.
 
 Verification must establish:
 
+- Every new or changed document passed a design reviewer after its last
+  change.
 - Each assigned outcome is covered by testable normative requirements,
   including relevant failures; id permanence and canonical format hold.
 - Public names, shapes, ownership, and behavior are explicit, without hidden
   build-time design decisions, unsupported product behavior, or private
   implementation prescriptions.
 - Consumer tasks use the declared surface and accomplish their story outcomes.
-- Each new or changed requirement is provable. A verifier sketches a test the
-  sub-project's `AGENTS.md` permits, then tries to construct a plausible
-  defect that passes it: a wrong value, a missed case, an overflow, never an
-  implementation that special-cases the test's inputs. If one exists, the
-  requirement is reworded,
-  or the test rule it needs goes to the user as a decision. A wrong word,
+- Each new or changed requirement is provable: a verifier can sketch a test
+  the sub-project's `AGENTS.md` permits that fails when the behavior is
+  missing. No verifier hunts for defects that could slip past such a test,
+  and no requirement is added, split or tightened to close one off. A test
+  rule a requirement needs goes to the user as a decision. A wrong word,
   tag or hook in a template is not such a defect: copy is the asset's, and
   a requirement that would guard it is removed, not tightened.
 - Behavioral requirements state observable outcomes at public seams, never how
@@ -171,8 +200,8 @@ message follows the sub-project's `AGENTS.md` commit conventions. Its
 ends with the repository's attribution trailer. A partial draft is not
 committed: report it as partial, with its files left uncommitted.
 
-Report consumer usage first, then design paths, the commit,
-coverage counts, the implementation gap, and consolidated unresolved work.
+Report consumer usage first, then design paths, the commit, the number of
+requirements added, changed and removed, coverage counts, the implementation gap, and consolidated unresolved work.
 Distinguish a partial draft from a complete design. Completion requires
 verified coverage, consistent contracts, and no unresolved design decisions. Never claim that the design has been
 built.
