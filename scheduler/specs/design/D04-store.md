@@ -54,7 +54,7 @@ What an earlier release already did is not done again: a call it reminded gets n
 - A time that was taken, under a release that did not mark it so, goes on reading as cancelled.
 - A move that an earlier release noted has no record of when it was found. It counts as first found by the first pass of this one. The same holds after a rollback for a move the earlier release noted anew or changed: the database itself then drops the time this release had recorded.
 - A hold that a correction made does not name the one it replaced. An event of the replaced hold keeps its hour until it is removed.
-- An email that Gmail refused is not marked so. The upgrade marks the scheduled emails refused until then; one refused after a rollback holds the reminder back until it is refused again, sent or dropped.
+- An email that Gmail refused is not marked so. The upgrade marks the scheduled emails refused until then, and the database itself marks one refused after a rollback, when the earlier release marks its booking. It does not when another email of that booking is marked already. The scheduled one then holds the reminder back until it is sent or dropped, or marked at a later refusal. That is left so, being rare.
 - A call with no record of when it was confirmed is not taken for one confirmed late, and gets the email 15 minutes before it. When it came from a tracking link, the time made up for campaigns counts (`D15-tracking`).
 
 A waiting email that asks the owner to move a call back, which only earlier releases send, is dropped by this one (`D07-calls`).
