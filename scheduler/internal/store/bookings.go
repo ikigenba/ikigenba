@@ -400,7 +400,9 @@ func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 }
 
 // Move records where the event of a call to come starts, and tells the owner
-// once of each start that is not the call's own.
+// once of each start that is not the call's own. A new start is one campaigns
+// has not answered about, also when it is the one it last did: it may have taken
+// another since and its answer been lost.
 func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
 		b, err := one(ctx, tx, now, "WHERE id = ?", id)
@@ -415,12 +417,12 @@ func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 		}
 		moved := instant(start.UnixMilli())
 		if moved.Equal(b.Start) {
-			return exec(ctx, tx, "UPDATE bookings SET moved = NULL WHERE id = ?", id)
+			return exec(ctx, tx, "UPDATE bookings SET moved = NULL, told_start = NULL WHERE id = ? AND moved IS NOT NULL", id)
 		}
 		if moved.Equal(b.Moved) {
 			return nil
 		}
-		if err := exec(ctx, tx, "UPDATE bookings SET moved = ? WHERE id = ?", moved.UnixMilli(), id); err != nil {
+		if err := exec(ctx, tx, "UPDATE bookings SET moved = ?, told_start = NULL WHERE id = ?", moved.UnixMilli(), id); err != nil {
 			return err
 		}
 		waiting, err := count(ctx, tx, "SELECT count(*) FROM mails WHERE kind = ? AND booking = ?", MailOwnerMoved, id)

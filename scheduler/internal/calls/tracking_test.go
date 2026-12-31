@@ -64,7 +64,7 @@ type fakeCampaigns struct {
 // knows it.
 func (w *world) withCampaigns(answer reply) *fakeCampaigns {
 	w.t.Helper()
-	c := &fakeCampaigns{t: w.t, changed: make(chan struct{}), stuck: w.call(hourAfter(30), "stuck@example.com", tracking).ID}
+	c := &fakeCampaigns{t: w.t, changed: make(chan struct{}), stuck: w.call(hourAfter(30), "stuck@example.com").ID}
 	c.answers(answer)
 	dir, err := os.MkdirTemp("", "sc")
 	w.must(err)
@@ -179,12 +179,12 @@ func (w *world) with(start time.Time, email, code, fix string) store.Booking {
 	return b
 }
 
-// call is a call with the code that the engine had no part in.
-func (w *world) call(start time.Time, email, code string) store.Booking {
+// call is a call that came with tracking and that the engine had no part in.
+func (w *world) call(start time.Time, email string) store.Booking {
 	w.t.Helper()
 	w.open(start)
 	r := ask(start, email)
-	r.Tracking = code
+	r.Tracking = tracking
 	b, err := w.store.Hold(w.t.Context(), r)
 	w.must(err)
 	_, err = w.store.Mark(w.t.Context(), b.ID)
@@ -320,7 +320,7 @@ func TestTellingUntilCampaignsAnswers(t *testing.T) {
 		t.Run("campaigns "+name, func(t *testing.T) {
 			w := newWorld(t)
 			c := w.withCampaigns(answer)
-			b := w.call(thursday, "dana@example.com", tracking)
+			b := w.call(thursday, "dana@example.com")
 			w.start()
 			want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
 			for n := range 3 {
@@ -344,6 +344,33 @@ func TestTellingUntilCampaignsAnswers(t *testing.T) {
 	}
 }
 
+func TestTellingOfAMoveTakenBack(t *testing.T) {
+	// R-2BOJ-PAWN
+	w := newWorld(t)
+	c := w.withCampaigns(knows)
+	b := w.call(thursday, "dana@example.com")
+	w.start()
+	c.await(b.ID, 1)
+	w.rounds(c)
+
+	// Campaigns takes the move, but its answer never arrives whole, and the
+	// owner moves the event back before it has answered.
+	c.answers(cut)
+	w.google.move(b.ID, hourAfter(3))
+	w.pass()
+	wantEqual(t, "start told when it was moved", c.await(b.ID, 2)[1].Start, spelled(hourAfter(3)))
+	w.google.move(b.ID, thursday)
+	w.rounds(c)
+
+	c.answers(knows)
+	w.rounds(c)
+	seen := c.of(b.ID)
+	want := told{Call: b.ID, Code: tracking, Start: spelled(thursday), Confirmed: spelled(monday)}
+	wantEqual(t, "told last", seen[len(seen)-1], want)
+	w.rounds(c)
+	wantEqual(t, "tellings once it was answered", len(c.of(b.ID)), len(seen))
+}
+
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
 	// R-2BOJ-PAWN
 	w := newWorld(t)
@@ -354,7 +381,7 @@ func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
 		<-gate.open
 		return knows
 	})
-	b := w.call(thursday, "dana@example.com", tracking)
+	b := w.call(thursday, "dana@example.com")
 	w.start()
 	gate.wait(t)
 	cancels["by the owner"](w, b)
