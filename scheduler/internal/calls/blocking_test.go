@@ -27,7 +27,6 @@ func (w *world) wantBlocked(what string, want ...time.Time) {
 }
 
 func TestEventsBlockHours(t *testing.T) {
-	// R-IZZD-5A12
 	minutes := func(h time.Time, n int) time.Time { return h.Add(time.Duration(n) * time.Minute) }
 	owners := func(*world) string { return "theirs" }
 	// Each returns the id of an event that stands somewhere else.

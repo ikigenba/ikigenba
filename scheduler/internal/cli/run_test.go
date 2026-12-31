@@ -241,7 +241,6 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 	last.holds(t, callStart, store.Scheduled)
 }
 
-// R-IOP2-E8QC
 func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 	const callID, callLink = "0123456789abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz"
 	const holdID, holdLink = "ponmlkjihgfedcba9876543210", "zyxwvutsrqponmlkjihgfedcba"
@@ -333,7 +332,6 @@ func firstMigrations(t *testing.T, n int) fs.FS {
 	return earlier
 }
 
-// R-IOP2-E8QC
 func TestRunUsesARefusalAnEarlierReleaseRecorded(t *testing.T) {
 	const refused, failed = "0123456789abcdefghijklmnop", "ponmlkjihgfedcba9876543210"
 	files, err := fs.Glob(scheduler.Migrations(), "*.sql")

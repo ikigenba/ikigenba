@@ -264,7 +264,6 @@ func TestAWaitingEmailOfAnUnknownKind(t *testing.T) {
 }
 
 func TestOneReminderForEachStart(t *testing.T) {
-	// R-MAEV-OWQK
 	t.Run("a day before", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.settled(thursday, "dana@example.com")
@@ -547,7 +546,6 @@ func (w *world) received(address string) []string {
 }
 
 func TestOneStartingEmailForEachStart(t *testing.T) {
-	// R-MBMS-2OH9
 	// brings checks that the call's email goes out within a minute after the
 	// moment before its start, once, and not before.
 	brings := func(w *world, b store.Booking) {

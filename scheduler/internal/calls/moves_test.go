@@ -112,7 +112,6 @@ func TestAMoveIsFollowed(t *testing.T) {
 }
 
 func TestAMoveAnEarlierReleaseNoted(t *testing.T) {
-	// R-IOP2-E8QC
 	for name, before := range map[string]func(w *world, b store.Booking){
 		"before an upgrade": func(*world, store.Booking) {},
 		"after going back, this one having found another": func(w *world, b store.Booking) {
