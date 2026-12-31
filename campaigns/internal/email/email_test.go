@@ -160,6 +160,7 @@ func sent(t *testing.T, g *google) []byte {
 	return message
 }
 
+// R-6A1N-MRKS
 func TestExports(t *testing.T) {
 	t.Parallel()
 	_ = struct {
@@ -181,10 +182,16 @@ func TestExports(t *testing.T) {
 			}
 		}
 	}
-	const timeout time.Duration = email.Timeout
-	if email.AccessURL != "https://oauth2.googleapis.com/token" ||
-		email.SendURL != "https://gmail.googleapis.com/gmail/v1/users/me/messages/send" ||
-		email.Scope != "https://www.googleapis.com/auth/gmail.send" || timeout != 10*time.Second {
+	const (
+		accessURL = email.AccessURL
+		sendURL   = email.SendURL
+		scope     = email.Scope
+
+		timeout time.Duration = email.Timeout
+	)
+	if accessURL != "https://oauth2.googleapis.com/token" ||
+		sendURL != "https://gmail.googleapis.com/gmail/v1/users/me/messages/send" ||
+		scope != "https://www.googleapis.com/auth/gmail.send" || timeout != 10*time.Second {
 		t.Error("a constant differs")
 	}
 }
