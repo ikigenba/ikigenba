@@ -142,7 +142,7 @@ func (e *Engine) mailRefused() bool {
 type list struct {
 	marked []store.Booking      // those Google may have had an event for
 	events map[string]time.Time // when each it listed starts, by id
-	busy   []google.Busy        // those that are not the scheduler's own
+	busy   []google.Busy        // but those of bookings whose hour is to come
 }
 
 // list asks the calendar for its busy times. The marked bookings are read
@@ -155,9 +155,11 @@ func (e *Engine) list(ctx context.Context, from, to time.Time, keep bool) (list,
 	if err != nil {
 		return list{}, err
 	}
+	// Once its booking's hour has begun, an event counts as any other.
+	now := e.cfg.Now()
 	own := make(map[string]bool, len(marked))
 	for _, b := range marked {
-		own[b.ID] = true
+		own[b.ID] = b.Start.After(now)
 	}
 
 	all, err := e.cfg.Google.Busy(ctx, from, to, e.zone)
