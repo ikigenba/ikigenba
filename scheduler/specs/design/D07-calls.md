@@ -30,6 +30,10 @@ A clear refusal of the visitor's email, whether Google refuses the message or th
 
 No answer is no refusal. The email may have gone out, so the call is scheduled and the email waits and is tried again. Gmail has until 45 seconds after the Confirm began, because the visitor is waiting for the page.
 
+A Confirm begun in time is seen through. When the hold's two hours run out meanwhile, the hold stands until the Confirm is answered, or the visitor could have the email for a call that was never scheduled. If nothing was scheduled, the hold ends with that answer. The start of its hour still ends a hold, and a Confirm that the scheduler's own end cut off makes none last longer.
+
+While Gmail is taking that email, only the visitor's cancelling or the start of its hour ends the hold. A move onto its start waits for what comes of the email, no longer than Gmail has, and other waiting emails can wait with it for up to 45 seconds; the one 15 minutes before a call does not. A correction waits too. Once the call is scheduled there is no hold left to correct, so it counts as a new request: one with another address, for another hour, gets a hold beside the call. Both are left so, being seconds wide.
+
 When the calendar took the hour before the visitor confirmed, the hold ends and is marked so, and its links go on saying that the time was taken. The owner deleting the event of an earlier try means the same: he does not want that time. The visitor can pick another at once with the same address. An event the scheduler itself took off is told apart from that, but not when the answer to its removal was lost: the next Confirm then takes the hour for one the owner took back. That is left so.
 
 So is another narrow case. When the scheduler dies after Gmail took the email and before the call is recorded, the visitor has an email for a time that is only held until they press Confirm again.
@@ -39,6 +43,8 @@ An event can outlive its hold in one narrow case, which is left so. When the ans
 ## Cancelling
 
 A cancellation stands at once, whoever makes it, and does not wait for Google. The event is taken off the calendar right after, usually within seconds, and otherwise tried again until it is gone, however long that takes. The hour stays taken until then. Once the hour has begun Google is asked to tell nobody: an old event may have the visitor as a guest, who needs no word about a call gone by. The event of a call that took place stays as its record.
+
+A visitor who cancels while Gmail is taking the email of their Confirm still gets that one email, though the call is off: its links show it as cancelled, no call is scheduled and the event is taken off. That is left so. It is a matter of seconds, and recording a cancelled call instead would send the owner two emails about nothing.
 
 Only the cancel link and the owner cancel a call, and nothing does once it has begun, the owner deleting its event included. What a visitor does in a calendar of their own cancels nothing.
 
@@ -115,6 +121,7 @@ An outage of Gmail alone does not close the calendar: the email is late and its 
 - R-N2GK-HMSJ: Confirming a hold again after such a refusal, while it stands and nothing blocks its hour, MUST put the same event back on the calendar with the one Meet link it had and, once Gmail takes the `store.MailScheduled`, schedule the call.
 - R-J3N2-AL95: When Gmail gives no usable answer to the `store.MailScheduled` of a hold being confirmed, the confirmation MUST schedule the call all the same, and the email waits as one that has failed once.
 - R-M1VL-0IJP: Gmail not having answered `ConfirmWithin` after a confirmation began, timed by `Config.After`, MUST count for that confirmation as no usable answer.
+- R-PYQA-AMGP: A confirmation begun while its hold stands MUST be carried through as that of a hold that stands, scheduling the call when Google does its part, although `store.HoldFor` after the hold was made comes before the confirmation is answered, unless the hold is cancelled or its hour starts meanwhile.
 - R-CZMG-W6GR: A hold that becomes a call, however often it is confirmed, at the same time, after a restart or after an answer about the calendar was lost, MUST have one event with one Meet link and bring the visitor one `store.MailScheduled` and the owner one `store.MailOwnerScheduled`.
 - R-EAB0-LJI4: A hold, a confirmation or a cancellation that a visitor has asked for MUST be carried through whether or not they close the page before the answer.
 - R-ZI7I-CI8X: An email that a hold, a confirmation, a cancellation or a request from an address that already has a booking causes MUST go out at once, waiting neither for the next pass nor for anybody's approval.
@@ -134,7 +141,7 @@ An outage of Gmail alone does not close the calendar: the email is late and its 
 - R-G2S7-URCL: A cancellation, by the visitor or the owner, of a call to come, or by the visitor of a hold, MUST stand at once, whether or not Google answers.
 - R-JA6W-JJBA: The event of a cancelled call, or of a hold that ended in any way but as a call, MUST be taken off the owner's calendar, right after a cancellation and otherwise by the next pass, and its removal tried again at each pass until it is gone, after its hour has begun too; until then the hour stays taken.
 - R-KFLJ-PZQU: Google MUST be asked to tell the guests of an event of its removal exactly while the booking's own `Start` is to come.
-- R-KD5Q-YG9G: A call that is cancelled MUST bring the owner one `store.MailOwnerCancelled`, and the visitor one `store.MailCancelled` when the owner cancelled it and no email when they did so themselves, while a hold the visitor gives up brings no email to anyone.
+- R-RYD0-O4DK: A call that is cancelled MUST bring the owner one `store.MailOwnerCancelled`, and the visitor one `store.MailCancelled` when the owner cancelled it and no email when they did so themselves, while a hold the visitor gives up brings no email to anyone but the `store.MailScheduled` that a confirmation of it may be sending at that moment.
 - R-KGTG-3RHJ: A call to come whose event the owner deleted MUST be cancelled by the next pass that reads the calendar, with the emails of a call he cancels.
 - R-KI1C-HJ88: A call MUST NOT be cancelled because another event comes to its hour, because Google refuses the scheduler or gives no usable answer about its event, or because the owner marked the event as free or moved it to any other time.
 - R-N3OG-VEJ8: Scheduler's design defines a **move** as the event of a call to come standing at a start that is not the call's own and is still to come, and **following** it as making that start the call's own; a move MUST be followed by the first pass at least `MoveAfter` after the first pass that found the event at that start, a restart in between or not, and by none before, when both starts are further ahead than that and no other call has the new one; found elsewhere in between, the event begins the wait anew.
