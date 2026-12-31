@@ -30,8 +30,8 @@
      link, and every visit to it is kept against the business it was sent
      to."); section#campaigns with h2 "Campaigns" and a p in its header
      (text "The space's campaigns, newest first. Agents make and change
-     campaigns, add their members and mark what was delivered with the
-     tools; nothing here sends email or mail."), then either, when
+     campaigns, add their members, send their emails and mark what was
+     delivered with the tools."), then either, when
      .Campaigns is empty, div#no-campaigns.empty holding h3 "No campaigns
      yet" and a p (text "A campaign shows here once an agent creates one
      with the tools."), or table#campaign-list whose th read Name,
@@ -68,7 +68,7 @@
 <h1>campaigns</h1>
 <p id="summary" class="lede">The permanent record of who was contacted, with what, when and by which channel, and whether they looked. Each piece carries its own link, and every visit to it is kept against the business it was sent to.</p>
 <section id="campaigns" class="card flush" aria-labelledby="campaigns-title">
-<header><div><h2 id="campaigns-title">Campaigns</h2><p>The space's campaigns, newest first. Agents make and change campaigns, add their members and mark what was delivered with the tools; nothing here sends email or mail.</p></div></header>
+<header><div><h2 id="campaigns-title">Campaigns</h2><p>The space's campaigns, newest first. Agents make and change campaigns, add their members, send their emails and mark what was delivered with the tools.</p></div></header>
 {{if .Campaigns}}<div class="table-scroll">
 <table id="campaign-list">
 <thead><tr><th>Name</th><th>Campaign</th><th>Channels</th><th>Created</th><th class="num">Members</th><th class="num">Delivered</th><th class="num">Opened</th></tr></thead>

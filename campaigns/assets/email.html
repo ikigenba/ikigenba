@@ -1,0 +1,21 @@
+{{/* A campaign email: the body an agent gave, then the line that lets its
+     reader unsubscribe. It looks like an email a person typed, so it has no
+     styles. email.txt holds the plain-text copy, a text/template of the same
+     name executed with the same data. The subject is the agent's, and is in
+     neither.
+     Data: .Paragraphs, the body's paragraphs in order, each a slice of its
+     lines, each line a slice of its parts in order, each with .Text (string,
+     as given: plain text, or a link's words) and .URL (string, the address
+     the words lead to; empty when the part is no link); and .UnsubscribeURL
+     (string, the unsubscribe page in full, carrying the address the email is
+     sent to). */}}
+{{define "email"}}<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"></head>
+<body>
+{{range .Paragraphs}}<p>{{range $i, $line := .}}{{if $i}}<br>
+{{end}}{{range $line}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}{{end}}</p>
+{{end}}<p><a href="{{.UnsubscribeURL}}">Click here to unsubscribe</a></p>
+</body>
+</html>
+{{end}}

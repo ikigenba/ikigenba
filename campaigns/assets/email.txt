@@ -1,0 +1,7 @@
+{{/* The plain-text copy of a campaign email, a text/template. A link is its
+     words followed by its address in angle brackets, which keep the
+     sentence's own punctuation out of the address. Data: email.html. */}}
+{{define "email"}}{{range .Paragraphs}}{{range .}}{{range .}}{{.Text}}{{if .URL}} <{{.URL}}>{{end}}{{end}}
+{{end}}
+{{end}}Click here to unsubscribe <{{.UnsubscribeURL}}>
+{{end}}
