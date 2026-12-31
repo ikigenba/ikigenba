@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"mime"
 	"mime/multipart"
@@ -400,6 +401,20 @@ func (g *fakeGoogle) set(before func(*http.Request, []byte) (*http.Response, err
 	g.before = before
 }
 
+// fail has Google answer the requests that match with a status that says no
+// more, and every other as it does; with the status 0 it gives them no answer.
+func (g *fakeGoogle) fail(match func(seenRequest) bool, status int) {
+	g.set(func(r *http.Request, _ []byte) (*http.Response, error) {
+		switch {
+		case !match(seenRequest{Method: r.Method, URL: r.URL.String()}):
+			return nil, nil
+		case status == 0:
+			return nil, errors.New("no answer")
+		}
+		return answer(r, status, []byte(`{}`)), nil
+	})
+}
+
 // seen returns the requests that match, in order.
 func (g *fakeGoogle) seen(match func(seenRequest) bool) []seenRequest {
 	g.mu.Lock()
@@ -431,11 +446,25 @@ func (g *fakeGoogle) put(id string, start time.Time) {
 	g.events[id] = map[string]any{"id": id, "status": "confirmed", "start": at(start), "end": at(start.Add(time.Hour)), "hangoutLink": ownMeetURL}
 }
 
+// change gives an event's member another value, or takes it away when that is nil.
+func (g *fakeGoogle) change(id, member string, value any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.events[id][member] = value; value == nil {
+		delete(g.events[id], member)
+	}
+}
+
+// remove takes an event off the calendar, as the owner does.
+func (g *fakeGoogle) remove(id string) { g.mu.Lock(); defer g.mu.Unlock(); delete(g.events, id) }
+
 func (g *fakeGoogle) held() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.events) }
 
 func isList(r seenRequest) bool {
 	return r.Method == http.MethodGet && strings.HasPrefix(r.URL, google.CalendarURL+"/calendars/primary/events?")
 }
+
+func isSend(r seenRequest) bool { return strings.HasSuffix(r.URL, "/messages/send") }
 
 func isToken(r seenRequest) bool { return r.URL == google.AccessURL }
 
@@ -633,17 +662,25 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// records runs f over the store of the rig's directory while no run has it.
-func (r *rig) records(t *testing.T, f func(ctx context.Context, s *store.Store) error) {
+// database runs f over the database of the rig's directory, opened with the
+// migrations given, while no run has it.
+func (r *rig) database(t *testing.T, migrations fs.FS, f func(ctx context.Context, d *db.DB) error) {
 	t.Helper()
-	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(r.p.Dir, "state", "scheduler.db"), Migrations: scheduler.Migrations(), Now: r.p.Now})
+	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(r.p.Dir, "state", "scheduler.db"), Migrations: migrations, Now: r.p.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := store.New(d, store.Config{Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000})
-	if err := errors.Join(f(context.Background(), s), d.Close()); err != nil {
+	if err := errors.Join(f(context.Background(), d), d.Close()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// records is database for what a store records.
+func (r *rig) records(t *testing.T, f func(ctx context.Context, s *store.Store) error) {
+	t.Helper()
+	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
+		return f(ctx, store.New(d, store.Config{Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000}))
+	})
 }
 
 func (r *rig) launch() {
@@ -726,18 +763,13 @@ func (r *rig) passed(t *testing.T, n int) {
 	r.bell.wait(t, "the end of a pass", func() bool { return r.passes() >= n })
 }
 
-// fire delivers the newest timer.
-func (r *rig) fire() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.timers[len(r.timers)-1] <- r.now
-}
-
 // pass fires the timer of the last pass and waits for the end of the next.
 func (r *rig) pass(t *testing.T) {
 	t.Helper()
-	n := r.passes()
-	r.fire()
+	r.mu.Lock()
+	n := len(r.timers)
+	r.timers[n-1] <- r.now
+	r.mu.Unlock()
 	r.passed(t, n+1)
 }
 
@@ -760,18 +792,9 @@ func (r *rig) run(t *testing.T) {
 
 func (r *rig) do(t *testing.T, method, path string, form url.Values, c identity.Caller) (int, string, http.Header) {
 	t.Helper()
-	status, body, header, err := r.try(method, path, form, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return status, body, header
-}
-
-// try is do for a goroutine, which may not end the test.
-func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int, string, http.Header, error) {
 	req, err := http.NewRequest(method, "http://"+r.ln.Addr().String()+path, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, "", nil, err
+		t.Fatal(err)
 	}
 	req.Host = "scheduler.example.test"
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -788,11 +811,14 @@ func (r *rig) try(method, path string, form url.Values, c identity.Caller) (int,
 	}
 	resp, err := r.http.Do(req)
 	if err != nil {
-		return 0, "", nil, err
+		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(body), resp.Header, err
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body), resp.Header
 }
 
 // ask sends one of the calls a page of the owner's site makes, from a page of
@@ -854,13 +880,6 @@ func (r *rig) calendar(t *testing.T) string {
 	return answer.State
 }
 
-// file fetches the calendar file of a link and returns the answer's status.
-func (r *rig) file(t *testing.T, link string) int {
-	t.Helper()
-	status, _, _ := r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+link, nil, identity.Caller{})
-	return status
-}
-
 func (r *rig) call(t *testing.T, name string, args any) mcp.Result {
 	t.Helper()
 	b, err := json.Marshal(args)
@@ -912,12 +931,14 @@ func (r *rig) times(t *testing.T) map[string]tools.Time {
 // weekday from one date to another.
 func (r *rig) open(t *testing.T, from, to string, start, end int) {
 	t.Helper()
-	result := decode[tools.ChangeResult](t, r.call(t, "open_times", map[string]any{
-		"from": from, "to": to, "days": []string{"monday", "tuesday", "wednesday", "thursday", "friday"}, "start_hour": start, "end_hour": end,
-	}))
-	if result.Changed == 0 {
+	if decode[tools.ChangeResult](t, r.call(t, "open_times", hours(from, to, start, end))).Changed == 0 {
 		t.Fatal("no hour was opened")
 	}
+}
+
+// hours are the arguments that name them to open_times and close_times.
+func hours(from, to string, start, end int) map[string]any {
+	return map[string]any{"from": from, "to": to, "days": []string{"monday", "tuesday", "wednesday", "thursday", "friday"}, "start_hour": start, "end_hour": end}
 }
 
 // request asks for an hour with what a person typed, and returns the answer.
@@ -1005,15 +1026,24 @@ func linkIn(t *testing.T, raw []byte) string {
 	return found[1]
 }
 
-// finished returns how each attempt at an email of that kind ended.
-func (r *rig) finished(kind string) []string {
-	var results []string
-	for _, e := range r.sink.named(trail.MailFinished) {
-		if e.Attrs["kind"] == kind {
-			results = append(results, fmt.Sprint(e.Attrs["result"]))
+// linkTo returns the link of the first email to an address, once it was sent.
+func (r *rig) linkTo(t *testing.T, address string) string {
+	t.Helper()
+	var found []byte
+	r.bell.wait(t, "an email to "+address, func() bool {
+		for _, raw := range r.google.sent() {
+			message, err := mail.ReadMessage(bytes.NewReader(raw))
+			if err != nil {
+				return false
+			}
+			if to, err := message.Header.AddressList("To"); err == nil && to[0].Address == address {
+				found = raw
+				return true
+			}
 		}
-	}
-	return results
+		return false
+	})
+	return linkIn(t, found)
 }
 
 func (r *rig) sentTo(t *testing.T, n int) [][]byte {
@@ -1022,32 +1052,6 @@ func (r *rig) sentTo(t *testing.T, n int) [][]byte {
 		t.Fatalf("%d emails were sent; want %d; trail:\n%s", len(r.google.sent()), n, r.trail())
 	}
 	return r.google.sent()
-}
-
-// assertTree holds what a run may leave in its directory.
-func assertTree(t *testing.T, dir string) {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "state" || !entries[0].IsDir() {
-		t.Fatalf("run directory: %v", entries)
-	}
-	entries, err = os.ReadDir(filepath.Join(dir, "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, file := range entries {
-		if !strings.HasPrefix(file.Name(), "scheduler.db") {
-			t.Fatalf("unexpected state entry %s", file.Name())
-		}
-		found = found || file.Name() == "scheduler.db" && file.Type().IsRegular()
-	}
-	if !found {
-		t.Fatal("no database")
-	}
 }
 
 // assertNoNotification proves that no datagram is queued, without waiting.

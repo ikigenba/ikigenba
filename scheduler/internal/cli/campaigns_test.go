@@ -2,10 +2,10 @@ package cli_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,18 +13,26 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/services"
-
-	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
-	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
-	visitorcalls "github.com/ikigenba/ikigenba/scheduler/internal/visitor"
-	"github.com/ikigenba/ikigenba/scheduler/internal/when"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 )
 
-// asked is one request the fake campaigns received.
-type asked struct {
-	path, body string
-	header     http.Header
+// visitor is a made-up person every value of whom would be seen where it does
+// not belong, with a tracking code and what it stands for.
+var visitor = struct{ name, email, phone, digits, note, tracking, candidate, label string }{
+	"Zebulon Quackenbush", "zebulon.q@visitor.example", "(612) 555-0177", "6125550177", "Bring the lighthouse ledger",
+	"madeupcodemadeupcodemade22", "nightingale-tools-of-duluth", "The marmalade letter",
+}
+
+// typed is what the visitor types into the form.
+func typed() map[string]string { return typedAs(visitor.email) }
+
+// typedAs is it with another address.
+func typedAs(email string) map[string]string {
+	return map[string]string{"name": visitor.name, "email": email, "phone": visitor.phone, "note": visitor.note}
 }
 
 // fakeCampaigns is the socket of a run's campaigns entry. It answers with what
@@ -35,13 +43,13 @@ type fakeCampaigns struct {
 	answer func(path, body string) (int, string)
 
 	mu       sync.Mutex
-	requests []asked
+	requests []string // their paths
 }
 
 func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	c.mu.Lock()
-	c.requests = append(c.requests, asked{r.URL.Path, string(body), r.Header.Clone()})
+	c.requests = append(c.requests, r.URL.Path)
 	c.mu.Unlock()
 	c.bell.ring()
 	status, text := c.answer(r.URL.Path, string(body))
@@ -56,23 +64,24 @@ func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, text)
 }
 
-func (c *fakeCampaigns) seen(path string) []asked {
+// seen counts the requests to a path.
+func (c *fakeCampaigns) seen(path string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var found []asked
+	n := 0
 	for _, one := range c.requests {
-		if one.path == path {
-			found = append(found, one)
+		if one == path {
+			n++
 		}
 	}
-	return found
+	return n
 }
 
-func (c *fakeCampaigns) told() []asked { return c.seen("/calls") }
+func (c *fakeCampaigns) told() int { return c.seen("/calls") }
 
 // knowing answers as campaigns does when it knows the visitor's code.
 func knowing(string, string) (int, string) {
-	text, err := json.Marshal(map[string]any{"known": true, "tracking": []map[string]string{{"code": visitor.tracking, "id": "T-1", "candidate": visitor.candidate, "label": visitor.label}}})
+	text, err := json.Marshal(map[string]any{"known": true, "tracking": []map[string]string{{"code": visitor.tracking, "id": "marmalade-77", "candidate": visitor.candidate, "label": visitor.label}}})
 	if err != nil {
 		panic(err)
 	}
@@ -88,135 +97,153 @@ func (r *rig) withCampaigns(t *testing.T, answer func(path, body string) (int, s
 	return c
 }
 
-var secretPattern = regexp.MustCompile(`[a-z2-7]{26}`)
-
-// R-IGES-CIQ8 R-BTWP-3Q31
-func TestRunTellsCampaigns(t *testing.T) {
-	// visit has a visitor who came with the code ask for a call, confirm it and
-	// cancel it, and returns the answers and the emails without their secrets.
-	visit := func(t *testing.T, r *rig, scheduled, cancelled func(id string)) []string {
-		var shown []string
-		r.start(t)
-		r.passed(t, 1)
-		r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-		ask := func(path string, body map[string]string, state string) {
-			t.Helper()
-			answer := r.ask(t, path, siteOrigin, body)
-			if answer["state"] != state {
-				t.Fatalf("%s answers %v, want %s", path, answer, state)
-			}
-			text, err := json.Marshal(answer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			shown = append(shown, string(text))
+// tour takes a visitor who came with a code through everything the scheduler
+// shows anyone, an email of each kind among it, and stops the run. It returns
+// the answers, the pages, the emails and what was asked of the calendar, and the
+// secrets among them. told runs once the call is scheduled.
+func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []string) {
+	t.Helper()
+	visit := func(path, origin string, body map[string]string) string {
+		t.Helper()
+		answer := r.ask(t, path, origin, body)
+		text, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
 		}
-		body := details(callStart, typed())
-		body["tracking"] = strings.ToUpper(visitor.tracking)
-		ask("/visitor/hold", body, visitorcalls.StateCheckEmail)
-		held := r.sink.named("booking.held")
-		secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-		ask("/visitor/confirm", secret, visitorcalls.StateScheduled)
-		r.sentTo(t, 3)
-		r.bell.wait(t, "the hold in the trail", func() bool { held = r.sink.named("booking.held"); return len(held) == 1 })
-		id, _ := held[0].Attrs["booking"].(string)
-		scheduled(id)
-		ask("/visitor/cancel", secret, visitorcalls.StateCancelled)
-		emails := r.sentTo(t, 4)
-		cancelled(id)
-		if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
-			t.Fatalf("Run = %d, %q", code, r.errout.String())
-		}
-		for _, email := range emails {
-			shown = append(shown, partsOf(t, email)...)
-		}
-		for i := range shown {
-			shown[i] = secretPattern.ReplaceAllString(shown[i], "secret")
-		}
-		return shown
+		shown = append(shown, path+" "+string(text))
+		fix, _ := answer["fix"].(string)
+		return fix
 	}
-	nothing := func(string) {}
-
-	r := newRig(t)
-	want := visit(t, r, nothing, nothing)
-	if len(r.sink.named("sibling.called")) != 0 {
-		t.Error("a run without campaigns called it")
+	open := func(method, path string, c identity.Caller) {
+		t.Helper()
+		status, body, header := r.do(t, method, path, nil, c)
+		header.Del("Date")
+		// A calendar file's long lines are folded, which could hide a value.
+		shown = append(shown, fmt.Sprintln(method, path, status, header, strings.ReplaceAll(body, "\r\n ", "")))
 	}
+	send := func(address, fix string) string {
+		t.Helper()
+		body := details(callStart, typedAs(address))
+		body["tracking"], body["fix"] = code, fix
+		visit("/visitor/details", siteOrigin, body)
+		return visit("/visitor/hold", siteOrigin, body)
+	}
+	r.start(t)
+	r.passed(t, 1)
+	r.ran(t, 1)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+	open(http.MethodGet, "/visitor/calendar", identity.Caller{})
+	wrong := send("wrong."+visitor.email, "")
+	dead := r.linkTo(t, "wrong."+visitor.email) // before the correction, which drops an email still waiting
+	fix := send(visitor.email, wrong)
+	link := r.linkTo(t, visitor.email)
+	minted = []string{wrong, fix, link, dead}
+	secret := map[string]string{"secret": link}
+	visit("/visitor/booking", siteOrigin, secret)
+	visit("/visitor/confirm", siteOrigin, secret)
+	r.sentTo(t, 4)
+	told()
+	send(visitor.email, "")
+	r.sentTo(t, 5)
+	for _, path := range []string{"/confirm?k=", "/cancel?k=", "/video-call.ics?k=", "/visitor/video-call.ics?k="} {
+		open(http.MethodGet, path+link, identity.Caller{})
+	}
+	r.bell.wait(t, "the booking in the trail", func() bool { return len(r.sink.named(trail.BookingScheduled)) == 1 })
+	id := fmt.Sprint(r.sink.named(trail.BookingScheduled)[0].Attrs["booking"])
+	open(http.MethodGet, "/owner", owner)
+	open(http.MethodGet, "/owner?call="+id, owner)
 
-	t.Run("no services file", func(t *testing.T) {
-		r := newRig(t)
-		delete(r.env, services.Variable)
-		if got := visit(t, r, nothing, nothing); !slices.Equal(got, want) {
-			t.Errorf("shown\n%q\nwant\n%q", got, want)
-		}
-	})
-	t.Run("campaigns", func(t *testing.T) {
-		r := newRig(t)
-		c := r.withCampaigns(t, knowing)
-		var id string
-		got := visit(t, r, func(booking string) {
-			id = booking
-			r.bell.wait(t, "the call told", func() bool { return len(c.told()) == 1 })
-			if n := len(c.seen("/tracking")); n != 0 {
-				t.Fatalf("%d requests about codes before list_times", n)
+	r.google.put(id, callStart.Add(time.Hour))
+	r.pass(t)
+	r.sentTo(t, 6)
+	r.clock(callStart.Add(-calls.RemindBefore))
+	r.pass(t)
+	r.sentTo(t, 7)
+	r.clock(callStart.Add(-store.StartingBefore))
+	r.run(t)
+	r.sentTo(t, 8)
+	open(http.MethodPost, "/owner/cancel?call="+id, owner)
+	emails := r.sentTo(t, 10)
+	visit("/visitor/booking", siteOrigin, secret)
+	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
+	if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
+		t.Fatalf("Run = %d, %q", code, r.errout.String())
+	}
+	kinds := map[any]bool{}
+	for _, e := range r.sink.named(trail.MailFinished) {
+		kinds[e.Attrs["kind"]] = true
+	}
+	if len(emails) != 10 || len(kinds) != 9 {
+		t.Fatalf("%d emails of the kinds %v; want 10 of all nine", len(emails), kinds)
+	}
+	for _, raw := range emails {
+		head, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+		shown = append(append(shown, head), partsOf(t, raw)...)
+	}
+	for _, request := range r.google.seen(func(s seenRequest) bool {
+		return s.Method != http.MethodGet && strings.HasPrefix(s.URL, google.CalendarURL)
+	}) {
+		shown = append(shown, request.Method+" "+request.URL+" "+string(request.Body))
+	}
+	return shown, minted
+}
+
+// R-2E4C-GUE1 R-XULW-SPIW R-RM89-FVSN
+func TestRunShowsNothingOfACode(t *testing.T) {
+	answers := func(status int, body string) func(string, string) (int, string) {
+		return func(string, string) (int, string) { return status, body }
+	}
+	_, known := knowing("", "")
+	// An id or a secret of a booking, the only text that differs between runs.
+	random := regexp.MustCompile(`[a-z0-9]{26}`)
+	var want []string
+	for _, tc := range []struct {
+		name, code string
+		answer     func(path, body string) (int, string)
+	}{
+		{"no code", "", knowing},
+		{"a malformed code", "marmalade", knowing},
+		{"a known code", strings.ToUpper(visitor.tracking), knowing},
+		{"an unknown code", visitor.tracking, answers(http.StatusOK, `{"known":false,"tracking":[]}`)},
+		{"campaigns that fails", visitor.tracking, answers(http.StatusInternalServerError, known)},
+		{"campaigns that never answers", visitor.tracking, answers(0, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			c := r.withCampaigns(t, tc.answer)
+			shown, minted := tour(t, r, tc.code, func() {
+				if strings.EqualFold(tc.code, visitor.tracking) {
+					r.bell.wait(t, "campaigns told", func() bool { return c.told() > 0 })
+				}
+				if tc.name == "a known code" {
+					r.list(t)
+				}
+			})
+			if tc.name == "a known code" {
+				if c.seen("/tracking") == 0 {
+					t.Fatal("campaigns was not asked about the code")
+				}
+				assertNothingShown(t, r, minted...)
 			}
-			if from := r.times(t)[when.ID(callStart)].Call.Tracking; from == nil || from.State != tools.TrackingKnown {
-				t.Fatalf("list_times tells of the call %+v", from)
+			for i, text := range shown {
+				for _, private := range []string{visitor.tracking, visitor.candidate, "marmalade"} {
+					if strings.Contains(strings.ToLower(text), private) {
+						t.Errorf("%q is shown in %s", private, text)
+					}
+				}
+				shown[i] = random.ReplaceAllString(text, "random")
 			}
-			if n := len(c.seen("/tracking")); n != 1 {
-				t.Fatalf("%d requests about codes for one list_times", n)
+			if want == nil {
+				want = shown
 			}
-		}, func(string) {
-			r.bell.wait(t, "the cancellation told", func() bool { return len(c.told()) == 2 })
+			if len(shown) != len(want) {
+				t.Fatalf("%d things are shown; want %d", len(shown), len(want))
+			}
+			for i, text := range shown {
+				if text != want[i] {
+					t.Errorf("shown\n%q\nwant\n%q", text, want[i])
+				}
+			}
 		})
-		if !slices.Equal(got, want) {
-			t.Errorf("shown\n%q\nwant\n%q", got, want)
-		}
-		told := c.told()
-		if len(told) != 2 {
-			t.Fatalf("%d requests about the call", len(told))
-		}
-		for _, one := range told {
-			var body map[string]any
-			if err := json.Unmarshal([]byte(one.body), &body); err != nil || body["call"] != id || body["code"] != visitor.tracking {
-				t.Errorf("told %s, %v; want of %s", one.body, err, id)
-			}
-			text := one.body
-			for name, values := range one.header {
-				text += "\n" + name + ": " + strings.Join(values, ", ")
-			}
-			for _, name := range []string{"X-User-Id", "X-User-Email"} {
-				if len(one.header.Values(name)) != 0 {
-					t.Errorf("a header %s", name)
-				}
-			}
-			for _, private := range typed() {
-				if strings.Contains(strings.ToLower(text), strings.ToLower(private)) {
-					t.Errorf("campaigns is told %q", private)
-				}
-			}
-		}
-		for _, wait := range []time.Duration{campaigns.TellWithin, campaigns.FindWithin} {
-			if !slices.Contains(r.asked, wait) {
-				t.Errorf("After was asked for %v and not %v", r.asked, wait)
-			}
-		}
-	})
-	t.Run("campaigns that never answers", func(t *testing.T) {
-		r := newRig(t)
-		c := r.withCampaigns(t, func(string, string) (int, string) { return 0, "" })
-		got := visit(t, r, func(string) {
-			r.bell.wait(t, "the call told", func() bool { return len(c.told()) == 1 })
-			if status, _, _ := r.do(t, http.MethodGet, "/owner", nil, owner); status != http.StatusOK {
-				t.Fatalf("the owner's screen answers %d", status)
-			}
-			if status, _, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{}); status != http.StatusOK {
-				t.Fatalf("the calendar answers %d", status)
-			}
-			r.pass(t)
-		}, nothing)
-		if !slices.Equal(got, want) {
-			t.Errorf("shown\n%q\nwant\n%q", got, want)
-		}
-	})
+	}
 }

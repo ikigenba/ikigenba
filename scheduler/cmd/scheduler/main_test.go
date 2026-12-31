@@ -32,7 +32,7 @@ const ownerEmail = "owner@example.test"
 // TestBinary is the one test that runs the binary; every other test goes
 // through the run seam.
 //
-// R-KFM5-DA9N
+// R-KFM5-DA9N R-RG4R-J136
 func TestBinary(t *testing.T) {
 	const commit, release = "0123456789abcdef-dirty", "binary-test-release"
 	t.Setenv(version.CommitVariable, commit)
