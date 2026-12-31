@@ -153,6 +153,8 @@ func TestAt(t *testing.T) {
 }
 
 // The other tests use the other functions and methods the requirement declares.
+//
+// R-1WPM-YBMN
 func TestTomorrowAndEnds(t *testing.T) {
 	end := utc(1, 5, 6, 30)
 	for _, tc := range []struct {
@@ -164,6 +166,7 @@ func TestTomorrowAndEnds(t *testing.T) {
 		{"America/Chicago", utc(1, 4, 6, 0), when.Until{Time: "12:30 AM", Tomorrow: true}},
 		{"America/Chicago", utc(1, 5, 6, 0), when.Until{Time: "12:30 AM"}},
 		{"America/Phoenix", utc(1, 5, 4, 30), when.Until{Time: "11:30 PM"}},
+		{"Australia/Adelaide", utc(1, 4, 12, 0), when.Until{Time: "5:00 PM", Tomorrow: true}},
 		{"America/Chicago", utc(1, 4, 5, 0), when.Until{Time: "12:30 AM"}},  // January 3 there, two days before
 		{"America/Chicago", utc(1, 6, 12, 0), when.Until{Time: "12:30 AM"}}, // January 6 there, the day after
 	} {
@@ -175,10 +178,20 @@ func TestTomorrowAndEnds(t *testing.T) {
 			t.Errorf("Ends in %s at %v: %+v, want %+v", tc.zone, tc.now, got, tc.want)
 		}
 	}
-	// A day of 25 hours lies between the two.
 	chicago := zone(t, "America/Chicago")
-	if !when.Tomorrow(utc(11, 8, 6, 0), utc(11, 7, 5, 0), chicago) {
-		t.Error("the day after a day of 25 hours is not tomorrow")
+	for _, tc := range []struct {
+		day, now time.Time
+		want     bool
+	}{
+		{utc(11, 8, 6, 0), utc(11, 7, 5, 0), true},    // after a day of 25 hours
+		{utc(2, 1, 18, 0), utc(1, 31, 18, 0), true},   // the first of the next month
+		{utc(13, 1, 18, 0), utc(12, 31, 18, 0), true}, // January 1, 2028
+		{utc(2, 5, 18, 0), utc(1, 4, 18, 0), false},   // a month and a day on
+		{utc(13, 5, 18, 0), utc(1, 4, 18, 0), false},  // a year and a day on
+	} {
+		if got, until := when.Tomorrow(tc.day, tc.now, chicago), when.Ends(tc.day, tc.now, chicago); got != tc.want || until.Tomorrow != tc.want {
+			t.Errorf("%v at %v: Tomorrow %v, Ends %+v", tc.day, tc.now, got, until)
+		}
 	}
 }
 

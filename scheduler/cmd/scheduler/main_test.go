@@ -24,7 +24,9 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/appkit/version"
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
+	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 )
 
 const ownerEmail = "owner@example.test"
@@ -32,7 +34,7 @@ const ownerEmail = "owner@example.test"
 // TestBinary is the one test that runs the binary; every other test goes
 // through the run seam.
 //
-// R-RG4R-J136
+// R-KFM5-DA9N R-RG4R-J136
 func TestBinary(t *testing.T) {
 	const commit, release = "0123456789abcdef-dirty", "binary-test-release"
 	t.Setenv(version.CommitVariable, commit)
@@ -94,13 +96,11 @@ func TestBinary(t *testing.T) {
 		capture, path := trailSocket(t)
 		env := maps.Clone(configured)
 		env[services.Variable] = path
-		env["IKIGENBA_SANDBOX"] = "1" // so that its Google is the stand-in
+		env["IKIGENBA_SANDBOX"] = "1"             // so that its Google is the stand-in
+		env["HTTPS_PROXY"] = "http://127.0.0.1:0" // which nothing answers, should it be another
 		begun := time.Now()
 		child := start(t, workdir(t, root), env)
-		result, err := child.mcp.CallTool(context.Background(), identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
-		if err != nil || result.IsError() {
-			t.Fatalf("list_times: %+v, %v", result, err)
-		}
+		child.reachesStandIn(t)
 		child.stop(t, stop.signal)
 		if child.out.Len() != 0 || child.diagnostic.Len() != 0 {
 			t.Fatalf("stdout %q, stderr %q", child.out.String(), child.diagnostic.String())
@@ -281,6 +281,35 @@ func start(t *testing.T, dir string, env map[string]string) *child {
 		t.Fatalf("no database at readiness: %v", err)
 	}
 	return c
+}
+
+// reachesStandIn waits until list_times tells how Google answered the first
+// pass, which only the stand-in can have done without a fault.
+func (c *child) reachesStandIn(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	state := calls.GoogleUnknown
+	for state == calls.GoogleUnknown {
+		result, err := c.mcp.CallTool(ctx, identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
+		if err != nil || result.IsError() {
+			t.Fatalf("list_times: %+v, %v", result, err)
+		}
+		text, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer struct {
+			StructuredContent tools.TimesResult `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(text, &answer); err != nil {
+			t.Fatal(err)
+		}
+		state = answer.StructuredContent.Google.State
+	}
+	if state != calls.GoogleWorking {
+		t.Fatalf("Google is %s", state)
+	}
 }
 
 func (c *child) stop(t *testing.T, signal syscall.Signal) {

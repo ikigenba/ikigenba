@@ -41,7 +41,7 @@ func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr
 	return code, out.String(), errout.String()
 }
 
-// R-6RH6-UAOV R-LHCE-4JE4
+// R-6RH6-UAOV R-A8CT-AVAG
 func TestProcessAndRunShape(t *testing.T) {
 	var out, errout bytes.Buffer
 	shape := struct {
@@ -70,7 +70,7 @@ func TestProcessAndRunShape(t *testing.T) {
 	}
 }
 
-// R-LHCE-4JE4
+// R-A8CT-AVAG
 func TestDefaultHTTP(t *testing.T) {
 	const timeout time.Duration = cli.ExchangeTimeout
 	first, second := cli.DefaultHTTP(), cli.DefaultHTTP()
@@ -165,7 +165,7 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7
+// R-LL03-9UM7 R-LM7Z-NMCW
 func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
 	r := newRig(t)
 	wrong := []struct{ name, value string }{
@@ -194,6 +194,10 @@ func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
 	refused := func(i int) string {
 		t.Helper()
 		text := r.refused(t, cli.ExitUsage)
+		// One diagnostic is one line, and any detail comes after an empty one.
+		if _, detail, _ := strings.Cut(text, "\n"); detail != "" && detail[0] != '\n' || strings.Count(text, "scheduler: ") != 1 {
+			t.Errorf("%s is wrong first; not one diagnostic: %q", wrong[i].name, text)
+		}
 		for j, s := range wrong {
 			if strings.Contains(text, s.name) != (i == j) {
 				t.Errorf("%s is wrong first; the diagnostic is %q", wrong[i].name, text)

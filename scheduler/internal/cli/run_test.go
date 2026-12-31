@@ -353,7 +353,7 @@ func contents(t *testing.T, dir string) map[string]string {
 	return found
 }
 
-// R-LHCE-4JE4 R-52XD-MQHS
+// R-A8CT-AVAG R-52XD-MQHS
 func TestRunNilDefaults(t *testing.T) {
 	r := newRig(t)
 	t.Chdir(r.p.Dir)
@@ -384,7 +384,7 @@ func TestRunNilDefaults(t *testing.T) {
 		return r.google.RoundTrip(req)
 	})
 
-	r.p.Dir, r.p.Unsetenv, r.p.Sink, r.p.After, r.p.HTTP = "", nil, nil, nil, nil
+	r.p.Dir, r.p.Sink, r.p.After, r.p.HTTP = "", nil, nil, nil
 	r.start(t)
 	// Every answer to list_times rings for the next look.
 	r.bell.wait(t, "Google working", func() bool { return r.list(t).Google.State == calls.GoogleWorking })
@@ -555,7 +555,7 @@ func TestRunFollowsNoRedirectForAToken(t *testing.T) {
 	}
 }
 
-// R-LHCE-4JE4
+// R-A8CT-AVAG
 func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	r := newRig(t)
 	delete(r.env, "NOTIFY_SOCKET")
@@ -806,7 +806,7 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7
+// R-LL03-9UM7 R-UJHY-6J87
 func TestRunGoesByItsSettings(t *testing.T) {
 	const site, standing = "https://ada.example.net", "https://meet.example.com/standing"
 	ada := identity.Caller{UserID: "user-ada", Email: "ada@owner.example"}
@@ -836,7 +836,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 	r.start(t)
 	r.passed(t, 1)
 
-	open := func(end int) mcp.Result {
+	change := func(tool string, end int) mcp.Result {
 		t.Helper()
 		args, err := json.Marshal(map[string]any{
 			"from": "2027-01-05", "to": "2027-01-16", "start_hour": 20, "end_hour": end,
@@ -845,13 +845,13 @@ func TestRunGoesByItsSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := r.mcp.CallTool(context.Background(), ada, "open_times", args)
+		result, err := r.mcp.CallTool(context.Background(), ada, tool, args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
-	if !open(24).IsError() {
+	if !change("open_times", 24).IsError() {
 		t.Error("an hour past the last of the day was opened")
 	}
 	var want []string
@@ -860,9 +860,13 @@ func TestRunGoesByItsSettings(t *testing.T) {
 			want = append(want, when.ID(day.Add(time.Duration(hour)*time.Hour)))
 		}
 	}
-	if got := decode[tools.ChangeResult](t, open(23)); !slices.Equal(got.Times, want) {
-		t.Fatalf("opened %v; want %v", got.Times, want)
+	changed := func(tool string) {
+		t.Helper()
+		if got := decode[tools.ChangeResult](t, change(tool, 23)); got.Zone != "Asia/Tokyo" || !slices.Equal(got.Times, want) || got.Changed != len(want) {
+			t.Fatalf("%s answered %+v; want all of %v", tool, got, want)
+		}
 	}
+	changed("open_times")
 	_, offered, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
 	if strings.Contains(offered, when.ID(soon)) || !strings.Contains(offered, when.ID(later)) {
 		t.Errorf("visitors are offered %s", offered)
@@ -880,6 +884,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 	if _, body, _ := r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+old.Link, nil, identity.Caller{}); !strings.Contains(body, standing) {
 		t.Errorf("the calendar file does not hold the standing link: %s", body)
 	}
+	changed("close_times")
 }
 
 // R-LL03-9UM7

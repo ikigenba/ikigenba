@@ -105,13 +105,14 @@ func (r *rig) trackings(t *testing.T) map[string]*tools.Tracking {
 	return all
 }
 
-// R-UEMC-NG9F R-UKPU-KAYW
+// R-NZAS-UYLV R-UEMC-NG9F R-UKPU-KAYW
 func TestTrackingAnswers(t *testing.T) {
+	const _ string = tools.TrackingKnown + tools.TrackingUnknown + tools.TrackingUnavailable
 	same(t, []string{tools.TrackingKnown, tools.TrackingUnknown, tools.TrackingUnavailable}, []string{"known", "unknown", "unavailable"})
 	r, c := newTracked(t)
 	letter := r.schedule(t, at(7, 9), "letter", byLetter)
 	r.hold(t, at(7, 10), "ad", byAd)
-	r.schedule(t, at(7, 11), "nobody", byNobody)
+	nobody := r.schedule(t, at(7, 11), "nobody", byNobody)
 	bare := r.schedule(t, at(8, 9), "bare", "")
 
 	first, second, candidate, label := "T-1", "T-2", "made-up-candidate", "A made-up ad"
@@ -131,10 +132,11 @@ func TestTrackingAnswers(t *testing.T) {
 	})
 	c.set(reply{http.StatusOK, known})
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: letter.ID}).Tracking, ofLetter)
+	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: nobody.ID}).Tracking, tools.Tracking{State: "unknown", Code: byNobody})
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: bare.ID}).Tracking, nil)
 }
 
-// R-UIA1-SRHI
+// R-UIA1-SRHI R-NZAS-UYLV
 func TestCampaignsGivesNoAnswerInTime(t *testing.T) {
 	r, c := newTracked(t)
 	booking := r.schedule(t, at(7, 9), "sven", byLetter)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net/mail"
 	"strings"
 	"sync"
 	"testing"
@@ -165,13 +166,14 @@ func TestAcceptedValues(t *testing.T) {
 	}
 }
 
+// R-QL9S-YD1R
 func TestValidEmail(t *testing.T) {
 	// A long address in labels of 63 bytes or fewer, padded to an exact length.
 	long := func(n int) string {
 		s := "dana@" + strings.Repeat(strings.Repeat("a", 60)+".", 4)
 		return s + strings.Repeat("b", n-len(s))
 	}
-	for _, s := range []string{"dana+x@mail.example.com", "d@a.b", long(254)} {
+	for _, s := range []string{"dana+x@mail.example.com", "d@a.b", "dana@[1.2.3.4]", long(254)} {
 		if !settings.ValidEmail(s) {
 			t.Errorf("%q refused", s)
 		}
@@ -183,6 +185,16 @@ func TestValidEmail(t *testing.T) {
 	} {
 		if settings.ValidEmail(s) {
 			t.Errorf("%q accepted", s)
+		}
+	}
+	// Any byte in either part, a second @ among them.
+	for c := range 256 {
+		for _, s := range []string{"da" + string([]byte{byte(c)}) + "na@example.com", "dana@ex" + string([]byte{byte(c)}) + "ample.com"} {
+			a, err := mail.ParseAddress(s)
+			want := c >= 0x21 && c <= 0x7e && c != '@' && err == nil && a.Name == "" && a.Address == s
+			if got := settings.ValidEmail(s); got != want {
+				t.Errorf("%q: %v, want %v", s, got, want)
+			}
 		}
 	}
 }

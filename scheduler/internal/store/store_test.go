@@ -23,10 +23,11 @@ import (
 var noon = time.Date(2030, 3, 7, 12, 0, 0, 0, time.UTC)
 
 // sequence is a random source whose every eight bytes differ, and which keeps
-// what it gave.
+// what it gave. The bytes from one place up to another it gives inverted.
 type sequence struct {
-	n     uint64
-	given []byte
+	n        uint64
+	given    []byte
+	from, to int
 }
 
 func (r *sequence) Read(p []byte) (int, error) {
@@ -37,6 +38,9 @@ func (r *sequence) Read(p []byte) (int, error) {
 		var b [8]byte
 		binary.BigEndian.PutUint64(b[:], r.n*0x9e3779b97f4a7c15)
 		p[i] = b[i%8]
+		if at := len(r.given) + i; at >= r.from && at < r.to {
+			p[i] = ^p[i]
+		}
 	}
 	r.given = append(r.given, p...)
 	return len(p), nil
@@ -238,28 +242,38 @@ func TestIsSecret(t *testing.T) {
 	}
 }
 
-// each secret spells 16 of the bytes the random source gave, and
-// no byte serves two of them.
+// R-AB0H-FTUF: each secret spells 16 of the bytes the random source gave, and
+// nothing else of any booking depends on them.
 func TestSecrets(t *testing.T) {
-	f := newFixture(t)
-	first := f.hold(request("dana@example.com", noon))
-	other := f.hold(request("other@example.com", noon.Add(time.Hour)))
-	r := request("dana.b@example.com", noon)
-	r.Fix = first.Fix
-	corrected := f.hold(r)
-
-	used := make([]bool, len(f.rand.given))
-	for _, secret := range []string{first.Link, first.Fix, other.Link, other.Fix, corrected.Link, corrected.Fix} {
-		eq(t, store.IsSecret(secret), true)
-		spelled := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(secret)))(t)
-		eq(t, len(spelled), 16)
-		at := bytes.Index(f.rand.given, spelled)
-		if at < 0 {
-			t.Fatalf("%q spells no bytes of the random source", secret)
-		}
-		for i := at; i < at+16; i++ {
-			eq(t, used[i], false)
-			used[i] = true
+	// made makes three bookings, the last in place of the first, with the
+	// random bytes from one place up to another inverted.
+	made := func(from, to int) ([]store.Booking, []byte) {
+		f := newFixture(t)
+		f.rand.from, f.rand.to = from, to
+		first := f.hold(request("dana@example.com", noon))
+		other := f.hold(request("other@example.com", noon.Add(time.Hour)))
+		r := request("dana.b@example.com", noon)
+		r.Fix = first.Fix
+		return []store.Booking{first, other, f.hold(r)}, f.rand.given
+	}
+	want, given := made(0, 0)
+	for i := range want {
+		for _, secret := range []func(*store.Booking) *string{
+			func(b *store.Booking) *string { return &b.Link },
+			func(b *store.Booking) *string { return &b.Fix },
+		} {
+			text := *secret(&want[i])
+			eq(t, store.IsSecret(text), true)
+			spelled := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(text)))(t)
+			eq(t, len(spelled), 16)
+			at := bytes.Index(given, spelled)
+			if at < 0 {
+				t.Fatalf("%q spells no bytes of the random source", text)
+			}
+			got, _ := made(at, at+16)
+			eq(t, *secret(&got[i]) == text, false)
+			*secret(&got[i]) = text
+			eq(t, got, want)
 		}
 	}
 }

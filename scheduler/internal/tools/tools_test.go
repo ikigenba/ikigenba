@@ -21,8 +21,10 @@ func at(day, hour int) time.Time { return time.Date(2027, 1, day, hour+6, 0, 0, 
 
 var week = []tools.Day{"monday", "tuesday", "wednesday", "thursday", "friday"}
 
-// R-KOED-NXY4
+// R-KOED-NXY4 R-KPMA-1POT
 func TestRegisteredTools(t *testing.T) {
+	const _ string = tools.DescribeListTimes + tools.DescribeOpenTimes + tools.DescribeCloseTimes + tools.DescribeCancelCall +
+		tools.ArgFrom + tools.ArgTo + tools.ArgDays + tools.ArgStartHour + tools.ArgEndHour + tools.ArgCall
 	func(func(*mcp.Server, tools.Config)) {}(tools.Register)
 	_ = tools.Config(struct {
 		Calls    *calls.Engine
@@ -59,7 +61,10 @@ func TestRegisteredTools(t *testing.T) {
 	}
 }
 
+// R-KQU6-FHFI
 func TestRefusalWords(t *testing.T) {
+	const _ string = tools.RefusalNotOwner + tools.RefusalInvalid + tools.RefusalNotFound + tools.RefusalUnavailable +
+		tools.RefuseNotOwner + tools.RefuseDates + tools.RefuseDays + tools.RefuseHours + tools.RefuseCall + tools.RefuseNotCancellable
 	same(t, []string{tools.RefusalNotOwner, tools.RefusalInvalid, tools.RefusalNotFound, tools.RefusalUnavailable},
 		[]string{"not_owner", "invalid", "not_found", "unavailable"})
 	for _, text := range []string{tools.RefuseNotOwner, tools.RefuseDates, tools.RefuseDays, tools.RefuseHours, tools.RefuseCall, tools.RefuseNotCancellable} {
@@ -69,7 +74,7 @@ func TestRefusalWords(t *testing.T) {
 	}
 }
 
-// R-DZ4Z-DB7W
+// R-DZ4Z-DB7W R-KPMA-1POT
 func TestArguments(t *testing.T) {
 	_ = tools.NoArgs(struct{}{})
 	_ = tools.TimesArgs(struct {
@@ -170,7 +175,7 @@ func TestAnswerShapes(t *testing.T) {
 		`{"call":"`+bare.ID+`","time":"2027-01-11T16:00:00Z","date":"Monday, January 11","hours":"10:00–11:00 AM"}`)
 }
 
-// R-UH25-EZQT
+// R-UH25-EZQT R-KQU6-FHFI
 func TestOnlyTheOwner(t *testing.T) {
 	r := newRig(t, morning)
 	booking := r.schedule(t, at(11, 9), "sven", "")
@@ -193,7 +198,7 @@ func TestOnlyTheOwner(t *testing.T) {
 	same(t, r.list(t), before)
 }
 
-// R-NFLR-RUZ3
+// R-NFLR-RUZ3 R-KQU6-FHFI
 func TestStoreFailure(t *testing.T) {
 	r := newRig(t, morning)
 	booking := r.schedule(t, at(11, 9), "sven", "")
@@ -278,7 +283,7 @@ func TestListTimesTellsHowGoogleAnswers(t *testing.T) {
 	}
 }
 
-// R-KY5K-Q3VO
+// R-KY5K-Q3VO R-KQU6-FHFI
 func TestChangesRefuse(t *testing.T) {
 	// Tuesday already in UTC, still Monday evening in the owner's zone.
 	r := newRig(t, time.Date(2027, 1, 5, 3, 0, 0, 0, time.UTC))
@@ -315,6 +320,7 @@ func TestChangesRefuse(t *testing.T) {
 	}
 }
 
+// R-UJHY-6J87
 func TestOpenAndClose(t *testing.T) {
 	// Monday, 10 AM in the owner's zone; the clocks change on Sunday 2027-03-14.
 	r := newRig(t, time.Date(2027, 3, 8, 16, 0, 0, 0, time.UTC))
@@ -326,27 +332,40 @@ func TestOpenAndClose(t *testing.T) {
 		}
 		return all
 	}
-	// The first is covered below. The rest is not: noon, a Saturday, which the
-	// settings leave out, and a Tuesday.
-	r.open(t, hour(12, 16), hour(12, 18), hour(13, 16), hour(16, 15))
+	// The first is covered below. The rest is not: 9 AM, noon, a Saturday, which
+	// the settings leave out, and a Tuesday.
+	r.open(t, hour(12, 16), hour(12, 15), hour(12, 18), hour(13, 16), hour(16, 15))
 	args := tools.TimesArgs{From: "2027-03-08", To: "2027-03-19", Days: []tools.Day{"friday", "saturday", "monday", "monday"}, StartHour: 10, EndHour: 12}
 	covered := []string{
 		"2027-03-08T17:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z",
 		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
 	}
-	same(t, answer[tools.ChangeResult](t, r, "open_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 6})
+	// The range in the middle has covered days before it and after it.
+	middle := args
+	middle.From, middle.To = "2027-03-12", "2027-03-15"
+	same(t, answer[tools.ChangeResult](t, r, "open_times", middle), tools.ChangeResult{Zone: "America/Chicago", Times: covered[1:5], Changed: 3})
 	same(t, listed(), []string{
-		"2027-03-08T17:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
+		"2027-03-12T15:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
+		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-16T15:00:00Z",
+	})
+	same(t, answer[tools.ChangeResult](t, r, "open_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 3})
+	same(t, listed(), []string{
+		"2027-03-08T17:00:00Z", "2027-03-12T15:00:00Z", "2027-03-12T16:00:00Z", "2027-03-12T17:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
 		"2027-03-15T15:00:00Z", "2027-03-15T16:00:00Z", "2027-03-16T15:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
 	})
 	if _, err := r.store.Close(context.Background(), []time.Time{hour(15, 15)}); err != nil {
 		t.Fatal(err)
 	}
-	same(t, answer[tools.ChangeResult](t, r, "close_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 6})
-	same(t, listed(), []string{"2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z", "2027-03-16T15:00:00Z"})
+	same(t, answer[tools.ChangeResult](t, r, "close_times", middle), tools.ChangeResult{Zone: "America/Chicago", Times: covered[1:5], Changed: 3})
+	same(t, listed(), []string{
+		"2027-03-08T17:00:00Z", "2027-03-12T15:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z",
+		"2027-03-16T15:00:00Z", "2027-03-19T15:00:00Z", "2027-03-19T16:00:00Z",
+	})
+	same(t, answer[tools.ChangeResult](t, r, "close_times", args), tools.ChangeResult{Zone: "America/Chicago", Times: covered, Changed: 3})
+	same(t, listed(), []string{"2027-03-12T15:00:00Z", "2027-03-12T18:00:00Z", "2027-03-13T16:00:00Z", "2027-03-16T15:00:00Z"})
 }
 
-// R-UKPU-KAYW
+// R-UKPU-KAYW R-KQU6-FHFI
 func TestCancelCall(t *testing.T) {
 	r := newRig(t, morning)
 	started := r.schedule(t, at(7, 9), "stig", "")
