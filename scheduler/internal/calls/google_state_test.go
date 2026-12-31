@@ -102,7 +102,7 @@ func TestGoogleRefusingTheCalendar(t *testing.T) {
 }
 
 func TestGoogleRefusingGmail(t *testing.T) {
-	// R-N00R-Q3B5
+	// R-MSPD-FGUZ R-N00R-Q3B5
 	const reason = "accessNotConfigured"
 	t.Run("before a pass has read the calendar", func(t *testing.T) {
 		w := newWorld(t)
@@ -135,6 +135,20 @@ func TestGoogleRefusingGmail(t *testing.T) {
 		w.google.on(opSend, nil)
 		w.pass()
 		w.wantGoogle("once Gmail takes an email", calls.GoogleWorking)
+	})
+	t.Run("the email of a Confirm", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		w.refuses(b, verdict{status: 403, reason: reason})
+		w.wantDenied("after the Confirm", opSend, 403, reason)
+		w.google.fail(opList, 500)
+		_, _ = w.engine.Confirm(t.Context(), b.Link)
+		w.wantDenied("with the calendar out", opSend, 403, reason)
+		w.google.on(opList, nil)
+		w.confirm(b)
+		w.wantGoogle("once Gmail takes the email", calls.GoogleWorking)
 	})
 	t.Run("until it refuses only the email", func(t *testing.T) {
 		w := newWorld(t)

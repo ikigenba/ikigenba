@@ -27,6 +27,7 @@ func (w *world) wantBlocked(what string, want ...time.Time) {
 }
 
 func TestEventsBlockHours(t *testing.T) {
+	// R-IZZD-5A12
 	minutes := func(h time.Time, n int) time.Time { return h.Add(time.Duration(n) * time.Minute) }
 	owners := func(*world) string { return "theirs" }
 	// Each returns the id of an event that stands somewhere else.
@@ -80,7 +81,7 @@ func TestEventsBlockHours(t *testing.T) {
 				w.wantBlocked(what, c.want...)
 				w.google.move(id, hourAfter(24))
 				w.google.fail(opList, 503)
-				w.pass()
+				w.passAfter(calls.Fresh + time.Minute) // however old the reading that found it
 				w.wantBlocked(what+", before a pass finds it elsewhere", c.want...)
 				w.google.on(opList, nil)
 				w.pass()
@@ -131,9 +132,10 @@ func TestEventsBlockHours(t *testing.T) {
 		w.google.span(b.ID, nine, eleven)
 		w.pass()
 		w.wantBlocked("the call's event", nine, ten)
-		w.cancelled(b)
 		w.google.fail(opList, 503) // so that no pass finds it gone
 		w.google.fail(opDelete, 503)
+		cancels["by the owner"](w, b)
+		w.wantBlocked("the event of the call just cancelled", nine, ten)
 		w.pass()
 		w.wantBlocked("the event still to be removed", nine, ten)
 		w.google.on(opDelete, nil)
@@ -176,6 +178,7 @@ func TestAStandingHoldsEventBlocksNothing(t *testing.T) {
 }
 
 func TestACorrectedHoldsEventIsNotInTheWay(t *testing.T) {
+	// R-PYGV-0T2J
 	for name, c := range map[string]struct {
 		event  time.Time   // where the first hold's event stands
 		starts []time.Time // of the corrections, one after another
@@ -186,26 +189,28 @@ func TestACorrectedHoldsEventIsNotInTheWay(t *testing.T) {
 		"back to the hour, by a detour":  {thursday, []time.Time{hourAfter(1), thursday}},
 		"by a detour, the event half in": {hourAfter(1).Add(-30 * time.Minute), []time.Time{hourAfter(2), hourAfter(1)}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			w.open(thursday, hourAfter(1), hourAfter(2))
-			b := w.held(thursday, "dana@example.com")
-			w.linkless(b)
-			first := b.ID
-			w.google.move(first, c.event)
-			w.google.fail(opDelete, 503)
-			w.start()
-			for _, start := range c.starts {
-				var err error
-				b, err = w.request(start, "dana@example.com", b.Fix)
-				w.must(err)
-				w.pass()
-			}
-			if !slices.Contains(w.google.ids(), first) {
-				t.Fatal("the first event is not on the calendar any more")
-			}
-			w.restart()
-			w.confirm(b)
-		})
+		for _, address := range []string{"dana@example.com", "dnaa@example.com"} {
+			t.Run(name+", first held for "+address, func(t *testing.T) {
+				w := newWorld(t)
+				w.open(thursday, hourAfter(1), hourAfter(2))
+				b := w.held(thursday, address)
+				w.linkless(b)
+				first := b.ID
+				w.google.move(first, c.event)
+				w.google.fail(opDelete, 503)
+				w.start()
+				for _, start := range c.starts {
+					var err error
+					b, err = w.request(start, "dana@example.com", b.Fix)
+					w.must(err)
+					w.pass()
+				}
+				if !slices.Contains(w.google.ids(), first) {
+					t.Fatal("the first event is not on the calendar any more")
+				}
+				w.restart()
+				w.confirm(b)
+			})
+		}
 	}
 }

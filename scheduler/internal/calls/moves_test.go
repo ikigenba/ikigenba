@@ -112,6 +112,7 @@ func TestAMoveIsFollowed(t *testing.T) {
 }
 
 func TestAMoveAnEarlierReleaseNoted(t *testing.T) {
+	// R-IOP2-E8QC
 	for name, before := range map[string]func(w *world, b store.Booking){
 		"before an upgrade": func(*world, store.Booking) {},
 		"after going back, this one having found another": func(w *world, b store.Booking) {
@@ -357,6 +358,7 @@ func TestAMoveToAStartGoneByOrTooLate(t *testing.T) {
 }
 
 func TestAMoveToTheStartOfAnotherCall(t *testing.T) {
+	// R-SU5M-DBMJ
 	to := hourAfter(5)
 	// Each has the other call leave the start, by the next pass at the latest.
 	leaves := map[string]func(w *world, other store.Booking){
@@ -370,6 +372,10 @@ func TestAMoveToTheStartOfAnotherCall(t *testing.T) {
 		if how != "on the calendar" {
 			leaves["cancelled "+how] = cancel
 		}
+	}
+	leaves["cancelled, its event still there"] = func(w *world, other store.Booking) {
+		w.google.fail(opDelete, 503)
+		cancels["by the owner"](w, other)
 	}
 	leaves["its event deleted"] = func(w *world, other store.Booking) { w.google.remove(other.ID) }
 	for name, leave := range leaves {
@@ -493,16 +499,19 @@ func TestTheTrailOfAHoldThatGaveWay(t *testing.T) {
 }
 
 func TestTheEmailOfANewTime(t *testing.T) {
+	// R-Q3CG-JW1B
 	w, b := aCall(t)
+	other := w.settled(hourAfter(1), "eve@example.com")
 	w.google.move(b.ID, hourAfter(5))
+	w.google.move(other.ID, hourAfter(6))
 	w.pass()
 	w.wantSent(0)
 	w.passAfter(calls.MoveAfter)
-	first := w.built(store.MailMoved, w.booking(b.ID))
-	w.wantSent(0, first)
+	first := []string{w.built(store.MailMoved, w.booking(b.ID)), w.built(store.MailMoved, w.booking(other.ID))}
+	w.wantSent(0, first...)
 	w.passAfter(calls.MoveAfter)
 	w.restart()
-	w.wantSent(0, first)
+	w.wantSent(0, first...)
 
 	// A further move, back to where the call was, brings another.
 	w.google.move(b.ID, thursday)
@@ -510,29 +519,51 @@ func TestTheEmailOfANewTime(t *testing.T) {
 	w.passAfter(calls.MoveAfter)
 	w.pass()
 	w.wantStart("after the second wait", b, thursday)
-	w.wantSent(1, w.built(store.MailMoved, w.booking(b.ID)))
+	w.wantSent(2, w.built(store.MailMoved, w.booking(b.ID)))
+
+	t.Run("while the scheduled one waits", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.unsent(thursday, "dana@example.com")
+		w.google.fail(opSend, 503)
+		w.start()
+		w.google.move(b.ID, hourAfter(5))
+		w.pass()
+		w.passAfter(calls.MoveAfter)
+		w.wantStart("after the wait", b, hourAfter(5))
+		wantEqual(t, "attempts at the scheduled one that Gmail took", w.outcomes(b.ID, store.MailScheduled, "sent"), 0)
+		w.google.on(opSend, nil)
+		w.passAfter(time.Hour)
+		w.passAfter(time.Hour)
+		wantEqual(t, "emails with the new time", w.outcomes(b.ID, store.MailMoved, "sent"), 1)
+	})
 }
 
 func TestAFurtherMoveWhileTheEmailWaits(t *testing.T) {
-	w, b := aCall(t)
-	w.google.fail(opSend, 503)
-	for _, start := range []time.Time{hourAfter(5), hourAfter(6), hourAfter(7)} {
-		w.google.move(b.ID, start)
-		w.pass()
-		w.passAfter(calls.MoveAfter)
-		w.wantStart("after the wait", b, start)
+	// R-Q5S9-BFIP
+	for name, status := range map[string]int{"after an outage": 503, "refused for what it is": 400} {
+		t.Run(name, func(t *testing.T) {
+			w, b := aCall(t)
+			w.google.fail(opSend, status)
+			for _, start := range []time.Time{hourAfter(5), hourAfter(6), hourAfter(7)} {
+				w.google.move(b.ID, start)
+				w.pass()
+				w.passAfter(calls.MoveAfter)
+				w.wantStart("after the wait", b, start)
+			}
+			if !slices.Contains(w.finished("failed"), store.MailMoved) {
+				t.Fatal("no email waits")
+			}
+			w.google.on(opSend, nil)
+			w.passAfter(time.Hour)
+			w.wantSent(0, w.built(store.MailMoved, w.booking(b.ID)))
+			w.passAfter(time.Hour)
+			wantEqual(t, "emails", len(w.google.messages()), 1)
+		})
 	}
-	if !slices.Contains(w.finished("failed"), store.MailMoved) {
-		t.Fatal("no email waits")
-	}
-	w.google.on(opSend, nil)
-	w.passAfter(time.Hour)
-	w.wantSent(0, w.built(store.MailMoved, w.booking(b.ID)))
-	w.passAfter(time.Hour)
-	wantEqual(t, "emails", len(w.google.messages()), 1)
 }
 
 func TestAFurtherMoveWhileTheEmailIsOnItsWay(t *testing.T) {
+	// R-Q3CG-JW1B R-Q5S9-BFIP
 	// received returns the emails to b's address, in the order they were sent.
 	received := func(w *world, b store.Booking) []string {
 		return slices.DeleteFunc(w.google.messages(), func(m string) bool { return addressee(w.t, m) != b.Email })

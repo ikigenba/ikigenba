@@ -65,6 +65,7 @@ func aCancelledCall(w *world) store.Booking {
 }
 
 func TestAWaitingEmailIsTriedAgain(t *testing.T) {
+	// R-M33H-EAAE
 	for kind, cause := range causes {
 		for name, failure := range map[string]verdict{
 			"refuses it for what it is": {status: 400}, "fails": {status: 503}, "gives no answer": {lost: true},
@@ -124,6 +125,30 @@ func TestAWaitingEmailIsTriedAgain(t *testing.T) {
 			})
 		}
 	}
+	t.Run("every hour until the call, however often it failed", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.unsent(thursday, "dana@example.com")
+		tries := 0
+		w.google.on(opSend, func(_ context.Context, r request) verdict {
+			if addressee(t, message(r.body)) != b.Email {
+				return verdict{}
+			}
+			if tries++; tries > 200 {
+				return verdict{} // or a pass that never lets it wait would not end
+			}
+			return verdict{status: 503}
+		})
+		w.start()
+		for want := 1; ; want++ {
+			if tries != want {
+				t.Fatalf("%v before the call: %d tries, want %d", b.Start.Sub(w.clock.Now()), tries, want)
+			}
+			if !w.clock.Now().Before(b.Start.Add(-time.Hour)) {
+				break
+			}
+			w.passAfter(time.Hour)
+		}
+	})
 }
 
 // loses has an email of that kind wait and then lose its point, and checks that
@@ -239,6 +264,7 @@ func TestAWaitingEmailOfAnUnknownKind(t *testing.T) {
 }
 
 func TestOneReminderForEachStart(t *testing.T) {
+	// R-MAEV-OWQK
 	t.Run("a day before", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.settled(thursday, "dana@example.com")
@@ -255,14 +281,18 @@ func TestOneReminderForEachStart(t *testing.T) {
 		w.wantSent(0, want)
 	})
 	for name, c := range map[string]struct {
+		zone string
 		now  time.Time
 		want []string
 	}{
-		"the evening before":     {newYorkMidnight.Add(-time.Minute), []string{store.MailReminder}},
-		"on the day of the call": {newYorkMidnight, []string{}},
+		"the evening before":     {"America/New_York", newYorkMidnight.Add(-time.Minute), []string{store.MailReminder}},
+		"on the day of the call": {"America/New_York", newYorkMidnight, []string{}},
+		// It is the day of the call in the owner's zone already.
+		"the evening before, west of the owner": {"America/Los_Angeles", newYorkMidnight.Add(90 * time.Minute), []string{store.MailReminder}},
 	} {
 		t.Run("found "+name, func(t *testing.T) {
 			w := newWorld(t)
+			w.zone = c.zone
 			w.settled(thursday, "dana@example.com")
 			w.clock.set(c.now)
 			w.start()
@@ -325,6 +355,34 @@ func TestOneReminderForEachStart(t *testing.T) {
 			t.Error("no reminder was sent")
 		}
 	})
+
+	// Of a scheduled email and one with a new time, both waiting, one was refused.
+	for name, answers := range map[string]struct{ scheduled, moved verdict }{
+		"the scheduled email was refused and the one with a new time failed": {verdict{status: 400}, verdict{status: 503}},
+		"the scheduled email failed and the one with a new time was refused": {verdict{status: 503}, verdict{status: 400}},
+	} {
+		t.Run("while both wait, as "+name, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.unsent(thursday, "dana@example.com")
+			w.clock.set(thursday.Add(-calls.RemindBefore - time.Minute))
+			w.sentTo(b.Email, answers.scheduled)
+			w.start()
+			w.follows(b, hourAfter(-2)) // which is less than a day ahead
+			w.sentTo(b.Email, answers.moved)
+			w.passAfter(time.Minute)
+			w.passAfter(time.Minute)
+			// Neither was due again yet.
+			wantEqual(t, "emails that failed", w.finished("failed"), []string{store.MailScheduled, store.MailMoved})
+			w.google.on(opSend, nil)
+			before := len(w.finished("sent"))
+			w.passAfter(time.Hour)
+			sent := w.finished("sent")[before:]
+			slices.Sort(sent)
+			wantEqual(t, "emails sent first", sent, []string{store.MailMoved, store.MailScheduled})
+			w.pass()
+			wantEqual(t, "emails sent then", w.finished("sent")[before+2:], []string{store.MailReminder})
+		})
+	}
 
 	// No other email holds it back.
 	for name, cause := range map[string]func(w *world, b store.Booking) (id, kind string){
@@ -489,6 +547,7 @@ func (w *world) received(address string) []string {
 }
 
 func TestOneStartingEmailForEachStart(t *testing.T) {
+	// R-MBMS-2OH9
 	// brings checks that the call's email goes out within a minute after the
 	// moment before its start, once, and not before.
 	brings := func(w *world, b store.Booking) {
@@ -525,10 +584,23 @@ func TestOneStartingEmailForEachStart(t *testing.T) {
 			brings(w, b)
 		})
 	}
+	t.Run("a call just after one whose email Gmail refuses", func(t *testing.T) {
+		w := newWorld(t)
+		first := w.settled(thursday, "eve@example.com")
+		b := w.follows(w.settled(hourAfter(1), "dana@example.com"), thursday.Add(5*time.Minute))
+		w.sentTo(first.Email, verdict{status: 400})
+		w.start()
+		brings(w, b)
+		if w.outcomes(first.ID, store.MailStarting, "failed") == 0 {
+			t.Error("the first call's email was not refused")
+		}
+	})
 	t.Run("a restart while it is sent", func(t *testing.T) {
 		w := newWorld(t)
 		w.soon(thursday)
-		gate := w.google.hold(t, opSend)
+		// Gmail has taken the email when the stop begins, and answers after that.
+		gate := newGate(t)
+		w.google.on(opSend, func(context.Context, request) verdict { return verdict{late: gate} })
 		w.engine.Start(context.Background())
 		gate.wait(t)
 		w.passed()
@@ -748,6 +820,7 @@ func TestWhatAStartingEmailMakesNeedless(t *testing.T) {
 }
 
 func TestTheMarkOfACallNotTold(t *testing.T) {
+	// R-MFAH-7ZPC
 	// Only the scheduled email or one with a new time, refused for what it is,
 	// sets the mark, also after it failed otherwise.
 	for kind, cause := range map[string]func(w *world, b store.Booking){
@@ -814,6 +887,17 @@ func TestTheMarkOfACallNotTold(t *testing.T) {
 		w.pass()
 		wantEqual(t, "reminders dropped", w.outcomes(b.ID, store.MailReminder, "dropped"), 1)
 		wantEqual(t, "not sent", w.booking(b.ID).NotSent, true)
+	})
+	t.Run("the owner's notice sent after the refusal", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.unsent(thursday, "dana@example.com")
+		w.google.fail(opSend, 400)
+		w.start()
+		wantEqual(t, "not sent", w.booking(b.ID).NotSent, true)
+		w.google.on(opSend, nil)
+		w.passAfter(2 * time.Minute) // when only the notice is due again
+		wantEqual(t, "emails sent", w.finished("sent"), []string{store.MailOwnerScheduled})
+		wantEqual(t, "not sent after it", w.booking(b.ID).NotSent, true)
 	})
 	t.Run("the email shortly before the start it had", func(t *testing.T) {
 		w, b, finish := startingMeanwhile(t, hourAfter(3), verdict{status: 400})
