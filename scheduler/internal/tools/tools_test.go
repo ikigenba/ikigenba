@@ -320,7 +320,6 @@ func TestChangesRefuse(t *testing.T) {
 	}
 }
 
-// R-UJHY-6J87
 func TestOpenAndClose(t *testing.T) {
 	// Monday, 10 AM in the owner's zone; the clocks change on Sunday 2027-03-14.
 	r := newRig(t, time.Date(2027, 3, 8, 16, 0, 0, 0, time.UTC))

@@ -301,7 +301,6 @@ func TestWorkTheStoreFails(t *testing.T) {
 }
 
 func TestEmailsThatLoseTheirPoint(t *testing.T) {
-	// R-ZLV7-HTH0
 	// call stores one none of whose emails wait.
 	call := func(w *world) store.Booking {
 		b := w.scheduled(thursday, "dana@example.com")
@@ -1000,7 +999,6 @@ func TestEventsBlockHours(t *testing.T) {
 }
 
 func TestGoogle(t *testing.T) {
-	// R-E934-7RRF
 	// visit has a visitor ask for an hour that is blocked, so that it makes one
 	// calendar contact and nothing else.
 	visit := func(w *world) {

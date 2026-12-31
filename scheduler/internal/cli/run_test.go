@@ -353,7 +353,7 @@ func contents(t *testing.T, dir string) map[string]string {
 	return found
 }
 
-// R-A8CT-AVAG R-52XD-MQHS
+// R-52XD-MQHS
 func TestRunNilDefaults(t *testing.T) {
 	r := newRig(t)
 	t.Chdir(r.p.Dir)
@@ -555,7 +555,6 @@ func TestRunFollowsNoRedirectForAToken(t *testing.T) {
 	}
 }
 
-// R-A8CT-AVAG
 func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	r := newRig(t)
 	delete(r.env, "NOTIFY_SOCKET")
@@ -806,7 +805,7 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7 R-UJHY-6J87
+// R-LL03-9UM7
 func TestRunGoesByItsSettings(t *testing.T) {
 	const site, standing = "https://ada.example.net", "https://meet.example.com/standing"
 	ada := identity.Caller{UserID: "user-ada", Email: "ada@owner.example"}

@@ -242,7 +242,7 @@ func TestIsSecret(t *testing.T) {
 	}
 }
 
-// R-AB0H-FTUF: each secret spells 16 of the bytes the random source gave, and
+// Each secret spells 16 of the bytes the random source gave, and
 // nothing else of any booking depends on them.
 func TestSecrets(t *testing.T) {
 	// made makes three bookings, the last in place of the first, with the

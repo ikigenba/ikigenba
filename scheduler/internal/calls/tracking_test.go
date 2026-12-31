@@ -321,7 +321,6 @@ func TestWhatCampaignsIsNotTold(t *testing.T) {
 }
 
 func TestTellingUntilCampaignsAnswers(t *testing.T) {
-	// R-2BOJ-PAWN
 	// Campaigns gives answer until, in the end, it gives settles.
 	for name, tc := range map[string]struct{ answer, settles reply }{
 		"fails":               {fails, knows},
@@ -409,7 +408,6 @@ func TestTellingUntilCampaignsAnswers(t *testing.T) {
 }
 
 func TestTellingOfAMoveTakenBack(t *testing.T) {
-	// R-2BOJ-PAWN
 	// Each case has campaigns answer about first, and then take the move to away
 	// with an answer that never arrives whole. moves returns how many tellings
 	// that took.
@@ -464,7 +462,6 @@ func TestTellingOfAMoveTakenBack(t *testing.T) {
 }
 
 func TestAnAnswerAboutACallThatHasChanged(t *testing.T) {
-	// R-2BOJ-PAWN
 	w := newWorld(t)
 	c := w.withCampaigns(knows)
 	gate := c.holds(knows)

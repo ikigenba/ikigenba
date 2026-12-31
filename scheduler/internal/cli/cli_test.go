@@ -41,7 +41,7 @@ func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr
 	return code, out.String(), errout.String()
 }
 
-// R-6RH6-UAOV R-A8CT-AVAG
+// R-6RH6-UAOV
 func TestProcessAndRunShape(t *testing.T) {
 	var out, errout bytes.Buffer
 	shape := struct {
@@ -70,7 +70,6 @@ func TestProcessAndRunShape(t *testing.T) {
 	}
 }
 
-// R-A8CT-AVAG
 func TestDefaultHTTP(t *testing.T) {
 	const timeout time.Duration = cli.ExchangeTimeout
 	first, second := cli.DefaultHTTP(), cli.DefaultHTTP()
@@ -165,7 +164,7 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-LL03-9UM7 R-LM7Z-NMCW
+// R-LL03-9UM7
 func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
 	r := newRig(t)
 	wrong := []struct{ name, value string }{

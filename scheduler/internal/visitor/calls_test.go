@@ -223,7 +223,6 @@ func TestTakenAnswer(t *testing.T) {
 	f.want(f.asks(first, "Dana"), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
-// R-YZDQ-J0WX
 func TestDetails(t *testing.T) {
 	f := newFixture(t)
 	open, soon, blocked := january(4), at(2026, time.December, 29, 9), january(5).Add(time.Hour)

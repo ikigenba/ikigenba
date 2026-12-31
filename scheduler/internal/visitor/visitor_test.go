@@ -527,7 +527,7 @@ func TestHoldAnswers(t *testing.T) {
 	f.got(f.post(holdPath, person(late, "Pat").with("fix", gone.Fix)), late, "Pat")
 }
 
-// R-YZDQ-J0WX R-Z1TJ-AKEB
+// R-Z1TJ-AKEB
 func TestACorrectionKeepsItsHourAfterMidnight(t *testing.T) {
 	f := newFixture(t)
 	midnight := at(2027, time.January, 3, 0)
