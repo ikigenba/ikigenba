@@ -1,11 +1,12 @@
 ---
 name: audit-spec
-description: Audit test adequacy for matched requirement ids using fanout. Verify findings, remove inadequate coverage tags, and file issues for untestable requirements. Human-gated; never self-invoked.
+description: Audit test adequacy for matched requirement ids using fanout. Verify findings, remove inadequate coverage tags, and file issues for untestable requirements. Started by the user, directly or through deliver; never self-invoked.
 ---
 
 # Audit test adequacy
 
-Only the user starts this operation. Invoke it directly; load
+Only the user starts this operation, directly or through `deliver`; no other
+operation invokes it. Load
 [fanout](../fanout/SKILL.md) for execution and verification and
 [spec](../spec/SKILL.md) for ids, the canonical gap, the sub-project's
 `AGENTS.md`, and issues. The root is a fanout coordinator. This skill supplies
@@ -16,7 +17,8 @@ verification, capacity handling, and repairs. It does not authorize starting
 ## Goal and authority
 
 Establish whether tests genuinely verify each id present in both design and
-the declared test-file set at the start of the audit. The mechanical gap
+the declared test-file set at the start of the audit. When `deliver` starts
+the audit, the scope is the ids it names and no others. The mechanical gap
 establishes presence only; audit establishes adequacy.
 
 Resolve the selected sub-project and confirm its absolute directory holds
@@ -45,10 +47,11 @@ or skips that conceal failure. Assess their combined coverage: several tests
 may together prove a requirement even when no single test proves it all.
 Report the evidence for each finding.
 
-Every audit result receives fresh independent verification, including an
-"adequate" verdict. For a proposed removal the verifier challenges the
-finding by trying to establish that the existing test is adequate. No removal
-lands before that finding passes verification.
+Every proposed removal and every issue receives fresh independent
+verification: the verifier challenges the finding by trying to establish that
+the existing test is adequate. No removal lands before that finding passes
+verification. An "adequate" verdict is accepted with its evidence and is not
+checked a second time; doing so would repeat the audit.
 
 Route verified findings:
 
@@ -69,7 +72,7 @@ Route verified findings:
 - **Requirement untestable or contract cannot be satisfied:** file an evidenced
   issue under spec's rules. Validate it as a blocker and use fanout's halt
   behavior; the audit cannot redesign the contract.
-- **Test adequate:** retain it and record the verified evidence.
+- **Test adequate:** retain it and record the evidence.
 
 Do not repair tests here. Delete a test only when doing so loses no useful
 assertions or other coverage. Verify every applied removal against its
@@ -82,7 +85,7 @@ Verification must establish:
 
 - Every initially matched id has a supported adequacy verdict, or a specific
   evidenced blocker explaining why the audit is incomplete.
-- Adequate verdicts and proposed removals were independently challenged.
+- Proposed removals and issues were independently challenged.
 - Applied removals match confirmed findings and preserve unrelated assertions
   and adequate coverage; tests were not silently repaired.
 - Design, the sub-project's `AGENTS.md`, and implementation remain unchanged.
