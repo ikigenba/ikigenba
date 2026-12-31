@@ -140,7 +140,7 @@ func refusal(t *testing.T, key, v string) *settings.Error {
 	return e
 }
 
-// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
+// R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
 func TestAddresses(t *testing.T) {
 	for key, field := range map[string]func(*settings.Settings) *string{
 		"CAMPAIGNS_DEFAULT_DESTINATION": func(s *settings.Settings) *string { return &s.DefaultDestination },
@@ -163,7 +163,7 @@ func TestAddresses(t *testing.T) {
 	}
 }
 
-// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P
+// R-IVA9-N2B0 R-IWI6-0U1P
 func TestGoogleAccount(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_ACCOUNT"
 	got, err := settings.Read(func(k string) (string, bool) { return "owner@example.com", k == key })
@@ -179,7 +179,7 @@ func TestGoogleAccount(t *testing.T) {
 	}
 }
 
-// R-IU2D-9AKB R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
+// R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
 func TestGoogleKeyIsNeverQuoted(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_KEY"
 	members := googleKey(t)

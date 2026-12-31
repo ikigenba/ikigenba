@@ -250,7 +250,6 @@ func (c *counted) answer(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: c, Request: r}, nil
 }
 
-// R-NMKU-VXE6
 func TestSendAsksForATokenAndSendsOnce(t *testing.T) {
 	t.Parallel()
 	g := working()
@@ -319,7 +318,6 @@ func TestSendAsksForATokenAndSendsOnce(t *testing.T) {
 	}
 }
 
-// R-NMKU-VXE6
 func TestSendFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
 	redirects := func(r *http.Request) (*http.Response, error) {
@@ -340,7 +338,6 @@ func TestSendFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// R-NMKU-VXE6
 func TestSendReadsLittleOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	const most = 64 << 10
@@ -372,7 +369,7 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.send.RoundTrip(r)
 }
 
-// R-NMKU-VXE6 R-JZIY-9HRX
+// R-JZIY-9HRX
 func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	t.Parallel()
 	statement := func(status int) func(*http.Request) (*http.Response, error) {
