@@ -411,6 +411,19 @@ func (c waitingContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+// beginHandler calls the handler itself, since only its own wait shows that a
+// call has come: waits closes when it does, and done holds its error.
+func beginHandler(t *testing.T, h handlers, id string) (waits <-chan struct{}, done <-chan error) {
+	t.Helper()
+	waiting, ended := make(chan struct{}), make(chan error, 1)
+	ctx := waitingContext{t.Context(), sync.OnceFunc(func() { close(waiting) })}
+	go func() {
+		_, e := h.sendEmail(ctx, testCaller, SendEmailArgs{id, recipient, "subject", "body"})
+		ended <- e
+	}()
+	return waiting, ended
+}
+
 // R-KAI1-PFG6 R-SZJB-VZ3F
 func TestSendEmailAtOnceWhenThePieceIsNotMarked(t *testing.T) {
 	t.Run("the piece cannot be marked", func(t *testing.T) { atOnceUnmarked(t, 0, true) })
@@ -431,25 +444,15 @@ func atOnceUnmarked(t *testing.T, status int, unmarkable bool) {
 	if unmarkable {
 		alter("CREATE TRIGGER unmarkable BEFORE UPDATE ON pieces WHEN OLD.id='" + piece.ID + "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
 	}
-	// The handler is called itself, since only its own wait shows that a call has come.
 	h := newHandlers(f.cfg)
-	begin := func(id string) (<-chan struct{}, <-chan error) {
-		waits, done := make(chan struct{}), make(chan error, 1)
-		ctx := waitingContext{t.Context(), sync.OnceFunc(func() { close(waits) })}
-		go func() {
-			_, e := h.sendEmail(ctx, testCaller, SendEmailArgs{id, recipient, "subject", "body"})
-			done <- e
-		}()
-		return waits, done
-	}
 	sending, release := make(chan struct{}), make(chan struct{})
 	f.google.answer(0, status, func() { close(sending); <-release })
-	_, first := begin(piece.ID)
+	_, first := beginHandler(t, h, piece.ID)
 	<-sending
 	f.google.answer(0, 0, nil)
-	waits, second := begin(piece.ID)
+	waits, second := beginHandler(t, h, piece.ID)
 	<-waits
-	waits, third := begin(other.ID)
+	waits, third := beginHandler(t, h, other.ID)
 	<-waits
 	close(release)
 	want := RefusalUnavailable + ": " + RefuseMaybeSent
@@ -467,12 +470,65 @@ func atOnceUnmarked(t *testing.T, status int, unmarkable bool) {
 
 	// One that comes afterwards may send.
 	alter("DROP TRIGGER IF EXISTS unmarkable")
-	_, later := begin(piece.ID)
+	_, later := beginHandler(t, h, piece.ID)
 	if e := <-later; e != nil {
 		t.Fatal(e)
 	}
 	_, mails = f.google.take()
 	equal(t, len(mails), 1)
+}
+
+// R-KAI1-PFG6
+func TestSendEmailAtOnceAfterOneNotSent(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusBadRequest, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			f := setup(t)
+			piece := f.emailPiece()
+			h := newHandlers(f.cfg)
+			sending, release := make(chan struct{}), make(chan struct{})
+			f.google.answer(0, status, func() { close(sending); <-release })
+			_, first := beginHandler(t, h, piece.ID)
+			<-sending
+			f.google.answer(0, 0, nil)
+			waits, second := beginHandler(t, h, piece.ID)
+			<-waits
+			close(release)
+			if e := <-first; e == nil {
+				t.Fatal("the first was answered as sent")
+			}
+			if e := <-second; e != nil {
+				t.Fatal(e)
+			}
+			_, mails := f.google.take()
+			equal(t, len(mails), 2)
+		})
+	}
+}
+
+// R-KAI1-PFG6
+func TestSendEmailAtOnceAfterTwoLostAnswers(t *testing.T) {
+	f := setup(t)
+	piece, other := f.emailPiece(), f.emailPiece()
+	h := newHandlers(f.cfg)
+	sending, release := make(chan struct{}), make(chan struct{})
+	f.google.answer(0, http.StatusGatewayTimeout, func() { close(sending); <-release })
+	_, first := beginHandler(t, h, other.ID)
+	<-sending
+	f.google.answer(0, http.StatusGatewayTimeout, nil)
+	// Whichever of the two goes first loses its answer too, and the one left waited through both.
+	waits, second := beginHandler(t, h, piece.ID)
+	<-waits
+	waits, third := beginHandler(t, h, piece.ID)
+	<-waits
+	close(release)
+	want := RefusalUnavailable + ": " + RefuseMaybeSent
+	for _, done := range []<-chan error{first, second, third} {
+		if e := <-done; e == nil || e.Error() != want {
+			t.Fatalf("answered %v, want %s", e, want)
+		}
+	}
+	asked, _ := f.google.take()
+	equal(t, asked, []string{email.AccessURL, email.SendURL, email.AccessURL, email.SendURL})
 }
 
 // R-KAI1-PFG6
