@@ -8,7 +8,7 @@ The **homepage** is the setting `CAMPAIGNS_DEFAULT_DESTINATION` (`D01-layout-and
 
 ## The one outside request
 
-campaigns makes one kind of request outside the suite, and this is it: a `GET` for an allowed page. It sends nothing about anyone. It passes when it ends in a 200 of HTML that isn't empty, after at most three redirects, each to an allowed page, within five seconds in all, of which it reads at most 64 KB. It says what it is in its `User-Agent`, and carries one fixed visitor cookie, so that the site's own count of its visitors has one more and not one a day for each page.
+Besides what an email asks of Google (`D15-email`), campaigns makes one kind of request outside the suite, and this is it: a `GET` for an allowed page. It sends nothing about anyone. It passes when it ends in a 200 of HTML that isn't empty, after at most three redirects, each to an allowed page, within five seconds in all, of which it reads at most 64 KB. It says what it is in its `User-Agent`, and carries one fixed visitor cookie, so that the site's own count of its visitors has one more and not one a day for each page.
 
 ## The pass
 
