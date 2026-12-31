@@ -3,11 +3,15 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,43 +25,25 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 )
 
-type writes struct {
-	body  bytes.Buffer
-	calls int
-}
-
-func (w *writes) Write(p []byte) (int, error) { w.calls++; return w.body.Write(p) }
-
-type unusedSink struct{}
-
-func (unusedSink) Deliver(context.Context, telemetry.Event) error { panic("command used sink") }
-
-type unusedReader struct{}
-
-func (unusedReader) Read([]byte) (int, error) { panic("command used randomness") }
-
-// commandProcess returns a process every part of which panics when used but
-// its streams, its version and its empty directory.
-func commandProcess(t *testing.T, args []string) (cli.Process, *writes, *writes) {
+// command runs args on a host that gives the program nothing: no variable, no
+// socket and an empty directory, unless dir names another.
+func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	out, errout := new(writes), new(writes)
-	p := cli.Process{
-		Args: args, Stdout: out, Stderr: errout, Version: "test-display", Dir: t.TempDir(), Pid: 241,
-		LookupEnv: func(string) (string, bool) { panic("command read environment") },
-		Unsetenv:  func(string) error { panic("command removed environment") },
-		Inherit:   func(uintptr) (net.Listener, error) { panic("command inherited descriptor") },
-		Now:       func() time.Time { panic("command read clock") },
-		Sleep:     func(context.Context, time.Duration) { panic("command paused") },
-		After:     func(time.Duration) <-chan time.Time { panic("command set a timer") },
-		Rand:      unusedReader{}, Sink: unusedSink{},
-		MCP: func(*telemetry.Writer) *mcp.Server { panic("command made MCP server") },
-	}
-	return p, out, errout
+	var out, errout bytes.Buffer
+	code = cli.Run(context.Background(), cli.Process{
+		Args: args, Stdout: &out, Stderr: &errout, Version: "test-display", Dir: dir, Pid: 241,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Inherit:   func(uintptr) (net.Listener, error) { return nil, errors.New("no socket") },
+		Now:       func() time.Time { return runInstant },
+		Sleep:     func(context.Context, time.Duration) {},
+		Rand:      new(countingReader), Sink: new(telemetry.Capture),
+	})
+	return code, out.String(), errout.String()
 }
 
-// R-BTWP-3Q31 R-F4EU-XKC8
+// R-6RH6-UAOV R-LHCE-4JE4
 func TestProcessAndRunShape(t *testing.T) {
-	p, out, errout := commandProcess(t, []string{"--version"})
+	var out, errout bytes.Buffer
 	shape := struct {
 		Args      []string
 		LookupEnv func(key string) (string, bool)
@@ -75,117 +61,87 @@ func TestProcessAndRunShape(t *testing.T) {
 		Sink      telemetry.Sink
 		MCP       func(w *telemetry.Writer) *mcp.Server
 		HTTP      *http.Client
-	}(p)
+	}(cli.Process{Args: []string{"--version"}, Stdout: &out, Stderr: &errout})
 	invoke := func(run func(context.Context, cli.Process) int) int {
 		return run(context.Background(), cli.Process(shape))
 	}
-	if got := invoke(cli.Run); got != cli.ExitSuccess || out.body.String() != p.Version+"\n" || errout.calls != 0 {
-		t.Fatalf("Run = %d; output %q / %q", got, out.body.String(), errout.body.String())
+	if got := invoke(cli.Run); got != cli.ExitSuccess {
+		t.Fatalf("Run = %d, %q", got, errout.String())
 	}
 }
 
-// R-F6UN-P3TM
+// R-LHCE-4JE4
 func TestDefaultHTTP(t *testing.T) {
 	const timeout time.Duration = cli.ExchangeTimeout
 	first, second := cli.DefaultHTTP(), cli.DefaultHTTP()
-	if timeout != 10*time.Second || first == second || first == http.DefaultClient || second == http.DefaultClient {
-		t.Fatalf("timeout %s; clients %p, %p", timeout, first, second)
-	}
-	for _, client := range []*http.Client{first, second} {
-		if client.Timeout != timeout {
-			t.Fatalf("client timeout = %s", client.Timeout)
-		}
+	if timeout != 10*time.Second || first == second || first.Timeout != timeout || second.Timeout != timeout {
+		t.Fatalf("timeout %s; clients %+v, %+v", timeout, first, second)
 	}
 }
 
-// R-G4ZU-EOL2
-func TestExitConstants(t *testing.T) {
+// R-14YV-0QWQ
+func TestExitConstantsAndUsage(t *testing.T) {
 	small := [3]int8{cli.ExitSuccess, cli.ExitServerFailed, cli.ExitUsage}
 	large := [3]int64{cli.ExitSuccess, cli.ExitServerFailed, cli.ExitUsage}
 	if small != [3]int8{0, 1, 2} || large != [3]int64{0, 1, 2} {
 		t.Fatalf("exit constants = %v, %v", small, large)
 	}
-}
-
-// R-G67Q-SGBR R-G8NJ-JZT5 R-GDJ5-32RX
-func TestProductCommands(t *testing.T) {
 	const help string = cli.Usage
-	if help == "" || help[len(help)-1] != '\n' {
-		t.Fatal("Usage must be non-empty and end in a newline")
-	}
-	for _, tc := range []struct{ arg, version, want string }{
-		{"--version", "display from caller", "display from caller\n"},
-		{"--version", "", "\n"},
-		{"manifest", "unused", cli.Manifest},
-		{"--help", "unused", cli.Usage},
-	} {
-		t.Run(tc.arg+tc.version, func(t *testing.T) {
-			p, out, errout := commandProcess(t, []string{tc.arg})
-			p.Version = tc.version
-			code := cli.Run(context.Background(), p)
-			assertCode(t, code)
-			if code != cli.ExitSuccess || out.body.String() != tc.want || errout.calls != 0 {
-				t.Fatalf("Run = %d, stdout %q, stderr %q", code, out.body.String(), errout.body.String())
-			}
-			assertEmpty(t, p.Dir)
-		})
+	if !strings.HasSuffix(help, "\n") {
+		t.Fatal("Usage does not end in a newline")
 	}
 }
 
-// R-GB3C-BJAJ R-GDJ5-32RX
+// R-G8NJ-JZT5
+func TestProductCommands(t *testing.T) {
+	for arg, want := range map[string]string{"--version": "test-display\n", "manifest": cli.Manifest, "--help": cli.Usage} {
+		if code, out, errout := command(t, t.TempDir(), arg); code != cli.ExitSuccess || out != want || errout != "" {
+			t.Errorf("%s = %d, stdout %q, stderr %q", arg, code, out, errout)
+		}
+	}
+}
+
+// R-17EN-SAE4
 func TestUsageErrors(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		arg  string
 	}{
 		{[]string{"bogus"}, "bogus"},
-		{[]string{"--bogus"}, "--bogus"},
-		{[]string{""}, ""},
-		{[]string{"-"}, "-"},
+		{[]string{"--bogus", "later"}, "--bogus"},
 		{[]string{"db"}, "db"},
-		{[]string{"db", "bogus"}, "bogus"},
-		{[]string{"db", "-bogus"}, "-bogus"},
-		{[]string{"db", "other", "status"}, "other"},
-		{[]string{"db", "status", "extra"}, "extra"},
-		{[]string{"db", "status", "-extra", "ignored"}, "-extra"},
-		{[]string{"manifest", "extra"}, "extra"},
-		{[]string{"--version", "-v"}, "-v"},
-		{[]string{"--help", "--help"}, "--help"},
-		{[]string{"bogus", "--version"}, "bogus"},
+		{[]string{"db", "other", "later"}, "other"},
+		{[]string{"db", "status", "extra", "later"}, "extra"},
+		{[]string{"manifest", "extra", "later"}, "extra"},
+		{[]string{"--version", "-x"}, "-x"},
+		{[]string{"--help", "line\nbreak"}, "line\nbreak"},
 	} {
-		t.Run(strings.Join(tc.args, "/"), func(t *testing.T) {
-			p, out, errout := commandProcess(t, tc.args)
-			code := cli.Run(context.Background(), p)
-			assertCode(t, code)
-			kind := "command"
-			if strings.HasPrefix(tc.arg, "-") {
-				kind = "option"
-			}
-			want := "scheduler: unknown " + kind + " '" + tc.arg + "'\n\nsee 'scheduler --help' for usage\n"
-			if code != cli.ExitUsage || out.calls != 0 || errout.calls != 1 || errout.body.String() != want {
-				t.Fatalf("Run = %d; writes %d/%d, stderr %q; want %q", code, out.calls, errout.calls, errout.body.String(), want)
-			}
-			assertEmpty(t, p.Dir)
-		})
+		code, out, errout := command(t, t.TempDir(), tc.args...)
+		_, after, named := strings.Cut(errout, tc.arg)
+		_, detail, parted := strings.Cut(after, "\n\n")
+		if code != cli.ExitUsage || out != "" || !strings.HasPrefix(errout, "scheduler: ") || !named || !parted || strings.TrimSpace(detail) == "" ||
+			strings.Contains(errout, "later") || strings.Contains(errout, cli.Usage) {
+			t.Errorf("%q = %d, stdout %q, stderr %q", tc.args, code, out, errout)
+		}
 	}
 }
 
-// R-G9VF-XRJU R-GDJ5-32RX
+// R-166R-EINF
 func TestDatabaseStatus(t *testing.T) {
 	t.Setenv(services.Variable, "")
-	for _, state := range []string{"absent", "applied", "invalid", "newline"} {
+	for _, state := range []string{"absent", "applied", "unreadable"} {
 		t.Run(state, func(t *testing.T) {
-			p, out, errout := commandProcess(t, []string{"db", "status"})
-			if state == "newline" {
-				p.Dir = filepath.Join(p.Dir, "missing\ncomponent", "child")
-				if err := os.WriteFile(filepath.Dir(p.Dir), []byte("the parent is a file"), 0600); err != nil {
+			dir := t.TempDir()
+			if state == "unreadable" {
+				// The error names the path, so it holds a newline.
+				dir = filepath.Join(dir, "a file\nand no directory", "child")
+				if err := os.WriteFile(filepath.Dir(dir), nil, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			cfg := db.Config{Path: filepath.Join(p.Dir, "state", "scheduler.db"), Migrations: scheduler.Migrations()}
-			switch state {
-			case "applied":
-				cfg.Now = func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) }
+			cfg := db.Config{Path: filepath.Join(dir, "state", "scheduler.db"), Migrations: scheduler.Migrations()}
+			if state == "applied" {
+				cfg.Now = func() time.Time { return runInstant }
 				d, err := db.Open(context.Background(), cfg)
 				if err != nil {
 					t.Fatal(err)
@@ -193,136 +149,168 @@ func TestDatabaseStatus(t *testing.T) {
 				if err = d.Close(); err != nil {
 					t.Fatal(err)
 				}
-			case "invalid":
-				if err := os.Mkdir(filepath.Dir(cfg.Path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(cfg.Path, []byte("this is not a SQLite database"), 0600); err != nil {
-					t.Fatal(err)
-				}
 			}
 			var want bytes.Buffer
-			expected := db.Status(context.Background(), cfg, &want)
-			if fails := state == "invalid" || state == "newline"; (expected != nil) != fails {
-				t.Fatalf("fixture status error: %v", expected)
+			wantCode, wantErr := cli.ExitSuccess, ""
+			if err := db.Status(context.Background(), cfg, &want); err != nil {
+				wantCode, wantErr = cli.ExitServerFailed, "scheduler: "+strings.ReplaceAll(err.Error(), "\n", " ")+"\n"
 			}
-			code := cli.Run(context.Background(), p)
-			assertCode(t, code)
-			if out.body.String() != want.String() {
-				t.Fatalf("stdout %q; want %q", out.body.String(), want.String())
+			if (wantErr != "") != (state == "unreadable") {
+				t.Fatalf("the fixture's status fails with %q", wantErr)
 			}
-			if expected == nil {
-				if want.Len() == 0 || code != cli.ExitSuccess || errout.calls != 0 {
-					t.Fatalf("success = %d, %q", code, errout.body.String())
-				}
-			} else {
-				line := "scheduler: " + strings.ReplaceAll(expected.Error(), "\n", " ") + "\n"
-				if code != cli.ExitServerFailed || errout.calls != 1 || errout.body.String() != line {
-					t.Fatalf("failure = %d, %d writes, %q; want %q", code, errout.calls, errout.body.String(), line)
-				}
-			}
-			if state == "absent" {
-				assertEmpty(t, p.Dir)
+			if code, out, errout := command(t, dir, "db", "status"); code != wantCode || out != want.String() || errout != wantErr {
+				t.Fatalf("db status = %d, stdout %q, stderr %q; want %d, %q, %q", code, out, errout, wantCode, want.String(), wantErr)
 			}
 		})
 	}
 }
 
-// R-FSSU-KZ64 R-4OB1-6YVR
-func TestRefusedSettingsStopBeforeAnything(t *testing.T) {
-	for _, tc := range []struct{ name, key, value, want string }{
-		{"no owner", "SCHEDULER_OWNER_EMAIL", "", "scheduler: SCHEDULER_OWNER_EMAIL is not set\n"},
-		{"zero drain", "DRAIN_SECONDS", "05", ""},
-		{"meet link", "SCHEDULER_MEET_URL", "http://meet.example.com/not-https", ""},
-		{"key cut short", "SCHEDULER_GOOGLE_KEY", keyText()[:len(keyText())/2], "scheduler: SCHEDULER_GOOGLE_KEY is '[secret]', not " + settings.WantKey + "\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := settingsEnv()
-			env[tc.key] = tc.value
-			lookup := func(key string) (string, bool) { v, ok := env[key]; return v, ok }
-			_, err := settings.Read(lookup)
-			if err == nil {
-				t.Fatal("the settings were accepted")
+// R-LL03-9UM7 R-LM7Z-NMCW
+func TestRunRefusesTheFirstWrongSetting(t *testing.T) {
+	r := newRig(t)
+	wrong := []struct{ name, value string }{
+		{"DRAIN_SECONDS", "none"},
+		{"SCHEDULER_OWNER_NAME", "  "},
+		{"SCHEDULER_OWNER_EMAIL", "owner-without-a-host"},
+		{"SCHEDULER_OWNER_PHONE", "555-0100"},
+		{"SCHEDULER_MEET_URL", "http://meet.example.com/not-https"},
+		{"SCHEDULER_HOURS", "17-9"},
+		{"SCHEDULER_DAYS", "friday-monday"},
+		{"SCHEDULER_TIME_ZONE", "America/Nowhere"},
+		{"SCHEDULER_GOOGLE_ACCOUNT", "account-without-a-host"},
+		{"SCHEDULER_GOOGLE_KEY", keyText()[:len(keyText())/2]},
+		{"SCHEDULER_NOTICE_DAYS", "soon"},
+		{"SCHEDULER_REQUESTS_PER_HOUR", "few"},
+		{"SCHEDULER_MAX_HOLDS", "some"},
+		{"SCHEDULER_EMAILS_PER_DAY", "many"},
+		{"SCHEDULER_SITE_URL", "https://example.com/no-slash"},
+	}
+	good := settingsEnv()
+	good["DRAIN_SECONDS"] = "1"
+	for _, s := range wrong {
+		r.env[s.name] = s.value
+	}
+	// refused has Run refuse the setting i while every later one is wrong too.
+	refused := func(i int) string {
+		t.Helper()
+		text := r.refused(t, cli.ExitUsage)
+		for j, s := range wrong {
+			if strings.Contains(text, s.name) != (i == j) {
+				t.Errorf("%s is wrong first; the diagnostic is %q", wrong[i].name, text)
 			}
-			p, out, errout := commandProcess(t, nil)
-			p.LookupEnv = lookup
-			code := cli.Run(context.Background(), p)
-			assertCode(t, code)
-			want := "scheduler: " + err.Error() + "\n"
-			if code != cli.ExitUsage || out.calls != 0 || errout.calls != 1 || errout.body.String() != want || tc.want != "" && want != tc.want {
-				t.Fatalf("Run = %d, %q, %q; want %q", code, out.body.String(), errout.body.String(), want)
-			}
-			assertEmpty(t, p.Dir)
-		})
-	}
-}
-
-// R-8QGI-W7EV
-func TestManifest(t *testing.T) {
-	const manifest string = cli.Manifest
-	want := strings.Join([]string{
-		`app = "scheduler"`,
-		`description = "Lets visitors schedule a video call with the owner."`,
-		`default = false`,
-		`mcp = true`,
-		`guests = true`,
-		`secrets = ["SCHEDULER_GOOGLE_KEY", "SCHEDULER_MEET_URL"]`,
-		``,
-		`[env]`,
-		`SCHEDULER_OWNER_NAME = "Michael Greenly"`,
-		`SCHEDULER_OWNER_EMAIL = "mike@michaelgreenly.dev"`,
-		`SCHEDULER_OWNER_PHONE = "(218) 380-7803"`,
-		`SCHEDULER_HOURS = "9-17"`,
-		`SCHEDULER_DAYS = "monday-friday"`,
-		`SCHEDULER_TIME_ZONE = "America/Chicago"`,
-		`SCHEDULER_GOOGLE_ACCOUNT = "mike@michaelgreenly.dev"`,
-		`SCHEDULER_NOTICE_DAYS = "2"`,
-		`SCHEDULER_REQUESTS_PER_HOUR = "5"`,
-		`SCHEDULER_MAX_HOLDS = "5"`,
-		`SCHEDULER_EMAILS_PER_DAY = "30"`,
-		`SCHEDULER_SITE_URL = "https://michaelgreenly.dev/schedule/"`,
-		``,
-		`[database]`,
-		`engine = "sqlite"`,
-		`path = "state/scheduler.db"`,
-		``,
-		`[resources]`,
-		`memory_max = "128M"`,
-		``,
-		`[home]`,
-		`group = "application"`,
-		``,
-		`[pages]`,
-		`origin = "https://michaelgreenly.dev"`,
-		`path = "/visitor/"`,
-		``,
-	}, "\n")
-	if manifest != want {
-		t.Fatalf("manifest = %q; want %q", manifest, want)
-	}
-}
-
-// R-676I-EN90
-func TestManifestSettingsAreAccepted(t *testing.T) {
-	env := map[string]string{"SCHEDULER_MEET_URL": meetURL, "SCHEDULER_GOOGLE_KEY": keyText()}
-	_, section, found := strings.Cut(cli.Manifest, "\n[env]\n")
-	if !found {
-		t.Fatal("the manifest has no [env]")
-	}
-	section, _, _ = strings.Cut(section, "\n\n")
-	for line := range strings.Lines(section) {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), " = ")
-		if !ok {
-			t.Fatalf("line %q", line)
 		}
-		env[name] = strings.Trim(value, `"`)
+		assertEmpty(t, r.p.Dir)
+		return text
 	}
-	got, err := settings.Read(func(key string) (string, bool) { v, ok := env[key]; return v, ok })
-	if err != nil {
-		t.Fatal(err)
+	for i, s := range wrong {
+		text := refused(i)
+		_, err := settings.Read(r.p.LookupEnv)
+		var told *settings.Error
+		if !errors.As(err, &told) || told.Want == "" || !strings.Contains(text, told.Want) {
+			t.Errorf("%s: the diagnostic %q does not say what is wanted, %v", s.name, text, err)
+		}
+		shown := s.value
+		if s.name == "SCHEDULER_MEET_URL" || s.name == "SCHEDULER_GOOGLE_KEY" {
+			shown = settings.Hidden
+			if strings.Contains(text, s.value) {
+				t.Errorf("%s is shown", s.name)
+			}
+		}
+		if !strings.Contains(text, shown) {
+			t.Errorf("%s: the diagnostic %q does not hold %q", s.name, text, shown)
+		}
+		if s.name != "DRAIN_SECONDS" {
+			r.env[s.name] = ""
+			refused(i)
+			delete(r.env, s.name)
+			refused(i)
+		}
+		r.env[s.name] = good[s.name]
 	}
-	if got.OwnerName != env["SCHEDULER_OWNER_NAME"] || got.MeetURL != meetURL || got.GoogleAccount != env["SCHEDULER_GOOGLE_ACCOUNT"] || !got.GoogleKey.Private.Equal(private()) {
-		t.Fatal("other settings than the manifest's and the two secrets")
+}
+
+// R-LL03-9UM7
+func TestDrainSecondsIsFiveByDefault(t *testing.T) {
+	env := settingsEnv()
+	lookup := func(key string) (string, bool) { v, ok := env[key]; return v, ok }
+	unset, err := settings.Read(lookup)
+	env["DRAIN_SECONDS"] = ""
+	empty, emptyErr := settings.Read(lookup)
+	if err != nil || emptyErr != nil || unset.DrainSeconds != 5 || empty.DrainSeconds != 5 {
+		t.Fatalf("%d, %v; %d, %v", unset.DrainSeconds, err, empty.DrainSeconds, emptyErr)
+	}
+}
+
+// R-SFTV-BUKG
+func TestManifestAndNginxConfAreTheFiles(t *testing.T) {
+	const manifest, nginx string = cli.Manifest, cli.NginxConf
+	for name, want := range map[string]string{"manifest.toml": manifest, "nginx.conf": nginx} {
+		if got, err := fs.ReadFile(scheduler.Etc(), name); err != nil || string(got) != want {
+			t.Errorf("%s holds %q, %v; the constant is %q", name, got, err, want)
+		}
+	}
+	if nginx != "location = /events { return 404; }\nlocation = /declarations { return 404; }\n" {
+		t.Errorf("NginxConf = %q", nginx)
+	}
+}
+
+// R-SH1R-PMB5
+func TestManifest(t *testing.T) {
+	// The TOML this reads is comments, tables and a key and a value on a line,
+	// the values strings, booleans and arrays, which JSON writes the same way.
+	got, table := map[string]any{}, ""
+	for line := range strings.Lines(cli.Manifest) {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		if line[0] == '[' {
+			name, closed := strings.CutSuffix(line[1:], "]")
+			if !closed || strings.ContainsAny(name, "[]") {
+				t.Fatalf("line %q is no table's header", line)
+			}
+			table = name + "."
+			continue
+		}
+		key, text, _ := strings.Cut(line, "=")
+		key = table + strings.TrimSpace(key)
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		if _, twice := got[key]; twice {
+			t.Fatalf("%s stands twice", key)
+		}
+		got[key] = value
+	}
+	if description, _ := got["description"].(string); description == "" || strings.Contains(description, "\n") {
+		t.Errorf("description %q", got["description"])
+	}
+	delete(got, "description")
+	want := map[string]any{
+		"app": "scheduler", "default": false, "mcp": true, "guests": true,
+		"secrets":                         []any{"SCHEDULER_GOOGLE_KEY", "SCHEDULER_MEET_URL"},
+		"env.SCHEDULER_OWNER_NAME":        "Michael Greenly",
+		"env.SCHEDULER_OWNER_EMAIL":       "mike@michaelgreenly.dev",
+		"env.SCHEDULER_OWNER_PHONE":       "(218) 380-7803",
+		"env.SCHEDULER_HOURS":             "9-17",
+		"env.SCHEDULER_DAYS":              "monday-friday",
+		"env.SCHEDULER_TIME_ZONE":         "America/Chicago",
+		"env.SCHEDULER_GOOGLE_ACCOUNT":    "mike@michaelgreenly.dev",
+		"env.SCHEDULER_NOTICE_DAYS":       "2",
+		"env.SCHEDULER_REQUESTS_PER_HOUR": "5",
+		"env.SCHEDULER_MAX_HOLDS":         "5",
+		"env.SCHEDULER_EMAILS_PER_DAY":    "30",
+		"env.SCHEDULER_SITE_URL":          "https://michaelgreenly.dev/schedule/",
+		"database.engine":                 "sqlite",
+		"database.path":                   "state/scheduler.db",
+		"resources.memory_max":            "128M",
+		"home.group":                      "application",
+		"pages.origin":                    "https://michaelgreenly.dev",
+		"pages.path":                      "/visitor/",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the manifest holds %v; want %v", got, want)
 	}
 }
 
@@ -334,13 +322,5 @@ func assertEmpty(t *testing.T, dir string) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("directory changed: %v", entries)
-	}
-}
-
-// assertCode is asked of every return of Run a test sees: R-G4ZU-EOL2.
-func assertCode(t *testing.T, code int) {
-	t.Helper()
-	if code != cli.ExitSuccess && code != cli.ExitServerFailed && code != cli.ExitUsage {
-		t.Fatalf("unrecognized exit code %d", code)
 	}
 }

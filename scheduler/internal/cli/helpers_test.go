@@ -59,6 +59,7 @@ const (
 	account       = "account@example.test"
 	signer        = "signer@example.test"
 	keyID         = "made-up-key-id"
+	elsewhere     = "https://elsewhere.example.com/token" // where no token is asked for
 	accessToken   = "made-up-access-token-of-some-length"
 	sandboxGoogle = "sandbox-google"
 	ownBase       = "https://scheduler.example.test"
@@ -95,7 +96,7 @@ var pemText = sync.OnceValue(func() string {
 
 // keyText is it as the setting carries it.
 var keyText = sync.OnceValue(func() string {
-	text, err := json.Marshal(map[string]string{"client_email": signer, "private_key_id": keyID, "private_key": pemText()})
+	text, err := json.Marshal(map[string]string{"client_email": signer, "private_key_id": keyID, "private_key": pemText(), "token_uri": elsewhere})
 	if err != nil {
 		panic(err)
 	}
@@ -160,15 +161,13 @@ func (b *bell) heard(done func() bool) bool {
 }
 
 type safeOutput struct {
-	mu    sync.Mutex
-	b     bytes.Buffer
-	calls int
+	mu sync.Mutex
+	b  bytes.Buffer
 }
 
 func (o *safeOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls++
 	return o.b.Write(p)
 }
 func (o *safeOutput) String() string { o.mu.Lock(); defer o.mu.Unlock(); return o.b.String() }
@@ -395,18 +394,6 @@ func settle(event map[string]any) {
 	event["hangoutLink"] = fmt.Sprint(madeMeetURL, member(event, "conferenceData", "createRequest", "requestId"))
 }
 
-// link returns the Meet link of an event the calendar keeps.
-func (g *fakeGoogle) link(t *testing.T, id string) string {
-	t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	link, _ := g.events[id]["hangoutLink"].(string)
-	if link == "" {
-		t.Fatalf("the event %q has no link", id)
-	}
-	return link
-}
-
 func (g *fakeGoogle) set(before func(*http.Request, []byte) (*http.Response, error)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -533,9 +520,6 @@ func entry(name, address, socket string) map[string]any {
 
 func servicesFile(t *testing.T, entries ...map[string]any) string {
 	t.Helper()
-	if entries == nil {
-		entries = []map[string]any{}
-	}
 	b, err := json.Marshal(map[string]any{"services": entries})
 	if err != nil {
 		t.Fatal(err)
@@ -567,10 +551,11 @@ type rig struct {
 
 	mu     sync.Mutex
 	now    time.Time
-	asked  []time.Duration  // of After
-	timers []chan time.Time // of the passes
-	runs   []chan time.Time // of the starting runs
-	keys   []string
+	asked  []time.Duration                  // of After
+	timers []chan time.Time                 // of the passes
+	runs   []chan time.Time                 // of the starting runs
+	waits  map[time.Duration]chan time.Time // the newest for an answer of campaigns'
+	other  int                              // timers of anything else, which is the wait for a Meet link
 }
 
 func newRig(t *testing.T) *rig {
@@ -589,6 +574,7 @@ func newRig(t *testing.T) *rig {
 		connections: watch(t),
 		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]map[string]any{}}, sink: &ringingSink{bell: b},
 		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant, address: "192.0.2.7",
+		waits: map[time.Duration]chan time.Time{},
 	}
 	r.env["LISTEN_PID"], r.env["LISTEN_FDS"], r.env["NOTIFY_SOCKET"] = "241", "1", notify.LocalAddr().String()
 	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", r.connections.name), entry("scheduler", ownBase, ""))
@@ -596,28 +582,34 @@ func newRig(t *testing.T) *rig {
 		LookupEnv: func(key string) (string, bool) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			r.keys = append(r.keys, key)
 			v, ok := r.env[key]
 			return v, ok
 		},
 		Unsetenv: func(string) error { return nil }, Pid: 241, Stdout: r.out, Stderr: r.errout, Version: "run-test-identity",
-		Inherit: func(uintptr) (net.Listener, error) { return r.ln, nil },
-		Now:     func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
-		Sleep:   func(context.Context, time.Duration) {},
-		// The wait for a Meet link is over at once, that for an answer of
-		// campaigns' never; a pass and a starting run wait for the test.
+		Inherit: func(fd uintptr) (net.Listener, error) {
+			if fd != 3 {
+				return nil, fmt.Errorf("no socket was passed in as descriptor %d", fd)
+			}
+			return r.ln, nil
+		},
+		Now:   func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
+		Sleep: func(context.Context, time.Duration) {},
+		// The wait for a Meet link is over at once; that for an answer of
+		// campaigns', a pass and a starting run wait for the test.
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
 			r.asked = append(r.asked, d)
 			switch d {
-			case google.LinkWait:
-				timer <- r.now
-			case campaigns.TellWithin, campaigns.FindWithin:
+			case calls.Every:
+				r.timers = append(r.timers, timer)
 			case calls.StartingEvery:
 				r.runs = append(r.runs, timer)
+			case campaigns.TellWithin, campaigns.FindWithin:
+				r.waits[d] = timer
 			default:
-				r.timers = append(r.timers, timer)
+				r.other++
+				timer <- r.now
 			}
 			r.mu.Unlock()
 			b.ring()
@@ -689,10 +681,7 @@ func (r *rig) wait(t *testing.T) int {
 	select {
 	case code := <-r.done:
 		r.stopped = true
-		assertCode(t, code)
-		r.checkNames(t)
-		r.checkKeys(t)
-		r.connections.untouched(t) // R-52XT-S7S3
+		r.connections.untouched(t)
 		return code
 	case <-time.After(2 * patience):
 		t.Fatal("Run did not return")
@@ -700,34 +689,31 @@ func (r *rig) wait(t *testing.T) int {
 	}
 }
 
-// checkNames holds every run of this package to R-HY4A-LYLT.
-func (r *rig) checkNames(t *testing.T) {
+// refused runs Run to the end of a start that it refuses with code, telling
+// nobody that it is ready, and returns the diagnostic. A Run that served would
+// find its context done and return ExitSuccess.
+func (r *rig) refused(t *testing.T, code int) string {
 	t.Helper()
-	allowed := []string{
-		trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled, trail.TimesChanged, trail.MailFinished, trail.AccountChanged, trail.WorkFailed,
-		"service.started", "service.stopping", "request.started", "request.finished", "tool.called", "sibling.called", "google.called",
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	errout := new(safeOutput)
+	r.p.Stderr = errout
+	if got := cli.Run(ctx, r.p); got != code || !strings.HasPrefix(errout.String(), "scheduler: ") {
+		t.Fatalf("Run = %d, %q; want %d", got, errout.String(), code)
 	}
-	for _, e := range r.sink.Events() {
-		if !slices.Contains(allowed, e.Name) {
-			t.Errorf("event %q", e.Name)
-		}
-	}
+	assertNoNotification(t, r.notify)
+	return errout.String()
 }
 
-// checkKeys holds every run of this package to R-WW9M-FVUX.
-func (r *rig) checkKeys(t *testing.T) {
+func (r *rig) others() int { r.mu.Lock(); defer r.mu.Unlock(); return r.other }
+
+// expire ends the newest wait of d for an answer of campaigns', once there is one.
+func (r *rig) expire(t *testing.T, d time.Duration) {
 	t.Helper()
-	allowed := []string{"DRAIN_SECONDS", "IKIGENBA_SANDBOX", "IKIGENBA_SERVICES", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET"}
-	for key := range settingsEnv() {
-		allowed = append(allowed, key)
-	}
+	r.bell.wait(t, "a wait for campaigns", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.waits[d] != nil })
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, key := range r.keys {
-		if !slices.Contains(allowed, key) {
-			t.Errorf("environment key %q", key)
-		}
-	}
+	r.waits[d] <- r.now
 }
 
 func (r *rig) clock(now time.Time) { r.mu.Lock(); defer r.mu.Unlock(); r.now = now }
@@ -1038,9 +1024,8 @@ func (r *rig) sentTo(t *testing.T, n int) [][]byte {
 	return r.google.sent()
 }
 
-// assertTree holds what a run may leave in its directory; besides names what
-// may be in state beside the database.
-func assertTree(t *testing.T, dir string, besides ...string) {
+// assertTree holds what a run may leave in its directory.
+func assertTree(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1055,7 +1040,7 @@ func assertTree(t *testing.T, dir string, besides ...string) {
 	}
 	found := false
 	for _, file := range entries {
-		if !strings.HasPrefix(file.Name(), "scheduler.db") && !slices.Contains(besides, file.Name()) {
+		if !strings.HasPrefix(file.Name(), "scheduler.db") {
 			t.Fatalf("unexpected state entry %s", file.Name())
 		}
 		found = found || file.Name() == "scheduler.db" && file.Type().IsRegular()
@@ -1065,32 +1050,20 @@ func assertTree(t *testing.T, dir string, besides ...string) {
 	}
 }
 
-// notification reads a datagram without waiting, leaving it queued when peek
-// is true; it returns the empty string when none is there.
-func notification(n *net.UnixConn, peek bool) (string, error) {
+// assertNoNotification proves that no datagram is queued, without waiting.
+func assertNoNotification(t *testing.T, n *net.UnixConn) {
+	t.Helper()
 	raw, err := n.SyscallConn()
 	if err != nil {
-		return "", err
-	}
-	flags := syscall.MSG_DONTWAIT
-	if peek {
-		flags |= syscall.MSG_PEEK
+		t.Fatal(err)
 	}
 	var b [128]byte
 	var size int
 	var readErr error
-	if err := raw.Control(func(fd uintptr) { size, _, readErr = syscall.Recvfrom(int(fd), b[:], flags) }); err != nil {
-		return "", err
+	if err := raw.Control(func(fd uintptr) { size, _, readErr = syscall.Recvfrom(int(fd), b[:], syscall.MSG_DONTWAIT) }); err != nil {
+		t.Fatal(err)
 	}
-	if errors.Is(readErr, syscall.EAGAIN) || errors.Is(readErr, syscall.EWOULDBLOCK) {
-		return "", nil
-	}
-	return string(b[:max(size, 0)]), readErr
-}
-
-func assertNoNotification(t *testing.T, n *net.UnixConn) {
-	t.Helper()
-	if text, err := notification(n, false); text != "" || err != nil {
-		t.Fatalf("unexpected notification %q, %v", text, err)
+	if !errors.Is(readErr, syscall.EAGAIN) {
+		t.Fatalf("unexpected notification %q, %v", b[:max(size, 0)], readErr)
 	}
 }

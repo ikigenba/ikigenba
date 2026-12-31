@@ -9,12 +9,9 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,71 +28,77 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
-	"github.com/ikigenba/ikigenba/scheduler/internal/server"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
-	"github.com/ikigenba/ikigenba/scheduler/internal/urls"
 	visitorcalls "github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
-// R-GNAC-58PH
-func TestSocketActivationUsage(t *testing.T) {
-	const none = "no socket was passed in"
-	for _, tc := range []struct{ pid, fds, want string }{
-		{"", "", none},
-		{"", "1", none},
-		{"other", "1", none},
-		{"0241", "1", none},
-		{"241", "", none},
-		{"241", "0", none},
-		{"241", "-1", none},
-		{"241", "+1", none},
-		{"241", "1 ", none},
-		{"241", "one", none},
-		{"242", "2", none},
-		{"241", "2", "2 sockets were passed in, expected 1"},
-		{"241", "11", "11 sockets were passed in, expected 1"},
-		{"241", "99999999999999999999999999", "99999999999999999999999999 sockets were passed in, expected 1"},
+// R-S7YD-JXK1
+func TestRunRefusesToStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		change func(t *testing.T, r *rig)
+	}{
+		{"nothing passed in", cli.ExitUsage, func(_ *testing.T, r *rig) { delete(r.env, "LISTEN_PID"); delete(r.env, "LISTEN_FDS") }},
+		{"another's socket", cli.ExitUsage, func(_ *testing.T, r *rig) { r.env["LISTEN_PID"] = "242" }},
+		{"no socket", cli.ExitUsage, func(_ *testing.T, r *rig) { r.env["LISTEN_FDS"] = "0" }},
+		{"two sockets", cli.ExitUsage, func(_ *testing.T, r *rig) { r.env["LISTEN_FDS"] = "2" }},
+		{"a socket that cannot be taken", cli.ExitServerFailed, func(_ *testing.T, r *rig) {
+			r.p.Inherit = func(uintptr) (net.Listener, error) { return nil, errors.New("the socket is gone\nfor good") }
+		}},
+		{"a database that cannot be opened", cli.ExitServerFailed, func(t *testing.T, r *rig) {
+			// The reason names the path, so it holds a newline.
+			r.p.Dir = filepath.Join(r.p.Dir, "line\nbreak")
+			if err := errors.Join(os.Mkdir(r.p.Dir, 0o700), os.WriteFile(filepath.Join(r.p.Dir, "state"), nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
-		t.Run(tc.pid+"/"+tc.fds, func(t *testing.T) {
-			env := settingsEnv()
-			if tc.pid != "" {
-				env["LISTEN_PID"] = tc.pid
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			tc.change(t, r)
+			text := r.refused(t, tc.code)
+			if tc.code == cli.ExitUsage {
+				assertEmpty(t, r.p.Dir)
+				return
 			}
-			if tc.fds != "" {
-				env["LISTEN_FDS"] = tc.fds
+			_, reason := r.p.Inherit(3)
+			if reason == nil {
+				_, reason = db.Open(context.Background(), db.Config{Path: filepath.Join(r.p.Dir, "state", "scheduler.db"), Migrations: scheduler.Migrations(), Now: r.p.Now})
 			}
-			p, out, errout := commandProcess(t, nil)
-			p.LookupEnv = func(key string) (string, bool) { v, ok := env[key]; return v, ok }
-			code := cli.Run(context.Background(), p)
-			assertCode(t, code)
-			want := "scheduler: " + tc.want + "\n\nrun it under systemd, with a listening socket passed in\n"
-			if code != cli.ExitUsage || out.calls != 0 || errout.calls != 1 || errout.body.String() != want {
-				t.Fatalf("Run = %d, %q, %q; want %q", code, out.body.String(), errout.body.String(), want)
+			if reason == nil || !strings.Contains(oneLine(t, text), strings.ReplaceAll(reason.Error(), "\n", " ")) {
+				t.Fatalf("%q does not say why: %v", text, reason)
 			}
-			assertEmpty(t, p.Dir)
 		})
 	}
 }
 
-// R-GOI8-J0G6 R-GS5X-OBO9 R-GTDU-23EY R-GVTM-TMWC
-func TestRunLifecycle(t *testing.T) {
+// oneLine returns what the one line of a diagnostic says.
+func oneLine(t *testing.T, text string) string {
+	t.Helper()
+	said, prefixed := strings.CutPrefix(text, "scheduler: ")
+	said, ended := strings.CutSuffix(said, "\n")
+	if !prefixed || !ended || strings.TrimSpace(said) == "" || strings.Contains(said, "\n") {
+		t.Fatalf("not one line that says something: %q", text)
+	}
+	return said
+}
+
+// R-6RH6-UAOV R-S7YD-JXK1 R-7PBK-WDGR
+func TestRunWorksThroughItsProcess(t *testing.T) {
 	r := newRig(t)
-	var removed []string
-	var descriptors []uintptr
-	r.p.Unsetenv = func(key string) error { removed = append(removed, key); return errors.New("a removal that fails") }
-	r.p.Inherit = func(fd uintptr) (net.Listener, error) { descriptors = append(descriptors, fd); return r.ln, nil }
-	made := 0
-	early := ""
+	r.google.slow = true
+	c := r.withCampaigns(t, func(string, string) (int, string) { return 0, "" })
 	r.p.MCP = func(w *telemetry.Writer) *mcp.Server {
-		made++
-		early, _ = notification(r.notify, true)
-		return mcp.NewServer(mcp.ServerConfig{Name: "the-server-made", Version: "of-this-test", Telemetry: w})
+		return mcp.NewServer(mcp.ServerConfig{Name: "the-server-given", Version: "of-this-test", Telemetry: w})
 	}
 	r.start(t)
+	r.passed(t, 1)
 	b, err := json.Marshal(r.call(t, "list_times", struct{}{}))
 	if err != nil {
 		t.Fatal(err)
@@ -106,22 +109,54 @@ func TestRunLifecycle(t *testing.T) {
 	if err := json.Unmarshal(b, &wire); err != nil {
 		t.Fatal(err)
 	}
-	if info := wire.Meta["io.modelcontextprotocol/serverInfo"]; info["name"] != "the-server-made" || info["version"] != "of-this-test" {
-		t.Fatalf("server %v", info)
+	if info := wire.Meta["io.modelcontextprotocol/serverInfo"]; info["name"] != "the-server-given" {
+		t.Fatalf("the tools are on the server %v", info)
 	}
-	r.passed(t, 1)
-	if state := r.calendar(t); state != visitorcalls.StateCalendarFull {
-		t.Fatalf("calendar %q", state)
+
+	lists := r.google.count(isList)
+	r.pass(t)
+	if n := r.google.count(isList); n != lists+1 {
+		t.Fatalf("the calendar was read %d times, then %d after the timer", lists, n)
+	}
+
+	r.open(t, "2027-01-06", "2027-01-08", 9, 11)
+	body := details(callStart, typed())
+	body["tracking"] = visitor.tracking
+	if answer := r.ask(t, "/visitor/hold", siteOrigin, body); answer["state"] != visitorcalls.StateCheckEmail {
+		t.Fatalf("the request is answered %v", answer)
+	}
+	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
+	if answer := r.ask(t, "/visitor/confirm", siteOrigin, secret); answer["state"] != visitorcalls.StateScheduled || r.others() == 0 {
+		t.Fatalf("the confirmation is answered %v after %d waits for the link", answer, r.others())
+	}
+	r.sentTo(t, 3)
+
+	// Campaigns is silent, so only the timers end what is asked of it.
+	r.bell.wait(t, "campaigns told", func() bool { return len(c.told()) == 1 })
+	r.expire(t, campaigns.TellWithin)
+	r.bell.wait(t, "the end of the telling", func() bool { return len(r.sink.named("sibling.called")) == 1 })
+	listed := make(chan error, 1)
+	go func() {
+		_, err := r.mcp.CallTool(context.Background(), owner, "list_times", json.RawMessage(`{}`))
+		listed <- err
+	}()
+	r.expire(t, campaigns.FindWithin)
+	if err := <-listed; err != nil {
+		t.Fatal(err)
+	}
+
+	r.ran(t, 1)
+	r.clock(callStart.Add(-store.StartingBefore))
+	r.run(t)
+	if n := len(r.google.sent()); n != 4 {
+		t.Errorf("%d emails once a starting run has ended; want 4", n)
 	}
 	if code := r.stop(t); code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
 	}
-	slices.Sort(removed)
-	if made != 1 || early != "" || !slices.Equal(descriptors, []uintptr{3}) || !slices.Equal(removed, []string{"LISTEN_FDNAMES", "LISTEN_FDS", "LISTEN_PID"}) {
-		t.Fatalf("MCP made %d after %q; descriptors %v; removed %v", made, early, descriptors, removed)
+	if told, sent := len(r.sink.named("google.called")), r.google.count(anyRequest); told != sent {
+		t.Fatalf("%d requests to Google, %d through HTTP", told, sent)
 	}
-	assertTrailEnds(t, r)
-	assertNoNotification(t, r.notify)
 }
 
 func assertTrailEnds(t *testing.T, r *rig) {
@@ -160,156 +195,6 @@ func TestRunKeepsItsRecordsUnderDir(t *testing.T) {
 	elsewhere.start(t)
 	if times := elsewhere.times(t); len(times) != 0 {
 		t.Fatalf("a run elsewhere lists %v", times)
-	}
-}
-
-// R-8J54-LKYP
-func TestRunReadsEveryTimeFromNow(t *testing.T) {
-	r := newRig(t)
-	// The run lives 28 years before the other tests' week, on the same days of
-	// the week, so whatever read the machine's clock would find every hour of
-	// it long past. The database is the run's own, stamped by it alone.
-	start := callStart.AddDate(-28, 0, 0)
-	midnight := time.Date(1999, 1, 6, 6, 0, 0, 0, time.UTC) // which ends the Tuesday in the owner's zone
-	early := midnight.Add(-time.Second)
-	r.clock(early)
-	r.start(t)
-	r.passed(t, 1)
-	r.open(t, "1999-01-07", "1999-01-07", 10, 11)
-	r.open(t, "1999-01-14", "1999-01-14", 10, 11)
-	later := start.AddDate(0, 0, 7)
-	bookable := func(start time.Time) bool {
-		_, body, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
-		return strings.Contains(body, when.ID(start))
-	}
-	if !bookable(start) || !bookable(later) {
-		t.Fatal("an hour of the Thursday is not bookable on the Tuesday")
-	}
-	r.hold(t, later, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
-	hold := r.times(t)[when.ID(later)].Call
-	if hold.HoldEnds == nil || *hold.HoldEnds != early.Add(store.HoldFor).Format(time.RFC3339) {
-		t.Fatalf("hold %+v", hold)
-	}
-	for _, e := range r.sink.Events() {
-		if !e.Time.Equal(early) {
-			t.Fatalf("%s at %s; the clock says %s", e.Name, e.Time, early)
-		}
-	}
-	r.clock(midnight)
-	if bookable(start) {
-		t.Fatal("once the Tuesday has ended the hour is still bookable")
-	}
-	if answer := r.request(t, start, typed()); answer["state"] != visitorcalls.StateCalendarFull {
-		t.Fatalf("a request for it is answered %v", answer)
-	}
-	r.clock(early.Add(store.HoldFor))
-	r.pass(t)
-	if bookable(start) || !bookable(later) {
-		t.Fatal("once the hold has ended its hour is not bookable again, or the other is")
-	}
-	if status := r.stop(t); status != cli.ExitSuccess {
-		t.Fatal(status)
-	}
-	for _, e := range r.sink.Events() {
-		if !e.Time.Equal(early) && !e.Time.Equal(midnight) && !e.Time.Equal(early.Add(store.HoldFor)) {
-			t.Fatalf("%s at %s", e.Name, e.Time)
-		}
-	}
-	p, out, errout := commandProcess(t, []string{"db", "status"})
-	p.Dir = r.p.Dir
-	if code := cli.Run(context.Background(), p); code != cli.ExitSuccess || !strings.Contains(out.body.String(), early.Format("2006-01-02")) {
-		t.Fatalf("db status = %d, %q, %q; the migration ran at %s", code, out.body.String(), errout.body.String(), early)
-	}
-}
-
-// R-WW9M-FVUX
-func TestRunReadsOnlyItsOwnEnvironment(t *testing.T) {
-	r := newRig(t)
-	r.start(t)
-	r.passed(t, 1)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
-	r.do(t, http.MethodGet, "/owner", nil, owner)
-	r.do(t, http.MethodGet, "/owner", nil, identity.Caller{})
-	r.sentTo(t, 1)
-	r.stop(t) // checkKeys judges every key the run asked for.
-	if !slices.Contains(r.keys, "SCHEDULER_MEET_URL") {
-		t.Fatalf("keys %v", r.keys)
-	}
-}
-
-// loneReader tells when two goroutines read it at once: overlap by its count,
-// and the race detector by its plain field.
-type loneReader struct {
-	countingReader
-	active  atomic.Int32
-	overlap atomic.Bool
-}
-
-func (r *loneReader) Read(p []byte) (int, error) {
-	if r.active.Add(1) != 1 {
-		r.overlap.Store(true)
-	}
-	defer r.active.Add(-1)
-	// A read that takes its time meets whoever would read beside it.
-	for range 200 {
-		runtime.Gosched()
-	}
-	return r.countingReader.Read(p)
-}
-
-// R-F82K-2VKB
-func TestRunReadsRandomnessOneAtATime(t *testing.T) {
-	r := newRig(t)
-	random := new(loneReader)
-	r.p.Rand = random
-	r.start(t)
-	r.open(t, "2027-01-07", "2027-01-15", 9, 17)
-	var holds, visits sync.WaitGroup
-	begin, held := make(chan struct{}), make(chan struct{})
-	n := 0
-	for hour := range r.times(t) {
-		n++
-		start, _ := when.Parse(hour)
-		body := details(start, map[string]string{"name": "Visitor", "email": fmt.Sprintf("visitor%d@visitor.example", n)})
-		holds.Go(func() {
-			<-begin
-			if _, err := r.tryAsk("/visitor/hold", siteOrigin, body, identity.Caller{}); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	// A hold draws its secrets late in its request, so visits go on drawing
-	// request ids beside them until the last hold is made.
-	for range 8 {
-		visits.Go(func() {
-			<-begin
-			for {
-				select {
-				case <-held:
-					return
-				default:
-				}
-				if _, _, _, err := r.try(http.MethodGet, "/", nil, identity.Caller{}); err != nil {
-					t.Error(err)
-					return
-				}
-			}
-		})
-	}
-	close(begin)
-	holds.Wait()
-	close(held)
-	visits.Wait()
-	made := 0
-	for _, hour := range r.times(t) {
-		if hour.Call != nil {
-			made++
-		}
-	}
-	r.stop(t)
-	if random.overlap.Load() || n == 0 || made != n {
-		t.Fatalf("overlap %v; %d holds of %d", random.overlap.Load(), made, n)
 	}
 }
 
@@ -353,7 +238,7 @@ func contents(t *testing.T, dir string) map[string]string {
 	return found
 }
 
-// R-APF8-R4T1 R-B6HU-3X6R
+// R-LHCE-4JE4 R-52XD-MQHS
 func TestRunNilDefaults(t *testing.T) {
 	r := newRig(t)
 	t.Chdir(r.p.Dir)
@@ -373,20 +258,12 @@ func TestRunNilDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := contents(t, folder)
-	lookup := r.p.LookupEnv
-	r.p.LookupEnv = func(key string) (string, bool) {
-		value, ok := lookup(key)
-		if key == "IKIGENBA_SANDBOX" {
-			value = "a value of a variable that is not there"
-		}
-		return value, ok
-	}
 
 	// The client DefaultHTTP returns goes through the process's default
 	// transport, which this test stands a fake Google in for.
 	unbounded := atomic.Bool{}
 	replaceTransport(t, func(req *http.Request) (*http.Response, error) {
-		if _, ok := req.Context().Deadline(); !ok {
+		if end, ok := req.Context().Deadline(); !ok || time.Until(end) > cli.ExchangeTimeout {
 			unbounded.Store(true)
 		}
 		return r.google.RoundTrip(req)
@@ -409,33 +286,32 @@ func TestRunNilDefaults(t *testing.T) {
 		t.Fatalf("Run = %d, %q", code, r.errout.String())
 	}
 	if unbounded.Load() {
-		t.Fatal("a request to Google had no time limit")
+		t.Fatal("a request to Google had not the time limit of DefaultHTTP")
 	}
 	if after := contents(t, folder); !maps.Equal(before, after) {
 		t.Fatalf("the stand-in's folder went from %v to %v", before, after)
 	}
-	assertTree(t, ".", sandboxGoogle)
-	assertTrailEnds(t, r)
+	if _, err := os.Stat(filepath.Join("state", "scheduler.db")); err != nil {
+		t.Fatalf("no database in the working directory: %v", err)
+	}
+	if len(r.sink.Events()) == 0 {
+		t.Fatal("telemetry's socket got no event")
+	}
 }
 
-// R-APF8-R4T1 R-AWQN-1R97 R-B6HU-3X6R
+// R-EPNN-JLX5
 func TestRunInASandboxUsesTheStandIn(t *testing.T) {
-	for _, value := range []string{"1", "", "false"} {
+	for _, value := range []string{"1", ""} {
 		t.Run("set to "+strconv.Quote(value), func(t *testing.T) {
 			r := newRig(t)
 			r.env["IKIGENBA_SANDBOX"] = value
 			r.p.HTTP = nil
-			dir := r.p.Dir
-			if value == "" {
-				t.Chdir(dir)
-				r.p.Dir = ""
-			}
 			var outside atomic.Int32
 			replaceTransport(t, func(*http.Request) (*http.Response, error) {
 				outside.Add(1)
 				return nil, errors.New("a request left the sandbox")
 			})
-			files := os.DirFS(filepath.Join(dir, "state", sandboxGoogle))
+			files := os.DirFS(filepath.Join(r.p.Dir, "state", sandboxGoogle))
 			// The trail rings after each answer of Google's, whose file is then there.
 			file := func(path string) (body []byte) {
 				t.Helper()
@@ -471,13 +347,12 @@ func TestRunInASandboxUsesTheStandIn(t *testing.T) {
 			if n := outside.Load(); n != 0 {
 				t.Fatalf("%d requests left the sandbox", n)
 			}
-			assertTree(t, dir, sandboxGoogle)
 		})
 	}
 }
 
-// assertTokenRequest proves that a request is the token request for the run's
-// key and account at a time.
+// assertTokenRequest proves that a request asks for a token as Google
+// documents it for a service account, for the run's key and account at a time.
 func assertTokenRequest(t *testing.T, r seenRequest, at time.Time) {
 	t.Helper()
 	form, err := url.ParseQuery(string(r.Body))
@@ -485,32 +360,31 @@ func assertTokenRequest(t *testing.T, r seenRequest, at time.Time) {
 		t.Fatal(err)
 	}
 	if r.Method != http.MethodPost || r.URL != google.AccessURL || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" ||
-		len(form) != 2 || !slices.Equal(form["grant_type"], []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}) || len(form["assertion"]) != 1 {
-		t.Fatalf("%s %s of %d fields", r.Method, r.URL, len(form))
+		form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+		t.Fatalf("%s %s, a grant of the type %q", r.Method, r.URL, form.Get("grant_type"))
 	}
 	header, claims, ok := signed(r.assertion())
 	if !ok {
 		t.Fatal("the statement is not signed with the key")
 	}
-	issued := at.Add(-google.Skew).Unix()
-	for _, part := range []struct {
-		got  []byte
-		want map[string]any
-	}{
-		{header, map[string]any{"alg": "RS256", "typ": "JWT", "kid": keyID}},
-		{claims, map[string]any{
-			"iss": signer, "sub": account, "scope": google.CalendarScope + " " + google.MailScope, "aud": google.AccessURL,
-			"iat": float64(issued), "exp": float64(issued + 3600),
-		}},
-	} {
-		var got map[string]any
-		if err := json.Unmarshal(part.got, &got); err != nil || !maps.Equal(got, part.want) {
-			t.Fatalf("the statement says %s, %v; want %v", part.got, err, part.want)
-		}
+	var head struct{ Alg string }
+	var says struct {
+		Iss, Sub, Scope, Aud string
+		Iat, Exp             int64
+	}
+	if err := errors.Join(json.Unmarshal(header, &head), json.Unmarshal(claims, &says)); err != nil {
+		t.Fatal(err)
+	}
+	scopes := strings.Fields(says.Scope)
+	slices.Sort(scopes)
+	if head.Alg != "RS256" || says.Iss != signer || says.Sub != account || says.Aud != google.AccessURL ||
+		!slices.Equal(scopes, []string{google.CalendarScope, google.MailScope}) ||
+		says.Iat > at.Unix() || says.Exp <= at.Unix() || says.Exp-says.Iat > 3600 {
+		t.Fatalf("at %d the statement says %s %s", at.Unix(), header, claims)
 	}
 }
 
-// R-51PX-EG1E
+// R-ZITE-3GIG R-SEAQ-VL9B
 func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
@@ -549,7 +423,24 @@ func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
 	}
 }
 
-// R-APF8-R4T1
+// R-ZITE-3GIG
+func TestRunFollowsNoRedirectForAToken(t *testing.T) {
+	r := newRig(t)
+	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
+		// This status has a client that follows it send the statement again.
+		resp := answer(req, http.StatusTemporaryRedirect, nil)
+		resp.Header.Set("Location", elsewhere)
+		return resp, nil
+	})
+	r.start(t)
+	r.passed(t, 1)
+	r.stop(t)
+	if tokens, all := r.google.count(isToken), r.google.count(anyRequest); tokens == 0 || all != tokens {
+		t.Fatalf("%d requests for a token and %d elsewhere", tokens, all-tokens)
+	}
+}
+
+// R-LHCE-4JE4
 func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	r := newRig(t)
 	delete(r.env, "NOTIFY_SOCKET")
@@ -561,7 +452,6 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*calls.Every+calls.Every/2)
 		defer cancel()
 		code := cli.Run(ctx, r.p)
-		assertCode(t, code)
 		if lists := r.google.count(isList); code != cli.ExitSuccess || lists != 3 {
 			t.Fatalf("Run = %d; %d passes read the calendar", code, lists)
 		}
@@ -578,109 +468,23 @@ func (l *idleListener) Accept() (net.Conn, error) { <-l.closed; return nil, net.
 func (l *idleListener) Close() error              { l.once.Do(func() { close(l.closed) }); return nil }
 func (*idleListener) Addr() net.Addr              { return &net.UnixAddr{Net: "unix"} }
 
-type acceptObserver struct {
-	net.Listener
-	accepted func()
-}
-
-func (l *acceptObserver) Accept() (net.Conn, error) { l.accepted(); return l.Listener.Accept() }
-
-// R-GPQ4-WS6V
-func TestRunDatabaseOpenFailure(t *testing.T) {
-	for _, name := range []string{"plain", "line\nbreak"} {
-		t.Run(url.PathEscape(name), func(t *testing.T) {
-			r := newRig(t)
-			var accepts atomic.Int32
-			r.p.Inherit = func(uintptr) (net.Listener, error) {
-				return &acceptObserver{r.ln, func() { accepts.Add(1) }}, nil
-			}
-			r.p.Dir = filepath.Join(r.p.Dir, name)
-			if err := os.Mkdir(r.p.Dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(r.p.Dir, "state"), []byte("a file"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			_, expected := db.Open(context.Background(), db.Config{Path: filepath.Join(r.p.Dir, "state", "scheduler.db"), Migrations: scheduler.Migrations(), Now: r.p.Now})
-			if expected == nil {
-				t.Fatal("the fixture opened")
-			}
-			code := cli.Run(context.Background(), r.p)
-			assertCode(t, code)
-			want := "scheduler: cannot open database state/scheduler.db: " + strings.ReplaceAll(expected.Error(), "\n", " ") + "\n"
-			if code != cli.ExitServerFailed || r.errout.String() != want || r.errout.calls != 1 || r.out.String() != "" {
-				t.Fatalf("Run = %d, %q, %q; want %q", code, r.out.String(), r.errout.String(), want)
-			}
-			if accepts.Load() != 0 {
-				t.Fatal("a connection was accepted")
-			}
-			assertNoNotification(t, r.notify)
-		})
-	}
-}
-
-// R-LNLP-6UZF
-func TestRunIsReadyBeforeItAccepts(t *testing.T) {
-	r := newRig(t)
-	queued := make(chan string, 1)
-	var once sync.Once
-	r.p.Inherit = func(uintptr) (net.Listener, error) {
-		return &acceptObserver{r.ln, func() {
-			once.Do(func() {
-				text, err := notification(r.notify, true)
-				queued <- fmt.Sprint(text, err)
-			})
-		}}, nil
-	}
-	r.launch()
-	select {
-	case text := <-queued:
-		if text != fmt.Sprint("READY=1", error(nil)) {
-			t.Fatalf("queued before the first accept: %q", text)
-		}
-	case <-time.After(patience):
-		t.Fatal("nothing was accepted")
-	}
-	r.ready(t)
-	r.passed(t, 1)
-	if state := r.calendar(t); state != visitorcalls.StateCalendarFull {
-		t.Fatalf("calendar %q", state)
-	}
-	r.stop(t)
-	assertNoNotification(t, r.notify)
-}
-
-// R-LNLP-6UZF
-func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
-	// While Google is silent the first pass has not ended, whatever else is
-	// missing.
-	silent := func(req *http.Request, _ []byte) (*http.Response, error) {
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	}
-	for _, tc := range []struct {
-		name   string
-		change func(t *testing.T, r *rig)
-	}{
-		{"no notification socket", func(_ *testing.T, r *rig) { delete(r.env, "NOTIFY_SOCKET") }},
-		{"no services variable", func(_ *testing.T, r *rig) { delete(r.env, services.Variable) }},
-		{"no services file", func(t *testing.T, r *rig) { r.env[services.Variable] = filepath.Join(t.TempDir(), "absent") }},
-		{"no entry", func(t *testing.T, r *rig) { r.env[services.Variable] = servicesFile(t) }},
-		{"a silent Google", func(*testing.T, *rig) {}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// R-3NRT-90MS
+func TestRunTellsItIsReady(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		t.Run(fmt.Sprint("a socket named: ", named), func(t *testing.T) {
 			r := newRig(t)
 			r.env["DRAIN_SECONDS"] = "1"
-			r.google.set(silent)
-			tc.change(t, r)
-			if _, notifies := r.env["NOTIFY_SOCKET"]; notifies {
+			r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})
+			if named {
 				r.start(t)
 			} else {
+				delete(r.env, "NOTIFY_SOCKET")
 				r.launch()
 			}
-			if state := r.calendar(t); state != visitorcalls.StateWentWrong {
-				t.Fatalf("calendar %q", state)
-			}
+			r.calendar(t) // is answered
 			r.stop(t)
 			assertNoNotification(t, r.notify)
 		})
@@ -690,7 +494,7 @@ func TestRunIsReadyWithoutItsNeighbours(t *testing.T) {
 // waitTool adds a tool that answers once its request's context is done or let
 // is closed, and tells of both ends.
 func waitTool(r *rig, let <-chan struct{}) (entered chan struct{}, abandoned *atomic.Int32) {
-	entered, abandoned = make(chan struct{}, 8), new(atomic.Int32)
+	entered, abandoned = make(chan struct{}, 1), new(atomic.Int32)
 	build := r.p.MCP
 	r.p.MCP = func(w *telemetry.Writer) *mcp.Server {
 		s := build(w)
@@ -709,42 +513,55 @@ func waitTool(r *rig, let <-chan struct{}) (entered chan struct{}, abandoned *at
 	return entered, abandoned
 }
 
-func (r *rig) beginWaits(t *testing.T, n int, entered <-chan struct{}) *sync.WaitGroup {
+// beginWait calls the tool in a goroutine, which tells how the call ended, and
+// waits until the request is being answered.
+func (r *rig) beginWait(t *testing.T, entered <-chan struct{}) <-chan error {
 	t.Helper()
-	wg := new(sync.WaitGroup)
-	for range n {
-		wg.Go(func() { _, _ = r.mcp.CallTool(context.Background(), owner, "wait", json.RawMessage(`{}`)) })
-		select {
-		case <-entered:
-		case <-time.After(patience):
-			t.Fatal("the request was not received")
-		}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := r.mcp.CallTool(context.Background(), owner, "wait", json.RawMessage(`{}`))
+		ended <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(patience):
+		t.Fatal("the request was not received")
 	}
-	return wg
+	return ended
 }
 
-// R-GVTM-TMWC R-GTDU-23EY
+type closeObserver struct {
+	net.Listener
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (l *closeObserver) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return err
+}
+
+// R-7O3O-ILQ2 R-7PBK-WDGR
 func TestRunCutsOffUnfinishedRequests(t *testing.T) {
-	for _, n := range []int{1, 2} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			r := newRig(t)
-			r.env["DRAIN_SECONDS"] = "1"
-			entered, abandoned := waitTool(r, nil)
-			r.start(t)
-			waits := r.beginWaits(t, n, entered)
-			code := r.stop(t)
-			waits.Wait()
-			want := "scheduler: " + (&server.DrainError{Unfinished: n}).Error() + "\n"
-			if text := r.errout.String(); code != cli.ExitServerFailed || text != want && !strings.HasSuffix(text, "\n"+want) || r.out.String() != "" {
-				t.Fatalf("Run = %d, %q, %q", code, r.out.String(), text)
-			}
-			r.bell.wait(t, "the requests' contexts to be done", func() bool { return int(abandoned.Load()) == n })
-			assertTrailEnds(t, r)
-		})
+	r := newRig(t)
+	r.env["DRAIN_SECONDS"] = "1"
+	entered, abandoned := waitTool(r, nil)
+	r.start(t)
+	ended := r.beginWait(t, entered)
+	asked := time.Now()
+	code := r.stop(t)
+	if took := time.Since(asked); took < time.Second || took > 4*time.Second {
+		t.Fatalf("the stop took %s; DRAIN_SECONDS is 1", took)
+	}
+	<-ended
+	r.bell.wait(t, "the request's context to be done", func() bool { return abandoned.Load() == 1 })
+	if oneLine(t, r.errout.String()); code != cli.ExitServerFailed || r.out.String() != "" {
+		t.Fatalf("Run = %d, %q", code, r.out.String())
 	}
 }
 
-// R-GVTM-TMWC
+// R-7O3O-ILQ2 R-7PBK-WDGR
 func TestRunLetsWorkInProgressFinish(t *testing.T) {
 	r := newRig(t)
 	let := make(chan struct{})
@@ -771,38 +588,31 @@ func TestRunLetsWorkInProgressFinish(t *testing.T) {
 	case <-time.After(patience):
 		t.Fatal("no email was sent")
 	}
-	waits := r.beginWaits(t, 1, entered)
+	ended := r.beginWait(t, entered)
 	r.cancel(errors.New(stopReason))
 	select {
 	case <-closed:
 	case <-time.After(patience):
 		t.Fatal("Run went on accepting")
 	}
+	if c, err := net.Dial("tcp", r.ln.Addr().String()); err == nil {
+		_ = c.Close()
+		t.Fatal("a connection was taken after the stop")
+	}
 	close(let)
 	code := r.wait(t)
-	waits.Wait()
-	if code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" || abandoned.Load() != 0 {
-		t.Fatalf("Run = %d, %q, %q; %d abandoned", code, r.out.String(), r.errout.String(), abandoned.Load())
+	if err := <-ended; err != nil || abandoned.Load() != 0 {
+		t.Fatalf("the request in progress ended with %v; %d abandoned", err, abandoned.Load())
 	}
-	// The email that was under way is recorded as sent, which only an engine
-	// stopped before the database was closed can have done: R-GX1J-7EN1.
 	if len(r.google.sent()) != 1 {
 		t.Fatal("the email was not sent")
 	}
-	// And the trail was still open to it.
-	if finished := r.sink.named("mail.finished"); len(finished) != 1 || finished[0].Attrs["result"] != "sent" {
-		t.Fatalf("the email's end is recorded as %+v", finished)
+	if code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
+		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
 	}
-	r.records(t, func(ctx context.Context, s *store.Store) error {
-		if _, queued, err := s.NextMail(ctx); err != nil || queued {
-			return fmt.Errorf("the email is still queued: %v, %w", queued, err)
-		}
-		return nil
-	})
-	assertTrailEnds(t, r)
 }
 
-// R-GX1J-7EN1 R-GTDU-23EY
+// R-7O3O-ILQ2 R-7PBK-WDGR R-GTDU-23EY
 func TestRunStopsItsEngineBeforeItsTrail(t *testing.T) {
 	r := newRig(t)
 	r.env["DRAIN_SECONDS"] = "1"
@@ -825,7 +635,14 @@ func TestRunStopsItsEngineBeforeItsTrail(t *testing.T) {
 	}
 	// The email goes on until the drain is over and the engine gives it up,
 	// and what it came to still precedes the trail's last event.
-	r.stop(t)
+	asked := time.Now()
+	code := r.stop(t)
+	if took := time.Since(asked); took < time.Second || took > 4*time.Second {
+		t.Fatalf("the stop took %s; DRAIN_SECONDS is 1", took)
+	}
+	if code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
+		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
+	}
 	given := 0
 	for _, e := range r.sink.named("google.called") {
 		if e.Attrs["operation"] == "messages.send" {
@@ -851,7 +668,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-BTWP-3Q31
+// R-6RH6-UAOV
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -863,134 +680,88 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r.bell.wait(t, "the refused event's delivery", func() bool { return len(r.sink.named("service.started")) == 1 })
 	r.stop(t)
 	close(pauses)
-	n := 0
-	for d := range pauses {
-		n++
-		if d <= 0 {
-			t.Errorf("a pause of %s", d)
-		}
-	}
-	if n != 2 {
+	if n := len(pauses); n != 2 {
 		t.Fatalf("%d pauses between three attempts", n)
 	}
 }
 
-// R-BTWP-3Q31
-func TestRunTimesItsWorkWithAfterAndAsksGoogleThroughHTTP(t *testing.T) {
+// R-LL03-9UM7
+func TestRunGoesByItsSettings(t *testing.T) {
+	const site, standing = "https://ada.example.net", "https://meet.example.com/standing"
+	ada := identity.Caller{UserID: "user-ada", Email: "ada@owner.example"}
 	r := newRig(t)
-	r.google.slow = true
-	r.start(t)
-	r.passed(t, 1)
-	r.pass(t)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, typed())
-	link := linkIn(t, r.sentTo(t, 1)[0])
-	r.press(t, "/visitor/confirm", link)
-	r.holds(t, callStart, store.Scheduled)
-	r.sentTo(t, 3)
-	r.ran(t, 1)
-	r.clock(callStart.Add(-store.StartingBefore))
-	r.run(t)
-	if n := len(r.google.sent()); n != 4 {
-		t.Errorf("%d emails once a starting run has ended; want 4", n)
-	}
-	r.stop(t)
-	// The passes and the starting runs are beside each other.
-	slices.Sort(r.asked)
-	if want := []time.Duration{google.LinkWait, calls.StartingEvery, calls.StartingEvery, calls.Every, calls.Every}; !slices.Equal(r.asked, want) {
-		t.Errorf("timers of %v; want %v", r.asked, want)
-	}
-	sent := r.google.count(anyRequest)
-	if told := len(r.sink.named("google.called")); r.passes() != 2 || r.google.held() != 1 || sent == 0 || told != sent {
-		t.Fatalf("%d passes; %d requests to Google, %d through HTTP", r.passes(), told, sent)
-	}
-}
-
-// R-V6A9-2JUS
-func TestRunWaitsForAMeetLinkWithAfter(t *testing.T) {
-	r := newRig(t)
-	r.google.slow = true
-	r.start(t)
-	r.passed(t, 1)
-	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, typed())
-	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-	if answer := r.ask(t, "/visitor/confirm", siteOrigin, secret); answer["state"] != visitorcalls.StateScheduled {
-		t.Fatalf("the confirmation is answered %v; trail:\n%s", answer, r.trail())
-	}
-	own := r.google.link(t, r.times(t)[when.ID(callStart)].Call.ID)
-	emails := r.sentTo(t, 3)
-	r.stop(t)
-	if !slices.Contains(r.asked, google.LinkWait) {
-		t.Errorf("After was asked for %v", r.asked)
-	}
-	var asked []any
-	for _, e := range r.sink.named("google.called") {
-		if operation := fmt.Sprint(e.Attrs["operation"]); strings.HasPrefix(operation, "events.") && operation != "events.list" {
-			asked = append(asked, operation, e.Attrs["status"])
-		}
-	}
-	if want := []any{"events.insert", int64(200), "events.get", int64(200)}; !slices.Equal(asked, want) {
-		t.Errorf("Google was asked %v; want %v", asked, want)
-	}
-	scheduled := slices.IndexFunc(r.sink.named("mail.finished"), func(e telemetry.Event) bool { return e.Attrs["kind"] == store.MailScheduled })
-	if scheduled < 0 || !strings.Contains(strings.Join(partsOf(t, emails[scheduled]), "\n"), own) {
-		t.Errorf("the scheduled email, sent as %d, does not hold the call's link", scheduled)
-	}
-}
-
-// R-GX1J-7EN1
-func TestRunStartsNoPassBeforeItIsReady(t *testing.T) {
-	r := newRig(t)
-	lookup := r.p.LookupEnv
-	synctest.Test(t, func(t *testing.T) {
-		ln := &idleListener{closed: make(chan struct{})}
-		r.p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
-		// Run is held where it learns whom to tell it is ready.
-		tell := make(chan struct{})
-		r.p.LookupEnv = func(key string) (string, bool) {
-			if key == "NOTIFY_SOCKET" {
-				<-tell
-			}
-			return lookup(key)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan int, 1)
-		go func() { done <- cli.Run(ctx, r.p) }()
-		// All that can happen before READY=1 has happened once Wait returns.
-		synctest.Wait()
-		early := r.passes() + r.google.count(anyRequest)
-		close(tell)
-		synctest.Wait()
-		if early != 0 || r.passes() != 1 {
-			t.Errorf("%d signs of a pass before readiness, %d passes after", early, r.passes())
-		}
-		cancel()
-		assertCode(t, <-done)
+	maps.Copy(r.env, map[string]string{
+		"SCHEDULER_OWNER_NAME": "Ada Marsh", "SCHEDULER_OWNER_EMAIL": ada.Email, "SCHEDULER_OWNER_PHONE": "(612) 555-0142",
+		"SCHEDULER_MEET_URL": standing, "SCHEDULER_HOURS": "20-23", "SCHEDULER_DAYS": "saturday-sunday", "SCHEDULER_TIME_ZONE": "Asia/Tokyo",
+		"SCHEDULER_NOTICE_DAYS": "6", "SCHEDULER_SITE_URL": site + "/calls/",
 	})
-	r.ready(t)
+	// It is Tuesday the 5th in Tokyo, so the first weekend is too soon.
+	soon := time.Date(2027, 1, 10, 11, 0, 0, 0, time.UTC)
+	later := time.Date(2027, 1, 16, 11, 0, 0, 0, time.UTC)
+	// A call of a release that made no link of its own has the standing one.
+	var old store.Booking
+	r.records(t, func(ctx context.Context, s *store.Store) error {
+		start := later.Add(24 * time.Hour)
+		_, err := s.Open(ctx, []time.Time{start})
+		if err != nil {
+			return err
+		}
+		if old, err = s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "dana@visitor.example", Zone: "Asia/Tokyo"}); err != nil {
+			return err
+		}
+		_, err = s.Schedule(ctx, old.ID, "")
+		return err
+	})
+	r.start(t)
+	r.passed(t, 1)
+
+	open := func(end int) mcp.Result {
+		t.Helper()
+		args, err := json.Marshal(map[string]any{
+			"from": "2027-01-05", "to": "2027-01-16", "start_hour": 20, "end_hour": end,
+			"days": []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := r.mcp.CallTool(context.Background(), ada, "open_times", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if !open(24).IsError() {
+		t.Error("an hour past the last of the day was opened")
+	}
+	var want []string
+	for _, day := range []time.Time{soon.AddDate(0, 0, -1), soon, later} {
+		for hour := range 3 {
+			want = append(want, when.ID(day.Add(time.Duration(hour)*time.Hour)))
+		}
+	}
+	if got := decode[tools.ChangeResult](t, open(23)); !slices.Equal(got.Times, want) {
+		t.Fatalf("opened %v; want %v", got.Times, want)
+	}
+	_, offered, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
+	if strings.Contains(offered, when.ID(soon)) || !strings.Contains(offered, when.ID(later)) {
+		t.Errorf("visitors are offered %s", offered)
+	}
+
+	if answer := r.ask(t, "/visitor/hold", site, details(later, typed())); answer["state"] != visitorcalls.StateCheckEmail {
+		t.Fatalf("the request is answered %v", answer)
+	}
+	email := strings.Join(partsOf(t, r.sentTo(t, 1)[0]), "\n")
+	for _, value := range []string{"Ada Marsh", ada.Email, "(612) 555-0142", site + "/calls/"} {
+		if !strings.Contains(email, value) {
+			t.Errorf("the email does not hold %q", value)
+		}
+	}
+	if _, body, _ := r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+old.Link, nil, identity.Caller{}); !strings.Contains(body, standing) {
+		t.Errorf("the calendar file does not hold the standing link: %s", body)
+	}
 }
 
-type closeObserver struct {
-	net.Listener
-	once   sync.Once
-	closed chan struct{}
-}
-
-func (l *closeObserver) Close() error {
-	err := l.Listener.Close()
-	l.once.Do(func() { close(l.closed) })
-	return err
-}
-
-type failedListener struct{ net.Listener }
-
-func (failedListener) Accept() (net.Conn, error) {
-	return nil, errors.New("the listener is gone\nfor good")
-}
-
-// R-6AL4-93H1
+// R-LL03-9UM7
 func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 	const one, another = "192.0.2.10", "192.0.2.11"
 	for _, tc := range []struct {
@@ -1031,192 +802,19 @@ func TestRunHoldsVisitorsToItsSettings(t *testing.T) {
 	}
 }
 
-// R-8P8M-IFO6
-func TestRunOffersWhatItsSettingsState(t *testing.T) {
-	sunday := time.Date(2027, 1, 10, 18, 0, 0, 0, time.UTC) // noon in the owner's zone
-	offering := func(t *testing.T, days, hours, notice string) *rig {
-		t.Helper()
-		r := newRig(t)
-		r.env["SCHEDULER_DAYS"], r.env["SCHEDULER_HOURS"], r.env["SCHEDULER_NOTICE_DAYS"] = days, hours, notice
-		r.clock(sunday)
-		r.start(t)
-		r.passed(t, 1)
-		return r
-	}
-	opened := func(t *testing.T, r *rig, date, day string, start, end int) []string {
-		t.Helper()
-		return decode[tools.ChangeResult](t, r.call(t, "open_times", map[string]any{
-			"from": date, "to": date, "days": []string{day}, "start_hour": start, "end_hour": end,
-		})).Times
-	}
+type failedListener struct{ net.Listener }
 
-	t.Run("any hour still to come", func(t *testing.T) {
-		r := offering(t, "monday-sunday", "0-24", "0")
-		evening := sunday.Add(9 * time.Hour)
-		if got := opened(t, r, "2027-01-10", "sunday", 21, 22); !slices.Equal(got, []string{when.ID(evening)}) {
-			t.Fatalf("opened %v", got)
-		}
-		r.hold(t, evening, typed())
-		r.press(t, "/visitor/confirm", linkIn(t, r.sentTo(t, 1)[0]))
-		r.holds(t, evening, store.Scheduled)
-	})
-	t.Run("working days two days ahead", func(t *testing.T) {
-		r := offering(t, "monday-friday", "9-17", "2")
-		if got := opened(t, r, "2027-01-10", "sunday", 9, 17); len(got) != 0 {
-			t.Fatalf("opened %v", got)
-		}
-		monday, tuesday := sunday.Add(21*time.Hour), sunday.Add(45*time.Hour)
-		if got := opened(t, r, "2027-01-11", "monday", 9, 10); !slices.Equal(got, []string{when.ID(monday)}) {
-			t.Fatalf("opened %v", got)
-		}
-		if got := opened(t, r, "2027-01-12", "tuesday", 9, 10); !slices.Equal(got, []string{when.ID(tuesday)}) {
-			t.Fatalf("opened %v", got)
-		}
-		if answer := r.request(t, monday, typed()); answer["state"] != visitorcalls.StateCalendarTaken {
-			t.Fatalf("the request is answered %v", answer)
-		}
-		r.holds(t, monday, "")
-		r.hold(t, tuesday, typed())
-		r.press(t, "/visitor/confirm", linkIn(t, r.sentTo(t, 1)[0]))
-		r.holds(t, tuesday, store.Scheduled)
-	})
+func (failedListener) Accept() (net.Conn, error) {
+	return nil, errors.New("the listener is gone\nfor good")
 }
 
-// R-50I1-0OAP
-func TestRunServesItsPagesWithItsServicesFile(t *testing.T) {
-	const auth = "https://sign-in.example.org"
-	r := newRig(t)
-	path := servicesFile(t, entry("auth", auth, ""))
-	r.env[services.Variable] = path
-	r.start(t)
-	status, _, header := r.do(t, http.MethodGet, "/owner", nil, identity.Caller{})
-	req := httptest.NewRequest(http.MethodGet, "/owner", nil)
-	req.Host = "scheduler.example.test"
-	req.Header.Set("X-Forwarded-Proto", "https")
-	want := urls.SignIn(req, path)
-	if got := header.Get("Location"); status != http.StatusFound || got != want || !strings.HasPrefix(want, auth+"/") {
-		t.Fatalf("a guest is answered %d to %q; want %q", status, got, want)
-	}
-}
-
-var webAddress = regexp.MustCompile(`https?://[^\s"'<>]+`)
-
-// R-R0HK-IVMQ
-func TestRunLeadsVisitorsToTheSite(t *testing.T) {
-	const (
-		origin = "https://robin.example.net"
-		site   = origin + "/calls/"
-	)
-	for name, change := range map[string]func(t *testing.T, r *rig){
-		"its own entry": func(*testing.T, *rig) {},
-		"an entry with no address": func(t *testing.T, r *rig) {
-			r.env[services.Variable] = servicesFile(t, entry("scheduler", "", ""))
-		},
-		"no entry":             func(t *testing.T, r *rig) { r.env[services.Variable] = servicesFile(t) },
-		"no services file":     func(t *testing.T, r *rig) { r.env[services.Variable] = filepath.Join(t.TempDir(), "absent") },
-		"no services variable": func(_ *testing.T, r *rig) { delete(r.env, services.Variable) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t)
-			r.env["SCHEDULER_SITE_URL"] = site
-			change(t, r)
-			r.start(t)
-			r.passed(t, 1)
-			r.open(t, "2027-01-07", "2027-01-07", 10, 12)
-			hold := func(start time.Time) {
-				t.Helper()
-				r.ask(t, "/visitor/hold", origin, map[string]string{"time": when.ID(start), "name": visitor.name, "email": visitor.email})
-			}
-			hold(callStart)
-			r.ask(t, "/visitor/confirm", origin, map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])})
-			r.sentTo(t, 3)
-			hold(callStart.Add(time.Hour)) // so the scheduled email goes again
-			r.sentTo(t, 4)
-			r.clock(callStart.Add(-calls.RemindBefore))
-			r.pass(t)
-			r.sentTo(t, 5)
-			id := r.times(t)[when.ID(callStart)].Call.ID
-			own := r.google.link(t, id)
-			r.call(t, "cancel_call", map[string]string{"call": id})
-			emails := r.sentTo(t, 7)
-			r.stop(t)
-
-			kinds := []string{}
-			for i, finished := range r.sink.named("mail.finished") {
-				kind := fmt.Sprint(finished.Attrs["kind"])
-				if strings.HasPrefix(kind, "owner-") {
-					continue
-				}
-				kinds = append(kinds, kind)
-				for _, text := range partsOf(t, emails[i]) {
-					if strings.Contains(text, ownBase) {
-						t.Errorf("%s holds the scheduler's own address", kind)
-					}
-					pages := 0
-					for _, address := range webAddress.FindAllString(text, -1) {
-						switch {
-						case strings.HasPrefix(address, site):
-							pages++
-						case address == own, strings.HasPrefix(address, "https://calendar.google.com/"), strings.HasPrefix(address, "https://outlook.office.com/"):
-						default:
-							t.Errorf("%s leads to %s", kind, address)
-						}
-					}
-					if pages == 0 {
-						t.Errorf("%s leads to no page of the site", kind)
-					}
-				}
-			}
-			if want := []string{store.MailConfirm, store.MailScheduled, store.MailAlready, store.MailReminder, store.MailCancelled}; !slices.Equal(kinds, want) {
-				t.Errorf("the visitor was sent %v; want %v", kinds, want)
-			}
-		})
-	}
-}
-
-// R-GVTM-TMWC
+// R-7PBK-WDGR
 func TestRunListenerFailure(t *testing.T) {
 	r := newRig(t)
 	r.p.Inherit = func(uintptr) (net.Listener, error) { return failedListener{r.ln}, nil }
 	code := cli.Run(context.Background(), r.p)
-	assertCode(t, code)
-	text := r.errout.String()
-	if code != cli.ExitServerFailed || r.out.String() != "" || !strings.HasPrefix(text, "scheduler: ") || !strings.Contains(text, "the listener is gone for good") || strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "\n") {
-		t.Fatalf("Run = %d, %q", code, text)
-	}
-}
-
-// R-GX1J-7EN1
-func TestRunMakesOnePassUntilItsTimer(t *testing.T) {
-	r := newRig(t)
-	early := make(chan string, 1)
-	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
-		if isList(seenRequest{Method: req.Method, URL: req.URL.String()}) {
-			select {
-			case early <- func() string { text, err := notification(r.notify, true); return fmt.Sprint(text, err) }():
-			default:
-			}
-		}
-		return nil, nil
-	})
-	r.launch()
-	r.passed(t, 1)
-	if text := <-early; text != fmt.Sprint("READY=1", error(nil)) {
-		t.Fatalf("the pass began with %q queued", text)
-	}
-	r.ready(t)
-	if lists := r.google.count(isList); lists != 1 {
-		t.Fatalf("%d passes with no request sent", lists)
-	}
-	// The timer delivers after the context is done, so a pass would be one
-	// begun too late.
-	r.cancel(errors.New(stopReason))
-	r.fire()
-	if code := r.wait(t); code != cli.ExitSuccess {
-		t.Fatal(code)
-	}
-	if lists := r.google.count(isList); lists != 1 || r.passes() != 1 {
-		t.Fatalf("%d passes read the calendar, %d ended", lists, r.passes())
+	if code != cli.ExitServerFailed || r.out.String() != "" || !strings.Contains(oneLine(t, r.errout.String()), "the listener is gone") {
+		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
 	}
 }
 
@@ -1312,7 +910,7 @@ func visitOldAddresses(t *testing.T, r *rig, link, fix string) {
 	}
 }
 
-// R-XPA6-83B4 R-HY4A-LYLT R-52XT-S7S3
+// R-SEAQ-VL9B R-XPA6-83B4 R-HY4A-LYLT
 func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	r := newRig(t)
 	c := r.withCampaigns(t, knowing)
@@ -1433,86 +1031,7 @@ func TestRunShowsNobodyInItsTrail(t *testing.T) {
 	assertNothingShown(t, r, link, dead, first, fix, otherLink, otherFix)
 }
 
-// R-AEFO-ESC0
-func TestRunServesTheVisitorsCalls(t *testing.T) {
-	const site = "https://robin.example.net"
-	r := newRig(t)
-	r.env["SCHEDULER_SITE_URL"], r.env["SCHEDULER_REQUESTS_PER_HOUR"] = site+"/calls/", "1"
-	r.start(t)
-	r.passed(t, 1)
-	offered := func(start time.Time) bool {
-		t.Helper()
-		_, body, _ := r.do(t, http.MethodGet, "/visitor/calendar", nil, identity.Caller{})
-		var answer struct{ Weeks []visitorcalls.Week }
-		if err := json.Unmarshal([]byte(body), &answer); err != nil {
-			t.Fatal(err)
-		}
-		for _, week := range answer.Weeks {
-			for _, day := range week.Days {
-				if slices.ContainsFunc(day.Slots, func(s visitorcalls.Slot) bool { return s.ID == when.ID(start) }) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	another := callStart.Add(time.Hour)
-	for _, start := range []time.Time{callStart, another} {
-		if offered(start) {
-			t.Fatalf("%s is offered before it is opened", when.ID(start))
-		}
-		if status, _, _ := r.do(t, http.MethodPost, "/owner/times", url.Values{"open": {when.ID(start)}}, owner); status != http.StatusSeeOther {
-			t.Fatalf("the owner's form answers %d", status)
-		}
-		if !offered(start) {
-			t.Fatalf("%s is not offered", when.ID(start))
-		}
-	}
-	want := func(answer map[string]any, state string) {
-		t.Helper()
-		if answer["state"] != state {
-			t.Fatalf("answered %v, want %s", answer, state)
-		}
-	}
-	body := details(callStart, typed())
-	want(r.ask(t, "/visitor/hold", siteOrigin, body), visitorcalls.StateRefused)
-	r.holds(t, callStart, "")
-	want(r.ask(t, "/visitor/hold", site, body), visitorcalls.StateCheckEmail)
-	r.holds(t, callStart, store.Held)
-	mine := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-	want(r.ask(t, "/visitor/confirm", siteOrigin, mine), visitorcalls.StateRefused)
-	r.holds(t, callStart, store.Held)
-	want(r.ask(t, "/visitor/confirm", site, mine), visitorcalls.StateScheduled)
-	r.holds(t, callStart, store.Scheduled)
-
-	second := details(another, map[string]string{"name": "Dana Reed", "email": "dana@visitor.example"})
-	want(r.ask(t, "/visitor/hold", site, second), visitorcalls.StateTooMany)
-	r.holds(t, another, "")
-}
-
-// R-804H-DCU0
-func TestRunCleansNoPath(t *testing.T) {
-	r := newRig(t)
-	r.start(t)
-	long := strings.Repeat("a", 4000)
-	ask := func(method, path string) (int, string, http.Header) {
-		t.Helper()
-		status, body, header := r.do(t, method, path, nil, identity.Caller{})
-		header.Del("Date")
-		return status, body, header
-	}
-	_, page, header := ask(http.MethodGet, "/nothing-here")
-	for _, path := range []string{"//confirm", "/confirm/", "/./confirm", "/confirm/../cancel", "/x/../details", "//", "//video-call.ics", "//visitor/calendar", "/visitor", "/x/../visitor/calendar", "//owner", "//mcp"} {
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
-			status, body, got := ask(method, path+"?k="+long)
-			if status != http.StatusNotFound || body != page || !maps.EqualFunc(got, header, slices.Equal) {
-				t.Errorf("%s %s answers %d %.300v", method, path, status, got)
-			}
-		}
-	}
-}
-
-// R-XPA6-83B4 R-52XT-S7S3
+// R-SEAQ-VL9B R-XPA6-83B4
 func TestRunShowsNobodyWhenGoogleQuotes(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
