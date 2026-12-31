@@ -49,7 +49,7 @@ One email, whose parts the MCP server's limit of 1 MiB on a request bounds, and 
 
 `Run` builds `email.New(email.Config{HTTP: c, Key: s.GoogleKey, Account: s.GoogleAccount, Name: s.OwnerName, Page: s.UnsubscribePage, Now: p.Now})`, `c` being `standin.Client` in a sandbox and `p.HTTP` otherwise, and hands it on in `web.Config` and `tools.Config`. `send_email` asks `cfg.Store.IsUnsubscribed`, reads the piece and its member, calls `cfg.Email.Send(ctx, email.Message{To: to, Subject: subject, Body: body})` and, on a nil error, `cfg.Store.PieceSent` and `trail.PieceDelivered`.
 
-An agent calls `send_email` with `{"piece":"piece_…","to":"mgreenly+one@gmail.com","subject":"…","body":"Hello,\n\nSee [my page](https://michaelgreenly.dev/c/?t=…)."}` and reads the piece, now delivered; after that address has unsubscribed, a second piece's email to it is refused with `RefuseUnsubscribed`. `unsubscribed` lists the address and when it was added. A test makes a key of its own and hands in an `HTTP` whose `Transport` answers the token and the send and records both.
+An agent calls `send_email` with `{"piece":"piece_…","to":"mgreenly+one@gmail.com","subject":"…","body":"Hello,\n\nSee [my page](https://michaelgreenly.dev/schedule/?t=…)."}` and reads the piece, now delivered; after that address has unsubscribed, a second piece's email to it is refused with `RefuseUnsubscribed`. `unsubscribed` lists the address and when it was added. A test makes a key of its own and hands in an `HTTP` whose `Transport` answers the token and the send and records both.
 
 ## REQUIREMENTS
 

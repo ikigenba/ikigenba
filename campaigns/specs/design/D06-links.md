@@ -43,7 +43,7 @@ To the page in use of its tracking id (`D11-tracking-ids`), and to the homepage 
 
 ## The visit call
 
-The tracking page of the owner's site tells a visit itself and goes where the answer says, so that a campaigns that is slow or down never holds a visitor up. `links.Visitor` answers it:
+The tracking page of the owner's site tells a visit itself and goes where the answer says, so that a campaigns that is slow or down never holds a visitor up. The site's other pages call too, telling theirs with `page` and ignoring `destination`. `links.Visitor` answers it:
 
 | | |
 | --- | --- |

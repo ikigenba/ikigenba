@@ -7,7 +7,7 @@ This document declares what `internal/store` holds of tracking ids, calls, unkno
 ## The record
 
 - **The candidate and the label.** At least one is there, always. The label can be changed at any time. The candidate can be set, changed or taken away only until the id has a visit or a call, and never while a piece points at it: what was counted for one business can't be moved to another.
-- **The page** is where its link leads, empty for none of its own. It can be changed at any time, after the link is printed too.
+- **The page** is where its link leads, empty for none of its own. It can be changed at any time, after the link is printed too. A link in a sent email names its own page, so changing this one does not move it.
 - **The code** is a piece's `Token` when a piece points at it. The column `pieces.token` stays and holds the same text, because the previous release reads it.
 
 The **page in use** of an id is its own, or, when it has none and the piece that points at it is in a campaign that isn't deleted, that campaign's `Destination`, or none. Changing a campaign's destination so changes where each of its ids without a page of its own leads, and deleting the campaign leaves them with none. Where a link with no page in use, or a failing one, leads is `D06-links`'.
