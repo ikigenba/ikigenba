@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/mail"
 	"net/url"
 	"reflect"
@@ -382,6 +383,12 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	}
 	ok := answers(http.StatusOK, "{}")
 	cut := errors.New("cut off with " + bearer)
+	late := func(r *http.Request) (*http.Response, error) {
+		trace := httptrace.ContextClientTrace(r.Context())
+		trace.GetConn("")
+		trace.GotConn(httptrace.GotConnInfo{})
+		return nil, context.DeadlineExceeded
+	}
 	cases := map[string]struct {
 		g    *google
 		want error
@@ -393,6 +400,7 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 		"send without answer":  {&google{token: granted(), send: fails(cut)}, email.ErrMaybeSent},
 		"send undialled":       {&google{token: granted(), send: fails(&net.OpError{Op: "dial", Err: cut})}, email.ErrUnavailable},
 		"send cut off":         {&google{token: granted(), send: fails(&net.OpError{Op: "read", Err: cut})}, email.ErrMaybeSent},
+		"send timed out":       {&google{token: granted(), send: late}, email.ErrMaybeSent},
 	}
 	for status, want := range map[int]error{
 		204: email.ErrUnavailable, 302: email.ErrUnavailable, 400: email.ErrDenied, 401: email.ErrDenied, 403: email.ErrDenied,

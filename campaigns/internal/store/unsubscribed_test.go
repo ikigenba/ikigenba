@@ -122,7 +122,7 @@ func TestListUnsubscribed(t *testing.T) {
 	for _, n := range []int{1, 2, 3, 5, 100} {
 		got := []store.Unsubscribed{}
 		// Without an address the added time is no position.
-		added, address := "ignored", ""
+		added, address := "0", ""
 		for {
 			us, e := f.s.ListUnsubscribed(ctx, added, address, n)
 			if must(t, us, e) == nil {
@@ -161,9 +161,9 @@ func TestPieceSent(t *testing.T) {
 			eq(t, must(t, got, e), want)
 		}
 	}
-	add := func(i int) store.Piece {
+	add := func(i int, channel string) store.Piece {
 		t.Helper()
-		r := f.member(c, i, store.ChannelEmail).Pieces[0]
+		r := f.member(c, i, channel).Pieces[0]
 		held[r.Piece.ID] = r
 		return r.Piece
 	}
@@ -176,15 +176,21 @@ func TestPieceSent(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	sent, byHand, dropped, rejected, planned := add(1), add(2), add(3), add(4), add(5)
+	sent, byHand, dropped := add(1, store.ChannelEmail), add(2, store.ChannelEmail), add(3, store.ChannelEmail)
+	rejected, planned, mail := add(4, store.ChannelEmail), add(5, store.ChannelEmail), add(6, store.ChannelMail)
 
 	f.now = f.now.Add(time.Minute)
-	want := sent
-	want.State, want.Delivered, want.DeliveredUserID, want.DeliveredUserEmail, want.How = store.StateDelivered, stamp(f), "sender", "sender@example.com", store.HowSystem
-	got, changed, e := f.s.PieceSent(ctx, act(sent))
-	eq(t, must(t, got, e), want)
-	eq(t, changed, true)
-	held[sent.ID] = store.PieceRow{Piece: want}
+	send := func(p store.Piece) store.Piece {
+		t.Helper()
+		want := p
+		want.State, want.Delivered, want.DeliveredUserID, want.DeliveredUserEmail, want.How = store.StateDelivered, stamp(f), "sender", "sender@example.com", store.HowSystem
+		got, changed, e := f.s.PieceSent(ctx, act(p))
+		eq(t, must(t, got, e), want)
+		eq(t, changed, true)
+		held[p.ID] = store.PieceRow{Piece: want}
+		return want
+	}
+	want, wantMail := send(sent), send(mail)
 	hand, _, e := f.s.DeliverPiece(ctx, store.PieceAction{Piece: byHand.ID, UserID: "owner"})
 	held[byHand.ID] = store.PieceRow{Piece: must(t, hand, e)}
 	drop, _, e := f.s.DropPiece(ctx, store.PieceAction{Piece: dropped.ID, UserID: "owner"})
@@ -195,7 +201,7 @@ func TestPieceSent(t *testing.T) {
 	f.now = f.now.Add(time.Minute)
 	again := func() {
 		t.Helper()
-		for _, p := range []store.Piece{want, hand} {
+		for _, p := range []store.Piece{want, wantMail, hand} {
 			got, changed, e := f.s.PieceSent(ctx, store.PieceAction{Piece: p.ID, UserID: "other"})
 			eq(t, must(t, got, e), p)
 			eq(t, changed, false)

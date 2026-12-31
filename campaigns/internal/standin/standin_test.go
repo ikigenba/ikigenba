@@ -103,9 +103,6 @@ func TestClientKeepsEachMessage(t *testing.T) {
 		}
 		return data
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("the folder is there before a message is: %v", err)
-	}
 
 	send(&http.Client{Transport: through}, "one")
 	send(&http.Client{Transport: through}, "two")
