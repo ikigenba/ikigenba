@@ -149,7 +149,7 @@ Since each call has a Meet link of its own:
 - The event holds no link in its text or its place, and has no guest. Passed on 2026-12-29 on release-130.
 - A hold whose event an earlier release made, with the standing link in its text and place, is confirmed with a link of its own, and the event loses the standing one from both. To be tested.
 - A call scheduled before keeps the standing link on its event. Passed on 2026-12-29: the event of a call still to come was the same after the deploy of release-130 as before it.
-- A call's event the owner moves keeps its link. To be tested.
+- A call's event the owner moves keeps its link. Passed on 2026-12-31 on release-138: the join link in the email with the new time was the event's own. A meeting joined from a moved event is to be tested.
 - Someone signed out of Google who opens a call's own link reaches the page that offers to ask to join. On 2026-12-29 it did on a computer, with the link of a test event made with the scheduler's access before any release made one, while a made-up link did not. A call's own did too, on a computer, the same day on release-130. No phone has been tried.
 - The owner books a call, joins it from the Join button of its event in his calendar, and lets in someone signed out of Google. On 2026-12-30 he held a test call, joined from his phone as the host and from another laptop as the guest, and reported that it worked; he did not say whether the guest was signed out, or that he used the Join button.
 
@@ -157,7 +157,7 @@ Since a call keeps the tracking link it came from, with a test id of campaigns' 
 
 - A call scheduled from a browser that opened the id's link shows against the id once confirmed, and as cancelled once cancelled, and `list_times` names the id. Passed on 2026-12-30 on release-133, a correction of the details before confirming included.
 - A call scheduled without a code goes as before, and campaigns hears nothing of it. Passed on 2026-12-30 on release-133.
-- A call whose event the owner moves, and moves back, shows the right start against the id each time. To be tested; on 2026-12-31 it was seen in a sandbox only, with campaigns' answer to the first move lost.
+- A call whose event the owner moves, and moves back, shows the right start against the id each time. To be tested live; on 2026-12-31 it was seen in a sandbox only, with campaigns' answer to the first move lost.
 
 Since the visitor gets an email 15 minutes before a call, with a call at an address the owner controls, for a later hour of the same day with the notice lifted, confirmed more than 15 minutes ahead and cancelled before it starts:
 
@@ -165,9 +165,9 @@ Since the visitor gets an email 15 minutes before a call, with a call at an addr
 
 Since a call follows its event, with a call at an address the owner controls:
 
-- Its event is moved to another open hour: that hour can no longer be booked within two minutes, and once the 15 minutes are over the email with the new time arrives, the old hour can be booked again, and the cancel link shows the new time. The owner gets no email. To be tested; on 2026-12-31 it was seen in a sandbox, where a move undone in time sent nothing and the reminder and the email 15 minutes before followed the new time, also when those for the old one had gone out.
-- Its event is made longer: the added time can no longer be booked, and nobody gets an email. To be tested; seen in a sandbox on 2026-12-31.
-- Gmail clearly refuses the scheduled email at Confirm: the page says something went wrong, no call is scheduled and no event is left on the calendar, and pressing again once Gmail takes the email schedules the call with one event and one link. Seen in a sandbox on 2026-12-31, which shows it at will (below); not tested live, since on a space it takes a real refusal. Nor has anybody opened a meeting from the link of an event restored so.
+- Its event is moved to another open hour: that hour can no longer be booked within two minutes, and once the 15 minutes are over the email with the new time arrives, the old hour can be booked again, and the cancel link shows the new time. The owner gets no email. Passed on 2026-12-31 on release-138: the new hour was blocked within a minute, and the email came 16 minutes after the move, its subject, heading and links right. The visitor's cancel then removed the event and freed the hours. The reminder and the email 15 minutes before, after a move, are to be tested live; in a sandbox that day both followed the new time, also when those for the old one had gone out, and a move undone in time sent nothing.
+- Its event is made longer: the added time can no longer be booked, and nobody gets an email. Passed on 2026-12-31 on release-138: made an hour longer, it blocked that hour, and nothing was sent in the 19 minutes it was watched.
+- Gmail clearly refuses the scheduled email at Confirm: the page says something went wrong, no call is scheduled and no event is left on the calendar, and pressing again once Gmail takes the email schedules the call with one event and one link. Seen in a sandbox on 2026-12-31, which shows it at will (below); still to be tested live, where it takes a real refusal. Nor has anybody opened a meeting from the link of an event restored so.
 
 To see the signed-out visitor reach the Join page without troubling the owner, open the link in ordinary Chrome with a new, empty profile, on a virtual display (Xvfb); Meet refuses headless Chrome. Reaching that page is the proof. Never press Ask to join: it rings the owner. Never put the link on a command line that is logged, or in a report.
 
