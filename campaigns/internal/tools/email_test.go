@@ -532,10 +532,12 @@ func TestSendEmailAtOnceAfterTwoLostAnswers(t *testing.T) {
 	equal(t, asked, []string{email.AccessURL, email.SendURL, email.AccessURL, email.SendURL})
 }
 
-// R-KAI1-PFG6
-func TestSendEmailOutlivesItsCaller(t *testing.T) {
-	f := setup(t)
-	type served struct{ gone, done <-chan struct{} }
+// served is a call the server has taken: gone closes when its caller leaves, done when it ends.
+type served struct{ gone, done <-chan struct{} }
+
+// startServed starts the server and returns the calls it takes.
+func (f *fixture) startServed() <-chan served {
+	f.t.Helper()
 	calls := make(chan served, 2)
 	f.around = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -546,34 +548,53 @@ func TestSendEmailOutlivesItsCaller(t *testing.T) {
 		})
 	}
 	f.start()
-	piece, other := f.emailPiece(), f.emailPiece()
+	return calls
+}
+
+// R-KAI1-PFG6
+func TestSendEmailOutlivesItsCaller(t *testing.T) {
+	f := setup(t)
+	calls := f.startServed()
+	piece := f.emailPiece()
 	sending, release := make(chan struct{}), make(chan struct{})
 	f.google.answer(0, 0, func() { close(sending); <-release })
 	ctx, leave := context.WithCancel(t.Context())
 	first := f.begin(ctx, SendEmailArgs{piece.ID, recipient, "subject", "body"})
 	<-sending
 	taken := <-calls
-
-	// A call that waits its turn ends with its caller, and sends nothing.
-	waiting, stop := context.WithCancel(t.Context())
-	second := f.begin(waiting, SendEmailArgs{other.ID, recipient, "subject", "body"})
-	waited := <-calls
-	stop()
-	<-second
-	<-waited.done
-
-	// One whose email Google is taking marks the piece all the same.
 	leave()
 	<-first
 	<-taken.gone
 	close(release)
 	<-taken.done
 	equal(t, pieceRow(t, f, piece.ID).Piece.State, store.StateDelivered)
-	equal(t, pieceRow(t, f, other.ID).Piece, other)
 	_, mails := f.google.take()
 	equal(t, len(mails), 1)
 	bus, traced := f.deliveries()
 	equal(t, []int{len(bus), traced}, []int{1, 1})
+}
+
+func TestSendEmailWaitingEndsWithItsCaller(t *testing.T) {
+	f := setup(t)
+	calls := f.startServed()
+	piece, other := f.emailPiece(), f.emailPiece()
+	sending, release := make(chan struct{}), make(chan struct{})
+	f.google.answer(0, 0, func() { close(sending); <-release })
+	first := f.begin(t.Context(), SendEmailArgs{piece.ID, recipient, "subject", "body"})
+	<-sending
+	<-calls
+	ctx, leave := context.WithCancel(t.Context())
+	second := f.begin(ctx, SendEmailArgs{other.ID, recipient, "subject", "body"})
+	waited := <-calls
+	leave()
+	<-second
+	<-waited.done
+	close(release)
+	<-first
+	equal(t, pieceRow(t, f, other.ID).Piece, other)
+	// The first call's alone.
+	_, mails := f.google.take()
+	equal(t, len(mails), 1)
 }
 
 // R-T0R8-9QU4
