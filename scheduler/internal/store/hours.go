@@ -51,7 +51,7 @@ func (s *Store) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
 		if err != nil {
 			return err
 		}
-		bookings, err := many(ctx, tx, now, "WHERE start >= ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY start, "+latestLast, first)
+		bookings, err := s.many(ctx, tx, now, "WHERE start >= ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY start, "+latestLast, first)
 		if err != nil {
 			return err
 		}

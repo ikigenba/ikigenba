@@ -208,6 +208,9 @@ type methods interface {
 	MarkTaken(ctx context.Context, id string) (store.Booking, error)
 	Marked(ctx context.Context) ([]store.Booking, error)
 	Unmark(ctx context.Context, id string) error
+	SetWithdrawn(ctx context.Context, id string, withdrawn bool) (store.Booking, error)
+	Withdrawn(ctx context.Context, id string) (bool, error)
+	Replaced(ctx context.Context, id string) ([]string, error)
 	Remind(ctx context.Context, id string) (bool, error)
 	Move(ctx context.Context, id string, start time.Time) error
 	Follow(ctx context.Context, id string) (followed bool, ended *store.Booking, err error)
@@ -220,9 +223,20 @@ type methods interface {
 	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-JTMV-IJUN
+// R-RZKX-1W49
 func TestMethods(t *testing.T) {
 	var _ methods = newFixture(t).Store
+	same := []func(a, b string) bool{store.SameAddress}[0]
+	eq(t, same("Dana@example.com ", "dana@example.com"), true)
+	eq(t, same("dana@example.com", "eve@example.com"), false)
+}
+
+// tried marks a hold as a Confirm does that has been answered since.
+func (f *fixture) tried(b store.Booking) store.Booking {
+	f.t.Helper()
+	ctx, answered := context.WithCancel(f.t.Context())
+	defer answered()
+	return must(f.Mark(ctx, b.ID))(f.t)
 }
 
 // R-IJV1-CU37
@@ -241,7 +255,7 @@ func TestIsSecret(t *testing.T) {
 	}
 }
 
-// R-DGHA-LBEX: every booking the store returns tells the state now, and nothing
+// R-PZY6-OE7E: every booking the store returns tells the state now, and nothing
 // runs between the hold and its end but the clock.
 func TestHoldEnds(t *testing.T) {
 	for name, tc := range map[string]struct{ start, lasts time.Duration }{
@@ -256,7 +270,7 @@ func TestHoldEnds(t *testing.T) {
 			b := f.hold(request("dana@example.com", start))
 			eq(t, b.State, store.Held)
 			// With a Confirm tried, the lists have it before and after its end.
-			eq(t, must(f.Mark(ctx, b.ID))(t).State, store.Held)
+			eq(t, f.tried(b).State, store.Held)
 			reads := func(want string) {
 				t.Helper()
 				eq(t, must(f.ByID(ctx, b.ID))(t).State, want)
@@ -273,7 +287,7 @@ func TestHoldEnds(t *testing.T) {
 			reads(store.Held)
 			f.now = made.Add(tc.lasts)
 			reads(store.Expired)
-			eq(t, must(f.Mark(ctx, b.ID))(t).State, store.Expired)
+			eq(t, f.tried(b).State, store.Expired)
 			eq(t, must(f.Schedule(ctx, b.ID, "", false))(t).State, store.Expired)
 			eq(t, must(f.MarkTaken(ctx, b.ID))(t).State, store.Expired)
 			refused, err := f.Cancel(ctx, b.ID, false)
@@ -285,7 +299,7 @@ func TestHoldEnds(t *testing.T) {
 	}
 }
 
-// R-DGHA-LBEX: the hour of an ended hold is another's at once, or, when a
+// R-PZY6-OE7E: the hour of an ended hold is another's at once, or, when a
 // Confirm was tried, once its event is known to be gone.
 func TestEndedHoldFreesItsHour(t *testing.T) {
 	for name, tried := range map[string]bool{"no Confirm tried": false, "a Confirm tried": true} {
@@ -294,7 +308,7 @@ func TestEndedHoldFreesItsHour(t *testing.T) {
 			ctx := t.Context()
 			b := f.hold(request("dana@example.com", noon))
 			if tried {
-				must(f.Mark(ctx, b.ID))(t)
+				f.tried(b)
 			}
 			f.now = f.now.Add(store.HoldFor)
 			other := request("other@example.com", noon)

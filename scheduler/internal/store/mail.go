@@ -146,6 +146,9 @@ func (s *Store) MailFailed(ctx context.Context, m Mail, refused bool) error {
 		if !waits || !refused || m.Kind != MailScheduled && m.Kind != MailMoved {
 			return nil
 		}
+		// The email is marked before its booking: a trigger marks the scheduled
+		// email of a booking marked while none of its emails is, which is how an
+		// earlier release leaves one, and here that email may only have failed.
 		return exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = ?", m.Booking)
 	})
 }

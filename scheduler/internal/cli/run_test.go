@@ -241,6 +241,7 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 	last.holds(t, callStart, store.Scheduled)
 }
 
+// R-IOP2-E8QC
 func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 	const callID, callLink = "0123456789abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz"
 	const holdID, holdLink = "ponmlkjihgfedcba9876543210", "zyxwvutsrqponmlkjihgfedcba"
@@ -276,15 +277,7 @@ func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 		return failed
 	}
 	for _, migrations := range []int{1, len(files) - 1} {
-		earlier := fstest.MapFS{}
-		for _, name := range files[:migrations] {
-			body, err := fs.ReadFile(scheduler.Migrations(), name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			earlier[name] = &fstest.MapFile{Data: body}
-		}
-		for direction, schema := range map[string]fs.FS{"before an upgrade": earlier, "after going back": scheduler.Migrations()} {
+		for direction, schema := range map[string]fs.FS{"before an upgrade": firstMigrations(t, migrations), "after going back": scheduler.Migrations()} {
 			t.Run(fmt.Sprintf("%d migrations %s", migrations, direction), func(t *testing.T) {
 				r := newRig(t)
 				r.env["SCHEDULER_REQUESTS_PER_HOUR"], r.env["SCHEDULER_EMAILS_PER_DAY"] = "1", "2"
@@ -318,6 +311,66 @@ func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// firstMigrations returns the first n migrations, the schema of an earlier
+// release.
+func firstMigrations(t *testing.T, n int) fs.FS {
+	t.Helper()
+	files, err := fs.Glob(scheduler.Migrations(), "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := fstest.MapFS{}
+	for _, name := range files[:n] {
+		body, err := fs.ReadFile(scheduler.Migrations(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		earlier[name] = &fstest.MapFile{Data: body}
+	}
+	return earlier
+}
+
+// R-IOP2-E8QC
+func TestRunUsesARefusalAnEarlierReleaseRecorded(t *testing.T) {
+	const refused, failed = "0123456789abcdefghijklmnop", "ponmlkjihgfedcba9876543210"
+	files, err := fs.Glob(scheduler.Migrations(), "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for direction, schema := range map[string]fs.FS{"before an upgrade": firstMigrations(t, len(files)-1), "after going back": scheduler.Migrations()} {
+		t.Run(direction, func(t *testing.T) {
+			r := newRig(t)
+			now := callStart.Add(-20 * time.Hour)
+			r.clock(now)
+			// Two calls whose scheduled email waits, which Gmail refused for the
+			// first of them, each step in the order an earlier release took it.
+			r.database(t, schema, func(ctx context.Context, d *db.DB) error {
+				return d.Write(ctx, func(tx *sql.Tx) error {
+					var failure error
+					exec := func(q string, args ...any) {
+						_, err := tx.ExecContext(ctx, q, args...)
+						failure = errors.Join(failure, err)
+					}
+					for n, id := range []string{refused, failed} {
+						exec("INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone) VALUES (?, 'link-of-' || ?, ?, ?, 1, ?, 1, 0, 'Dana Reed', ? || '@visitor.example', ?, '', '', 'America/Chicago')",
+							id, id, callStart.Add(time.Duration(n)*time.Hour).UnixMilli(), store.Scheduled, now.UnixMilli(), id, id)
+						exec("INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 0, ?)", store.MailScheduled, id, now.UnixMilli())
+						exec("UPDATE mails SET attempts = 6, due = ? WHERE booking = ?", now.Add(time.Hour).UnixMilli(), id)
+					}
+					exec("UPDATE bookings SET not_sent = 1 WHERE id = ?", refused)
+					return failure
+				})
+			})
+			r.google.put(refused, callStart)
+			r.google.put(failed, callStart.Add(time.Hour))
+			r.start(t)
+			r.passed(t, 1)
+			// The reminder waits for an email that only failed, not for the refused.
+			r.assertRecorded(t, []recorded{{trail.MailFinished, telemetry.Attrs{"booking": refused, "kind": store.MailReminder, "result": "sent", "attempts": int64(1)}}}, trail.MailFinished)
+		})
 	}
 }
 

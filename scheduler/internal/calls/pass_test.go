@@ -351,7 +351,7 @@ func TestEventsAreRemoved(t *testing.T) {
 		w.must(receive(t, done, "Confirm"))
 		w.start()
 		wantEqual(t, "calendar", w.google.ids(), []string{})
-		w.wantSent(0) // R-KD5Q-YG9G
+		w.wantSent(0) // R-RYD0-O4DK
 	})
 }
 

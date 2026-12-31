@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,8 +24,9 @@ const byFix = "WHERE fix = ?"
 // the id decides, which says nothing of their age.
 const latestLast = "hold_ends, state, was_scheduled, taken, id"
 
-// scanBooking reads one row of selectBooking, its state judged at now.
-func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
+// scanBooking reads one row of selectBooking, its state judged at now. It is the
+// one place that judges whether a hold has ended.
+func (s *Store) scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
 	var b Booking
 	var start, ends int64
 	var moved, movedAt sql.NullInt64
@@ -32,7 +34,7 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
-	if b.State == Held && ends <= now {
+	if b.State == Held && ends <= now && (start <= now || !s.confirming.outlasts(b.ID, ends)) {
 		b.State = Expired
 	}
 	b.NotSent = b.State == Scheduled && b.NotSent
@@ -45,15 +47,15 @@ func scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error
 	return b, nil
 }
 
-func one(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any) (Booking, error) {
-	b, err := scanBooking(tx.QueryRowContext(ctx, selectBooking+where, args...), now)
+func (s *Store) one(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any) (Booking, error) {
+	b, err := s.scanBooking(tx.QueryRowContext(ctx, selectBooking+where, args...), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Booking{}, ErrNotFound
 	}
 	return b, err
 }
 
-func many(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any) ([]Booking, error) {
+func (s *Store) many(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any) ([]Booking, error) {
 	rows, err := tx.QueryContext(ctx, selectBooking+where, args...)
 	if err != nil {
 		return nil, err
@@ -61,7 +63,7 @@ func many(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any)
 	defer func() { _ = rows.Close() }()
 	out := []Booking{}
 	for rows.Next() {
-		b, err := scanBooking(rows, now)
+		b, err := s.scanBooking(rows, now)
 		if err != nil {
 			return nil, err
 		}
@@ -150,14 +152,14 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if full {
 			return ErrLimit
 		}
-		fix, err := one(ctx, tx, now, byFix, r.Fix)
+		fix, err := s.one(ctx, tx, now, byFix, r.Fix)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		if fix.State != Held {
 			fix = Booking{}
 		}
-		theirs, err := one(ctx, tx, now, "WHERE email_key = ? AND live = 1", key(r.Email))
+		theirs, err := s.one(ctx, tx, now, "WHERE email_key = ? AND live = 1", key(r.Email))
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -172,7 +174,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if err := s.available(ctx, tx, now, r.Start.UnixMilli(), fix); err != nil {
 			return err
 		}
-		if err := putAway(ctx, tx, now, fix.ID); err != nil {
+		if err := s.putAway(ctx, tx, now, fix.ID); err != nil {
 			return err
 		}
 		id, link, secret, err := s.mint()
@@ -191,7 +193,7 @@ func (s *Store) Hold(ctx context.Context, r Request) (Booking, error) {
 		if err := s.emailStranger(ctx, tx, now, MailConfirm, id); err != nil {
 			return err
 		}
-		held, err = one(ctx, tx, now, "WHERE id = ?", id)
+		held, err = s.one(ctx, tx, now, "WHERE id = ?", id)
 		return err
 	})
 	if err != nil {
@@ -235,11 +237,12 @@ func (s *Store) Replaced(ctx context.Context, id string) ([]string, error) {
 // available says whether an hour can be held, leaving out the hold replaced,
 // whose own hour is not too soon however near it is, and those it replaced.
 func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix Booking) error {
-	holds, err := count(ctx, tx, "SELECT count(*) FROM bookings WHERE live = 1 AND state = 'held' AND hold_ends > ? AND id <> ?", now, fix.ID)
+	holds, err := s.many(ctx, tx, now, "WHERE live = 1 AND state = 'held' AND id <> ?", fix.ID)
 	if err != nil {
 		return err
 	}
-	if holds >= s.cfg.MaxHolds {
+	holds = slices.DeleteFunc(holds, func(b Booking) bool { return b.State != Held })
+	if len(holds) >= s.cfg.MaxHolds {
 		return ErrLimit
 	}
 	opened, err := count(ctx, tx, "SELECT count(*) FROM times WHERE start = ?", start)
@@ -250,7 +253,7 @@ func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix
 	if opened == 0 || !kept && !s.cfg.Notice.Met(instant(start), instant(now)) {
 		return ErrTaken
 	}
-	there, err := many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) AND id NOT IN ("+replaced+") ORDER BY "+latestLast, start, fix.ID)
+	there, err := s.many(ctx, tx, now, "WHERE start = ? AND (state IN ('held', 'scheduled') OR event = 1) AND id NOT IN ("+replaced+") ORDER BY "+latestLast, start, fix.ID)
 	if err != nil {
 		return err
 	}
@@ -262,9 +265,18 @@ func (s *Store) available(ctx context.Context, tx *sql.Tx, now, start int64, fix
 
 // putAway ends the liveness of the holds that have ended and the calls that
 // have started, and cancels the hold being replaced.
-func putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) error {
-	if err := exec(ctx, tx, "UPDATE bookings SET state = 'expired', live = 0 WHERE live = 1 AND state = 'held' AND hold_ends <= ?", now); err != nil {
+func (s *Store) putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) error {
+	past, err := s.many(ctx, tx, now, "WHERE live = 1 AND state = 'held' AND hold_ends <= ?", now)
+	if err != nil {
 		return err
+	}
+	for _, b := range past {
+		if b.State != Expired {
+			continue
+		}
+		if err := exec(ctx, tx, "UPDATE bookings SET state = 'expired', live = 0 WHERE id = ?", b.ID); err != nil {
+			return err
+		}
 	}
 	if err := exec(ctx, tx, "UPDATE bookings SET live = 0 WHERE live = 1 AND state = 'scheduled' AND start <= ?", now); err != nil {
 		return err
@@ -297,7 +309,7 @@ func (s *Store) ByID(ctx context.Context, id string) (Booking, error) {
 func (s *Store) find(ctx context.Context, where string, args ...any) (Booking, error) {
 	var b Booking
 	err := s.read(ctx, func(tx *sql.Tx, now int64) (err error) {
-		b, err = one(ctx, tx, now, where, args...)
+		b, err = s.one(ctx, tx, now, where, args...)
 		return err
 	})
 	if err != nil {
@@ -310,7 +322,7 @@ func (s *Store) find(ctx context.Context, where string, args ...any) (Booking, e
 func (s *Store) change(ctx context.Context, id string, fn func(tx *sql.Tx, now int64, b *Booking) error) (Booking, error) {
 	var b Booking
 	err := s.write(ctx, func(tx *sql.Tx, now int64) (err error) {
-		if b, err = one(ctx, tx, now, "WHERE id = ?", id); err != nil {
+		if b, err = s.one(ctx, tx, now, "WHERE id = ?", id); err != nil {
 			return err
 		}
 		return fn(tx, now, &b)
@@ -321,8 +333,11 @@ func (s *Store) change(ctx context.Context, id string, fn func(tx *sql.Tx, now i
 	return b, nil
 }
 
-// Mark records that Google may hold an event for a booking still held.
+// Mark records that Google may hold an event for a booking still held. Its caller
+// is a confirmation, taken to be under way until ctx has ended: a hold that stands
+// now does not end before that, unless its hour starts.
 func (s *Store) Mark(ctx context.Context, id string) (Booking, error) {
+	s.confirming.note(ctx, id, s.cfg.Now)
 	return s.change(ctx, id, func(tx *sql.Tx, _ int64, b *Booking) error {
 		if b.State != Held {
 			return nil
@@ -435,7 +450,7 @@ func take(ctx context.Context, tx *sql.Tx, now int64, b *Booking) error {
 func (s *Store) Marked(ctx context.Context) ([]Booking, error) {
 	var out []Booking
 	err := s.read(ctx, func(tx *sql.Tx, now int64) (err error) {
-		out, err = many(ctx, tx, now, "WHERE event = 1 AND (start > ? OR state <> 'scheduled') ORDER BY start, "+latestLast, now)
+		out, err = s.many(ctx, tx, now, "WHERE event = 1 AND (start > ? OR state <> 'scheduled') ORDER BY start, "+latestLast, now)
 		return err
 	})
 	if err != nil {
@@ -473,7 +488,7 @@ func (s *Store) Remind(ctx context.Context, id string) (bool, error) {
 // been lost.
 func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx, now int64) error {
-		b, err := one(ctx, tx, now, "WHERE id = ?", id)
+		b, err := s.one(ctx, tx, now, "WHERE id = ?", id)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -504,7 +519,7 @@ func (s *Store) Move(ctx context.Context, id string, start time.Time) error {
 // ended. The new start has a reminder and a starting email of its own.
 func (s *Store) Follow(ctx context.Context, id string) (followed bool, ended *Booking, err error) {
 	err = s.write(ctx, func(tx *sql.Tx, now int64) error {
-		b, err := one(ctx, tx, now, "WHERE id = ?", id)
+		b, err := s.one(ctx, tx, now, "WHERE id = ?", id)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -514,10 +529,10 @@ func (s *Store) Follow(ctx context.Context, id string) (followed bool, ended *Bo
 		if b.State != Scheduled || !stands(b, now) || !b.Moved.After(instant(now)) {
 			return nil
 		}
-		if err := putAway(ctx, tx, now, ""); err != nil {
+		if err := s.putAway(ctx, tx, now, ""); err != nil {
 			return err
 		}
-		there, err := one(ctx, tx, now, "WHERE start = ? AND state IN ('held', 'scheduled')", b.Moved.UnixMilli())
+		there, err := s.one(ctx, tx, now, "WHERE start = ? AND state IN ('held', 'scheduled')", b.Moved.UnixMilli())
 		switch {
 		case errors.Is(err, ErrNotFound):
 		case err != nil:

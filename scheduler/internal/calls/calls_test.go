@@ -94,7 +94,9 @@ func TestHours(t *testing.T) {
 	// Hours are counted from the midnight that begins the Thursday.
 	hour := func(n int) time.Time { return time.Date(2027, 1, 7, n, 0, 0, 0, chicago()) }
 	ended := w.held(hour(-3), "a@example.com") // whose event may still stand
-	_, err := w.store.Mark(t.Context(), ended.ID)
+	tried, answered := context.WithCancel(t.Context())
+	_, err := w.store.Mark(tried, ended.ID)
+	answered()
 	w.must(err)
 	w.open(hour(-2))
 	started := w.scheduled(hour(0), "b@example.com")

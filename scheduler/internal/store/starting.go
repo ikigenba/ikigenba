@@ -21,7 +21,7 @@ func (s *Store) TakeStarting(ctx context.Context, after time.Time) (Starting, bo
 	var taken Starting
 	err := s.write(ctx, func(tx *sql.Tx, now int64) (err error) {
 		before := StartingBefore.Milliseconds()
-		taken.Booking, err = one(ctx, tx, now, startingDue, max(now, after.UnixMilli()), now+before, MaxUnknown, before)
+		taken.Booking, err = s.one(ctx, tx, now, startingDue, max(now, after.UnixMilli()), now+before, MaxUnknown, before)
 		if err != nil {
 			return err
 		}

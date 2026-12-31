@@ -266,6 +266,7 @@ func TestRunRecordsEachChange(t *testing.T) {
 	r.assertRecorded(t, want, trail.TimesChanged, trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled)
 }
 
+// R-R1P2-YE1Y
 func TestRunRecordsEachEmail(t *testing.T) {
 	r := newRig(t)
 	var id string
@@ -298,7 +299,8 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	finished("owner-moved", "dropped", 4)
 	hold := func(start time.Time, person map[string]string) {
 		t.Helper()
-		r.google.fail(isSend, http.StatusInternalServerError)
+		// It may have gone out, which only an email 15 minutes before a call tells.
+		r.google.fail(isSend, http.StatusBadGateway)
 		r.hold(t, start, person)
 		id = r.times(t)[when.ID(start)].Call.ID
 		finished(store.MailConfirm, "failed", 1)
@@ -311,6 +313,7 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	finished(store.MailConfirm, "dropped", 1)
 
 	hold(callStart, typed())
+	r.google.fail(isSend, http.StatusInternalServerError)
 	later(2 * time.Minute)
 	finished(store.MailConfirm, "failed", 2)
 	r.google.set(nil)
@@ -318,7 +321,8 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	finished(store.MailConfirm, "sent", 3)
 
 	// Gmail refuses the scheduler itself at a Confirm, then the email, and then
-	// fails, so that the call is scheduled and its email waits.
+	// leaves open whether it took it, so that the call is scheduled and its email
+	// waits.
 	link := r.linkTo(t, visitor.email)
 	r.google.fail(isSend, http.StatusForbidden)
 	r.press(t, "/visitor/confirm", link)
@@ -326,7 +330,7 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	r.press(t, "/visitor/confirm", link)
 	finished(store.MailScheduled, "failed", 1)
 	r.holds(t, callStart, store.Held)
-	r.google.fail(isSend, http.StatusInternalServerError)
+	r.google.fail(isSend, http.StatusBadGateway)
 	r.press(t, "/visitor/confirm", link)
 	r.holds(t, callStart, store.Scheduled)
 	finished(store.MailScheduled, "failed", 1)

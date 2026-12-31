@@ -118,7 +118,8 @@ type Engine struct {
 
 	// changes is held over every hold, scheduling, cancellation and following of
 	// a move and its record, so that the engine knows which call ended a booking and the
-	// trail tells the changes in the order they happened.
+	// trail tells the changes in the order they happened. It is also held over the
+	// marks that Google may hold an event for a hold.
 	// It also guards sending, the hold whose scheduled email a Confirm is having
 	// Gmail take, nil for none. A correction or a followed move that would end it
 	// waits for emailed first, and lets changes go meanwhile.

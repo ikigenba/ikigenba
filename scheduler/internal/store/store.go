@@ -77,6 +77,8 @@ type Store struct {
 	d    *db.DB
 	cfg  Config
 	rand sync.Mutex
+
+	confirming confirmations
 }
 
 // New builds a store without opening a database.

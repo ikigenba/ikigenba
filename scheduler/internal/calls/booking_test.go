@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -764,7 +765,7 @@ func TestCancelStandsAtOnce(t *testing.T) {
 }
 
 func TestEmailsOfACancellation(t *testing.T) {
-	// R-KD5Q-YG9G
+	// R-RYD0-O4DK
 	byVisitor := func(w *world, b store.Booking) error {
 		_, err := w.engine.CancelLink(w.t.Context(), b.Link)
 		return err
@@ -798,4 +799,278 @@ func TestEmailsOfACancellation(t *testing.T) {
 			w.wantSent(0, want...)
 		})
 	}
+
+	for name, answer := range map[string]verdict{"takes": {}, "refuses": {status: 400}, "gives no answer to": {status: 503}} {
+		t.Run("a hold, while Gmail "+name+" its scheduled email", func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			w.drain()
+			gate := w.google.first(t, opSend, answer)
+			confirmed := w.pressing(b)
+			gate.wait(t)
+			w.must(byVisitor(w, b))
+			gate.release()
+			receive(t, confirmed, "Confirm")
+			b.MeetURL = w.google.link(b.ID)
+			var want []string
+			if answer == (verdict{}) {
+				want = []string{w.built(store.MailScheduled, b)}
+			}
+			w.pass()
+			w.passAfter(time.Hour) // when an email that failed is due again
+			w.wantSent(0, want...)
+			wantEqual(t, "state", w.booking(b.ID).State, store.Cancelled)
+			wantEqual(t, "calls told of", len(w.recorded(trail.BookingScheduled)), 0)
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+		})
+	}
+}
+
+// first has the first request of op wait until the test lets it go and answered
+// so then, and lets the others pass.
+func (g *fakeGoogle) first(t *testing.T, op string, answer verdict) *gate {
+	t.Helper()
+	h := newGate(t)
+	var asked atomic.Bool
+	g.on(op, func(ctx context.Context, _ request) verdict {
+		if asked.Swap(true) {
+			return verdict{}
+		}
+		h.arrived <- struct{}{}
+		select {
+		case <-h.open:
+		case <-ctx.Done():
+		}
+		return answer
+	})
+	return h
+}
+
+// answer is what a Confirm returned.
+type answer struct {
+	booking store.Booking
+	err     error
+}
+
+// pressing has a Confirm of a hold begin, and returns once it has.
+func (w *world) pressing(b store.Booking) <-chan answer {
+	w.t.Helper()
+	done := make(chan answer, 1)
+	go func() {
+		b, err := w.engine.Confirm(context.Background(), b.Link)
+		done <- answer{b, err}
+	}()
+	receive(w.t, w.begun, "Confirm to begin")
+	return done
+}
+
+func TestAConfirmOutlastsItsHold(t *testing.T) {
+	// R-PYQA-AMGP
+	for name, c := range map[string]struct {
+		op     string // that waits as the hold's two hours run out
+		behind string // whose Confirm it is that makes it
+		first  verdict
+	}{
+		"while the calendar is listed":                         {op: opList},
+		"while its event is put there":                         {op: opInsert},
+		"while Gmail has its email":                            {op: opSend},
+		"while Gmail has its email, giving no answer":          {op: opSend, first: verdict{status: 503}},
+		"behind the Confirm of another":                        {op: opList, behind: "eve@example.com"},
+		"behind another of its own that Gmail refuses":         {op: opSend, behind: "dana@example.com", first: verdict{status: 400}},
+		"behind another of its own the calendar tells nothing": {op: opList, behind: "dana@example.com", first: verdict{status: 503}},
+		"behind another of its own whose event fails":          {op: opInsert, behind: "dana@example.com", first: verdict{status: 503}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			before := b
+			if c.behind != "" && c.behind != b.Email {
+				before = w.held(hourAfter(1), c.behind)
+			}
+			w.drain()
+			gate := w.google.first(t, c.op, c.first)
+			done := w.pressing(before)
+			gate.wait(t)
+			if c.behind != "" {
+				done = w.pressing(b)
+			}
+			w.clock.set(b.HoldEnds.Add(time.Minute))
+			w.pass()
+			if _, err := w.request(thursday, "sam@example.com", ""); !errors.Is(err, store.ErrTaken) {
+				t.Errorf("another's request for its hour ended with %v, want %v", err, store.ErrTaken)
+			}
+			w.pass()
+			gate.release()
+
+			got := receive(t, done, "Confirm")
+			w.must(got.err)
+			wantEqual(t, "the answer", got.booking.State, store.Scheduled)
+			w.pass()
+			w.passAfter(2 * time.Minute) // when an email that failed once is due
+			b = w.booking(b.ID)
+			wantEqual(t, "state", b.State, store.Scheduled)
+			wantEqual(t, "its event is on the calendar", slices.Contains(w.google.ids(), b.ID), true)
+			wantEqual(t, "emails to its visitor", []int{len(w.received(b.Email)), w.outcomes(b.ID, store.MailScheduled, "sent")}, []int{1, 1})
+		})
+	}
+}
+
+func TestAHoldEndsWithItsConfirm(t *testing.T) {
+	// R-PZY6-OE7E
+	for name, c := range map[string]struct {
+		op    string
+		fails verdict
+		then  string // the state of its hour as the Confirm is answered
+	}{
+		"the calendar not listed": {opList, verdict{status: 503}, calls.Open},
+		"its event not known of":  {opInsert, verdict{status: 503}, calls.Blocked},
+		"its email refused":       {opSend, verdict{status: 400}, calls.Open},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.held(thursday, "dana@example.com")
+			w.open(hourAfter(1))
+			w.drain()
+			gate := w.google.first(t, c.op, c.fails)
+			done := w.pressing(b)
+			gate.wait(t)
+			w.clock.set(b.HoldEnds)
+
+			stands := func(want string) {
+				t.Helper()
+				wantEqual(t, "by its id", w.booking(b.ID).State, want)
+				found, err := w.engine.Find(t.Context(), b.Link)
+				w.must(err)
+				wantEqual(t, "by its link", found.State, want)
+				found, err = w.engine.FindFix(t.Context(), b.Fix)
+				w.must(err)
+				wantEqual(t, "by its fix", found.State, want)
+				marked, err := w.store.Marked(t.Context())
+				w.must(err)
+				for _, m := range marked {
+					wantEqual(t, "among the marked", m.State, want)
+				}
+			}
+			w.pass()
+			stands(store.Held)
+			wantEqual(t, "its hour", w.state(thursday), calls.Held)
+			if _, err := w.request(hourAfter(1), b.Email, ""); !errors.Is(err, store.ErrHeld) {
+				t.Errorf("a second request from its address ended with %v, want %v", err, store.ErrHeld)
+			}
+			// The others that can stand beside it are one less than the limit.
+			for n := range w.settings.MaxHolds - 1 {
+				w.held(hourAfter(24+n), fmt.Sprintf("%d@example.com", n))
+			}
+			last := hourAfter(48)
+			w.open(last)
+			_, err := w.store.Hold(t.Context(), ask(last, "last@example.com"))
+			wantErr(t, err, store.ErrLimit)
+
+			gate.release()
+			wantErr(t, receive(t, done, "Confirm").err, calls.ErrUnavailable)
+			stands(store.Expired)
+			wantEqual(t, "its hour at once", w.state(thursday), c.then)
+			w.held(last, "last@example.com")
+			w.pass()
+			wantEqual(t, "its hour after a pass", w.state(thursday), calls.Open)
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+		})
+	}
+
+	t.Run("given to another at once", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		gate := w.google.first(t, opList, verdict{status: 503})
+		done := w.pressing(b)
+		gate.wait(t)
+		w.clock.set(b.HoldEnds)
+		gate.release()
+		wantErr(t, receive(t, done, "Confirm").err, calls.ErrUnavailable)
+		next, err := w.request(thursday, "eve@example.com", "")
+		w.must(err)
+		w.confirm(next)
+	})
+	t.Run("its hour starting", func(t *testing.T) {
+		for name, ahead := range map[string]time.Duration{"within its two hours": time.Hour, "after them": 3 * time.Hour} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorldWith(t, 0)
+				w.clock.set(thursday.Add(-ahead))
+				w.start()
+				b := w.held(thursday, "dana@example.com")
+				w.drain()
+				gate := w.google.first(t, opSend, verdict{})
+				done := w.pressing(b)
+				gate.wait(t)
+				w.clock.set(thursday.Add(-time.Second))
+				wantEqual(t, "state just before", w.booking(b.ID).State, store.Held)
+				w.clock.set(thursday)
+				wantEqual(t, "state at its start", w.booking(b.ID).State, store.Expired)
+				gate.release()
+				got := receive(t, done, "Confirm")
+				w.must(got.err)
+				wantEqual(t, "the answer", got.booking.State, store.Expired)
+				w.pass()
+				wantEqual(t, "calendar", w.google.ids(), []string{})
+			})
+		}
+	})
+	t.Run("a Confirm begun after its end", func(t *testing.T) {
+		w := newWorld(t)
+		w.start()
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		gate := w.google.first(t, opSend, verdict{status: 400})
+		first := w.pressing(b)
+		gate.wait(t)
+		w.clock.set(b.HoldEnds)
+		second := w.pressing(b)
+		gate.release()
+		wantErr(t, receive(t, first, "the first Confirm").err, calls.ErrUnavailable)
+		got := receive(t, second, "the second Confirm")
+		w.must(got.err)
+		wantEqual(t, "the second's answer", got.booking.State, store.Expired)
+		wantEqual(t, "emails tried", w.tries(), 1)
+	})
+	t.Run("a Confirm the scheduler's end cuts off", func(t *testing.T) {
+		w := newWorld(t)
+		b := w.held(thursday, "dana@example.com")
+		w.drain()
+		gate := w.google.first(t, opSend, verdict{})
+		done := w.pressing(b)
+		gate.wait(t)
+		w.clock.set(b.HoldEnds)
+		w.engine.Stop(over())
+		receive(t, done, "Confirm")
+		w.engine = w.newEngine()
+		wantEqual(t, "state", w.booking(b.ID).State, store.Expired)
+		w.start()
+		wantEqual(t, "its hour", w.state(thursday), calls.Open)
+	})
+}
+
+func TestAMoveOntoAHoldThatItsConfirmKeeps(t *testing.T) {
+	// R-PZY6-OE7E
+	w, b := aCall(t)
+	hold := w.held(hourAfter(5), "eve@example.com")
+	w.drain()
+	gate := w.google.first(t, opInsert, verdict{})
+	done := w.pressing(hold)
+	gate.wait(t)
+	w.clock.set(hold.HoldEnds)
+	w.google.move(b.ID, hold.Start)
+	w.pass()
+	w.clock.advance(calls.MoveAfter)
+	w.begin()
+	// It gives way as one that stands, not as one that has ended.
+	receive(t, w.ending, "the hold to end")
+	wantEqual(t, "state and taken", []any{w.booking(hold.ID).State, w.booking(hold.ID).Taken}, []any{store.Cancelled, true})
+	w.wantStart("after the wait", b, hold.Start)
+	gate.release()
+	receive(t, done, "Confirm")
+	w.passed()
 }

@@ -327,6 +327,7 @@ func TestFullCalendar(t *testing.T) {
 }
 
 func TestLinks(t *testing.T) {
+	// R-07N2-QBWU
 	r := newRig(t)
 	r.write("events/linked.json", "{"+hour+`,"hangoutLink":"`+standing+`"}`)
 	r.write("events/without.json", "{"+hour+"}")
@@ -351,14 +352,15 @@ func TestLinks(t *testing.T) {
 		}
 	}
 
-	for _, meet := range []string{"pending", "failed", "none"} {
-		one := "made" + meet
+	// A word written by hand can end its line.
+	for n, meet := range []string{"pending", "failed", "none", "pending\n", "failed\n", "none\n"} {
+		one := fmt.Sprintf("made%d", n)
 		// One is new and the other there already.
 		r.write("events/by"+one+".json", "{"+hour+"}")
 		for _, one := range []string{one, "by" + one} {
 			r.write("meet", meet)
 			if link, err := r.Insert(t.Context(), call(one), false); link != "" || !errors.Is(err, google.ErrNoLink) {
-				t.Errorf("%s gives %q, %v", one, link, err)
+				t.Errorf("%q: %s gives %q, %v", meet, one, link, err)
 			}
 			before := r.names("events")
 			if !slices.Contains(before, one+".json") {
@@ -372,6 +374,16 @@ func TestLinks(t *testing.T) {
 			if after := r.names("events"); !slices.Equal(after, before) {
 				t.Errorf("%s: %v became %v", one, before, after)
 			}
+		}
+	}
+
+	// A full calendar gives the links of the events it has.
+	for n := range standin.MaxEvents - len(r.names("events")) {
+		r.write(fmt.Sprintf("events/filling%d.json", n), "{"+hour+"}")
+	}
+	for one, want := range links {
+		if link := r.insert(one); link != want {
+			t.Errorf("on a full calendar %s has the link %q and gives %q", one, want, link)
 		}
 	}
 }

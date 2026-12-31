@@ -156,19 +156,26 @@ func (e *Engine) replaced(ctx context.Context, b store.Booking) bool {
 
 // Confirm puts the held booking with that link on the calendar, sends its visitor
 // the scheduled email and then schedules it. Any other booking is returned as it
-// is.
+// is. A hold that stands as it begins stands until it returns, unless its hour
+// starts or it is cancelled.
 func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error) {
 	if !e.begin() {
 		return store.Booking{}, ErrUnavailable
 	}
 	defer e.work.Done()
-	late := e.cfg.After(ConfirmWithin)
 	ctx, cancel := e.outlive(ctx)
 	defer cancel()
+	// This comes before any wait, for another Confirm or for Google.
+	b, err := e.keep(ctx, link)
+	if err != nil || b.State != store.Held {
+		return b, err
+	}
+	late := e.cfg.After(ConfirmWithin)
 	e.calendar.Lock()
 	defer e.calendar.Unlock()
+	defer cancel() // before the next has the calendar, which is to find the hold ended
 
-	b, err := e.cfg.Store.ByLink(ctx, link)
+	b, err = e.cfg.Store.ByLink(ctx, link)
 	if err != nil || b.State != store.Held {
 		return b, err
 	}
@@ -209,6 +216,28 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	return scheduled, nil
 }
 
+// keep has the store keep the hold with that link standing until ctx ends, and
+// returns the booking. Mark does that, and says that there may be an event as
+// well, which is not so yet: a Confirm that comes to no event must not leave the
+// hour of the ended hold taken. Marks are set and taken away under changes, so
+// that the one of another Confirm, which has the calendar, is left alone.
+func (e *Engine) keep(ctx context.Context, link string) (store.Booking, error) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	b, err := e.cfg.Store.ByLink(ctx, link)
+	if err != nil || b.State != store.Held {
+		return b, err
+	}
+	marked, err := e.cfg.Store.Mark(ctx, b.ID)
+	if err != nil {
+		return b, err
+	}
+	if marked.State == store.Held && !b.Event {
+		err = e.cfg.Store.Unmark(ctx, b.ID)
+	}
+	return marked, err
+}
+
 // place puts the event of a hold on the calendar, or back when the scheduler took
 // it off itself, and returns the hold with its Meet link, or as it is when it has
 // ended. One that is returned held is sending, which schedule and withdraw end.
@@ -219,7 +248,9 @@ func (e *Engine) place(ctx context.Context, b store.Booking) (store.Booking, err
 	}
 	// The mark comes before the event, so that whatever happens in between
 	// the pass knows there may be one to remove.
+	e.changes.Lock()
 	marked, err := e.cfg.Store.Mark(ctx, b.ID)
+	e.changes.Unlock()
 	if err != nil || marked.State != store.Held {
 		return marked, err
 	}

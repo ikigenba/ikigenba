@@ -282,11 +282,16 @@ func TestDetailsOfACorrectedHoldsHour(t *testing.T) {
 	}
 }
 
+// R-KUO0-JB9P
 func TestDetailsOfAnyOtherHour(t *testing.T) {
 	f := newFixture(t)
-	free1, free2 := january(4), january(5)
+	// The closed hour is right before an open one.
+	closed, free1, free2 := january(4), january(4).Add(time.Hour), january(5)
 	past, soon, blocked := noon.Add(-time.Hour), at(2026, time.December, 29, 9), january(5).Add(time.Hour)
-	f.open(free1, free2, past, soon, blocked)
+	f.open(closed, free1, free2, past, soon, blocked)
+	if _, err := f.store.Close(t.Context(), []time.Time{closed}); err != nil {
+		t.Fatal(err)
+	}
 	f.google.add("dentist", blocked, blocked.Add(time.Hour))
 	expired := f.hold(january(6), "Eve")
 	f.google.add("trip", expired.Start, expired.Start.Add(time.Hour))
@@ -296,7 +301,7 @@ func TestDetailsOfAnyOtherHour(t *testing.T) {
 	f.hold(gone.Start, "Pat")
 	f.start()
 	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(free1, denver)}, "January 5": {free(free2, denver)}})
-	hours := []time.Time{january(11), past, soon, blocked, expired.Start, held.Start, other.Start, called.Start, gone.Start}
+	hours := []time.Time{january(11), closed, past, soon, blocked, expired.Start, held.Start, other.Start, called.Start, gone.Start}
 	for _, start := range hours {
 		for _, b := range []store.Booking{{}, expired, held, other, called, gone} {
 			if (b == held || b == other) && start.Equal(b.Start) {

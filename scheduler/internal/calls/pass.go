@@ -284,6 +284,8 @@ func (e *Engine) takeOff(ctx context.Context, b store.Booking) error {
 		return err
 	}
 	e.offCalendar(b.ID)
+	e.changes.Lock()
+	defer e.changes.Unlock()
 	return e.cfg.Store.Unmark(ctx, b.ID)
 }
 
