@@ -164,7 +164,7 @@ func Register(srv *mcp.Server, cfg Config) {
 	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingVisits]{Name: "tracking_visits", Description: DescribeTrackingVisits, Effect: mcp.Read, Handler: h.trackingVisits})
 	mcp.AddTool(srv, mcp.Tool[TrackingListArgs, TrackingCalls]{Name: "tracking_calls", Description: DescribeTrackingCalls, Effect: mcp.Read, Handler: h.trackingCalls})
 	mcp.AddTool(srv, mcp.Tool[UnknownCodesArgs, UnknownCodes]{Name: "unknown_codes", Description: DescribeUnknownCodes, Effect: mcp.Read, Handler: h.unknownCodes})
-	mcp.AddTool(srv, mcp.Tool[SendEmailArgs, PieceChange]{Name: "send_email", Description: DescribeSendEmail, Effect: mcp.Additive, Handler: h.sendEmail})
+	mcp.AddTool(srv, mcp.Tool[SendEmailArgs, PieceChange]{Name: "send_email", Description: DescribeSendEmail, Effect: mcp.Destructive, Handler: h.sendEmail})
 	mcp.AddTool(srv, mcp.Tool[UnsubscribedArgs, UnsubscribedList]{Name: "unsubscribed", Description: DescribeUnsubscribed, Effect: mcp.Read, Handler: h.unsubscribed})
 }
 

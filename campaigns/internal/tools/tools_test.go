@@ -276,7 +276,7 @@ func business(n int) map[string]any {
 
 // R-J8P5-UJGN R-F0LP-8C8W R-F1TL-M3ZL R-F31H-ZVQA R-F49E-DNGZ
 // R-SBKK-6M4G R-SCSG-KDV5 R-3BPU-NKEA R-SF89-BXCJ R-Q4KM-NRC6
-// R-J9X2-8B7C R-SIVY-H8KM R-JB4Y-M2Y1 R-3GLG-6ND2 R-ZSOM-BDZC
+// R-J9X2-8B7C R-SIVY-H8KM R-KHZ7-GMN3 R-3GLG-6ND2 R-ZSOM-BDZC
 // R-ZV4F-2XGQ R-NK52-4DWS
 func TestCatalogAndSchemas(t *testing.T) {
 	f := setup(t)
@@ -311,7 +311,7 @@ func TestCatalogAndSchemas(t *testing.T) {
 		if i < 2 || i > 13 && i != 18 && i != 19 && i != 23 {
 			want = mcp.Read
 		}
-		if i == 4 || i == 13 {
+		if i == 4 || i == 13 || i == 23 {
 			want = mcp.Destructive
 		}
 		if list[i].Effect() != want {

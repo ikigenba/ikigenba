@@ -43,13 +43,17 @@ func object(t *testing.T, members map[string]string) string {
 	return string(text)
 }
 
-// R-IRMK-HR2X R-ISUG-VITM R-IVA9-N2B0 R-AZ4B-L3PU
+// R-IQEO-3ZC8 R-IRMK-HR2X R-ISUG-VITM R-IVA9-N2B0 R-AZ4B-L3PU
 func TestDefaultsAndAcceptedSettings(t *testing.T) {
 	want := settings.Settings{DrainSeconds: 5, DefaultDestination: "https://michaelgreenly.dev/", LinkPrefix: "https://michaelgreenly.dev/c/?t=", GoogleAccount: "mike@michaelgreenly.dev", UnsubscribePage: "https://michaelgreenly.dev/unsubscribe/"}
 	// By position, so that a field out of place does not compile.
 	if want != (settings.Settings{int64(5), want.DefaultDestination, want.LinkPrefix, "", want.GoogleAccount, want.UnsubscribePage}) {
 		t.Fatal("fields out of order")
 	}
+	_ = struct{ Name, Value, Want string }(settings.Error{})
+	_ = struct {
+		read func(func(string) (string, bool)) (settings.Settings, error)
+	}{settings.Read}
 	for range 2 {
 		if settings.Defaults() != want {
 			t.Fatal("defaults differ")
@@ -136,7 +140,7 @@ func refusal(t *testing.T, key, v string) *settings.Error {
 	return e
 }
 
-// R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
+// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
 func TestAddresses(t *testing.T) {
 	for key, field := range map[string]func(*settings.Settings) *string{
 		"CAMPAIGNS_DEFAULT_DESTINATION": func(s *settings.Settings) *string { return &s.DefaultDestination },
@@ -159,7 +163,7 @@ func TestAddresses(t *testing.T) {
 	}
 }
 
-// R-IVA9-N2B0 R-IWI6-0U1P
+// R-IU2D-9AKB R-IVA9-N2B0 R-IWI6-0U1P
 func TestGoogleAccount(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_ACCOUNT"
 	got, err := settings.Read(func(k string) (string, bool) { return "owner@example.com", k == key })
@@ -175,7 +179,7 @@ func TestGoogleAccount(t *testing.T) {
 	}
 }
 
-// R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
+// R-IU2D-9AKB R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
 func TestGoogleKeyIsNeverQuoted(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_KEY"
 	members := googleKey(t)
@@ -187,8 +191,11 @@ func TestGoogleKeyIsNeverQuoted(t *testing.T) {
 		t.Fatalf("a whole key is not read verbatim: %v", err)
 	}
 	private := members["private_key"]
+	members["private_key"] = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("not a key")}))
+	unusable := object(t, members)
+	members["private_key"] = private
 	delete(members, "private_key_id")
-	for i, v := range []string{"not a key", "{}", " ", private, object(t, members), whole[:len(whole)-1], whole + whole} {
+	for i, v := range []string{"not a key", "{}", " ", private, unusable, object(t, members), whole[:len(whole)-1], whole + whole} {
 		if e := refusal(t, key, v); *e != (settings.Error{Name: key, Value: settings.Hidden, Want: settings.WantKey}) {
 			t.Fatalf("refusal %d names something else", i)
 		}

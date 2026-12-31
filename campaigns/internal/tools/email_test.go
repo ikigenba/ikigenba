@@ -186,13 +186,13 @@ func TestEmailShapes(t *testing.T) {
 	}
 }
 
-// R-JESN-RE64
+// R-KAI1-PFG6 R-JESN-RE64
 func TestSendEmailMarksThePiece(t *testing.T) {
 	f := setup(t)
 	f.start()
 	piece := f.emailPiece()
 	*f.at = fixtureTime().Add(time.Minute)
-	got := decode[PieceChange](t, f.ok("send_email", SendEmailArgs{piece.ID, " \t" + recipient + "\n", "chosen subject", "chosen body"}))
+	got := decode[PieceChange](t, f.ok("send_email", SendEmailArgs{piece.ID, " \t" + recipient + "\n", "chosen subject", "first chosen\n\nsecond chosen"}))
 	held := pieceRow(t, f, piece.ID).Piece
 	equal(t, got, PieceChange{expectedRecord(held), true})
 	equal(t, []string{got.Piece.State, got.Piece.How, got.Piece.DeliveredBy, got.Piece.DeliveredEmail, got.Piece.Delivered}, []string{store.StateDelivered, store.HowSystem, testCaller.UserID, testCaller.Email, "2026-02-03T03:06:06Z"})
@@ -215,7 +215,8 @@ func TestSendEmailMarksThePiece(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if text, e := io.ReadAll(part); e != nil || !strings.Contains(string(text), "chosen body") {
+	text, e := io.ReadAll(part)
+	if _, after, found := strings.Cut(string(text), "first chosen"); e != nil || !found || !strings.Contains(after, "second chosen") {
 		t.Fatalf("sent %q, %v", text, e)
 	}
 
@@ -228,7 +229,7 @@ func TestSendEmailMarksThePiece(t *testing.T) {
 	equal(t, changeTrail(f.log.Events()), changeTrail(expected.log.Events()))
 }
 
-// R-JDKR-DMFF
+// R-KAI1-PFG6 R-JDKR-DMFF
 func TestSendEmailWhenThePieceMovedMeanwhile(t *testing.T) {
 	f := setup(t)
 	f.start()
@@ -354,6 +355,7 @@ func (f *fixture) begin(ctx context.Context, args SendEmailArgs) <-chan outcome 
 	return done
 }
 
+// R-KAI1-PFG6
 func TestSendEmailAtOnceSendsOne(t *testing.T) {
 	const calls = 8
 	f := setup(t)
@@ -423,7 +425,7 @@ func beginHandler(t *testing.T, h handlers, id string) (waits <-chan struct{}, d
 	return waiting, ended
 }
 
-// R-SZJB-VZ3F
+// R-KAI1-PFG6 R-SZJB-VZ3F
 func TestSendEmailAtOnceWhenThePieceIsNotMarked(t *testing.T) {
 	t.Run("the piece cannot be marked", func(t *testing.T) { atOnceUnmarked(t, 0, true) })
 	t.Run("the answer is lost", func(t *testing.T) { atOnceUnmarked(t, http.StatusGatewayTimeout, false) })
@@ -477,6 +479,7 @@ func atOnceUnmarked(t *testing.T, status int, unmarkable bool) {
 	equal(t, len(mails), 1)
 }
 
+// R-KAI1-PFG6
 func TestSendEmailAtOnceAfterOneNotSent(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
@@ -503,6 +506,7 @@ func TestSendEmailAtOnceAfterOneNotSent(t *testing.T) {
 	}
 }
 
+// R-KAI1-PFG6
 func TestSendEmailAtOnceAfterTwoLostAnswers(t *testing.T) {
 	f := setup(t)
 	piece, other := f.emailPiece(), f.emailPiece()
@@ -528,6 +532,7 @@ func TestSendEmailAtOnceAfterTwoLostAnswers(t *testing.T) {
 	equal(t, asked, []string{email.AccessURL, email.SendURL, email.AccessURL, email.SendURL})
 }
 
+// R-KAI1-PFG6
 func TestSendEmailOutlivesItsCaller(t *testing.T) {
 	f := setup(t)
 	type served struct{ gone, done <-chan struct{} }

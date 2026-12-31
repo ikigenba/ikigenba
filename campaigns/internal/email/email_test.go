@@ -250,6 +250,7 @@ func (c *counted) answer(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: c, Request: r}, nil
 }
 
+// R-NMKU-VXE6
 func TestSendAsksForATokenAndSendsOnce(t *testing.T) {
 	t.Parallel()
 	g := working()
@@ -318,6 +319,7 @@ func TestSendAsksForATokenAndSendsOnce(t *testing.T) {
 	}
 }
 
+// R-NMKU-VXE6
 func TestSendFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
 	redirects := func(r *http.Request) (*http.Response, error) {
@@ -338,6 +340,7 @@ func TestSendFollowsNoRedirect(t *testing.T) {
 	}
 }
 
+// R-NMKU-VXE6
 func TestSendReadsLittleOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	const most = 64 << 10
@@ -369,7 +372,7 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.send.RoundTrip(r)
 }
 
-// R-JZIY-9HRX
+// R-NMKU-VXE6 R-JZIY-9HRX
 func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	t.Parallel()
 	statement := func(status int) func(*http.Request) (*http.Response, error) {
@@ -421,6 +424,18 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	}
 	for name, c := range cases {
 		only(t, name, sender(t, c.g).Send(t.Context(), email.Message{To: to}), c.want)
+		// Nothing is asked again, whatever the answer.
+		want := []string{email.AccessURL}
+		if strings.HasPrefix(name, "send ") {
+			want = append(want, email.SendURL)
+		}
+		var asked []string
+		for _, r := range c.g.asked {
+			asked = append(asked, r.url)
+		}
+		if !reflect.DeepEqual(asked, want) {
+			t.Errorf("%s: asked %v, want %v", name, asked, want)
+		}
 	}
 }
 

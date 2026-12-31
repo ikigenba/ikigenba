@@ -139,7 +139,7 @@ func TestConstants(t *testing.T) {
 	}
 }
 
-// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-W6KG-1CGK
+// R-VZ91-QQ0E R-W0GY-4HR3 R-W1OU-I9HS R-43RJ-GAG9 R-W44N-9SZ6 R-J7H9-GRPY R-W6KG-1CGK
 func TestEmbeddedTemplatesAndData(t *testing.T) {
 	t.Chdir(t.TempDir())
 	set, err := Load()
@@ -159,10 +159,11 @@ func TestEmbeddedTemplatesAndData(t *testing.T) {
 				landing := LandingData{b, []CampaignRow{}, p, p, p}
 				campaign := CampaignData{b, CampaignView{"id-chosen", "name-chosen", "", chs, "https://destination.example/", "", "user-chosen", "time-chosen", "text-chosen", 0, 0, 0}, []MaterialRow{}, []MemberRow{}, p, p, p}
 				if populated {
-					landing.Campaigns = []CampaignRow{{"id-chosen", "name-chosen", chs, "created-chosen", "shown-chosen", 3, 2, 1}}
+					landing.Campaigns = []CampaignRow{{"id-chosen", "name-chosen", chs, "created-chosen", "shown-chosen", 3, 2, 1}, {"id2", "name2", chs, "created2", "shown2", 0, 0, 0}}
 					campaign.Campaign.Description = "description-chosen"
 					campaign.Campaign.CreatedBy = "mgreenly+fake01@gmail.com"
 					campaign.Material = []MaterialRow{{"label-chosen", "path-chosen", "https://artifact.example/chosen"}, {"label2", "path2", ""}}
+					campaign.Members = []MemberRow{{Candidate: "candidate2", Rejected: true, RejectedUser: "user2", RejectedAt: "rejected2", RejectedAtText: "rejected-text2", Why: "why2"}}
 					for _, ch := range chs {
 						for _, state := range []string{"", store.StatePlanned, store.StateDelivered, store.StateDropped} {
 							for opens := range 3 {
