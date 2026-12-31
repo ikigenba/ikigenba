@@ -266,7 +266,6 @@ func TestRunRecordsEachChange(t *testing.T) {
 	r.assertRecorded(t, want, trail.TimesChanged, trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled)
 }
 
-// R-R1P2-YE1Y
 func TestRunRecordsEachEmail(t *testing.T) {
 	r := newRig(t)
 	var id string

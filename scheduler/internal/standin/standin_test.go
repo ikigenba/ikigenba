@@ -327,7 +327,6 @@ func TestFullCalendar(t *testing.T) {
 }
 
 func TestLinks(t *testing.T) {
-	// R-07N2-QBWU
 	r := newRig(t)
 	r.write("events/linked.json", "{"+hour+`,"hangoutLink":"`+standing+`"}`)
 	r.write("events/without.json", "{"+hour+"}")

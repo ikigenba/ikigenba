@@ -65,7 +65,6 @@ func aCancelledCall(w *world) store.Booking {
 }
 
 func TestAWaitingEmailIsTriedAgain(t *testing.T) {
-	// R-M33H-EAAE
 	for kind, cause := range causes {
 		for name, failure := range map[string]verdict{
 			"refuses it for what it is": {status: 400}, "fails": {status: 503}, "gives no answer": {lost: true},
@@ -240,7 +239,6 @@ func TestAWaitingEmailOfAnUnknownKind(t *testing.T) {
 }
 
 func TestOneReminderForEachStart(t *testing.T) {
-	// R-MAEV-OWQK
 	t.Run("a day before", func(t *testing.T) {
 		w := newWorld(t)
 		b := w.settled(thursday, "dana@example.com")
@@ -491,7 +489,6 @@ func (w *world) received(address string) []string {
 }
 
 func TestOneStartingEmailForEachStart(t *testing.T) {
-	// R-MBMS-2OH9
 	// brings checks that the call's email goes out within a minute after the
 	// moment before its start, once, and not before.
 	brings := func(w *world, b store.Booking) {
@@ -751,7 +748,6 @@ func TestWhatAStartingEmailMakesNeedless(t *testing.T) {
 }
 
 func TestTheMarkOfACallNotTold(t *testing.T) {
-	// R-MFAH-7ZPC
 	// Only the scheduled email or one with a new time, refused for what it is,
 	// sets the mark, also after it failed otherwise.
 	for kind, cause := range map[string]func(w *world, b store.Booking){

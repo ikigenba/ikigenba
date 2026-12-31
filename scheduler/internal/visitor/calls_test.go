@@ -282,7 +282,6 @@ func TestDetailsOfACorrectedHoldsHour(t *testing.T) {
 	}
 }
 
-// R-KUO0-JB9P
 func TestDetailsOfAnyOtherHour(t *testing.T) {
 	f := newFixture(t)
 	free1, free2 := january(4), january(5)

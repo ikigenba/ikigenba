@@ -241,7 +241,6 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 	last.holds(t, callStart, store.Scheduled)
 }
 
-// R-IOP2-E8QC
 func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
 	const callID, callLink = "0123456789abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz"
 	const holdID, holdLink = "ponmlkjihgfedcba9876543210", "zyxwvutsrqponmlkjihgfedcba"

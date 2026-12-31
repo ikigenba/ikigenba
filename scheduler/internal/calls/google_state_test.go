@@ -102,7 +102,7 @@ func TestGoogleRefusingTheCalendar(t *testing.T) {
 }
 
 func TestGoogleRefusingGmail(t *testing.T) {
-	// R-MSPD-FGUZ R-N00R-Q3B5
+	// R-N00R-Q3B5
 	const reason = "accessNotConfigured"
 	t.Run("before a pass has read the calendar", func(t *testing.T) {
 		w := newWorld(t)

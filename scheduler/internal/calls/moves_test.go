@@ -112,7 +112,6 @@ func TestAMoveIsFollowed(t *testing.T) {
 }
 
 func TestAMoveAnEarlierReleaseNoted(t *testing.T) {
-	// R-IOP2-E8QC
 	for name, before := range map[string]func(w *world, b store.Booking){
 		"before an upgrade": func(*world, store.Booking) {},
 		"after going back, this one having found another": func(w *world, b store.Booking) {
@@ -358,7 +357,6 @@ func TestAMoveToAStartGoneByOrTooLate(t *testing.T) {
 }
 
 func TestAMoveToTheStartOfAnotherCall(t *testing.T) {
-	// R-SU5M-DBMJ
 	to := hourAfter(5)
 	// Each has the other call leave the start, by the next pass at the latest.
 	leaves := map[string]func(w *world, other store.Booking){
@@ -495,7 +493,6 @@ func TestTheTrailOfAHoldThatGaveWay(t *testing.T) {
 }
 
 func TestTheEmailOfANewTime(t *testing.T) {
-	// R-Q3CG-JW1B
 	w, b := aCall(t)
 	w.google.move(b.ID, hourAfter(5))
 	w.pass()
@@ -517,7 +514,6 @@ func TestTheEmailOfANewTime(t *testing.T) {
 }
 
 func TestAFurtherMoveWhileTheEmailWaits(t *testing.T) {
-	// R-Q5S9-BFIP
 	w, b := aCall(t)
 	w.google.fail(opSend, 503)
 	for _, start := range []time.Time{hourAfter(5), hourAfter(6), hourAfter(7)} {
@@ -537,7 +533,6 @@ func TestAFurtherMoveWhileTheEmailWaits(t *testing.T) {
 }
 
 func TestAFurtherMoveWhileTheEmailIsOnItsWay(t *testing.T) {
-	// R-Q3CG-JW1B R-Q5S9-BFIP
 	// received returns the emails to b's address, in the order they were sent.
 	received := func(w *world, b store.Booking) []string {
 		return slices.DeleteFunc(w.google.messages(), func(m string) bool { return addressee(w.t, m) != b.Email })
