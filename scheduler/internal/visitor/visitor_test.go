@@ -365,7 +365,7 @@ func TestOrigins(t *testing.T) {
 	f.want(f.post(cancelPath, secret(b.Link), none), visitor.StateCancelled, ended(b))
 }
 
-// R-YQUF-UMQ2
+// R-A9KP-ON15
 func TestBodies(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 1 }).start()
 	start := january(4)
@@ -399,6 +399,7 @@ func TestBodies(t *testing.T) {
 			t.Errorf("%s: %.200s is answered %s, and %s %s", path, spelled(body), whole(got), spelled(like), whole(want))
 		}
 	}
+	members := []string{"time", "zone", "fix", "name", "email", "phone", "note", "tracking", "secret", "more"}
 	for path, body := range calls {
 		for member := range body {
 			absent := maps.Clone(body)
@@ -406,7 +407,12 @@ func TestBodies(t *testing.T) {
 			same(path, absent, body.with(member, ""))
 			same(path, body.with(member, nil), body.with(member, ""))
 		}
-		same(path, body.with("more", 5), body)
+		for _, member := range members {
+			// But for the hold's tracking, the call does not have these.
+			if _, ok := body[member]; !ok {
+				same(path, body.with(member, 5), body)
+			}
+		}
 		longest := body.with("more", "")
 		longest["more"] = strings.Repeat("x", visitor.MaxBody-len(spelled(longest)))
 		same(path, longest, body)
@@ -414,6 +420,11 @@ func TestBodies(t *testing.T) {
 	for _, path := range []string{confirmPath, cancelPath} {
 		for _, body := range []data{{}, {"secret": nil}} {
 			same(path, body, secret(""))
+		}
+		for _, member := range members {
+			if member != "secret" {
+				same(path, secret("").with(member, 5), secret(""))
+			}
 		}
 	}
 	for _, value := range []any{5, true, nil, []string{"x"}, data{"x": "y"}} {
@@ -483,40 +494,71 @@ func (f *fixture) got(w *httptest.ResponseRecorder, start time.Time, name string
 	return b
 }
 
+// R-Z1TJ-AKEB
 func TestHoldAnswers(t *testing.T) {
 	f := newFixture(t)
 	first, second, third := january(4), january(5), january(6)
-	f.open(first, second, third)
+	soon, late := at(2026, time.December, 29, 9), second.Add(time.Hour)
+	f.open(first, second, third, soon, late)
+	f.google.add("trip", late, late.Add(time.Hour)) // which is gone after the last pass
 	f.start()
+	f.google.rig(func(g *fakeGoogle) { delete(g.events, "trip") })
 	dana := f.got(f.asks(first, "Dana"), first, "Dana")
 	kim := f.hold(january(8), "Kim")
-	f.schedule(january(7), "Sam")
+	sam, gone := f.schedule(january(7), "Sam"), f.cancelled(late, "Ann")
 	f.google.add("dentist", third, third.Add(time.Hour)) // which the last pass did not see
+	f.google.add("lunch", kim.Start, kim.Start.Add(time.Hour))
 	records := f.records()
 	left := slots{"January 5": {free(second, denver)}, "January 6": {free(third, denver)}}
-	for _, start := range []time.Time{first, january(11)} {
-		f.want(f.asks(start, "Pat"), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, left))
+	for _, fix := range []string{"", kim.Fix, sam.Fix, gone.Fix} {
+		for _, start := range []time.Time{first, sam.Start, january(11), soon, kim.Start} {
+			f.want(f.post(holdPath, person(start, "Pat").with("fix", fix)), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, left))
+		}
+		f.want(f.post(holdPath, person(third, "Pat").with("fix", fix)), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, slots{"January 5": left["January 5"]}))
+		f.want(f.post(holdPath, person(second, "Sam").with("fix", fix)), visitor.StateAlreadyBooked, nil)
+		told := ""
+		if fix == kim.Fix { // the only one of a hold that stands
+			told = fix
+		}
+		f.want(f.post(holdPath, person(second, "Dana").with("fix", fix)), visitor.StateCheckEmail, data{"email": dana.Email, "fix": told})
 	}
-	delete(left, "January 6")
-	f.want(f.asks(third, "Pat"), visitor.StateCalendarTaken, calendar(denver, workdays, firstWeek, left))
-	f.want(f.asks(second, "Sam"), visitor.StateAlreadyBooked, nil)
-	f.want(f.asks(second, "Dana"), visitor.StateCheckEmail, data{"email": dana.Email, "fix": ""})
-	f.want(f.post(holdPath, person(second, "Dana").with("fix", kim.Fix)), visitor.StateCheckEmail, data{"email": dana.Email, "fix": kim.Fix})
 	f.unchanged(records, "requests with something in their way")
 	f.got(f.post(holdPath, person(second, "Lee").with("fix", kim.Fix)), second, "Lee")
+	f.got(f.post(holdPath, person(late, "Pat").with("fix", gone.Fix)), late, "Pat")
 }
 
+// R-YZDQ-J0WX R-Z1TJ-AKEB
 func TestACorrectionKeepsItsHourAfterMidnight(t *testing.T) {
 	f := newFixture(t)
-	f.setClock(at(2027, time.January, 2, 23))
+	midnight := at(2027, time.January, 3, 0)
+	f.setClock(midnight.Add(-time.Minute))
 	start, other := january(4), january(4).Add(time.Hour)
 	f.open(start, other)
 	f.start()
 	dana := f.got(f.asks(start, "Dana"), start, "Dana")
-	f.setClock(at(2027, time.January, 3, 0))
+	f.setClock(midnight) // and no pass has run since
+	for _, path := range []string{detailsPath, holdPath} {
+		f.want(f.post(path, person(other, "Dora").with("fix", dana.Fix)), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+	}
+	f.want(f.post(detailsPath, data{"time": when.ID(start), "fix": dana.Fix}), visitor.StateDetails, formOf(dana))
+	keep := func() *httptest.ResponseRecorder {
+		return f.post(holdPath, person(start, "Dora").with("fix", dana.Fix))
+	}
+	if _, err := f.store.Close(t.Context(), []time.Time{start}); err != nil {
+		t.Fatal(err)
+	}
+	f.want(keep(), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+	f.open(start)
+	dora := f.got(keep(), start, "Dora")
+
+	// Once a hold has ended its hour is as any other.
+	f.setClock(dora.HoldEnds)
 	f.pass()
-	f.want(f.post(holdPath, person(other, "Dora").with("fix", dana.Fix)), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
-	f.got(f.post(holdPath, person(start, "Dora").with("fix", dana.Fix)), start, "Dora")
+	for _, fix := range []string{dana.Fix, dora.Fix} {
+		for _, path := range []string{detailsPath, holdPath} {
+			f.want(f.post(path, person(start, "Dora").with("fix", fix)), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
+		}
+	}
 }
 
 // R-Z31F-OC50
@@ -670,6 +712,7 @@ func TestOneHourForAnAddress(t *testing.T) {
 	f.want(f.post(confirmPath, secret(b.Link)), visitor.StateScheduled, stands(b))
 	others()
 	f.want(f.post(cancelPath, secret(b.Link)), visitor.StateCancelled, ended(b))
+	f.pass() // which takes the event off, and until then the call has its hour
 	f.got(f.asks(first, "Dana"), first, "Dana")
 	f.setClock(noon.Add(store.HoldFor))
 	b = f.got(f.asks(first, "Dana"), first, "Dana")
@@ -682,7 +725,7 @@ func TestOneHourForAnAddress(t *testing.T) {
 	f.got(f.asks(january(7), "Dana"), january(7), "Dana")
 }
 
-// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP
+// R-1NYV-5EDH R-YUI4-ZXY5 R-Z49C-23VP R-Z1TJ-AKEB
 func TestRequestsPerHour(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.RequestsPerHour = 3 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)
@@ -697,12 +740,13 @@ func TestRequestsPerHour(t *testing.T) {
 			f.post(holdPath, body, from(here))
 		}
 	}
-	f.got(f.asks(first, "Dana", from(here)), first, "Dana")
+	dana := f.got(f.asks(first, "Dana", from(here)), first, "Dana")
 	later := noon.Add(20 * time.Minute)
 	f.setClock(later)
 	f.asks(first, "Sam", from(here))   // which is taken
 	f.asks(second, "Dana", from(here)) // who has a hold
 	many(second, "Kim")
+	f.want(f.post(holdPath, person(first, "Dana").with("fix", dana.Fix), from(here)), visitor.StateTooMany, nil)
 	f.got(f.asks(second, "Kim", from(there, here)), second, "Kim")
 	f.setClock(noon.Add(store.RequestWindow - time.Second))
 	many(third, "Lee")
@@ -738,7 +782,7 @@ func TestARequestPastTheDaysEmailsIsNotCounted(t *testing.T) {
 	f.got(f.asks(second, "Sam", from(here)), second, "Sam")
 }
 
-// R-IR6F-NGJD
+// R-IR6F-NGJD R-Z1TJ-AKEB
 func TestStandingHolds(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.MaxHolds = 2 }).start()
 	first, second, third, fourth := january(4), january(5), january(6), january(7)
@@ -762,7 +806,7 @@ func TestStandingHolds(t *testing.T) {
 	f.got(f.asks(fourth, "Pat"), fourth, "Pat")
 }
 
-// R-AEO6-L52I
+// R-AEO6-L52I R-Z1TJ-AKEB
 func TestEmailsPerDay(t *testing.T) {
 	f := newFixture(t, func(s *settings.Settings) { s.EmailsPerDay = 5 }).start()
 	first, second, third := january(4), january(5), january(6)
@@ -795,6 +839,9 @@ func TestEmailsPerDay(t *testing.T) {
 	dana := f.on(second)
 	sends(1, func() { f.want(f.asks(third, "Dana"), visitor.StateCheckEmail, data{"email": dana.Email, "fix": ""}) })
 	many("Kim", "Dana", "Sam")
+	sends(0, func() {
+		f.want(f.post(holdPath, person(second, "Dana").with("fix", dana.Fix)), visitor.StateTooMany, nil)
+	})
 
 	sends(2, func() { f.want(f.post(confirmPath, secret(dana.Link)), visitor.StateScheduled, stands(dana)) })
 	sends(2, func() {

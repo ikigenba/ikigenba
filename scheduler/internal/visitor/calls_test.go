@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/entry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
@@ -222,31 +223,62 @@ func TestTakenAnswer(t *testing.T) {
 	f.want(f.asks(first, "Dana"), visitor.StateCalendarFull, calendar(denver, workdays, nil, nil))
 }
 
+// R-YZDQ-J0WX
 func TestDetails(t *testing.T) {
 	f := newFixture(t)
-	open := january(4)
-	f.open(open)
+	open, soon, blocked := january(4), at(2026, time.December, 29, 9), january(5).Add(time.Hour)
+	f.open(open, soon, blocked)
+	f.google.add("dentist", january(5), blocked.Add(time.Hour)) // over the hold's own hour too
 	b, gone, called := f.hold(january(5), "Dana"), f.cancelled(january(6), "Kim"), f.schedule(january(8), "Sam")
 	details := func(start time.Time, fix string) *httptest.ResponseRecorder {
 		return f.post(detailsPath, data{"time": when.ID(start), "zone": denver, "fix": fix})
 	}
-	f.want(details(open, ""), visitor.StateWentWrong, nil) // no pass has ended
-	f.want(details(b.Start, b.Fix), visitor.StateWentWrong, nil)
+	wrong := func() {
+		t.Helper()
+		f.want(details(open, ""), visitor.StateWentWrong, nil)
+		f.want(details(b.Start, b.Fix), visitor.StateWentWrong, nil)
+	}
+	wrong() // no pass has ended
 	f.start()
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError, noAnswer} {
+		f.google.fail(status)
+		f.pass()
+		wrong()
+	}
+	f.google.fail(0)
+	f.pass()
+	f.setClock(noon.Add(calls.Fresh))
+	wrong() // no pass has ended lately
+	f.pass()
 
 	empty := form("", "", "", "", "")
 	month := calendar(denver, workdays, firstWeek, slots{"January 4": {free(open, denver)}, "January 6": {free(gone.Start, denver)}})
 	f.want(details(open, ""), visitor.StateDetails, empty)
 	f.want(details(open, b.Fix), visitor.StateDetails, formOf(b))
 	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
-	f.want(details(january(7), b.Fix), visitor.StateCalendarTaken, month)
+	for _, start := range []time.Time{january(7), soon, blocked, called.Start} {
+		f.want(details(start, ""), visitor.StateCalendarTaken, month)
+		f.want(details(start, b.Fix), visitor.StateCalendarTaken, month)
+	}
 	f.want(details(b.Start, ""), visitor.StateCalendarTaken, month)
 	f.want(details(b.Start, gone.Fix), visitor.StateCalendarTaken, month)
 	f.want(details(open, gone.Fix), visitor.StateDetails, empty)
 	f.want(details(open, called.Fix), visitor.StateDetails, empty)
+	f.want(details(gone.Start, gone.Fix), visitor.StateDetails, empty)
+	f.want(details(called.Start, called.Fix), visitor.StateCalendarTaken, month)
+	if _, err := f.store.Close(t.Context(), []time.Time{b.Start}); err != nil {
+		t.Fatal(err)
+	}
+	f.want(details(b.Start, b.Fix), visitor.StateDetails, formOf(b))
+	f.open(b.Start)
 	f.setClock(b.HoldEnds)
 	f.pass()
 	f.want(details(open, b.Fix), visitor.StateDetails, empty)
+	f.want(details(b.Start, b.Fix), visitor.StateCalendarTaken, month)
+	f.google.rig(func(g *fakeGoogle) { g.unmailed = true })
+	b = f.hold(january(7), "Lee") // whose email Gmail refuses
+	f.pass()
+	wrong()
 }
 
 // R-Q3QT-MMST
@@ -394,6 +426,7 @@ func TestCancel(t *testing.T) {
 			if got := f.booking(x.ID).State; got != store.Cancelled {
 				t.Errorf("the booking of %s is %s", x.Name, got)
 			}
+			f.pass() // which takes the event of a call off, if Google answers, and its mark
 			f.asIs(cancelPath, x, visitor.StateCancelled, ended(x))
 		}
 		f.asIs(cancelPath, taken, visitor.StateTimeTaken, ended(taken))
