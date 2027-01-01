@@ -167,9 +167,9 @@ func Run(ctx context.Context, p Process) int {
 	checker := checks.New(p.HTTP, s.DefaultDestination)
 	google := p.HTTP
 	if _, sandboxed := p.LookupEnv("IKIGENBA_SANDBOX"); sandboxed {
-		google = standin.Client(filepath.Join(p.Dir, "state", "sandbox-google"))
+		google = standin.Client(filepath.Join(p.Dir, "state", "sandbox-google"), s.GoogleTokenURL, s.GoogleSendURL)
 	}
-	sender := email.New(email.Config{HTTP: google, Key: s.GoogleKey, Account: s.GoogleAccount, Name: s.OwnerName, Page: s.UnsubscribePage, Now: p.Now})
+	sender := email.New(email.Config{HTTP: google, Key: s.GoogleKey, Account: s.GoogleAccount, Name: s.OwnerName, Page: s.UnsubscribePage, TokenURL: s.GoogleTokenURL, SendURL: s.GoogleSendURL, Scope: s.GoogleScope, Timeout: s.GoogleTimeout(), Now: p.Now})
 	w.Ready()
 	h := web.Handler(web.Config{Banner: p.Banner, MCP: p.MCP(w), ServicesPath: path, Store: st, Telemetry: w, Events: em, Candidates: cc, Artifacts: ac, Settings: s, Unknown: links.NewLimiter(p.Now), Pages: checker, Email: sender})
 	if socket, _ := p.LookupEnv("NOTIFY_SOCKET"); socket != "" {

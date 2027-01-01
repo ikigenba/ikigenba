@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ import (
 )
 
 // order is every setting in the order they are read.
-var order = []string{"DRAIN_SECONDS", "CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX", "CAMPAIGNS_GOOGLE_KEY", "CAMPAIGNS_GOOGLE_ACCOUNT", "CAMPAIGNS_OWNER_NAME", "CAMPAIGNS_UNSUBSCRIBE_PAGE"}
+var order = []string{"DRAIN_SECONDS", "CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX", "CAMPAIGNS_GOOGLE_KEY", "CAMPAIGNS_GOOGLE_ACCOUNT", "CAMPAIGNS_OWNER_NAME", "CAMPAIGNS_UNSUBSCRIBE_PAGE", "CAMPAIGNS_GOOGLE_TOKEN_URL", "CAMPAIGNS_GOOGLE_SEND_URL", "CAMPAIGNS_GOOGLE_SCOPE", "CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS"}
 
 // googleKey is the members of a key made for the test.
 func googleKey(t *testing.T) map[string]string {
@@ -71,40 +72,64 @@ func accepts(key, v string) bool {
 // pages is every setting that is a page's address.
 var pages = []string{"CAMPAIGNS_DEFAULT_DESTINATION", "CAMPAIGNS_LINK_PREFIX", "CAMPAIGNS_UNSUBSCRIBE_PAGE"}
 
-// R-5SZ2-9Z72
+// fields lists the fields of a struct type in order, each with its type.
+func fields(typ reflect.Type) []string {
+	var all []string
+	for i := range typ.NumField() {
+		all = append(all, typ.Field(i).Name+" "+typ.Field(i).Type.String())
+	}
+	return all
+}
+
+// R-OEPH-T266
 func TestShape(t *testing.T) {
-	// Each conversion and each assignment compiles only for the exact shape.
-	_ = struct {
-		DrainSeconds                                                                         int64
-		DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, OwnerName, UnsubscribePage string
-	}(settings.Settings{})
-	_ = struct{ Name, Value, Want string }(settings.Error{})
+	want := []string{
+		"DrainSeconds int64", "DefaultDestination string", "LinkPrefix string", "GoogleKey string", "GoogleAccount string", "OwnerName string", "UnsubscribePage string",
+		"GoogleTokenURL string", "GoogleSendURL string", "GoogleScope string", "GoogleTimeoutSeconds int64",
+	}
+	if got := fields(reflect.TypeFor[settings.Settings]()); !slices.Equal(got, want) {
+		t.Errorf("the fields of Settings are %q, want %q", got, want)
+	}
+	if got, want := fields(reflect.TypeFor[settings.Error]()), []string{"Name string", "Value string", "Want string"}; !slices.Equal(got, want) {
+		t.Errorf("the fields of Error are %q, want %q", got, want)
+	}
+	// Each assignment compiles only for the exact signature.
 	_ = struct {
 		defaults func() settings.Settings
 		read     func(func(string) (string, bool)) (settings.Settings, error)
 		text     func(*settings.Error) string
 		drain    func(settings.Settings) time.Duration
-	}{settings.Defaults, settings.Read, (*settings.Error).Error, settings.Settings.Drain}
+		timeout  func(settings.Settings) time.Duration
+	}{settings.Defaults, settings.Read, (*settings.Error).Error, settings.Settings.Drain, settings.Settings.GoogleTimeout}
+}
 
+// R-OEPH-T266
+func TestFieldsHoldTheirVariables(t *testing.T) {
+	const access, send, scope = "https://google.example.test/access", "https://google.example.test/send", "https://google.example.test/scope"
 	key := object(t, googleKey(t))
 	got, err := settings.Read(lookup(map[string]string{
-		"DRAIN_SECONDS":                 "7",
-		"CAMPAIGNS_DEFAULT_DESTINATION": "https://home.example.test/",
-		"CAMPAIGNS_LINK_PREFIX":         "https://link.example.test/",
-		"CAMPAIGNS_GOOGLE_KEY":          key,
-		"CAMPAIGNS_GOOGLE_ACCOUNT":      "owner@example.com",
-		"CAMPAIGNS_OWNER_NAME":          "Dana Example",
-		"CAMPAIGNS_UNSUBSCRIBE_PAGE":    "https://leave.example.test/",
+		"DRAIN_SECONDS":                    "7",
+		"CAMPAIGNS_DEFAULT_DESTINATION":    "https://home.example.test/",
+		"CAMPAIGNS_LINK_PREFIX":            "https://link.example.test/",
+		"CAMPAIGNS_GOOGLE_KEY":             key,
+		"CAMPAIGNS_GOOGLE_ACCOUNT":         "owner@example.com",
+		"CAMPAIGNS_OWNER_NAME":             "Dana Example",
+		"CAMPAIGNS_UNSUBSCRIBE_PAGE":       "https://leave.example.test/",
+		"CAMPAIGNS_GOOGLE_TOKEN_URL":       access,
+		"CAMPAIGNS_GOOGLE_SEND_URL":        send,
+		"CAMPAIGNS_GOOGLE_SCOPE":           scope,
+		"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS": "8",
 	}))
-	want := settings.Settings{DrainSeconds: 7, DefaultDestination: "https://home.example.test/", LinkPrefix: "https://link.example.test/", GoogleKey: key, GoogleAccount: "owner@example.com", OwnerName: "Dana Example", UnsubscribePage: "https://leave.example.test/"}
+	want := settings.Settings{DrainSeconds: 7, DefaultDestination: "https://home.example.test/", LinkPrefix: "https://link.example.test/", GoogleKey: key, GoogleAccount: "owner@example.com", OwnerName: "Dana Example", UnsubscribePage: "https://leave.example.test/", GoogleTokenURL: access, GoogleSendURL: send, GoogleScope: scope, GoogleTimeoutSeconds: 8}
 	if err != nil || got != want {
 		t.Fatalf("a field does not hold its variable's value: %v", err)
 	}
 }
 
-// R-5U6Y-NQXR
+// R-5U6Y-NQXR R-OJL3-C54Y
 func TestDefaults(t *testing.T) {
-	want := settings.Settings{DrainSeconds: 5, DefaultDestination: "https://michaelgreenly.dev/", LinkPrefix: "https://michaelgreenly.dev/c/?t=", GoogleKey: "", GoogleAccount: "mike@michaelgreenly.dev", OwnerName: "", UnsubscribePage: "https://michaelgreenly.dev/unsubscribe/"}
+	const access, send, scope = "https://oauth2.googleapis.com/token", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "https://www.googleapis.com/auth/gmail.send"
+	want := settings.Settings{DrainSeconds: 5, DefaultDestination: "https://michaelgreenly.dev/", LinkPrefix: "https://michaelgreenly.dev/c/?t=", GoogleKey: "", GoogleAccount: "mike@michaelgreenly.dev", OwnerName: "", UnsubscribePage: "https://michaelgreenly.dev/unsubscribe/", GoogleTokenURL: access, GoogleSendURL: send, GoogleScope: scope, GoogleTimeoutSeconds: 10}
 	for range 2 {
 		got := settings.Defaults()
 		if got != want {
@@ -113,7 +138,7 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
-// R-IRMK-HR2X
+// R-OFXE-6TWV
 func TestExplanations(t *testing.T) {
 	const seconds, address, key, account, hidden = settings.WantSeconds, settings.WantURL, settings.WantKey, settings.WantEmail, settings.Hidden
 	explained := map[string]bool{}
@@ -128,7 +153,7 @@ func TestExplanations(t *testing.T) {
 	}
 }
 
-// R-IVA9-N2B0
+// R-OH5A-KLNK
 func TestReadValues(t *testing.T) {
 	key := object(t, googleKey(t))
 	type fields = settings.Settings
@@ -149,6 +174,14 @@ func TestReadValues(t *testing.T) {
 		{"CAMPAIGNS_OWNER_NAME", " Zoë \"D\" <x>,\r\n\x00\xff ", func(s *fields) { s.OwnerName = " Zoë \"D\" <x>,\r\n\x00\xff " }},
 		{"CAMPAIGNS_OWNER_NAME", " ", func(s *fields) { s.OwnerName = " " }},
 		{"CAMPAIGNS_UNSUBSCRIBE_PAGE", "HTTPS://Example.test/Leave", func(s *fields) { s.UnsubscribePage = "HTTPS://Example.test/Leave" }},
+		{"CAMPAIGNS_GOOGLE_TOKEN_URL", "HTTPS://Example.test/Access", func(s *fields) { s.GoogleTokenURL = "HTTPS://Example.test/Access" }},
+		{"CAMPAIGNS_GOOGLE_SEND_URL", "HTTPS://Example.test/Send", func(s *fields) { s.GoogleSendURL = "HTTPS://Example.test/Send" }},
+		{"CAMPAIGNS_GOOGLE_SCOPE", "one two", func(s *fields) { s.GoogleScope = "one two" }},
+		{"CAMPAIGNS_GOOGLE_SCOPE", " é\r\n\x00\xff ", func(s *fields) { s.GoogleScope = " é\r\n\x00\xff " }},
+		{"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS", "42", func(s *fields) { s.GoogleTimeoutSeconds = 42 }},
+		{"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS", "9223372036854775807", func(s *fields) { s.GoogleTimeoutSeconds = math.MaxInt64 }},
+		{"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS", "9223372036854775808", func(s *fields) { s.GoogleTimeoutSeconds = math.MaxInt64 }},
+		{"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS", "999999999999999999999999999999999999", func(s *fields) { s.GoogleTimeoutSeconds = math.MaxInt64 }},
 	} {
 		want := settings.Defaults()
 		tc.set(&want)
@@ -170,7 +203,7 @@ func TestReadValues(t *testing.T) {
 	}
 }
 
-// R-IVA9-N2B0 R-AT0T-O90D
+// R-OH5A-KLNK R-AT0T-O90D
 func TestNothingSet(t *testing.T) {
 	for _, empty := range []bool{false, true} {
 		got, err := settings.Read(func(string) (string, bool) { return "", empty })
@@ -180,8 +213,8 @@ func TestNothingSet(t *testing.T) {
 	}
 }
 
-// R-AZ4B-L3PU
-func TestDrain(t *testing.T) {
+// R-AZ4B-L3PU R-OPOL-8ZUF
+func TestDurations(t *testing.T) {
 	const most = math.MaxInt64 / int64(time.Second)
 	for _, n := range []int64{0, 1, 5, most, most + 1, math.MaxInt64} {
 		want := time.Duration(math.MaxInt64)
@@ -189,7 +222,89 @@ func TestDrain(t *testing.T) {
 			want = time.Duration(n) * time.Second
 		}
 		if got := (settings.Settings{DrainSeconds: n}).Drain(); got != want {
-			t.Fatalf("%d: got %d, want %d", n, got, want)
+			t.Errorf("draining %d: got %d, want %d", n, got, want)
+		}
+		if got := (settings.Settings{GoogleTimeoutSeconds: n}).GoogleTimeout(); got != want {
+			t.Errorf("waiting %d for Google: got %d, want %d", n, got, want)
+		}
+	}
+}
+
+// sameVerdict requires that the setting accepts exactly what another does, each
+// value tried with true and with false, every other setting unset.
+func sameVerdict(t *testing.T, key, other string, values []string) {
+	t.Helper()
+	verdicts := map[bool]int{}
+	for _, v := range values {
+		for _, set := range []bool{true, false} {
+			verdict := func(key string) bool {
+				_, err := settings.Read(func(k string) (string, bool) {
+					if k == key {
+						return v, set
+					}
+					return "", false
+				})
+				return err == nil
+			}
+			got, want := verdict(key), verdict(other)
+			verdicts[want]++
+			if got != want {
+				t.Errorf("%s %q, %t: accepted %t, want %t", key, v, set, got, want)
+			}
+		}
+	}
+	if verdicts[true] == 0 || verdicts[false] == 0 {
+		t.Fatalf("only one verdict tried: %v", verdicts)
+	}
+}
+
+// R-OKSZ-PWVN
+func TestGoogleTimeoutIsSpelledAsTheDrain(t *testing.T) {
+	const key = "CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS"
+	values := []string{"", "1", "10", "9223372036854775808", "99999999999999999999999", "0", "00", "-1", "+5", "2.5", "10s", "1e9", "05", " 5", "5 ", "abc", "1_0", "0x1", "١"}
+	for b := range 0x100 {
+		values = append(values, string([]byte{byte(b)}), "1"+string([]byte{byte(b)}))
+	}
+	sameVerdict(t, key, "DRAIN_SECONDS", values)
+	for v, want := range map[string]bool{"10": true, "1": true, "0": false, "10s": false} {
+		if accepts(key, v) != want {
+			t.Errorf("%q: accepted %t", v, !want)
+		}
+	}
+}
+
+// R-ON8S-HGD1
+func TestGoogleAddressIsSpelledAsAPage(t *testing.T) {
+	values := []string{
+		"", "https://example.test/a", "http://localhost:8080/token", "HTTPS://example.test", "http://[::1]:8080/", "https://user@example.test/?a=b#c",
+		"oauth2.googleapis.com/token", "/token", "ftp://example.test/", "mailto:x@example.test", "//example.test/",
+		"https://", "https:///path", "https://:80/", "https:example.test/", "https://example.test/%zz", "https://example.test:port/", "https://[::1/",
+	}
+	for b := range 0x100 {
+		values = append(values, "https://example.test/"+string([]byte{byte(b)})+"a")
+	}
+	for _, key := range []string{"CAMPAIGNS_GOOGLE_TOKEN_URL", "CAMPAIGNS_GOOGLE_SEND_URL"} {
+		sameVerdict(t, key, "CAMPAIGNS_UNSUBSCRIBE_PAGE", values)
+		for v, want := range map[string]bool{"http://localhost:8080/token": true, "oauth2.googleapis.com/token": false, "https://": false} {
+			if accepts(key, v) != want {
+				t.Errorf("%s %q: accepted %t", key, v, !want)
+			}
+		}
+	}
+}
+
+// R-OOGO-V83Q
+func TestGoogleScopeIsNeverRefused(t *testing.T) {
+	for _, v := range []string{"", " ", "0", "bad", "https://example.test/scope", "one two", "\n", "é\x00\xff"} {
+		for _, set := range []bool{true, false} {
+			if _, err := settings.Read(func(k string) (string, bool) {
+				if k == "CAMPAIGNS_GOOGLE_SCOPE" {
+					return v, set
+				}
+				return "", false
+			}); err != nil {
+				t.Errorf("%q, %t: %v", v, set, err)
+			}
 		}
 	}
 }
@@ -348,7 +463,7 @@ func TestGoogleAccountIsWhatStoreAccepts(t *testing.T) {
 	}
 }
 
-// R-IWI6-0U1P R-AXWF-7BZ5
+// R-OID6-YDE9 R-AXWF-7BZ5
 func TestFirstRefusalIsNamed(t *testing.T) {
 	const bad = "ftp://example.test/"
 	for _, tc := range []struct {
@@ -371,29 +486,27 @@ func TestFirstRefusalIsNamed(t *testing.T) {
 	}
 }
 
-// R-AT0T-O90D R-IWI6-0U1P R-AXWF-7BZ5 R-IVA9-N2B0
+// R-AT0T-O90D R-OID6-YDE9 R-AXWF-7BZ5 R-OH5A-KLNK R-OFXE-6TWV
 func TestSecondsAndErrorOrder(t *testing.T) {
-	for _, v := range []string{"0", "00", "-1", "+5", "2.5", "5s", "1e9", "05", " 5", "5 ", "abc", "١", "1\n"} {
-		_, err := settings.Read(func(k string) (string, bool) {
-			if k == "DRAIN_SECONDS" {
-				return v, true
+	for key, field := range map[string]func(*settings.Settings) *int64{
+		"DRAIN_SECONDS":                    func(s *settings.Settings) *int64 { return &s.DrainSeconds },
+		"CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS": func(s *settings.Settings) *int64 { return &s.GoogleTimeoutSeconds },
+	} {
+		for _, v := range []string{"0", "00", "-1", "+5", "2.5", "5s", "1e9", "05", " 5", "5 ", "abc", "١", "1\n"} {
+			if e := refusal(t, key, v); e.Value != v || e.Want != settings.WantSeconds || e.Error() != key+" is '"+v+"', not "+settings.WantSeconds {
+				t.Fatalf("%s %q: %v", key, v, e)
 			}
-			return "invalid", true
-		})
-		var e *settings.Error
-		if !errors.As(err, &e) || e.Name != "DRAIN_SECONDS" || e.Value != v || e.Want != settings.WantSeconds || e.Error() != e.Name+" is '"+v+"', not "+settings.WantSeconds {
-			t.Fatalf("%q: %v", v, err)
 		}
-	}
-	for _, tc := range []struct {
-		value   string
-		seconds int64
-	}{{"1", 1}, {"5", 5}, {"9223372036854775807", math.MaxInt64}, {"9223372036854775808", math.MaxInt64}} {
-		got, err := settings.Read(func(k string) (string, bool) { return tc.value, k == "DRAIN_SECONDS" })
-		want := settings.Defaults()
-		want.DrainSeconds = tc.seconds
-		if err != nil || got != want {
-			t.Fatalf("%q: got %+v, want %+v: %v", tc.value, got, want, err)
+		for _, tc := range []struct {
+			value   string
+			seconds int64
+		}{{"1", 1}, {"5", 5}, {"9223372036854775807", math.MaxInt64}, {"9223372036854775808", math.MaxInt64}} {
+			got, err := settings.Read(func(k string) (string, bool) { return tc.value, k == key })
+			want := settings.Defaults()
+			*field(&want) = tc.seconds
+			if err != nil || got != want {
+				t.Fatalf("%s %q: got %+v, want %+v: %v", key, tc.value, got, want, err)
+			}
 		}
 	}
 }
@@ -414,12 +527,14 @@ func refusal(t *testing.T, key, v string) *settings.Error {
 	return e
 }
 
-// R-IVA9-N2B0 R-IWI6-0U1P R-AXWF-7BZ5
+// R-OH5A-KLNK R-OID6-YDE9 R-AXWF-7BZ5 R-OFXE-6TWV
 func TestAddresses(t *testing.T) {
 	for key, field := range map[string]func(*settings.Settings) *string{
 		"CAMPAIGNS_DEFAULT_DESTINATION": func(s *settings.Settings) *string { return &s.DefaultDestination },
 		"CAMPAIGNS_LINK_PREFIX":         func(s *settings.Settings) *string { return &s.LinkPrefix },
 		"CAMPAIGNS_UNSUBSCRIBE_PAGE":    func(s *settings.Settings) *string { return &s.UnsubscribePage },
+		"CAMPAIGNS_GOOGLE_TOKEN_URL":    func(s *settings.Settings) *string { return &s.GoogleTokenURL },
+		"CAMPAIGNS_GOOGLE_SEND_URL":     func(s *settings.Settings) *string { return &s.GoogleSendURL },
 	} {
 		for _, v := range []string{"https://michaelgreenly.dev/c/?t=", "https://example.test/t/", "http://localhost:8080/", "HTTPS://example.test"} {
 			got, err := settings.Read(func(k string) (string, bool) { return v, k == key })
@@ -437,7 +552,7 @@ func TestAddresses(t *testing.T) {
 	}
 }
 
-// R-IVA9-N2B0 R-IWI6-0U1P
+// R-OH5A-KLNK R-OID6-YDE9 R-OFXE-6TWV
 func TestGoogleAccount(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_ACCOUNT"
 	got, err := settings.Read(func(k string) (string, bool) { return "owner@example.com", k == key })
@@ -453,7 +568,7 @@ func TestGoogleAccount(t *testing.T) {
 	}
 }
 
-// R-IRMK-HR2X R-IVA9-N2B0 R-IWI6-0U1P
+// R-OFXE-6TWV R-OH5A-KLNK R-OID6-YDE9
 func TestGoogleKeyIsNeverQuoted(t *testing.T) {
 	const key = "CAMPAIGNS_GOOGLE_KEY"
 	members := googleKey(t)

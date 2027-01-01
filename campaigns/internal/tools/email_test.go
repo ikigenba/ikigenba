@@ -31,7 +31,11 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/trail"
 )
 
-const recipient = "mgreenly+one@gmail.com"
+const (
+	recipient    = "mgreenly+one@gmail.com"
+	googleAccess = "https://google.example.com/access"
+	googleSend   = "https://google.example.com/send"
+)
 
 // googleKey is one key for every test, since making one is slow.
 var googleKey = sync.OnceValue(func() string {
@@ -60,7 +64,7 @@ type google struct {
 }
 
 func (g *google) sender() *email.Sender {
-	return email.New(email.Config{HTTP: &http.Client{Transport: g}, Key: googleKey(), Account: "owner@example.com", Page: homepage + "unsubscribe/", Now: fixtureTime})
+	return email.New(email.Config{HTTP: &http.Client{Transport: g}, Key: googleKey(), Account: "owner@example.com", Page: homepage + "unsubscribe/", TokenURL: googleAccess, SendURL: googleSend, Timeout: time.Minute, Now: fixtureTime})
 }
 
 func (g *google) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -86,7 +90,7 @@ func (g *google) record(r *http.Request) (int, func(), error) {
 	defer g.mu.Unlock()
 	g.asked = append(g.asked, r.URL.String())
 	status, during := g.token, (func())(nil)
-	if r.URL.String() == email.SendURL {
+	if r.URL.String() == googleSend {
 		status, during = g.send, g.during
 		var sent struct{ Raw string }
 		if e = json.Unmarshal(body, &sent); e != nil {
@@ -198,7 +202,7 @@ func TestSendEmailMarksThePiece(t *testing.T) {
 	equal(t, []string{got.Piece.State, got.Piece.How, got.Piece.DeliveredBy, got.Piece.DeliveredEmail, got.Piece.Delivered}, []string{store.StateDelivered, store.HowSystem, testCaller.UserID, testCaller.Email, "2026-02-03T03:06:06Z"})
 
 	asked, mails := f.google.take()
-	equal(t, asked, []string{email.AccessURL, email.SendURL})
+	equal(t, asked, []string{googleAccess, googleSend})
 	message, e := mail.ReadMessage(bytes.NewReader(mails[0]))
 	if e != nil {
 		t.Fatal(e)
@@ -529,7 +533,7 @@ func TestSendEmailAtOnceAfterTwoLostAnswers(t *testing.T) {
 		}
 	}
 	asked, _ := f.google.take()
-	equal(t, asked, []string{email.AccessURL, email.SendURL, email.AccessURL, email.SendURL})
+	equal(t, asked, []string{googleAccess, googleSend, googleAccess, googleSend})
 }
 
 // served is a call the server has taken: gone closes when its caller leaves, done when it ends.

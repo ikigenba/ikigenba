@@ -19,18 +19,7 @@ import (
 	"time"
 )
 
-const (
-	// AccessURL is where a token is asked for.
-	AccessURL = "https://oauth2.googleapis.com/token"
-	// SendURL is where an email is handed over.
-	SendURL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
-	// Scope can send mail and read none.
-	Scope = "https://www.googleapis.com/auth/gmail.send"
-	// Timeout is the longest one request takes, its answer included.
-	Timeout = 10 * time.Second
-
-	maxAnswer = 64 << 10
-)
+const maxAnswer = 64 << 10
 
 // What became of an email that is not known to be sent.
 var (
@@ -44,12 +33,14 @@ var (
 	ErrMaybeSent = errors.New("email: the email may have been sent")
 )
 
-// Config supplies the sender's dependencies. Without HTTP or a valid Key every
-// send fails.
+// Config supplies the sender's dependencies. A token for Scope is asked from
+// TokenURL and an email handed to SendURL, each request taking at most Timeout,
+// its answer included. Without HTTP or a valid Key every send fails.
 type Config struct {
-	HTTP                     *http.Client
-	Key, Account, Name, Page string
-	Now                      func() time.Time
+	HTTP                                               *http.Client
+	Key, Account, Name, Page, TokenURL, SendURL, Scope string
+	Timeout                                            time.Duration
+	Now                                                func() time.Time
 }
 
 // Message is one email as an agent gave it.
@@ -85,14 +76,14 @@ func (s *Sender) Send(ctx context.Context, m Message) error {
 
 // token asks for a token by Google's flow for a service account.
 func (s *Sender) token(ctx context.Context, k key, now time.Time) (string, error) {
-	statement, err := k.statement(s.cfg.Account, now)
+	statement, err := k.statement(s.cfg, now)
 	if err != nil {
 		return "", fmt.Errorf("token: statement not signed: %w", ErrUnavailable)
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {statement}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, AccessURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("token: request not built: %w", ErrUnavailable)
 	}
@@ -128,14 +119,14 @@ func (s *Sender) post(ctx context.Context, token string, message []byte) error {
 	if err != nil {
 		return fmt.Errorf("send: request not built: %w", ErrUnavailable)
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 	var asked, got atomic.Bool
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { asked.Store(true) },
 		GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
 	})
-	req, err := http.NewRequestWithContext(traced, http.MethodPost, SendURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(traced, http.MethodPost, s.cfg.SendURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("send: request not built: %w", ErrUnavailable)
 	}

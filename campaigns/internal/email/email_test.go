@@ -42,6 +42,9 @@ const (
 	keyID       = "key-one"
 	bearer      = "bearer-of-the-test"
 	pageURL     = "https://michaelgreenly.dev/unsubscribe/"
+	accessURL   = "https://google.example.com/access"
+	sendURL     = "https://google.example.com/send"
+	scope       = "https://google.example.com/scope"
 	to          = "mgreenly+one@gmail.com"
 )
 
@@ -105,7 +108,7 @@ func (g *google) RoundTrip(r *http.Request) (*http.Response, error) {
 		seen.left = time.Until(deadline)
 	}
 	g.asked = append(g.asked, seen)
-	if r.URL.String() == email.AccessURL {
+	if r.URL.String() == accessURL {
 		return g.token(r)
 	}
 	return g.send(r)
@@ -131,6 +134,7 @@ func config(t *testing.T, transport http.RoundTripper) email.Config {
 	t.Helper()
 	return email.Config{
 		HTTP: &http.Client{Transport: transport}, Key: keyText(t), Account: account, Page: pageURL,
+		TokenURL: accessURL, SendURL: sendURL, Scope: scope, Timeout: time.Minute,
 		Now: func() time.Time { return now },
 	}
 }
@@ -160,19 +164,50 @@ func sent(t *testing.T, g *google) []byte {
 	return message
 }
 
-func TestExports(t *testing.T) {
+// fields lists the fields of a struct type in order, each with its type.
+func fields(typ reflect.Type) []string {
+	var all []string
+	for i := range typ.NumField() {
+		all = append(all, typ.Field(i).Name+" "+typ.Field(i).Type.String())
+	}
+	return all
+}
+
+// R-B199-HHUZ
+func TestConfigFields(t *testing.T) {
 	t.Parallel()
-	_ = struct {
-		HTTP                     *http.Client
-		Key, Account, Name, Page string
-		Now                      func() time.Time
-	}(email.Config{})
-	_ = struct{ To, Subject, Body string }(email.Message{})
+	want := []string{
+		"HTTP *http.Client", "Key string", "Account string", "Name string", "Page string", "TokenURL string", "SendURL string", "Scope string",
+		"Timeout time.Duration", "Now func() time.Time",
+	}
+	if got := fields(reflect.TypeFor[email.Config]()); !reflect.DeepEqual(got, want) {
+		t.Errorf("the fields are %q, want %q", got, want)
+	}
+}
+
+// R-B2H5-V9LO
+func TestMessageFields(t *testing.T) {
+	t.Parallel()
+	want := []string{"To string", "Subject string", "Body string"}
+	if got := fields(reflect.TypeFor[email.Message]()); !reflect.DeepEqual(got, want) {
+		t.Errorf("the fields are %q, want %q", got, want)
+	}
+}
+
+// R-B3P2-91CD
+func TestFunctions(t *testing.T) {
+	t.Parallel()
+	// Each assignment compiles only for the exact signature.
 	_ = struct {
 		build func(email.Config) *email.Sender
 		send  func(*email.Sender, context.Context, email.Message) error
 		valid func(string) bool
 	}{email.New, (*email.Sender).Send, email.ValidKey}
+}
+
+// R-B4WY-MT32
+func TestErrorsAreDistinct(t *testing.T) {
+	t.Parallel()
 	kinds := kinds()
 	for i, a := range kinds {
 		for j, b := range kinds {
@@ -180,18 +215,6 @@ func TestExports(t *testing.T) {
 				t.Errorf("errors %d and %d are nil or not distinct", i, j)
 			}
 		}
-	}
-	const (
-		accessURL = email.AccessURL
-		sendURL   = email.SendURL
-		scope     = email.Scope
-
-		timeout time.Duration = email.Timeout
-	)
-	if accessURL != "https://oauth2.googleapis.com/token" ||
-		sendURL != "https://gmail.googleapis.com/gmail/v1/users/me/messages/send" ||
-		scope != "https://www.googleapis.com/auth/gmail.send" || timeout != 10*time.Second {
-		t.Error("a constant differs")
 	}
 }
 
@@ -281,7 +304,7 @@ func tokenForm(t *testing.T, cfg email.Config, g *google) url.Values {
 	if err := email.New(cfg).Send(t.Context(), email.Message{To: to, Subject: "s", Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(g.asked) == 0 || g.asked[0].url != email.AccessURL {
+	if len(g.asked) == 0 || g.asked[0].url != accessURL {
 		t.Fatalf("asked %v, want a token first", g.urls())
 	}
 	form, err := url.ParseQuery(string(g.asked[0].body))
@@ -350,7 +373,7 @@ func times() []time.Time {
 	}
 }
 
-// R-6CHG-EB26
+// R-B64V-0KTR
 func TestTokenIsAskedWithAForm(t *testing.T) {
 	t.Parallel()
 	g := working()
@@ -392,11 +415,17 @@ func TestStatementIssuer(t *testing.T) {
 	}
 }
 
-// R-6G55-JMA9
+// R-B7CR-ECKG
 func TestStatementAudience(t *testing.T) {
 	t.Parallel()
-	if got := member[string](t, stated(t, now).claims, "aud"); got != email.AccessURL {
-		t.Errorf("aud is %q, want %q", got, email.AccessURL)
+	// The second is asked for as the first, and still stated as given.
+	for _, address := range []string{accessURL, "HTTPS" + strings.TrimPrefix(accessURL, "https")} {
+		g := working()
+		cfg := config(t, g)
+		cfg.TokenURL = address
+		if got := member[string](t, parseStatement(t, tokenForm(t, cfg, g).Get("assertion")).claims, "aud"); got != address {
+			t.Errorf("aud is %q, want %q", got, address)
+		}
 	}
 }
 
@@ -439,15 +468,15 @@ func TestStatementSubject(t *testing.T) {
 	}
 }
 
-// R-6L0R-2P91
+// R-B9SK-5W1U
 func TestStatementScope(t *testing.T) {
 	t.Parallel()
-	if got := member[string](t, stated(t, now).claims, "scope"); got != email.Scope {
-		t.Errorf("scope is %q, want %q", got, email.Scope)
+	if got := member[string](t, stated(t, now).claims, "scope"); got != scope {
+		t.Errorf("scope is %q, want %q", got, scope)
 	}
 }
 
-// R-6M8N-GGZQ
+// R-BB0G-JNSJ
 func TestSendBearsTheToken(t *testing.T) {
 	t.Parallel()
 	for _, token := range []string{bearer, "another-token"} {
@@ -457,7 +486,7 @@ func TestSendBearsTheToken(t *testing.T) {
 		}
 		posts := 0
 		for _, r := range g.asked {
-			if r.url != email.SendURL {
+			if r.url != sendURL {
 				continue
 			}
 			posts++
@@ -511,10 +540,10 @@ func TestSendSucceedsOn200(t *testing.T) {
 	}
 }
 
-// R-6PWC-LS7T
+// R-BC8C-XFJ8
 func TestSendMakesTwoRequests(t *testing.T) {
 	t.Parallel()
-	both := []string{email.AccessURL, email.SendURL}
+	both := []string{accessURL, sendURL}
 	for name, c := range map[string]struct {
 		g    *google
 		want []string
@@ -549,8 +578,8 @@ func TestSendFollowsNoRedirect(t *testing.T) {
 			g    *google
 			want string // the last address asked, which answered the redirect
 		}{
-			"token": {&google{token: redirects, send: answers(http.StatusOK, "{}")}, email.AccessURL},
-			"send":  {&google{token: granted(), send: redirects}, email.SendURL},
+			"token": {&google{token: redirects, send: answers(http.StatusOK, "{}")}, accessURL},
+			"send":  {&google{token: granted(), send: redirects}, sendURL},
 		} {
 			_ = sender(t, c.g).Send(t.Context(), email.Message{To: to})
 			if got := c.g.urls(); len(got) == 0 || got[len(got)-1] != c.want {
@@ -560,22 +589,26 @@ func TestSendFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// R-6SC5-DBP7
+// R-BDG9-B79X
 func TestSendGivesEachRequestATimeout(t *testing.T) {
 	t.Parallel()
 	patient, cancel := context.WithTimeout(t.Context(), time.Hour)
 	defer cancel()
 	for name, ctx := range map[string]context.Context{"no deadline": t.Context(), "a later deadline": patient} {
-		g := working()
-		if err := sender(t, g).Send(ctx, email.Message{To: to}); err != nil {
-			t.Fatal(err)
-		}
-		if len(g.asked) != 2 {
-			t.Fatalf("Google was asked %d times, want 2", len(g.asked))
-		}
-		for _, r := range g.asked {
-			if r.left <= 0 || r.left > email.Timeout {
-				t.Errorf("%s: %s has %v left", name, r.url, r.left)
+		for _, timeout := range []time.Duration{5 * time.Second, time.Minute} {
+			g := working()
+			cfg := config(t, g)
+			cfg.Timeout = timeout
+			if err := email.New(cfg).Send(ctx, email.Message{To: to}); err != nil {
+				t.Fatal(err)
+			}
+			if len(g.asked) != 2 {
+				t.Fatalf("Google was asked %d times, want 2", len(g.asked))
+			}
+			for _, r := range g.asked {
+				if r.left <= 0 || r.left > timeout {
+					t.Errorf("%s: %s has %v left of %v", name, r.url, r.left, timeout)
+				}
 			}
 		}
 	}
@@ -603,7 +636,7 @@ func TestSendReadsLittleOfAnAnswer(t *testing.T) {
 type wire struct{ send http.RoundTripper }
 
 func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.String() == email.AccessURL {
+	if r.URL.String() == accessURL {
 		return granted()(r)
 	}
 	return w.send.RoundTrip(r)
@@ -662,9 +695,9 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 	for name, c := range cases {
 		only(t, name, sender(t, c.g).Send(t.Context(), email.Message{To: to}), c.want)
 		// Nothing is asked again, whatever the answer.
-		want := []string{email.AccessURL}
+		want := []string{accessURL}
 		if strings.HasPrefix(name, "send ") {
-			want = append(want, email.SendURL)
+			want = append(want, sendURL)
 		}
 		if asked := c.g.urls(); !reflect.DeepEqual(asked, want) {
 			t.Errorf("%s: asked %v, want %v", name, asked, want)
@@ -676,7 +709,8 @@ func TestSendSaysWhatBecameOfTheEmail(t *testing.T) {
 func TestSendWithoutAKeyOrAClient(t *testing.T) {
 	t.Parallel()
 	g := working()
-	cfg := email.Config{HTTP: &http.Client{Transport: g}, Key: "{}", Account: account, Page: pageURL, Now: func() time.Time { return now }}
+	cfg := config(t, g)
+	cfg.Key = "{}"
 	only(t, "no key", email.New(cfg).Send(t.Context(), email.Message{To: to}), email.ErrDenied)
 	if len(g.asked) != 0 {
 		t.Error("Google was asked without a key")

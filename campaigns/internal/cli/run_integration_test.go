@@ -32,7 +32,6 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/version"
 	"github.com/ikigenba/ikigenba/campaigns"
 	"github.com/ikigenba/ikigenba/campaigns/internal/cli"
-	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 	"github.com/ikigenba/ikigenba/campaigns/internal/links"
 	"github.com/ikigenba/ikigenba/campaigns/internal/pages"
 	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
@@ -251,7 +250,8 @@ func (s *integrationSite) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	page := "page"
-	if r.URL.String() == email.AccessURL {
+	// Only Google is posted to, and it reads the token's answer alone.
+	if r.Method == http.MethodPost {
 		page = `{"access_token":"` + integrationAccess + `"}`
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(page)), Request: r}, nil
@@ -506,7 +506,7 @@ func (r *integrationRun) stop() int {
 }
 func (r *integrationRun) assertKeys() {
 	r.t.Helper()
-	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, "CAMPAIGNS_GOOGLE_KEY": true, "CAMPAIGNS_GOOGLE_ACCOUNT": true, "CAMPAIGNS_OWNER_NAME": true, "CAMPAIGNS_UNSUBSCRIBE_PAGE": true, "IKIGENBA_SANDBOX": true, "IKIGENBA_SERVICES": true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
+	allowed := map[string]bool{"DRAIN_SECONDS": true, "CAMPAIGNS_DEFAULT_DESTINATION": true, "CAMPAIGNS_LINK_PREFIX": true, "CAMPAIGNS_GOOGLE_KEY": true, "CAMPAIGNS_GOOGLE_ACCOUNT": true, "CAMPAIGNS_OWNER_NAME": true, "CAMPAIGNS_UNSUBSCRIBE_PAGE": true, "CAMPAIGNS_GOOGLE_TOKEN_URL": true, "CAMPAIGNS_GOOGLE_SEND_URL": true, "CAMPAIGNS_GOOGLE_SCOPE": true, "CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS": true, "IKIGENBA_SANDBOX": true, "IKIGENBA_SERVICES": true, "LISTEN_PID": true, "LISTEN_FDS": true, "NOTIFY_SOCKET": true}
 	for _, k := range r.keys {
 		if !allowed[k] {
 			r.t.Errorf("unexpected environment read %q", k)
@@ -893,7 +893,7 @@ func integrationToken(t *testing.T, link string) string {
 	return token
 }
 
-// R-UVV6-UNGN R-5RR5-W7GD R-NIX5-QM63 R-WVT9-F47M R-JH8G-IXNI R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
+// R-UVV6-UNGN R-IK36-S65L R-NIX5-QM63 R-WVT9-F47M R-JH8G-IXNI R-2PRN-RP1S R-7E52-18ZK R-X0OU-Y76E R-X1WR-BYX3 R-D84Y-WVV9 R-D9CV-ANLY R-7FCY-F0Q9 R-7GKU-SSGY R-7HSR-6K7N R-YEOQ-MSKV R-Q4PI-PC2I
 func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 	candidatesFake, artifactsFake := newIntegrationFake(t, false), newIntegrationFake(t, true)
 	markers := []string{}
@@ -1202,7 +1202,7 @@ func TestRunIntegrationAllToolsPrivacyAndTrail(t *testing.T) {
 		t.Fatal("sibling fakes not exercised")
 	}
 	integrationTree(t, r.dir)
-	set := map[string]bool{"POST " + email.AccessURL: false, "POST " + email.SendURL: false}
+	set := map[string]bool{"POST " + settings.Defaults().GoogleTokenURL: false, "POST " + settings.Defaults().GoogleSendURL: false}
 	for _, page := range []string{destination, trackingPage, otherPage, brokenPage, integrationHome} {
 		set["GET "+page] = false
 	}

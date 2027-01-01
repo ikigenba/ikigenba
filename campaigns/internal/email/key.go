@@ -65,8 +65,8 @@ func word(raw json.RawMessage) string {
 	return s
 }
 
-// statement is the signed claim to act for account.
-func (k key) statement(account string, now time.Time) (string, error) {
+// statement is the signed claim to act for the account cfg names.
+func (k key) statement(cfg Config, now time.Time) (string, error) {
 	issued := now.Add(-skew)
 	header, err := part64(struct {
 		Algorithm string `json:"alg"`
@@ -83,7 +83,7 @@ func (k key) statement(account string, now time.Time) (string, error) {
 		Audience string `json:"aud"`
 		Issued   int64  `json:"iat"`
 		Expires  int64  `json:"exp"`
-	}{k.email, account, Scope, AccessURL, issued.Unix(), issued.Add(lifetime).Unix()})
+	}{k.email, cfg.Account, cfg.Scope, cfg.TokenURL, issued.Unix(), issued.Add(lifetime).Unix()})
 	if err != nil {
 		return "", err
 	}

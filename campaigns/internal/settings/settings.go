@@ -11,7 +11,7 @@ import (
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
-// WantSeconds describes accepted drain values.
+// WantSeconds describes accepted numbers of seconds.
 const WantSeconds string = "a positive whole number of seconds"
 
 // WantURL describes accepted address values.
@@ -28,8 +28,9 @@ const Hidden = "[secret]"
 
 // Settings holds the service's startup configuration.
 type Settings struct {
-	DrainSeconds                                                                         int64
-	DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, OwnerName, UnsubscribePage string
+	DrainSeconds                                                                                                                     int64
+	DefaultDestination, LinkPrefix, GoogleKey, GoogleAccount, OwnerName, UnsubscribePage, GoogleTokenURL, GoogleSendURL, GoogleScope string
+	GoogleTimeoutSeconds                                                                                                             int64
 }
 
 // Error identifies the first invalid setting.
@@ -39,27 +40,14 @@ func (e *Error) Error() string { return e.Name + " is '" + e.Value + "', not " +
 
 // Defaults returns the settings used when variables are absent or empty.
 func Defaults() Settings {
-	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t=", "", "mike@michaelgreenly.dev", "", "https://michaelgreenly.dev/unsubscribe/"}
+	return Settings{5, "https://michaelgreenly.dev/", "https://michaelgreenly.dev/c/?t=", "", "mike@michaelgreenly.dev", "", "https://michaelgreenly.dev/unsubscribe/", "https://oauth2.googleapis.com/token", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "https://www.googleapis.com/auth/gmail.send", 10}
 }
 
 // Read validates settings in their declared order.
 func Read(lookup func(key string) (string, bool)) (Settings, error) {
 	s := Defaults()
-	if v, ok := lookup("DRAIN_SECONDS"); ok && v != "" {
-		valid := v[0] >= '1' && v[0] <= '9'
-		for _, b := range []byte(v) {
-			if b < '0' || b > '9' {
-				valid = false
-			}
-		}
-		if !valid {
-			return Settings{}, &Error{"DRAIN_SECONDS", v, WantSeconds}
-		}
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			n = math.MaxInt64
-		}
-		s.DrainSeconds = n
+	if err := readSeconds(lookup, "DRAIN_SECONDS", &s.DrainSeconds); err != nil {
+		return Settings{}, err
 	}
 	for _, item := range []struct {
 		name  string
@@ -71,8 +59,11 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		{"CAMPAIGNS_LINK_PREFIX", &s.LinkPrefix, validURL, WantURL},
 		{"CAMPAIGNS_GOOGLE_KEY", &s.GoogleKey, email.ValidKey, WantKey},
 		{"CAMPAIGNS_GOOGLE_ACCOUNT", &s.GoogleAccount, store.ValidAddress, WantEmail},
-		{"CAMPAIGNS_OWNER_NAME", &s.OwnerName, anyName, ""},
+		{"CAMPAIGNS_OWNER_NAME", &s.OwnerName, anything, ""},
 		{"CAMPAIGNS_UNSUBSCRIBE_PAGE", &s.UnsubscribePage, validURL, WantURL},
+		{"CAMPAIGNS_GOOGLE_TOKEN_URL", &s.GoogleTokenURL, validURL, WantURL},
+		{"CAMPAIGNS_GOOGLE_SEND_URL", &s.GoogleSendURL, validURL, WantURL},
+		{"CAMPAIGNS_GOOGLE_SCOPE", &s.GoogleScope, anything, ""},
 	} {
 		v, ok := lookup(item.name)
 		if !ok || v == "" {
@@ -86,11 +77,38 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 		}
 		*item.field = v
 	}
+	if err := readSeconds(lookup, "CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS", &s.GoogleTimeoutSeconds); err != nil {
+		return Settings{}, err
+	}
 	return s, nil
 }
 
-// anyName accepts every value: the owner's name is never refused.
-func anyName(string) bool { return true }
+// readSeconds sets field to the seconds name gives, and leaves it when name is
+// unset or empty.
+func readSeconds(lookup func(key string) (string, bool), name string, field *int64) error {
+	v, ok := lookup(name)
+	if !ok || v == "" {
+		return nil
+	}
+	valid := v[0] != '0'
+	for _, b := range []byte(v) {
+		if b < '0' || b > '9' {
+			valid = false
+		}
+	}
+	if !valid {
+		return &Error{name, v, WantSeconds}
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		n = math.MaxInt64
+	}
+	*field = n
+	return nil
+}
+
+// anything accepts every value: the owner's name and the scope are never refused.
+func anything(string) bool { return true }
 
 func validURL(v string) bool {
 	for _, b := range []byte(v) {
@@ -102,10 +120,16 @@ func validURL(v string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
-// Drain converts seconds to a saturating duration.
-func (s Settings) Drain() time.Duration {
-	if s.DrainSeconds > math.MaxInt64/int64(time.Second) {
+// Drain is how long a stopping server waits for its requests.
+func (s Settings) Drain() time.Duration { return duration(s.DrainSeconds) }
+
+// GoogleTimeout is the longest one request to Google takes.
+func (s Settings) GoogleTimeout() time.Duration { return duration(s.GoogleTimeoutSeconds) }
+
+// duration converts seconds to a saturating duration.
+func duration(seconds int64) time.Duration {
+	if seconds > math.MaxInt64/int64(time.Second) {
 		return time.Duration(math.MaxInt64)
 	}
-	return time.Duration(s.DrainSeconds) * time.Second
+	return time.Duration(seconds) * time.Second
 }

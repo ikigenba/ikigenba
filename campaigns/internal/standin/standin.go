@@ -15,21 +15,30 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"github.com/ikigenba/ikigenba/campaigns/internal/email"
 )
 
 var mailForm = regexp.MustCompile(`^([0-9]{6})\.eml$`)
 
-// Client returns a client whose every request is answered from here, each email
-// kept under dir.
-func Client(dir string) *http.Client {
-	return &http.Client{Transport: &transport{mails: filepath.Join(dir, "mails")}}
+// Client returns a client whose every request is answered from here: one to
+// tokenURL with a token, one to sendURL by keeping its email under dir, and any
+// other with a 404.
+func Client(dir, tokenURL, sendURL string) *http.Client {
+	return &http.Client{Transport: &transport{mails: filepath.Join(dir, "mails"), access: requested(tokenURL), send: requested(sendURL)}}
+}
+
+// requested is address as a request to it spells it, which may differ from how
+// it was given.
+func requested(address string) string {
+	r, err := http.NewRequest(http.MethodPost, address, nil)
+	if err != nil {
+		return address
+	}
+	return r.URL.String()
 }
 
 type transport struct {
-	mails string
-	mu    sync.Mutex // held while a message takes its number
+	mails, access, send string
+	mu                  sync.Mutex // held while a message takes its number
 }
 
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -41,9 +50,9 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	status, body := http.StatusNotFound, "{}"
 	switch r.URL.String() {
-	case email.AccessURL:
+	case t.access:
 		status, body = http.StatusOK, `{"access_token":"stand-in","expires_in":3600,"token_type":"Bearer"}`
-	case email.SendURL:
+	case t.send:
 		status = t.take(r.Body)
 	}
 	return &http.Response{

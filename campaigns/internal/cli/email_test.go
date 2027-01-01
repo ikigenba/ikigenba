@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/mail"
 	"net/url"
 	"os"
@@ -24,7 +25,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/campaigns/internal/cli"
-	"github.com/ikigenba/ikigenba/campaigns/internal/email"
+	"github.com/ikigenba/ikigenba/campaigns/internal/settings"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/tools"
 )
@@ -212,10 +213,26 @@ func TestRunSendsEmailThroughHTTP(t *testing.T) {
 	if kept := folder(t, mails); len(kept) != 1 || kept["000001.eml"] != "earlier" {
 		t.Errorf("the stand-in's folder holds %v", kept)
 	}
-	if asked := r.site.requests(); len(asked) != 2 || asked[0] != "POST "+email.AccessURL || asked[1] != "POST "+email.SendURL {
-		t.Fatalf("asked %v", asked)
+	google := settings.Defaults()
+	if asked, want := r.site.requests(), []string{"POST " + google.GoogleTokenURL, "POST " + google.GoogleSendURL}; !slices.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
 	}
-	form, err := url.ParseQuery(r.site.posted(email.AccessURL)[0])
+	if claimed := postedClaims(t, r.site, google.GoogleTokenURL); claimed.Iss != "campaigns@project.example.com" || claimed.Sub != integrationAccount {
+		t.Errorf("claimed %+v", claimed)
+	}
+	checkMessage(t, postedMessage(t, r.site))
+}
+
+type claims struct{ Iss, Sub, Scope string }
+
+// postedClaims is what the one statement posted to address claims.
+func postedClaims(t *testing.T, site *integrationSite, address string) claims {
+	t.Helper()
+	posted := site.posted(address)
+	if len(posted) != 1 {
+		t.Fatalf("%d statements were posted", len(posted))
+	}
+	form, err := url.ParseQuery(posted[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,21 +240,97 @@ func TestRunSendsEmailThroughHTTP(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("statement of %d parts", len(parts))
 	}
-	claims, err := base64.RawURLEncoding.DecodeString(parts[1])
+	text, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var claimed struct{ Iss, Sub string }
-	if err = json.Unmarshal(claims, &claimed); err != nil || claimed.Iss != "campaigns@project.example.com" || claimed.Sub != integrationAccount {
-		t.Errorf("claimed %+v %v", claimed, err)
+	var claimed claims
+	if err = json.Unmarshal(text, &claimed); err != nil {
+		t.Fatal(err)
 	}
-	checkMessage(t, postedMessage(t, r.site))
+	return claimed
 }
 
-// postedMessage is the one message the site was asked to send.
+// R-BH3Y-GII0 R-BIBU-UA8P R-BJJR-81ZE R-3XDC-3636
+func TestRunAsksGoogleAsTheSettingsSay(t *testing.T) {
+	const access, send = "https://google.example.com/access", "https://google.example.com/send"
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want settings.Settings
+	}{
+		"unset": {nil, settings.Defaults()},
+		"set": {map[string]string{
+			"CAMPAIGNS_GOOGLE_TOKEN_URL": access, "CAMPAIGNS_GOOGLE_SEND_URL": send,
+			"CAMPAIGNS_GOOGLE_SCOPE": "chosen scope", "CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS": "3600",
+		}, settings.Settings{GoogleTokenURL: access, GoogleSendURL: send, GoogleScope: "chosen scope", GoogleTimeoutSeconds: 3600}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			piece := seedEmailPiece(t, dir)
+			type request struct {
+				handed, deadline time.Time
+				limited          bool
+			}
+			handed := make(chan request, 2)
+			site := &integrationSite{answer: func(r *http.Request) (int, error) {
+				deadline, limited := r.Context().Deadline()
+				handed <- request{time.Now(), deadline, limited}
+				return http.StatusOK, nil
+			}}
+			r := startIntegration(t, integrationOptions{dir: dir, site: site, env: emailEnv(tc.env)})
+			called := time.Now()
+			r.call("send_email", emailTo(piece), nil)
+			if code := r.stop(); code != cli.ExitSuccess {
+				t.Fatal(code)
+			}
+			if asked, want := site.requests(), []string{"POST " + tc.want.GoogleTokenURL, "POST " + tc.want.GoogleSendURL}; !slices.Equal(asked, want) {
+				t.Fatalf("asked %v, want %v", asked, want)
+			}
+			if got := postedClaims(t, site, tc.want.GoogleTokenURL).Scope; got != tc.want.GoogleScope {
+				t.Errorf("scope %q, want %q", got, tc.want.GoogleScope)
+			}
+			d := tc.want.GoogleTimeout()
+			for range 2 {
+				if q := <-handed; !q.limited || q.deadline.Sub(q.handed) > d || q.deadline.Sub(called) < d {
+					t.Errorf("a request has %v left, %v after the call, want %v", q.deadline.Sub(q.handed), q.deadline.Sub(called), d)
+				}
+			}
+		})
+	}
+}
+
+// R-3ZT4-UPKK
+func TestRunInASandboxKeepsAnEmailWhateverGooglesAddresses(t *testing.T) {
+	for name, addresses := range map[string][2]string{
+		"plain":      {"https://google.example.com/access", "https://google.example.com/send"},
+		"in capital": {"HTTPS://Google.example.com/access", "HTTPS://Google.example.com/send"},
+		"empty port": {"https://google.example.com:/access", "https://google.example.com:/send"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			piece := seedEmailPiece(t, dir)
+			r := startIntegration(t, integrationOptions{dir: dir, env: emailEnv(map[string]string{"IKIGENBA_SANDBOX": "1", "CAMPAIGNS_GOOGLE_TOKEN_URL": addresses[0], "CAMPAIGNS_GOOGLE_SEND_URL": addresses[1]})})
+			var sent tools.PieceChange
+			r.call("send_email", emailTo(piece), &sent)
+			if !sent.Changed {
+				t.Errorf("sent %+v", sent)
+			}
+			if code := r.stop(); code != cli.ExitSuccess {
+				t.Fatal(code)
+			}
+			kept := folder(t, filepath.Join(dir, "state", "sandbox-google", "mails"))
+			if len(kept) != 1 {
+				t.Fatalf("kept %v", kept)
+			}
+			checkMessage(t, kept["000001.eml"])
+		})
+	}
+}
+
+// postedMessage is the one message the site was asked to send, at the default address.
 func postedMessage(t *testing.T, site *integrationSite) string {
 	t.Helper()
-	posted := site.posted(email.SendURL)
+	posted := site.posted(settings.Defaults().GoogleSendURL)
 	if len(posted) != 1 {
 		t.Fatalf("%d messages were posted", len(posted))
 	}

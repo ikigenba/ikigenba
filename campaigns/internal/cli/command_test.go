@@ -60,7 +60,7 @@ func inert(t *testing.T, args []string) (cli.Process, *writes, *writes) {
 	return p, out, errout
 }
 
-// R-UYAZ-M6Y1 R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY R-5RR5-W7GD
+// R-UYAZ-M6Y1 R-AEE1-3041 R-UXIC-W9FW R-UYQ9-A16L R-UZY5-NSXA R-V3LU-T45D R-965H-1PD4 R-97DD-FH3T R-98L9-T8UI R-8YU2-R2WY R-IK36-S65L
 func TestCommands(t *testing.T) {
 	if cli.ExitSuccess != 0 || cli.ExitServerFailed != 1 || cli.ExitUsage != 2 {
 		t.Fatal("exit codes")
@@ -139,7 +139,7 @@ func TestManifestAndFragment(t *testing.T) {
 	}
 }
 
-// R-V61N-KNMR R-V79J-YFDG R-9B12-KSBW R-9C8Y-YK2L R-5RR5-W7GD
+// R-V61N-KNMR R-V79J-YFDG R-9B12-KSBW R-9C8Y-YK2L R-IK36-S65L
 func TestDatabaseStatus(t *testing.T) {
 	for _, mode := range []string{"empty", "database", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestDatabaseStatus(t *testing.T) {
 	}
 }
 
-// R-B0C7-YVGJ R-QAT0-M6RZ R-QD8T-DQ9D R-QFHC-RSKN R-IWI6-0U1P
+// R-B0C7-YVGJ R-QAT0-M6RZ R-QD8T-DQ9D R-QFHC-RSKN R-OID6-YDE9
 func TestStartFailures(t *testing.T) {
 	for _, mode := range []string{"setting", "key", "absent", "multiple", "database"} {
 		t.Run(mode, func(t *testing.T) {
