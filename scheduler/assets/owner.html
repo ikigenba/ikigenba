@@ -1,24 +1,36 @@
 {{/* The owner's screen: every hour he can open over the coming weeks, what
-     each one holds, and the details of one person at a time. Shown only to
-     the owner; anybody else signed in gets not-owner. All times are in the
-     owner's zone.
+     each one holds, and the details of one person at a time, where he moves a
+     call, changes its length or cancels it. Shown only to the owner; anybody
+     else signed in gets not-owner. All times are in the owner's zone.
 
      Each week's hours are one plain form posted to .TimesURL. Its buttons
-     carry the hour: an empty hour's button sends open=<.ID>, an open or
-     blocked one's sends close=<.ID>. Each week has the id week-<.ID>, so the
-     answer can bring him back to the week he was in. A person's name is a
-     link to this same screen with their details showing, and lands on them:
-     they take the focus, so that a screen reader reads on from there. The
-     only other form is the one that cancels a call; it has no field.
+     carry the hour: an empty hour's button sends open=<.ID>, an open one's
+     sends close=<.ID>. Each week has the id week-<.ID>, so the answer can
+     bring him back to the week he was in. A person's name is a link to this
+     same screen with their details showing, and lands on them, at the id
+     details: they take the focus, so that a screen reader reads on from there.
+     The details have three forms more: one moves the call and sends
+     date=<2026-12-28> and hour=<a .Value of .MoveHours>, one changes its
+     length and sends minutes=<a .Value of .Lengths>, and one cancels it and
+     has no field.
+
+     What became of something he pressed shows once, as an Outcome: on the
+     details when they are showing, which the answer leads to at the id details,
+     and otherwise at the top of the screen, at the id outcome.
 
      Data:
      .Owner (layout.html; only .Name is used).
      .Zone (string, the owner's zone as a person says it, "Central Time").
      .TimesURL (string, where opening and closing post).
-     .Google (string, how Google is answering the scheduler, one of
-     "unknown", before it has been asked; "working"; "refusing", which
-     somebody has to look into; and "unavailable", which may pass by itself. In
-     every state but "working" visitors can't schedule).
+     .Calendar and .Gmail (strings, how the scheduler's last contact with each
+     went, one of "unknown", before there was any; "working"; "refusing",
+     which somebody has to look into; and "unavailable", which may pass by
+     itself). Showing this screen reads his calendar, so .Calendar is how that
+     reading went: in every state but "working" the calendar couldn't be read,
+     the screen shows the scheduler's own record alone, and every .Busy is
+     false.
+     .Outcome (optional: an Outcome, below, for hours he wanted to open, or for
+     a call whose details aren't showing; nil when there is none).
      .Weeks (a slice, in order), each with:
        .ID (string, the week's Monday, "2026-12-28");
        .Days (a slice, the days of the week he can open, in order, Monday to
@@ -28,33 +40,78 @@
        (string, "9 AM") and .Cells (a slice, one for each of .Days, in the
        same order);
        .Selected (optional: the one call whose details are showing, on the
-       week that holds it, and nil on every other week).
+       first week that shows it, and nil on every other week).
      A cell has .State (string, one of the words below), .ID (string, the
-     hour as the forms send it), .When (a When, layout.html), and for held
-     and scheduled .Name (string, the person's), .URL (string, this screen
-     with their details showing) and .Selected (bool, true when they are), and
-     for scheduled .NotSent (bool, true when an email with the call's time and
-     link, email-scheduled or email-moved, could not be sent to the person,
-     and neither has another with them since: one of those two again,
-     email-reminder or email-starting).
+     hour as the forms send it), .When (a When, layout.html, of that one hour,
+     however long a call on it is), .Busy (bool, true when his Google Calendar
+     has something there besides the scheduler's own event for the call on it;
+     false for "none"), and for held and scheduled .Name (string, the
+     person's), .URL (string, this screen with their details showing) and
+     .Selected (bool, true when they are), and for scheduled .NotSent (bool,
+     true when an email with the call's time and link, email-scheduled or
+     email-moved, was refused or given up on, and the person has been sent
+     neither since, nor email-reminder or email-starting).
+     Every hour a call takes, even in part, has a cell of its own with the same
+     .Name and .URL.
      .State is:
        "none"       nothing opened, and it cannot be: the hour has passed or
                     is further ahead than times can be opened;
-       "empty"      nothing opened;
-       "open"       opened, and a visitor can book it;
+       "empty"      nothing opened; with .Busy, opening it would be refused;
+       "open"       opened, and a visitor can book it, .Busy or not;
        "soon"       opened, but its day is too soon for a visitor to book it;
        "held"       held while somebody confirms;
-       "scheduled"  a call is scheduled;
-       "blocked"    opened, but taken away by his Google Calendar.
+       "scheduled"  a call is scheduled.
      .Selected on a week has .Name (string), .FirstName (string, the name's
-     first word), .When (a When), .Email (string), .Phone (string, as they
-     typed it; empty when they gave none), .PhoneDial (string, the same as it
-     is dialled, digits and at most a leading "+"), .Note (string, empty when
-     they gave none), .Until (optional: an Until, layout.html, when the time
-     is only held; nil when the call is scheduled), .NotSent (bool, as the
-     cell's; false while the time is only held) and .CancelURL (string, where
-     cancelling posts; empty when it cannot be cancelled here, which is while
-     it is only held and once it has started). */}}
+     first word), .When (a When, of the whole call), .Email (string), .Phone
+     (string, as they typed it; empty when they gave none), .PhoneDial (string,
+     the same as it is dialled, digits and at most a leading "+"), .Note
+     (string, empty when they gave none), .Until (optional: an Until,
+     layout.html, when the time is only held; nil when the call is scheduled),
+     .NotSent (bool, as the cell's; false while the time is only held),
+     .Outcome (optional: an Outcome of moving this call or changing its length;
+     nil when there is none), and:
+       .MoveURL, .LengthURL and .CancelURL (strings, where the three forms
+       post; each empty when it cannot be done here, which is while the time is
+       only held and once the call has started);
+       .MoveDate (string, the date of the call's start, "2026-12-28") and
+       .MoveFirst (string, today's date, the same way, the first he can pick);
+       .MoveHours (a slice, the 24 whole hours of a day, in order), each with
+       .Value (string, as the form sends it), .Hour (string, "9 AM") and
+       .Selected (bool, true for the hour the call starts in);
+       .Lengths (a slice, every length a call can have, 30 minutes to 24 hours
+       in half hours, in order), each with .Value (int, the length in minutes,
+       as the form sends it), .Hours (int, 0 to 24), .Minutes (int, 0 or 30,
+       the minutes beyond those hours) and .Selected (bool, true for the
+       call's length).
+     These are used only when the form's own URL isn't empty.
+
+     An Outcome has .Action (string, "open", "move" or "length") and .Result
+     (string, one of the words below). For "open" it has .Hours too (a slice of
+     Whens, in order: the hours that were not opened; any others were). For
+     "move" and "length" it has .Name (string, the person's), .When (a When:
+     with "done" the whole call as it now is; with "busy" and "taken" the whole
+     time the call would have had; not used with the others) and .Hidden (bool,
+     true when this screen has no hour of the call, which its days, hours and
+     weeks may leave out; used only with "done").
+     .Result is:
+       "done"     moved, or the length changed; never for "open", since the
+                  hours then show it;
+       "busy"     his Google Calendar has something there; for "open" also when
+                  a call or a hold is there;
+       "taken"    another call or a hold is there; never for "open";
+       "begun"    the call has begun; never for "open";
+       "gone"     the call is no longer scheduled; never for "open";
+       "past"     what he picked is not an hour still to come; only for "move";
+       "unread"   Google gave no answer to the reading of his calendar, or
+                  refused it, so nothing changed;
+       "refused"  Google did not take the change, so nothing changed; never
+                  for "open";
+       "unsure"   Google's answer to the change was lost: it counts as not
+                  made, but his calendar may show it; never for "open".
+
+     owner-cell: a cell. owner-hour: the words for a cell's hour; a cell.
+     owner-details: a week's .Selected. owner-outcome: an Outcome. owner-length:
+     the words for a length; one of .Lengths. */}}
 {{define "owner"}}<!doctype html>
 <html lang="en">
 <head>
@@ -69,14 +126,22 @@
 </header>
 <main>
 <div class="wrap">
-{{if eq .Google "refusing"}}<div class="notice" role="alert">
-<p><strong>Google is refusing the scheduler.</strong> Visitors can't schedule until this is fixed. Ask your agent to look into it.</p>
+{{with .Outcome}}<div class="outcome" id="outcome" tabindex="-1">
+{{template "owner-outcome" .}}</div>
+{{end}}{{if eq .Calendar "refusing"}}<div class="notice" role="alert">
+<p><strong>Google Calendar is refusing the scheduler.</strong> This screen can't show what else is on your calendar. You can't open an hour, move a call or change its length, and visitors can't confirm, until this is fixed. Ask your agent to look into it.</p>
 </div>
-{{else if eq .Google "unavailable"}}<div class="notice" role="alert">
-<p><strong>Google isn't answering the scheduler.</strong> Visitors can't schedule until it does.</p>
+{{else if ne .Calendar "working"}}<div class="notice" role="alert">
+<p><strong>Google Calendar couldn't be read.</strong> This screen can't show what else is on your calendar. You can't open an hour, move a call or change its length, and visitors can't confirm, until Google answers.</p>
+</div>
+{{end}}{{if eq .Gmail "refusing"}}<div class="notice" role="alert">
+<p><strong>Gmail refused the scheduler's last email.</strong> Visitors may not be able to confirm until this is fixed. Ask your agent to look into it.</p>
+</div>
+{{else if eq .Gmail "unavailable"}}<div class="notice" role="alert">
+<p><strong>Gmail didn't answer the scheduler's last email.</strong> Emails may be late until it does.</p>
 </div>
 {{end}}<h1>Video calls</h1>
-<p class="lede">Click an empty hour to open it, or an open hour to close it. Click a person's name to see their details. All times are in {{.Zone}}.</p>
+<p class="lede">Click an empty hour to open it, or an open hour to close it. Click a person's name to see their details, move the call, change its length or cancel it. Busy means something else is on your Google Calendar. All times are in {{.Zone}}.</p>
 {{range .Weeks}}<div class="owner-week" id="week-{{.ID}}">
 <form class="calendar" method="post" action="{{$.TimesURL}}">
 <table>
@@ -92,22 +157,50 @@
 </body>
 </html>
 {{end}}
-{{define "owner-cell"}}{{if eq .State "empty"}}<button class="hour-cell empty" type="submit" name="open" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, empty. Open it."></button>
-{{- else if eq .State "open"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open. Close it."><b>Open</b></button>
-{{- else if eq .State "soon"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open, but too soon to book. Close it."><b>Open</b><span>Too soon<i> to book</i></span></button>
-{{- else if eq .State "blocked"}}<button class="hour-cell blocked" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, blocked by Google Calendar. Close it."><b>Blocked</b><span class="why">Google Calendar</span></button>
-{{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, held"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held</span></a>
-{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled{{if .NotSent}}, email not sent{{end}}"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>{{if .NotSent}}Unsent<i> email</i>{{else}}Scheduled{{end}}</span></a>
+{{define "owner-cell"}}{{if eq .State "empty"}}<button class="hour-cell empty{{if .Busy}} busy{{end}}" type="submit" name="open" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, {{if .Busy}}busy on Google Calendar{{else}}empty{{end}}. Open it.">{{if .Busy}}<span>Busy</span>{{end}}</button>
+{{- else if eq .State "open"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open{{if .Busy}}, but busy on Google Calendar{{end}}. Close it."><b>Open</b>{{if .Busy}}<span>Busy</span>{{end}}</button>
+{{- else if eq .State "soon"}}<button class="hour-cell open" type="submit" name="close" value="{{.ID}}" aria-label="{{template "owner-hour" .}}, open, but too soon to book{{if .Busy}} and busy on Google Calendar{{end}}. Close it."><b>Open</b><span>Too soon{{if .Busy}}, busy{{else}}<i> to book</i>{{end}}</span></button>
+{{- else if eq .State "held"}}<a class="hour-cell held" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, held{{if .Busy}}, but busy on Google Calendar{{end}}"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>Held{{if .Busy}}, busy{{end}}</span></a>
+{{- else if eq .State "scheduled"}}<a class="hour-cell scheduled" href="{{.URL}}#details" aria-label="{{template "owner-hour" .}}, {{.Name}}, scheduled{{if .NotSent}}, email not sent{{end}}{{if .Busy}}, but busy on Google Calendar{{end}}"{{if .Selected}} aria-current="true"{{end}}><b>{{.Name}}</b><span>{{if .NotSent}}Unsent<i> email</i>{{else}}Scheduled{{end}}{{if .Busy}}, busy{{end}}</span></a>
 {{- end}}{{end}}
 {{define "owner-hour"}}{{.When.Date}}, {{.When.Time}}{{end}}
 {{define "owner-details"}}<section class="details" id="details" tabindex="-1" aria-labelledby="details-name">
-<h2 id="details-name">{{.Name}}</h2>
+{{with .Outcome}}{{template "owner-outcome" .}}{{end}}<h2 id="details-name">{{.Name}}</h2>
 <p>{{.When.Date}}<br>{{.When.Time}}</p>
 {{with .Until}}<p><strong>This video call isn't confirmed yet.</strong> The time is held for {{$.FirstName}} until {{.Time}} {{template "today" .}}.</p>
 {{end}}{{if .NotSent}}<p><strong>An email to {{.FirstName}} about this video call couldn't be sent.</strong> It had the time and the link to join, so please {{if .Phone}}call or {{end}}write to {{.FirstName}}.</p>
 {{end}}<p><a href="mailto:{{.Email}}">{{.Email}}</a>{{if .Phone}}<br><a href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}</p>
 {{if .Note}}<p class="note">“{{.Note}}”</p>
-{{end}}{{if .CancelURL}}<form method="post" action="{{.CancelURL}}"><button class="btn btn-secondary" type="submit">Cancel this video call</button></form>
+{{end}}{{if .MoveURL}}<form class="change" method="post" action="{{.MoveURL}}">
+<div class="field"><label for="move-date">Date</label><input id="move-date" type="date" name="date" value="{{.MoveDate}}" min="{{.MoveFirst}}" required></div>
+<div class="field"><label for="move-hour">Hour</label><select id="move-hour" name="hour">{{range .MoveHours}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Hour}}</option>{{end}}</select></div>
+<button class="btn btn-secondary" type="submit">Move this video call</button>
+</form>
+<p class="after">{{.FirstName}} will get an email with the new time.</p>
+{{end}}{{if .LengthURL}}<form class="change" method="post" action="{{.LengthURL}}">
+<div class="field"><label for="length">Length</label><select id="length" name="minutes">{{range .Lengths}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{template "owner-length" .}}</option>{{end}}</select></div>
+<button class="btn btn-secondary" type="submit">Change its length</button>
+</form>
+<p class="after">{{.FirstName}} won't get an email about it.</p>
+{{end}}{{if .CancelURL}}<form class="change" method="post" action="{{.CancelURL}}"><button class="btn btn-secondary" type="submit">Cancel this video call</button></form>
 <p class="after">{{.FirstName}} will get an email that says it's cancelled, with a link to pick another time.</p>
 {{end}}</section>
 {{end}}
+{{define "owner-outcome"}}<div class="notice{{if eq .Result "done"}} done{{end}}">
+<p>{{if eq .Action "open"}}<strong>{{if eq (len .Hours) 1}}This hour wasn't opened{{else}}These hours weren't opened{{end}}:</strong> {{range $i, $h := .Hours}}{{if $i}}; {{end}}{{$h.Date}}, {{$h.Time}}{{end}}.
+{{- else if eq .Result "done"}}<strong>{{.Name}}'s video call is now {{.When.Date}}, {{.When.Time}}.</strong>
+{{- else if eq .Action "move"}}<strong>{{.Name}}'s video call wasn't moved.</strong>
+{{- else}}<strong>The length of {{.Name}}'s video call wasn't changed.</strong>{{end}}
+{{if eq .Result "done"}}{{if .Hidden}}This screen doesn't show that time, so ask your agent when you want to change or cancel it.{{end}}
+{{- else if eq .Result "busy"}}{{if eq .Action "open"}}Something is already there.{{else}}Something else is on your Google Calendar on {{.When.Date}}, {{.When.Time}}.{{end}}
+{{- else if eq .Result "taken"}}Another call or a held time is there on {{.When.Date}}, {{.When.Time}}.
+{{- else if eq .Result "begun"}}It has already begun.
+{{- else if eq .Result "gone"}}It isn't scheduled any more.
+{{- else if eq .Result "past"}}Pick an hour that is still to come.
+{{- else if eq .Result "unread"}}Google Calendar couldn't be read. Please try again in a few minutes.
+{{- else if eq .Result "refused"}}Google Calendar didn't take the change. Please try again in a few minutes.
+{{- else if eq .Result "unsure"}}Google's answer was lost, so your calendar may show the change. Do it again to put that right.
+{{- end}}</p>
+</div>
+{{end}}
+{{define "owner-length"}}{{if .Hours}}{{.Hours}} {{if eq .Hours 1}}hour{{else}}hours{{end}}{{if .Minutes}} {{end}}{{end}}{{if .Minutes}}{{.Minutes}} minutes{{end}}{{end}}

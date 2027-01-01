@@ -1,6 +1,7 @@
-{{/* The email a visitor gets when the owner has moved their scheduled call in
-     Google Calendar. It has the new time alone and gives no reason, and is
-     otherwise like email-scheduled.
+{{/* The email a visitor gets each time the owner moves their scheduled call,
+     from his screen or through an agent. A new length alone sends none. It has
+     the new time alone and gives no reason, and is otherwise like
+     email-scheduled.
      Data: the same as email-scheduled's, .When being the new time. */}}
 {{define "email-moved"}}<!doctype html>
 <html lang="en">

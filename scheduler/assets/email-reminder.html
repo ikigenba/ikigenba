@@ -1,5 +1,6 @@
 {{/* The reminder, sent 24 hours before the call. It says tomorrow, so it is
-     sent only while the call is tomorrow in the zone they booked in.
+     handed to the sender only while the call is tomorrow in the zone they
+     booked in.
      Data: .Owner (layout.html); .When (email-layout.html); and .MeetURL,
      .MeetText and .ManageURL (strings, as email-scheduled.html's). */}}
 {{define "email-reminder"}}<!doctype html>

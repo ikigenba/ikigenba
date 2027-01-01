@@ -5,9 +5,10 @@
      visitor who sees them thinks they are done.
      Data: .Owner (layout.html); .ConfirmURL (string, the confirm page in
      full, carrying the call's secret); and .Left (how long is left to confirm
-     when the email is sent), with .Hours (int, 0 to 2) and .Minutes (int, 0 to
-     59, the minutes beyond those hours). The full two hours, and a few minutes
-     less, are 2 and 0; less than a minute is 0 and 1.
+     when the email is handed to the sender; one sent later says the same), with
+     .Hours (int, 0 to 2) and .Minutes (int, 0 to 59, the minutes beyond those
+     hours). The full two hours, and a few minutes less, are 2 and 0; less than
+     a minute is 0 and 1.
      email-confirm-left: the words for .Left; a .Left. email-confirm-minutes:
      those for its minutes; the same. Both are in email-confirm.txt too. */}}
 {{define "email-confirm"}}<!doctype html>
