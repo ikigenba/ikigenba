@@ -54,4 +54,16 @@ Bytes are bounded the same way. A file, an archive, an upload, a download, a dat
 
 **Precedent.** `scheduler`, whose visitors' pages are on the owner's site.
 
+## News between services
+
+**Rule.** Inside a service, a database transaction; between services, emit an event and move on. The emitter's part is done once the event is emitted: it waits for no answer, and keeps no retry of its own and no record of what is owed. It emits after the commit, and the event tells the whole thing as it then stands, not only what changed, so a later event about the same thing makes up for a lost one and the same event twice does no harm. The acceptor judges which events matter to it; one that is nothing to it is skipped, not failed. A question to another service, whose answer the caller needs, is not news and stays a direct call.
+
+An event can be lost before the events app has it: appkit's emitter queues it in memory and retries for a few minutes, then reports it lost, and a crash loses what was queued. That is accepted, and a design says what a lost event leaves wrong. Once the events app has it, delivery is at least once: a failed delivery is retried a set number of times, then the acceptor's deliveries pause, its events kept, until an agent resumes them or skips the one that failed. So a skip answered as a failure stops everything behind it.
+
+**Wire shape.** An event is a name and flat attributes, each a string, a number or a boolean, under exactly the keys its emitter declares. The acceptor answers `ok`, `skip` or `error`.
+
+**Shared code.** `appkit/events`: `Emitter`, `Emission`, `Handlers`, `DeliveryHandler`, `DeclarationsHandler`, `OK`, `Skip`, `Fail`. Contract: `appkit/specs/design/D17-events-record.md` to `D20-events-delivery.md`; for what the events app does with an event, `events/specs/design/D04-store.md` and `D07-delivery.md`.
+
+**Precedent.** `ledger`, which emits `transaction.posted` with every posting; `candidates`, which accepts events and skips those that are nothing to it.
+
 Later entries, each its own discussion and not written yet: retention by count and age; per-owner against space-wide lists; refusal words.
