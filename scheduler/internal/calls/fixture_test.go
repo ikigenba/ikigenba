@@ -547,10 +547,15 @@ func bubble(t *testing.T, test func(t *testing.T)) {
 }
 
 // clock is the time everything under test reads: that of the bubble, which the
-// timers go by, and how far it was set ahead.
-type clock struct{ ahead atomic.Int64 }
+// timers go by, how far it was set ahead, and the zone it tells it in.
+type clock struct {
+	ahead atomic.Int64
+	zone  *time.Location
+}
 
-func (c *clock) Now() time.Time { return time.Now().Round(0).UTC().Add(time.Duration(c.ahead.Load())) }
+func (c *clock) Now() time.Time {
+	return time.Now().Round(0).In(c.zone).Add(time.Duration(c.ahead.Load()))
+}
 
 // set has the time come, and with it all that falls due until then, and waits for
 // what that began. It sets the time back without more.
@@ -623,7 +628,7 @@ var migrated = sync.OnceValue(func() []byte {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{
-		t: t, clock: &clock{}, google: newGoogle(), capture: &telemetry.Capture{}, bus: &events.Capture{},
+		t: t, clock: &clock{zone: time.UTC}, google: newGoogle(), capture: &telemetry.Capture{}, bus: &events.Capture{},
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",

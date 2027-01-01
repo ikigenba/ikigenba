@@ -138,6 +138,7 @@ func TestDeclarations(t *testing.T) {
 	}((*campaigns.Client)(nil))
 }
 
+// R-3NG5-B8NS
 func TestFind(t *testing.T) {
 	// It knows every code but those that begin with "un", and tells of one
 	// nobody asked about.
@@ -161,7 +162,10 @@ func TestFind(t *testing.T) {
 		} else {
 			want[c] = campaigns.Tracking{ID: "id of " + c, Candidate: "candidate of " + c, Label: "label of " + c}
 		}
-		codes, given = append(codes, c), append(given, c, c)
+		codes = append(codes, c)
+		// Each comes again at once, and some ever further on, in the end more than a
+		// request's worth of codes later.
+		given = append(given, c, c, codes[n/3])
 	}
 	found, err := newClient(t, "campaigns", f.socket, never).Find(t.Context(), given)
 	eq(t, "error", err, nil)

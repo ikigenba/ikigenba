@@ -49,6 +49,8 @@ func told(name string, b store.Booking, start time.Time, confirmed, cancelled st
 }
 
 func TestTheEventsOfACall(t *testing.T) {
+	// R-3L0C-JP6E
+	// R-3M88-XGX3
 	t.Parallel()
 	for name, cancel := range cancels {
 		for _, code := range []string{tracking, ""} {
@@ -56,6 +58,7 @@ func TestTheEventsOfACall(t *testing.T) {
 				t.Parallel()
 				bubble(t, func(t *testing.T) {
 					w := newWorld(t)
+					w.clock.zone = chicago() // whatever it is, an event is in UTC
 					w.start()
 					var b store.Booking
 					w.bringing("a hold", func() { b = w.with(thursday, "dana@example.com", code, "") })
@@ -72,7 +75,7 @@ func TestTheEventsOfACall(t *testing.T) {
 					w.bringing("a new length", func() { w.did(w.engine.SetLength(w.byOwner(), b.ID, 90)) })
 					w.bringing("a move to the start it has", func() { w.did(w.engine.Move(w.byOwner(), b.ID, thursday)) })
 					for _, to := range []time.Time{hourAfter(3), hourAfter(5), thursday} {
-						w.bringing("a move", func() { w.did(w.engine.Move(w.byOwner(), b.ID, to)) }, told(trail.CallMoved, b, to, confirmed, ""))
+						w.bringing("a move", func() { w.did(w.engine.Move(w.byOwner(), b.ID, to.In(chicago()))) }, told(trail.CallMoved, b, to, confirmed, ""))
 					}
 					w.clock.advance(time.Hour)
 					w.bringing("a cancellation", func() { cancel(w, b) }, told(trail.CallCancelled, b, thursday, confirmed, spelled(w.clock.Now())))
@@ -91,11 +94,28 @@ func TestTheEventsOfACall(t *testing.T) {
 	}
 }
 
+func TestACallWhoseScheduledEmailGmailDoesNotAnswerFor(t *testing.T) {
+	// R-3L0C-JP6E
+	t.Parallel()
+	for name, answer := range map[string]verdict{"no usable answer": {status: 503}, "its answer lost": {lost: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(t *testing.T) {
+				w := newWorld(t)
+				b := w.with(thursday, "dana@example.com", tracking, "")
+				w.google.on(opSend, func(context.Context, request) verdict { return answer })
+				w.bringing("a Confirm", func() { w.confirm(b) }, told(trail.CallScheduled, b, thursday, spelled(w.clock.Now()), ""))
+			})
+		})
+	}
+}
+
 func TestACallConfirmedAtNoKnownTime(t *testing.T) {
+	// R-3M88-XGX3
 	t.Parallel()
 	changes := map[string]func(w *world, b store.Booking, confirmed string) events.Event{
 		"moved": func(w *world, b store.Booking, confirmed string) events.Event {
-			w.did(w.engine.Move(w.t.Context(), b.ID, hourAfter(3)))
+			w.did(w.engine.Move(w.t.Context(), b.ID, hourAfter(3).In(chicago())))
 			return told(trail.CallMoved, b, hourAfter(3), confirmed, "")
 		},
 	}
@@ -114,6 +134,7 @@ func TestACallConfirmedAtNoKnownTime(t *testing.T) {
 				t.Parallel()
 				bubble(t, func(t *testing.T) {
 					w := newWorld(t)
+					w.clock.zone = chicago()
 					b := w.scheduled(thursday, "dana@example.com")
 					w.must(w.db.Write(t.Context(), func(tx *sql.Tx) error {
 						_, err := tx.ExecContext(t.Context(), "UPDATE bookings SET confirmed = NULL")
@@ -133,6 +154,7 @@ func TestACallConfirmedAtNoKnownTime(t *testing.T) {
 }
 
 func TestWhatBringsNoEvent(t *testing.T) {
+	// R-3L0C-JP6E
 	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -141,6 +163,7 @@ func TestWhatBringsNoEvent(t *testing.T) {
 			b := w.with(thursday, "dana@example.com", tracking, "")
 			w.clock.set(b.HoldEnds.Add(time.Minute))
 			wantEqual(t, "state", w.booking(b.ID).State, store.Expired)
+			w.did(w.engine.Confirm(t.Context(), b.Link))
 			_, err := w.engine.CancelLink(t.Context(), b.Link)
 			wantErr(t, err, store.ErrNotCancellable)
 		})
@@ -161,6 +184,10 @@ func TestWhatBringsNoEvent(t *testing.T) {
 			_, err := w.engine.Confirm(t.Context(), fixed.Link)
 			wantErr(t, err, calls.ErrUnavailable)
 			w.google.on(opInsert, nil)
+			w.google.fail(opSend, 400)
+			_, err = w.engine.Confirm(t.Context(), fixed.Link)
+			wantErr(t, err, calls.ErrUnavailable)
+			w.google.on(opSend, nil)
 		})
 		w.bringing("refused changes", func() {
 			b := w.scheduled(hourAfter(3), "kim@example.com")
@@ -172,7 +199,15 @@ func TestWhatBringsNoEvent(t *testing.T) {
 			w.google.fail(opPatch, 403)
 			_, err = w.engine.Move(t.Context(), b.ID, hourAfter(7))
 			wantErr(t, err, calls.ErrRefused)
+			for _, unsure := range []verdict{{status: 503}, {lost: true}} {
+				w.google.on(opPatch, func(context.Context, request) verdict { return unsure })
+				_, err = w.engine.Move(t.Context(), b.ID, hourAfter(7))
+				wantErr(t, err, calls.ErrUnsure)
+			}
 			w.google.on(opPatch, nil)
+			w.google.put("lunch", hourAfter(8), hourAfter(9))
+			_, err = w.engine.Move(t.Context(), b.ID, hourAfter(8))
+			wantErr(t, err, calls.ErrBusy)
 			w.clock.set(b.Start)
 			_, err = w.engine.Move(t.Context(), b.ID, hourAfter(7))
 			wantErr(t, err, calls.ErrBegun)
@@ -182,7 +217,65 @@ func TestWhatBringsNoEvent(t *testing.T) {
 	})
 }
 
+// overtaken returns what comes of a change when another is made while Google is
+// asked to do op for it.
+func (w *world) overtaken(op string, change func(ctx context.Context) (store.Booking, error), other func()) (store.Booking, error) {
+	w.t.Helper()
+	gate := w.google.hold(w.t, op)
+	under := begin(change)
+	gate.wait(w.t)
+	other()
+	gate.release()
+	return under.wait(w.t)
+}
+
+func TestTheEventsOfAChangeOvertaken(t *testing.T) {
+	// R-3L0C-JP6E
+	t.Parallel()
+	for name, c := range map[string]struct {
+		end   func(w *world, b store.Booking)
+		state string
+	}{
+		"cancelled": {cancels["by the visitor"], store.Cancelled},
+		"corrected": {func(w *world, b store.Booking) { w.with(hourAfter(1), b.Email, "", b.Fix) }, store.Cancelled},
+		// The clock is set ahead to its hour, so that Google still has time to answer.
+		"ended": {func(w *world, b store.Booking) { w.clock.ahead.Add(int64(b.Start.Sub(w.clock.Now()))) }, store.Expired},
+	} {
+		for what, op := range map[string]string{"its event is made": opInsert, "its scheduled email is sent": opSend} {
+			t.Run("a hold "+name+" while "+what, func(t *testing.T) {
+				t.Parallel()
+				bubble(t, func(t *testing.T) {
+					w := newWorld(t)
+					b := w.with(thursday, "dana@example.com", tracking, "")
+					w.start() // which sends the email that asks to confirm
+					w.bringing("it", func() {
+						got, err := w.overtaken(op, func(ctx context.Context) (store.Booking, error) { return w.engine.Confirm(ctx, b.Link) }, func() { c.end(w, b) })
+						w.must(err)
+						wantEqual(t, "state", got.State, c.state)
+					})
+				})
+			})
+		}
+	}
+	for name, cancel := range cancels {
+		t.Run("a call cancelled "+name+" while its event is moved", func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(t *testing.T) {
+				w := newWorld(t)
+				b := w.scheduled(thursday, "dana@example.com")
+				w.start()
+				at := spelled(w.clock.Now())
+				w.bringing("it", func() {
+					_, err := w.overtaken(opPatch, func(ctx context.Context) (store.Booking, error) { return w.engine.Move(ctx, b.ID, hourAfter(3)) }, func() { cancel(w, b) })
+					wantErr(t, err, calls.ErrGone)
+				}, told(trail.CallCancelled, b, thursday, at, at))
+			})
+		})
+	}
+}
+
 func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
+	// R-3L0C-JP6E
 	t.Parallel()
 	// What the store refuses: the change itself, or the email written after it.
 	for what, refused := range map[string]string{"the change": "UPDATE OF start, confirmed, cancelled ON bookings", "its email": "INSERT ON mails"} {
@@ -219,6 +312,7 @@ func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
 }
 
 func TestEventsInTheOrderOfTheChanges(t *testing.T) {
+	// R-3L0C-JP6E
 	t.Parallel()
 	// One change after the other, each overtaken as its event is made, if it can be.
 	bubble(t, func(t *testing.T) {
