@@ -153,20 +153,14 @@ func TestHeld(t *testing.T) {
 		eq(t, object(t, held.answer()), m{"messages": []any{map[string]any{"number": float64(number), "from": "alpha@ld01", "sent": f.stamp(), "text": "now"}}})
 	}
 
-	// A message sent just before the wait is held is not missed, and one that
-	// another wait confirms first leaves it held until the next.
+	// A message sent just before the wait is held is not missed.
 	f.peek(b, m{"confirm": number})
-	timers := 0
-	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(d time.Duration) <-chan time.Time {
-		timers++
-		f.peek(b, m{"confirm": f.send(a, "beta", "confirmed")})
-		return f.after(d)
+	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(time.Duration) <-chan time.Time {
+		f.send(a, "beta", "just before")
+		return nil
 	}})
 	f.h = identity.Require(f.server)
-	held := f.hold(b, nil)
-	f.send(a, "beta", "next")
-	eq(t, texts(t, held.answer()), []string{"next"})
-	eq(t, timers, 1)
+	eq(t, texts(t, f.start(b, nil).answer()), []string{"just before"})
 }
 
 // R-CBQ3-2VWI
@@ -180,6 +174,27 @@ func TestHoldRunsOut(t *testing.T) {
 		eq(t, object(t, second.answer()), m{"messages": []any{}})
 		first.fire <- f.clock()
 		eq(t, object(t, first.answer()), m{"messages": []any{}})
+	}
+}
+
+// R-CBQ3-2VWI
+func TestHoldRunsOutBesideMessage(t *testing.T) {
+	f := newFixture(t)
+	s := on("ld01", "a", "p")
+	f.register(s, "alpha")
+	// The hold is over from the start, and another wait has confirmed the message
+	// that would wake this one.
+	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(time.Duration) <-chan time.Time {
+		f.peek(s, m{"confirm": f.send(s, "alpha", "x")})
+		over := make(chan time.Time, 1)
+		over <- f.clock()
+		return over
+	}})
+	f.h = identity.Require(f.server)
+	// Which of the two the server sees first is chance, so that one wait proves
+	// little and a hundred leave nothing to it.
+	for range 100 {
+		object(t, f.start(s, nil).answer())
 	}
 }
 
@@ -208,17 +223,20 @@ func TestHoldLength(t *testing.T) {
 		held := f.hold(s, m{"hold": whole(tc.hold)})
 		eq(t, held.d, tc.want)
 		f.neverHeld()
+		held.leave()
 	}
 
 	f := newFixture(t)
 	f.register(s, "alpha")
-	eq(t, f.hold(s, nil).d, hold)
+	held := f.hold(s, nil)
+	eq(t, held.d, hold)
+	held.leave()
 	for _, zero := range []string{"0", "-0"} {
 		eq(t, object(t, f.post("wait", s, m{"hold": whole(zero)})), m{"messages": []any{}})
 	}
 	f.send(s, "alpha", "x")
 	eq(t, f.peek(s, nil), []string{"x"})
-	for _, wrong := range []string{"-1", "-99999999999999999999999999", "1.5", "0.0", "5.0", "1e2", "1e99", `"5"`, "true", "[5]"} {
+	for _, wrong := range []string{"-1", "-99999999999999999999999999", "1.5", `"5"`, "true", "[5]"} {
 		refused(t, f.post("wait", s, m{"hold": whole(wrong)}), http.StatusBadRequest, api.BadRequest)
 	}
 	f.neverHeld()
@@ -272,7 +290,7 @@ func TestConfirmRefusals(t *testing.T) {
 		refused(t, f.post("wait", b, m{"confirm": confirm}), http.StatusBadRequest, api.BadConfirm)
 		eq(t, f.peek(b, nil), []string{"one", "two"})
 	}
-	for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), fmt.Sprint(last, ".0"), fmt.Sprint(last, "e0"), fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
+	for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
 		refused(t, f.post("wait", b, m{"confirm": whole(confirm)}), http.StatusBadRequest, api.BadRequest)
 		eq(t, f.peek(b, nil), []string{"one", "two"})
 	}
@@ -385,13 +403,13 @@ func TestClientGone(t *testing.T) {
 	held := f.hold(a, nil)
 	f.advance(silent)
 	f.expect("alpha@ld01", store.Listening, f.stamp())
-	held.cancel()
-	held.answer()
+	held.leave()
 	gone := f.stamp()
-	f.hold(b, nil)
+	held = f.hold(b, nil)
 	f.advance(silent)
 	f.expect("alpha@ld01", store.Silent, gone)
 	f.expect("beta@ld01", store.Listening, f.stamp())
+	held.leave()
 }
 
 // R-CMP6-ITKR

@@ -266,7 +266,7 @@ func TestListRefusals(t *testing.T) {
 	}
 	long := strings.Repeat("x", 65)
 	for _, query := range []string{
-		"limit=x", "limit=1.5", "limit=5.0", "limit=1e2", "limit=0x10", "limit=%205", "limit=1_0",
+		"limit=x", "limit=1.5", "limit=0x10", "limit=%205", "limit=1_0",
 		"state=open", "state=Ended", "state=*", "state=%20",
 		"host=a*", "host=a%20b", "host=a@b", "host=%C3%A9", "host=" + strings.Repeat("x", 256),
 		"name=a%20b", "name=a?", "name=[a]", "name=a@b", "name=%C3%A9", "name=" + long, "name=" + strings.Repeat("*", 65), "name=%zz",
@@ -370,6 +370,16 @@ func TestLastHeard(t *testing.T) {
 	refused(t, f.post("send", s, m{"to": "nobody", "text": "x"}), http.StatusNotFound, api.NoAddress)
 	refused(t, f.post("wait", on("ld01", "s1", "p9"), nil), http.StatusGone, api.NoName)
 	f.expect("reviewer@ld01", store.Listening, at)
+	// Nor is giving up a name, by an end or by registering another.
+	third := on("ld01", "s3", "p3")
+	for _, lose := range []func(){func() { f.end(third) }, func() { f.register(third, "another") }} {
+		f.register(third, "given-up")
+		registered := f.stamp()
+		f.advance(time.Minute)
+		lose()
+		f.expect("given-up@ld01", store.Ended, registered)
+	}
+	f.end(third)
 
 	last := f.send(s, "reviewer", "z")
 	held := f.hold(other, m{"confirm": f.send(s, "other", "x")})

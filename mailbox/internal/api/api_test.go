@@ -251,7 +251,7 @@ func (f *fixture) expect(address, state, lastHeard string) {
 	eq(f.t, listed(f.t, f.get("ann", "name="+name+"&host="+host)), []m{{"address": address, "state": state, "last_heard": lastHeard}})
 }
 
-// waiting is a held wait.
+// waiting is a wait that was started.
 type waiting struct {
 	timer
 	t      *testing.T
@@ -259,8 +259,8 @@ type waiting struct {
 	done   chan *httptest.ResponseRecorder
 }
 
-// hold starts a wait and returns once it is held.
-func (f *fixture) hold(s session, further m) *waiting {
+// start starts a wait, which has no timer yet.
+func (f *fixture) start(s session, further m) *waiting {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(f.t.Context())
 	f.t.Cleanup(cancel)
@@ -271,6 +271,13 @@ func (f *fixture) hold(s session, further m) *waiting {
 		f.h.ServeHTTP(w, r)
 		held.done <- w
 	}()
+	return held
+}
+
+// hold starts a wait and returns once it is held.
+func (f *fixture) hold(s session, further m) *waiting {
+	f.t.Helper()
+	held := f.start(s, further)
 	select {
 	case held.timer = <-f.timers:
 	case w := <-held.done:
@@ -291,6 +298,13 @@ func (w *waiting) answer() *httptest.ResponseRecorder {
 		w.t.Fatal("the held wait was not answered")
 		return nil
 	}
+}
+
+// leave has the client go away and waits until the wait has ended.
+func (w *waiting) leave() {
+	w.t.Helper()
+	w.cancel()
+	w.answer()
 }
 
 const (
@@ -513,11 +527,11 @@ func TestUnreachable(t *testing.T) {
 
 	// A wait that is held when they fail: the timer is asked for once it has found
 	// no message, and by the time it is woken by one it cannot read it.
-	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(d time.Duration) <-chan time.Time {
+	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(time.Duration) <-chan time.Time {
 		f.send(s, "reviewer@ld01", "x")
 		f.d.SetFailing(true)
-		return f.after(d)
+		return nil
 	}})
 	f.h = identity.Require(f.server)
-	refused(t, f.hold(s, nil).answer(), http.StatusServiceUnavailable, store.Unreachable)
+	refused(t, f.post("wait", s, nil), http.StatusServiceUnavailable, store.Unreachable)
 }

@@ -88,8 +88,8 @@ func (b *body) session(r *http.Request) store.Session {
 	return store.Session{User: user(r), Host: b.required("host", isHost), ID: b.required("session", isKey), Process: b.required("process", isKey)}
 }
 
-// whole reads a whole number, written in digits with no fraction or exponent. One
-// too large for an int is the largest or smallest int.
+// whole reads a whole number, written as digits that a sign may precede, with no
+// fraction or exponent. One too large for an int is the largest or smallest int.
 func whole(text string) (int, bool) {
 	n, err := strconv.Atoi(text)
 	return n, err == nil || errors.Is(err, strconv.ErrRange)

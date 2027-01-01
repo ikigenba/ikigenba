@@ -66,10 +66,11 @@ func (s *Server) hold(ctx context.Context, session store.Session, address string
 	over := s.cfg.After(d)
 	release := func() {}
 	defer func() { release() }()
-	for {
+	for ended := false; ; {
 		select {
 		case <-changed:
 		case <-over:
+			ended = true // The timer delivers only once.
 		case <-s.stopped:
 		case <-ctx.Done():
 		}
@@ -80,11 +81,11 @@ func (s *Server) hold(ctx context.Context, session store.Session, address string
 			return nil, nil
 		}
 		// Another wait may have confirmed the message already, and then this one
-		// goes on.
+		// goes on, unless its hold is over.
 		release()
 		changed, release = s.cfg.Store.Watch(session)
 		messages, err := s.cfg.Store.Unconfirmed(ctx, session, address, 0)
-		if err != nil || len(messages) > 0 {
+		if err != nil || len(messages) > 0 || ended {
 			return messages, err
 		}
 	}
