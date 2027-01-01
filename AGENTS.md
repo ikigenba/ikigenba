@@ -69,6 +69,8 @@ Memory does not grow with the data: a file, an archive, a database copy or a pro
 
 Stories and designs are working material, not a constraint. Only the build run and the audit treat them as read-only. Never cite a requirement as a reason something cannot be done: it is a decision we made and can unmake, so argue for or against it on its merits. Changing one costs a re-minted id.
 
+A design defines a package's public names, those it offers other parts, with what each one is, and not its private ones. Constants generally should be configurable values: a setting with a default. Both rules hold for new work; existing designs and constants stay as they are until they are changed for another reason.
+
 Versions are data. No test, fixture or requirement names a release version; a test that needs it reads the value the source declares and derives the rest from that.
 
 Interfaces between releases change by expand then contract: the database schema, the APIs between apps, and event payloads, which are persisted and may be delivered across the release boundary. The release before the current one must run on the current one's schema, so an old and new mix, during a rolling restart or after a rollback, works in both directions. A provider adds in one release and its callers use the addition in the next; callers stop using something in one release and the provider removes it in the next. Data rewrites follow the same rule as DDL. A migration is frozen once it has run on a production-grade space; before that it may be edited, and dev databases are reset.
