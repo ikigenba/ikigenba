@@ -511,7 +511,6 @@ func TestRefusedChangesNothing(t *testing.T) {
 	eq(t, f.peek(lost, nil), []string{})
 }
 
-// R-BG0P-4UMG
 func TestUnreachable(t *testing.T) {
 	f := newFixture(t)
 	s := on("ld01", "s1", "p1")

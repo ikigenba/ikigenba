@@ -543,7 +543,6 @@ func TestUnconfirmed(t *testing.T) {
 	eq(t, len(f.unconfirmed(s, address, 0)), 0)
 }
 
-// R-NE2U-7O1I
 func TestWatchMessage(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -600,7 +599,6 @@ func TestWatchMessage(t *testing.T) {
 	releaseThird()
 }
 
-// R-NE2U-7O1I
 func TestWatchLoss(t *testing.T) {
 	s := on("ld01", "s1", "p1")
 	for name, tc := range map[string]struct {
