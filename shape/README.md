@@ -22,6 +22,16 @@ This directory is where an agent building the next app finds the suite's convent
 
 **Precedent.** `dummy`: a SQL window keyed by `seq`.
 
+## Backup
+
+**Rule.** Every database is backed up. A service keeps its one SQLite database under `state/` and declares it in its manifest, and that declaration is what has it replicated: a database no manifest declares is not backed up, and nothing says so. No database is left out as small, quiet or easy to rebuild. What can be lost goes in `cache/`, which is never backed up.
+
+**Wire shape.** In `etc/manifest.toml`, a `[database]` table with `engine = "sqlite"` and `path = "state/<service>.db"`.
+
+**Shared code.** None; `opsctl` generates litestream's configuration from the manifests. Contract: `opsctl/specs/design/D11-backup-model.md`. What is kept, for how long and who deletes it: `opsctl/AGENTS.md`, Backups on a host.
+
+**Precedent.** `dummy`. `mcp` has no database and declares none.
+
 ## Bounded work
 
 **Rule.** Disk and time are the resources that may grow with the data; memory and CPU may not. A service's work over large data may take disk and wall time proportional to the data, and nothing else: its memory is bounded by a page, and each page's CPU is bounded by the page, with no step whose work grows with the whole set, such as comparing a batch against the whole database. The total work is the pages in sequence, which is time. A page is a bounded number of rows, its size a named constant such as `BatchSize`, read by a key cursor with a limit as its own query and written in its own transaction; the service iterates pages until none remain. No statement, transaction or open cursor spans the set, so the problem is not pushed into the database either. Within a page it folds each row into its answer as it reads it and keeps the newest result of a kind rather than every result; it never materializes a whole table, a whole run or every id in memory. A read bounded by one key, such as one record's own rows, is one query and says what bounds it.
