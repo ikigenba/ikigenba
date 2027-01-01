@@ -575,13 +575,14 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	delete(r.env, "NOTIFY_SOCKET")
 	r.p.After = nil
 	r.google.slow = true
+	r.withCampaigns(t, knowing)
 	var held store.Booking
 	r.records(t, func(ctx context.Context, s *store.Store) error {
 		if _, err := s.Open(ctx, []time.Time{callStart}); err != nil {
 			return err
 		}
 		var err error
-		held, err = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
+		held, err = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago", Tracking: visitor.tracking})
 		return err
 	})
 	// The bubble's clock runs through every wait at once.
@@ -610,6 +611,11 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		}
 		if took := time.Since(asked); answer.State != visitorcalls.StateScheduled || took != google.LinkWait {
 			t.Errorf("the confirmation is answered %s after %s", answer.State, took)
+		}
+		// Campaigns is waited for, and answers what the code stands for.
+		r.mcp = mcp.NewClient(mcp.ClientConfig{Endpoint: "http://scheduler.example.test/mcp", HTTPClient: client, Name: "run-tests", Version: "test"})
+		if call := r.times(t)[when.ID(callStart)].Call; call == nil || call.Tracking == nil || call.Tracking.Label == nil || *call.Tracking.Label != visitor.label {
+			t.Errorf("list_times answers the call %+v", call)
 		}
 		synctest.Wait()
 		before := len(r.google.sent())

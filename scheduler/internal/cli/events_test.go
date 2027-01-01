@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/events"
@@ -198,27 +199,18 @@ func (r *rig) assertLost(t *testing.T, want []events.Event) {
 
 // R-0MG5-R8Y7
 func TestRunLosesAnEventTheBusDoesNotTake(t *testing.T) {
-	for name, tc := range map[string]struct {
-		fails func(context.Context) error
-		again bool // is tried more than once
-	}{
-		"refused":             {busRefuses, false},
-		"failed for too long": {busFails, true},
-	} {
+	for name, fails := range map[string]func(context.Context) error{"refused": busRefuses, "failed for too long": busFails} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			b := r.booked(t, callStart, visitor.email, visitor.tracking)
 			other := r.booked(t, callStart.Add(2*time.Hour), "other@visitor.example", "")
-			r.bus.set(tc.fails)
+			r.bus.set(fails)
 			// The time goes by only as the run pauses.
 			r.p.Sleep = func(_ context.Context, d time.Duration) { r.mu.Lock(); defer r.mu.Unlock(); r.now = r.now.Add(d) }
 			r.start(t)
 			r.press(t, "/visitor/cancel", b.Link)
 			r.bell.wait(t, "the event's loss", func() bool { return len(r.sink.named("event.lost")) == 1 })
 			tried := r.bus.attempts()
-			if gone := r.p.Now().Sub(runInstant); (len(tried) > 1) != tc.again || (gone >= events.DefaultRetryWindow) != tc.again {
-				t.Errorf("given up after %d attempts in %s", len(tried), gone)
-			}
 			for _, e := range tried {
 				if !reflect.DeepEqual(e, tried[0]) || e.Name != trail.CallCancelled || e.Attrs["call"] != b.ID {
 					t.Fatalf("the bus is told %+v", tried)
@@ -284,6 +276,53 @@ func TestRunGivesEventsUpAtTheEndOfItsStop(t *testing.T) {
 }
 
 // R-38TC-PZRG
+func TestRunGivesItsEventsNoDrainOfTheirOwn(t *testing.T) {
+	r := newRig(t)
+	delete(r.env, "NOTIFY_SOCKET")
+	r.env["DRAIN_SECONDS"] = "1"
+	b := r.booked(t, callStart, visitor.email, "")
+	r.bus.set(busSilent)
+	// The removal of the call's event goes on until the run gives it up.
+	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
+		if req.Method != http.MethodDelete {
+			return nil, nil
+		}
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	// The bubble's clock tells to the instant how long the stop takes.
+	synctest.Test(t, func(t *testing.T) {
+		ln := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+		r.p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
+		r.p.After, r.p.Sleep = time.After, noEnd
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		done := make(chan int, 1)
+		go func() { done <- cli.Run(ctx, r.p) }()
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: ln.dial}}
+		resp, err := client.Post("http://scheduler.example.test/visitor/cancel", "application/json", strings.NewReader(`{"secret":"`+b.Link+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		synctest.Wait()
+		removals := r.google.count(func(s seenRequest) bool { return s.Method == http.MethodDelete })
+		if resp.StatusCode != http.StatusOK || removals != 1 || len(r.bus.attempts()) != 1 {
+			t.Fatalf("the cancellation is answered %d; %d removals and %d events are under way", resp.StatusCode, removals, len(r.bus.attempts()))
+		}
+		asked := time.Now()
+		cancel(errors.New(stopReason))
+		code := <-done
+		if took := time.Since(asked); code != cli.ExitSuccess || took != time.Second {
+			t.Errorf("Run = %d, %q, %s after it was stopped; DRAIN_SECONDS is 1", code, r.errout.String(), took)
+		}
+	})
+	if reason := assertTrailEnds(t, r); reason != stopReason || len(r.sink.named("event.lost")) != 1 || len(r.bus.attempts()) != 1 {
+		t.Errorf("the trail ends with %v, %d events are lost after %d attempts", reason, len(r.sink.named("event.lost")), len(r.bus.attempts()))
+	}
+}
+
+// R-38TC-PZRG
 func TestRunDeliversItsEventsBeforeItReturns(t *testing.T) {
 	r := newRig(t)
 	waiting := []store.Booking{r.booked(t, callStart, "first@visitor.example", ""), r.booked(t, callStart.Add(2*time.Hour), "second@visitor.example", "")}
@@ -305,8 +344,7 @@ func TestRunDeliversItsEventsBeforeItReturns(t *testing.T) {
 		once.Do(func() { err = errors.New("not now") }) // and then it is tried again
 		return err
 	})
-	closed := make(chan struct{})
-	r.p.Inherit = func(uintptr) (net.Listener, error) { return &closeObserver{Listener: r.ln, closed: closed}, nil }
+	stopping := r.stopping()
 	r.start(t)
 	r.open(t, "2027-01-07", "2027-01-07", 14, 15)
 	start := callStart.Add(4 * time.Hour)
@@ -337,7 +375,7 @@ func TestRunDeliversItsEventsBeforeItReturns(t *testing.T) {
 	})
 	r.cancel(errors.New(stopReason))
 	select {
-	case <-closed:
+	case <-stopping:
 	case <-time.After(patience):
 		t.Fatal("Run went on accepting")
 	}

@@ -826,6 +826,13 @@ func (r *rig) refused(t *testing.T, code int) string {
 
 func (r *rig) others() int { r.mu.Lock(); defer r.mu.Unlock(); return r.other }
 
+// stopping returns a channel that is closed as the run begins to stop.
+func (r *rig) stopping() <-chan struct{} {
+	closed := make(chan struct{})
+	r.p.Inherit = func(uintptr) (net.Listener, error) { return &closeObserver{Listener: r.ln, closed: closed}, nil }
+	return closed
+}
+
 // expire ends the newest wait of d for an answer, once there is one.
 func (r *rig) expire(t *testing.T, d time.Duration) {
 	t.Helper()

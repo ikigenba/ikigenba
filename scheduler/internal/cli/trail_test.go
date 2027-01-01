@@ -490,7 +490,7 @@ func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 			r.clock(runInstant.AddDate(0, 0, -7))
 			r.records(t, func(ctx context.Context, s *store.Store) error {
 				_, opened := s.Open(ctx, []time.Time{tomorrow})
-				b, held := s.Hold(ctx, store.Request{Start: tomorrow, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago", Tracking: visitor.tracking})
+				b, held := s.Hold(ctx, store.Request{Start: tomorrow, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
 				_, marked := s.Mark(ctx, b.ID)
 				_, scheduled := s.Schedule(ctx, b.ID, ownMeetURL, store.Sent)
 				err := errors.Join(s.Admit(ctx, r.address), opened, held, marked, scheduled)
@@ -709,7 +709,7 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 	}
 	// So does the events app, which refuses an event or has it wait.
 	refusing := func(_, body string) (int, string) { return http.StatusUnprocessableEntity, quoted(body) }
-	busy := []func(path, body string) (int, string){siblings[0], siblings[2], func(string, string) (int, string) { return 0, "" }}
+	busy := []func(path, body string) (int, string){siblings[0], siblings[2], nil}
 	operations := map[string]bool{}
 	for i, tc := range []struct {
 		name    string
@@ -736,8 +736,22 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 			c := r.withCampaigns(t, siblings[i%len(siblings)])
 			bus := refusing
 			if i < len(busy) {
-				// The event waits until the stop gives it up.
-				bus, r.env["DRAIN_SECONDS"], r.p.Sleep = busy[i], "1", noEnd
+				// The event waits, for another attempt or for its answer, and is
+				// refused once the run stops.
+				stopping := r.stopping()
+				r.p.Sleep = func(context.Context, time.Duration) { <-stopping }
+				bus = func(path, body string) (int, string) {
+					select {
+					case <-stopping:
+						return refusing(path, body)
+					default:
+					}
+					if busy[i] == nil {
+						<-stopping
+						return refusing(path, body)
+					}
+					return busy[i](path, body)
+				}
 			}
 			e := r.withEventsSocket(t, bus)
 			s, free := r.seed(t)

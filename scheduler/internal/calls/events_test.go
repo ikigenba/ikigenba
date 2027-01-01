@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,22 +225,45 @@ func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
 	}
 }
 
+// overtake cancels a call while another change is being made. Its name finds the
+// goroutine it runs in.
+func overtake(w *world, b store.Booking) error {
+	_, err := w.engine.CancelLink(w.t.Context(), b.Link)
+	return err
+}
+
+// overtaking says whether overtake waits for a lock of the engine's. It may wait
+// for one of the database's too, which every test shares, but then goes on.
+func overtaking() bool {
+	stacks := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	for one := range strings.SplitSeq(string(stacks), "\n\n") {
+		if strings.Contains(one, "calls_test.overtake(") {
+			state, frames, _ := strings.Cut(one, "\n")
+			for frame := range strings.Lines(frames) {
+				// What locks is the first function outside the packages of the lock.
+				if !strings.HasPrefix(frame, "\t") && !strings.HasPrefix(frame, "sync.") && !strings.HasPrefix(frame, "internal/sync.") {
+					return strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(frame, "/internal/calls.")
+				}
+			}
+		}
+	}
+	return false
+}
+
 func TestEventsInTheOrderOfTheChanges(t *testing.T) {
 	// R-3L0C-JP6E
 	t.Parallel()
+	// One change after the other, each overtaken as its event is made, if it can be.
 	bubble(t, func(t *testing.T) {
 		w := newWorld(t)
-		// Every other event takes its time to be made.
-		var asked atomic.Int64
-		w.cfg.Events = w.emitter(func() time.Time {
-			if asked.Add(1)%2 == 0 {
-				for range 20000 {
-					runtime.Gosched()
-				}
-			}
-			return w.clock.Now()
-		})
-		w.engine = w.newEngine()
 		// The store notes each change as it makes it.
 		w.must(w.db.Write(t.Context(), func(tx *sql.Tx) error {
 			for _, q := range []string{
@@ -254,46 +277,59 @@ func TestEventsInTheOrderOfTheChanges(t *testing.T) {
 			}
 			return nil
 		}))
-
-		const many = 8
-		var work sync.WaitGroup
-		for n := range many {
-			b := w.held(hourAfter(24*(n/4)+2*(n%4)), fmt.Sprintf("visitor%d@example.com", n))
-			work.Go(func() {
-				for _, change := range []func() (store.Booking, error){
-					func() (store.Booking, error) { return w.engine.Confirm(t.Context(), b.Link) },
-					func() (store.Booking, error) { return w.engine.Move(t.Context(), b.ID, b.Start.Add(time.Hour)) },
-					func() (store.Booking, error) { return w.engine.CancelLink(t.Context(), b.Link) },
-				} {
-					if _, err := change(); err != nil {
-						t.Error(err)
+		b := w.held(thursday, "dana@example.com")
+		changes := []func() (store.Booking, error){
+			func() (store.Booking, error) { return w.engine.Confirm(t.Context(), b.Link) },
+			func() (store.Booking, error) { return w.engine.Move(t.Context(), b.ID, hourAfter(1)) },
+			func() (store.Booking, error) { return w.engine.CancelLink(t.Context(), b.Link) },
+		}
+		for n, change := range changes {
+			other := w.scheduled(hourAfter(3+2*n), fmt.Sprintf("other%d@example.com", n))
+			overtaken := make(chan error, 1)
+			// The first to ask the emitter's time is the one that makes the event of
+			// the change. It goes on once the other change has been made or waits for
+			// this one.
+			var asked atomic.Bool
+			w.cfg.Events = w.emitter(func() time.Time {
+				if !asked.Swap(true) {
+					go func() { overtaken <- overtake(w, other) }()
+					for len(overtaken) == 0 && !overtaking() {
+						runtime.Gosched()
 					}
 				}
+				return w.clock.Now()
 			})
-		}
-		work.Wait()
-
-		var made, brought []string
-		w.must(w.db.Read(t.Context(), func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(t.Context(), "SELECT name || ' ' || call FROM made ORDER BY n")
-			if err != nil {
+			w.engine = w.newEngine()
+			w.must(w.db.Write(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), "DELETE FROM made")
 				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var one string
-				if err := rows.Scan(&one); err != nil {
+			}))
+			before := len(w.bus.Events())
+			w.did(change())
+			w.must(<-overtaken)
+
+			var made, brought []string
+			w.must(w.db.Read(t.Context(), func(tx *sql.Tx) error {
+				rows, err := tx.QueryContext(t.Context(), "SELECT name || ' ' || call FROM made ORDER BY n")
+				if err != nil {
 					return err
 				}
-				made = append(made, one)
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					var one string
+					if err := rows.Scan(&one); err != nil {
+						return err
+					}
+					made = append(made, one)
+				}
+				return rows.Err()
+			}))
+			for _, e := range w.emitted()[before:] {
+				brought = append(brought, fmt.Sprint(e.Name, " ", e.Attrs["call"]))
 			}
-			return rows.Err()
-		}))
-		for _, e := range w.emitted() {
-			brought = append(brought, fmt.Sprint(e.Name, " ", e.Attrs["call"]))
+			wantEqual(t, "changes", len(made), 2)
+			wantEqual(t, "events", brought, made)
 		}
-		wantEqual(t, "changes", len(made), 3*many)
-		wantEqual(t, "events", brought, made)
 	})
 }
 
