@@ -511,6 +511,7 @@ func TestRefusedChangesNothing(t *testing.T) {
 	eq(t, f.peek(lost, nil), []string{})
 }
 
+// R-BG0P-4UMG
 func TestUnreachable(t *testing.T) {
 	f := newFixture(t)
 	s := on("ld01", "s1", "p1")
@@ -532,5 +533,18 @@ func TestUnreachable(t *testing.T) {
 		return nil
 	}})
 	f.h = identity.Require(f.server)
+	refused(t, f.post("wait", s, nil), http.StatusServiceUnavailable, store.Unreachable)
+
+	// They fail between two accesses of one call: a write asks for the time once it
+	// has begun, so it is the reading after it that fails, of the addresses that
+	// have the name or of the messages of a session noted as waiting.
+	f.server = api.New(api.Config{Store: store.New(f.d, store.Config{Silent: silent, Now: func() time.Time {
+		f.d.SetFailing(true)
+		return f.clock()
+	}}), After: f.after, Hold: hold, MaxWaits: 1})
+	f.h = identity.Require(f.server)
+	f.d.SetFailing(false)
+	refused(t, f.post("send", s, m{"to": "reviewer", "text": "x"}), http.StatusServiceUnavailable, store.Unreachable)
+	f.d.SetFailing(false)
 	refused(t, f.post("wait", s, nil), http.StatusServiceUnavailable, store.Unreachable)
 }

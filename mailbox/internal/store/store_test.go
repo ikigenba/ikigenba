@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -543,6 +544,26 @@ func TestUnconfirmed(t *testing.T) {
 	eq(t, len(f.unconfirmed(s, address, 0)), 0)
 }
 
+// writing is the context of a change to the records. A write asks for its Err
+// just before it commits, and early notes that a watch was closed by then. The
+// database package may also ask late, from a goroutine of its own, when the
+// watches are rightly closed, so a closed one is early only while stored, which
+// reads the records, does not find the change.
+type writing struct {
+	context.Context
+	watches []<-chan struct{}
+	stored  func() bool
+	early   atomic.Bool
+}
+
+func (w *writing) Err() error {
+	if slices.ContainsFunc(w.watches, closed) && !w.stored() {
+		w.early.Store(true)
+	}
+	return w.Context.Err()
+}
+
+// R-NE2U-7O1I
 func TestWatchMessage(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -579,7 +600,13 @@ func TestWatchMessage(t *testing.T) {
 			read <- reading{messages, err}
 		}()
 	}
-	number := f.send(other, "reviewer", "after")
+	ctx := &writing{Context: t.Context(), watches: []<-chan struct{}{first, second}, stored: func() bool {
+		messages, err := f.Unconfirmed(context.Background(), s, address, before)
+		return err == nil && len(messages) == 1
+	}}
+	_, number, err := f.Send(ctx, other, "reviewer", "after")
+	ok(t, err)
+	eq(t, ctx.early.Load(), false)
 	for range 2 {
 		select {
 		case r := <-read:
@@ -599,18 +626,28 @@ func TestWatchMessage(t *testing.T) {
 	releaseThird()
 }
 
+// R-NE2U-7O1I
 func TestWatchLoss(t *testing.T) {
 	s := on("ld01", "s1", "p1")
+	register := func(by store.Session, name string) func(context.Context, *fixture) error {
+		return func(ctx context.Context, f *fixture) error {
+			_, err := f.Register(ctx, by, name)
+			return err
+		}
+	}
+	end := func(by store.Session) func(context.Context, *fixture) error {
+		return func(ctx context.Context, f *fixture) error { return f.End(ctx, by) }
+	}
 	for name, tc := range map[string]struct {
-		lose func(f *fixture)
+		lose func(ctx context.Context, f *fixture) error
 		want error
 	}{
-		"another session":                   {func(f *fixture) { f.register(on("ld01", "s2", "p2"), "reviewer") }, store.ErrTaken},
-		"another process":                   {func(f *fixture) { f.register(on("ld01", "s1", "p2"), "") }, store.ErrTaken},
-		"end":                               {func(f *fixture) { f.end(s) }, store.ErrNoName},
-		"end of a process":                  {func(f *fixture) { f.end(on("ld01", "", "p1")) }, store.ErrNoName},
-		"another name":                      {func(f *fixture) { f.register(s, "planner") }, store.ErrNoName},
-		"another name from another process": {func(f *fixture) { f.register(on("ld01", "s1", "p2"), "planner") }, store.ErrNoName},
+		"another session":                   {register(on("ld01", "s2", "p2"), "reviewer"), store.ErrTaken},
+		"another process":                   {register(on("ld01", "s1", "p2"), ""), store.ErrTaken},
+		"end":                               {end(s), store.ErrNoName},
+		"end of a process":                  {end(on("ld01", "", "p1")), store.ErrNoName},
+		"another name":                      {register(s, "planner"), store.ErrNoName},
+		"another name from another process": {register(on("ld01", "s1", "p2"), "planner"), store.ErrNoName},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -627,7 +664,12 @@ func TestWatchLoss(t *testing.T) {
 					failed <- err
 				}()
 			}
-			tc.lose(f)
+			ctx := &writing{Context: t.Context(), watches: []<-chan struct{}{first, second}, stored: func() bool {
+				_, err := f.Unconfirmed(context.Background(), s, address, 0)
+				return errors.Is(err, tc.want)
+			}}
+			ok(t, tc.lose(ctx, f))
+			eq(t, ctx.early.Load(), false)
 			for range 2 {
 				select {
 				case err := <-failed:

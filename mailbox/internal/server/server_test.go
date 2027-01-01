@@ -104,7 +104,7 @@ func TestSurface(t *testing.T) {
 
 // A request in progress is answered only after stop, which therefore comes first,
 // whether the context is done or the listener fails.
-// R-5MJC-Y573
+// R-5MJC-Y573, R-5NR9-BWXS
 func TestStopComesFirst(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		ln := listen(t)
@@ -149,7 +149,7 @@ func TestStopComesFirst(t *testing.T) {
 	}
 }
 
-// R-5MJC-Y573
+// R-5MJC-Y573, R-5NR9-BWXS
 func TestDrain(t *testing.T) {
 	const drain = 300 * time.Millisecond
 	for _, fails := range []bool{false, true} {
@@ -227,6 +227,7 @@ func (p *pipes) Close() error { close(p.closed); return nil }
 func (*pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
 // An answer its client has not taken is unfinished, though its handler is done.
+// R-5NR9-BWXS
 func TestDrainCountsUnreadAnswer(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -249,6 +250,42 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 	}
 }
 
+// A request that is answered during the drain is not among those cut off.
+// R-5NR9-BWXS
+func TestDrainCountsOnlyCutOff(t *testing.T) {
+	ln := &pipes{make(chan net.Conn), make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered := make(chan string, 2)
+	releases := map[string]chan struct{}{"/finished": make(chan struct{}), "/cut": make(chan struct{})}
+	defer close(releases["/cut"])
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			holding(entered, releases[r.URL.Path]).ServeHTTP(w, r)
+		}), time.Second, func(context.Context) {})
+	}()
+	clients := map[string]net.Conn{}
+	for path := range releases {
+		client, served := net.Pipe()
+		ln.conns <- served
+		clients[path] = ask(t, client, path)
+		receive(t, entered)
+	}
+	cancel()
+	// The drain has begun once the listener is closed, with both in progress.
+	receive(t, ln.closed)
+	close(releases["/finished"])
+	if got := answer(t, clients["/finished"]); got != "the answer" {
+		t.Fatalf("answer %q", got)
+	}
+	err := receive(t, done)
+	var cut *server.DrainError
+	if !errors.As(err, &cut) || cut.Unfinished != 1 {
+		t.Fatalf("error %v; want 1 unfinished", err)
+	}
+}
+
 // accepts says each time the server asks for another connection, by when it has
 // the one before.
 type accepts struct {
@@ -262,6 +299,7 @@ func (l *accepts) Accept() (net.Conn, error) {
 }
 
 // A connection that never sent a request is none that is cut off.
+// R-5NR9-BWXS
 func TestDrainWithoutRequest(t *testing.T) {
 	ln := &accepts{listen(t), make(chan struct{}, 10)}
 	ctx, cancel := context.WithCancel(t.Context())
