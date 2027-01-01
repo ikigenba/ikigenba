@@ -57,7 +57,7 @@ Verification must establish:
 - Every gap id recorded at the start of the run is resolved: each id to add is tagged in a test, and each id to remove is gone from the tests.
 - Every id in the design is still tagged in a test that proves it.
 - Every test added or changed, including a rewritten test for a matched id, asserts its requirement, no less and no more. A passing test with the id in it is not enough; neither is a test that proves things the requirement does not say.
-- Every test proves its requirement by use. A test that reads the module's source, layout, or `go.mod`, or parses source, closes nothing. Reflection at run time on a compiled type or value is use, not reading source (owner, 2026-12-31); the requirement it was written for is filed as an issue.
+- Every test proves its requirement by use. A test that reads the module's source, layout, or `go.mod`, or parses source, closes nothing; the requirement it was written for is filed as an issue. Reflection at run time on a compiled type or value is use, not reading source (owner, 2026-12-31).
 - The implementation realizes the requirements behind the gap ids, including replacement of superseded behavior, without changing design or the sub-project's `AGENTS.md`.
 - Every declared gate exits zero, in the declared order, with nothing skipped or suppressed.
 - Every commit follows the declared convention, names the gap ids it closes, and was made with every declared gate passing.
