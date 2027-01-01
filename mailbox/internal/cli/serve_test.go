@@ -802,7 +802,6 @@ func (s stuck) Deliver(ctx context.Context, e telemetry.Event) error {
 }
 
 // The runs go on at the same time, since each takes seconds.
-// R-N1JN-6OH0
 func TestLastEvents(t *testing.T) {
 	over := make(chan struct{})
 	defer close(over)
