@@ -39,7 +39,7 @@ Accepted too, each rare or small:
 
 This sub-project is spec-driven: `specs/design/` defines the contract, and the build run writes the Go source, the tests, `go.mod` and `go.sum`, the migrations under `migrations/`, which the root package embeds, and everything under `etc/` (`etc/manifest.toml` and the nginx fragment `etc/nginx.conf`). It never writes `assets/`, `share/`, this `AGENTS.md`, the `Makefile` or `.golangci.yml`. `state/` is where a running scheduler keeps `scheduler.db`; it is created at run time and never committed. There are no stories.
 
-The migrations up to `0009_moved_at.sql` have run on the owner's space and are frozen. The tenth, `0010`, adds only a call's length, 60 minutes by default, and for a waiting email its message, when it was handed over and how often its fate was unknown; it is frozen once it has run there. It drops nothing, not even the columns and the two triggers only the release before still uses, since that release has to run on the same schema.
+The migrations up to `0010_length_and_message.sql` have run on the owner's space and are frozen; the next is `0011`. The tenth adds only a call's length, 60 minutes by default, and for a waiting email its message, when it was handed over and how often its fate was unknown. It drops nothing, not even the columns and the two triggers only the release before still uses, since that release has to run on the same schema.
 
 See the `spec` and `build-spec` skills. Everything below is what the build run computes the gap and runs the gates against; it is written outside the run and read-only to it.
 
@@ -177,12 +177,13 @@ Since the visitor gets an email 15 minutes before a call, with a call at an addr
 
 - The email arrives about 15 minutes before the start, with the right time and zone, and its links to join and to cancel are the call's own. Passed on 2026-12-30 on release-134, at an address of the owner's domain: one email, 17 seconds after the 15-minute mark, in the visitor's zone, Eastern, its Meet link that of the scheduled email and of the event, and its cancel link cancelled the call on the site.
 
-Since the owner moves and lengthens calls through the scheduler, with a call at an address the owner controls, all to be tested:
+Since the owner moves and lengthens calls through the scheduler, with a call at an address the owner controls:
 
-- He moves it on his screen to another hour: its event moves, the email with the new time arrives with the right time and links, the old hour can be booked again and the new one can't. He gets no email.
-- The reminder and the email 15 minutes before go by the new time.
-- `set_call_length` makes it longer: its event gets longer, the next hour can't be booked, and nobody gets an email.
-- With an appointment in the way, opening the hour, moving the call there and lengthening it into the appointment are each refused, and his screen shows the appointment.
+- He moves it on his screen to another hour: its event moves, the email with the new time arrives with the right time and links, the old hour can be booked again and the new one can't. He gets no email. By `move_call` it passed on 2027-01-01 on release-139: the call kept its event and link, the email carried the right time, and the old hour was offered again and the new one not. Moving on his screen is to be tested.
+- The reminder and the email 15 minutes before go by the new time. To be tested.
+- `set_call_length` makes it longer: its event gets longer, the next hour can't be booked, and nobody gets an email. Passed on 2027-01-01 on release-139: it took the next hour, lengthened the event and sent nothing. Lengthening on his screen is to be tested.
+- With an appointment in the way, opening the hour, moving the call there and lengthening it into the appointment are each refused, and his screen shows the appointment. The three refusals passed on 2027-01-01 on release-139; the screen showing the appointment is to be tested.
+- Cancelling a call removes its event and frees every hour it held. Passed on 2027-01-01 on release-139.
 
 Since a refused email fails a Confirm:
 
