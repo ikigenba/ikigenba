@@ -33,7 +33,9 @@ func Serve(ctx context.Context, ln net.Listener, h http.Handler, drain time.Dura
 	answering := make(map[net.Conn]struct{})
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
-		ErrorLog:          log.New(io.Discard, "", 0),
+		// Without this net/http answers "OPTIONS *" itself.
+		DisableGeneralOptionsHandler: true,
+		ErrorLog:                     log.New(io.Discard, "", 0),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connection{}, c)
 		},

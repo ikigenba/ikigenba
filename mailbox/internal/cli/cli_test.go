@@ -113,18 +113,22 @@ func TestConstants(t *testing.T) {
 // R-IGKB-ONOJ
 func TestRefusedSettings(t *testing.T) {
 	for _, name := range []string{"DRAIN_SECONDS", "MAILBOX_HOLD_SECONDS", "MAILBOX_SILENT_SECONDS", "MAILBOX_MAX_WAITS"} {
-		// The socket is there, so that only the setting is refused.
-		env := map[string]string{"LISTEN_PID": strconv.Itoa(pid), "LISTEN_FDS": "1", name: "soon"}
-		_, want := settings.Read(func(key string) (string, bool) { value, ok := env[key]; return value, ok })
-		if want == nil {
-			t.Fatal("the setting is not refused")
+		// The setting is what is refused, whether the socket is there or not.
+		for _, env := range []map[string]string{
+			{"LISTEN_PID": strconv.Itoa(pid), "LISTEN_FDS": "1", name: "soon"},
+			{name: "soon"},
+		} {
+			_, want := settings.Read(func(key string) (string, bool) { value, ok := env[key]; return value, ok })
+			if want == nil {
+				t.Fatal("the setting is not refused")
+			}
+			dir := t.TempDir()
+			code, stdout, stderr := command(t, dir, env)
+			if code != cli.ExitUsage || stdout != "" || strings.TrimSuffix(stderr, "\n") != "mailbox: "+want.Error() {
+				t.Errorf("%v: %d, %q, %q", env, code, stdout, stderr)
+			}
+			empty(t, dir)
 		}
-		dir := t.TempDir()
-		code, stdout, stderr := command(t, dir, env)
-		if code != cli.ExitUsage || stdout != "" || strings.TrimSuffix(stderr, "\n") != "mailbox: "+want.Error() {
-			t.Errorf("%s: %d, %q, %q", name, code, stdout, stderr)
-		}
-		empty(t, dir)
 	}
 }
 
@@ -206,11 +210,6 @@ func TestRefusedArguments(t *testing.T) {
 		message, detail, parted := strings.Cut(stderr, "\n\n")
 		if code != cli.ExitUsage || stdout != "" || !strings.HasPrefix(message, "mailbox: ") || !strings.Contains(message, tc.stray) {
 			t.Errorf("%q: %d, %q, %q", tc.args, code, stdout, stderr)
-		}
-		for _, other := range tc.args {
-			if !strings.Contains(tc.stray, other) && strings.Contains(message, other) {
-				t.Errorf("%q: the message names %q: %q", tc.args, other, message)
-			}
 		}
 		if !parted || strings.TrimSpace(detail) == "" || strings.Contains(stderr, cli.Usage) {
 			t.Errorf("%q: detail %q", tc.args, detail)

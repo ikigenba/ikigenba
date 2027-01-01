@@ -543,6 +543,44 @@ func TestServes(t *testing.T) {
 	}
 }
 
+// No request is answered past the handler, not even one for no path.
+// R-5V2N-MJDY
+func TestOptionsForTheServer(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.start()
+	for user, want := range map[string]int{"X-User-Id: ann\r\n": http.StatusNotFound, "": http.StatusInternalServerError} {
+		c, err := net.Dial("tcp", r.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		if err := c.SetDeadline(time.Now().Add(deadline)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(c, "OPTIONS * HTTP/1.1\r\nHost: mailbox.example.test\r\n%s\r\n", user); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("OPTIONS * with %q = %d; want %d", user, response.StatusCode, want)
+		}
+	}
+	r.finish()
+	paths := map[any]int{}
+	for _, e := range r.trail.Events() {
+		if e.Name == "request.started" {
+			paths[e.Attrs["path"]]++
+		}
+	}
+	if want := (map[any]int{"*": 2}); !reflect.DeepEqual(paths, want) {
+		t.Errorf("the trail has requests for %v; want %v", paths, want)
+	}
+}
+
 // R-9BWR-6H2W
 func TestRecordsLast(t *testing.T) {
 	dir := t.TempDir()
@@ -630,7 +668,8 @@ func TestStopCutsOff(t *testing.T) {
 	asked := time.Now()
 	r.stop(errors.New("a cause of the test's"))
 	r.failed()
-	if spent := time.Since(asked); spent < time.Second {
+	// Below the 5 seconds that are the setting's default.
+	if spent := time.Since(asked); spent < time.Second || spent > 4*time.Second {
 		t.Errorf("the request was cut off after %v", spent)
 	}
 	if rest, _ := io.ReadAll(c); strings.Contains(string(rest), "late@ld01") {

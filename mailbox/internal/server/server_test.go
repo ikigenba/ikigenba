@@ -250,6 +250,38 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 	}
 }
 
+// accepts says each time the server asks for another connection, by when it has
+// the one before.
+type accepts struct {
+	net.Listener
+	asked chan struct{}
+}
+
+func (l *accepts) Accept() (net.Conn, error) {
+	l.asked <- struct{}{}
+	return l.Listener.Accept()
+}
+
+// A connection that never sent a request is none that is cut off.
+// R-5NR9-BWXS
+func TestDrainWithoutRequest(t *testing.T) {
+	ln := &accepts{listen(t), make(chan struct{}, 10)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, http.NotFoundHandler(), 100*time.Millisecond, func(context.Context) {})
+	}()
+	c := dial(t, ln)
+	defer func() { _ = c.Close() }()
+	receive(t, ln.asked)
+	receive(t, ln.asked)
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Fatalf("error %v; want none", err)
+	}
+}
+
 // What goes wrong in one request is not written to the process's log, which is
 // standard error.
 // R-5XIG-E2VC
