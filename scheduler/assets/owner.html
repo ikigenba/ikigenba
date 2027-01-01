@@ -168,7 +168,7 @@
 {{with .Outcome}}{{template "owner-outcome" .}}{{end}}<h2 id="details-name">{{.Name}}</h2>
 <p>{{.When.Date}}<br>{{.When.Time}}</p>
 {{with .Until}}<p><strong>This video call isn't confirmed yet.</strong> The time is held for {{$.FirstName}} until {{.Time}} {{template "today" .}}.</p>
-{{end}}{{if .NotSent}}<p><strong>An email to {{.FirstName}} about this video call couldn't be sent.</strong> It had the time and the link to join, so please {{if .Phone}}call or {{end}}write to {{.FirstName}}.</p>
+{{end}}{{if .NotSent}}<p><strong>An email to {{.FirstName}} about this video call may not have arrived.</strong> It had the time and the link to join, so please {{if .Phone}}call or {{end}}write to {{.FirstName}}.</p>
 {{end}}<p><a href="mailto:{{.Email}}">{{.Email}}</a>{{if .Phone}}<br><a href="tel:{{.PhoneDial}}">{{.Phone}}</a>{{end}}</p>
 {{if .Note}}<p class="note">“{{.Note}}”</p>
 {{end}}{{if .MoveURL}}<form class="change" method="post" action="{{.MoveURL}}">
@@ -192,8 +192,8 @@
 {{- else if eq .Action "move"}}<strong>{{.Name}}'s video call wasn't moved.</strong>
 {{- else}}<strong>The length of {{.Name}}'s video call wasn't changed.</strong>{{end}}
 {{if eq .Result "done"}}{{if .Hidden}}This screen doesn't show that time, so ask your agent when you want to change or cancel it.{{end}}
-{{- else if eq .Result "busy"}}{{if eq .Action "open"}}Something is already there.{{else}}Something else is on your Google Calendar on {{.When.Date}}, {{.When.Time}}.{{end}}
-{{- else if eq .Result "taken"}}Another call or a held time is there on {{.When.Date}}, {{.When.Time}}.
+{{- else if eq .Result "busy"}}{{if eq .Action "open"}}Something is already there.{{else}}Your Google Calendar isn't free for all of that time: {{.When.Date}}, {{.When.Time}}.{{end}}
+{{- else if eq .Result "taken"}}Another call or a held time takes some of that time: {{.When.Date}}, {{.When.Time}}.
 {{- else if eq .Result "begun"}}It has already begun.
 {{- else if eq .Result "gone"}}It isn't scheduled any more.
 {{- else if eq .Result "past"}}Pick an hour that is still to come.
