@@ -210,18 +210,24 @@ func TestDrain(t *testing.T) {
 	}
 }
 
-// headless sends a request's line and some of its headers, and returns once the
-// server has closed the connection.
-func headless(t *testing.T, c net.Conn, path string) {
+// headless sends a request's line and then one header after another until the
+// server closes the connection, which has to be once header has passed since began.
+func headless(t *testing.T, c net.Conn, path string, began time.Time, header time.Duration) {
 	t.Helper()
-	if _, err := fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: example.test\r\n", path); err != nil {
-		t.Fatal(err)
+	_, err := fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: example.test\r\n", path)
+	for err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		if time.Since(began) > 5*header/2 {
+			t.Fatalf("the connection of %s is open after %v", path, time.Since(began))
+		}
+		if _, err = io.WriteString(c, "X-More: x\r\n"); err != nil {
+			break
+		}
+		if err = c.SetReadDeadline(time.Now().Add(header / 20)); err == nil {
+			_, err = c.Read(make([]byte, 1))
+		}
 	}
-	if err := c.SetReadDeadline(time.Now().Add(deadline / 2)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the connection of %s was not closed", path)
+	if spent := time.Since(began); spent < header {
+		t.Errorf("the connection of %s was closed after %v", path, spent)
 	}
 }
 
@@ -229,7 +235,7 @@ func headless(t *testing.T, c net.Conn, path string) {
 // is being sent and then while it is being answered.
 // R-N0BQ-SWQB
 func TestHeader(t *testing.T) {
-	const header = 300 * time.Millisecond
+	const header = time.Second
 	ln := listen(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -258,10 +264,7 @@ func TestHeader(t *testing.T) {
 	began := time.Now()
 	fresh := dial(t, ln)
 	defer func() { _ = fresh.Close() }()
-	headless(t, fresh, "/fresh")
-	if spent := time.Since(began); spent < header {
-		t.Errorf("a new connection was closed after %v", spent)
-	}
+	headless(t, fresh, "/fresh", began, header)
 	if _, err := io.WriteString(long, "dy"); err != nil {
 		t.Fatal(err)
 	}
@@ -269,11 +272,7 @@ func TestHeader(t *testing.T) {
 
 	kept := ask(t, dial(t, ln), "/first")
 	answer(t, kept)
-	began = time.Now()
-	headless(t, kept, "/second")
-	if spent := time.Since(began); spent < header {
-		t.Errorf("a connection that was kept was closed after %v", spent)
-	}
+	headless(t, kept, "/second", time.Now(), header)
 	close(release)
 	if got, want := answer(t, long), fmt.Sprint("body", nil, nil); got != want {
 		t.Errorf("the long request was answered %q; want %q", got, want)

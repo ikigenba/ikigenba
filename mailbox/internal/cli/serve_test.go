@@ -628,7 +628,9 @@ func TestRecordsLast(t *testing.T) {
 // R-N0BQ-SWQB
 func TestHeader(t *testing.T) {
 	r := newRig(t, t.TempDir())
-	r.env["MAILBOX_HEADER_SECONDS"] = "1"
+	// Neither the setting's default nor that of another.
+	const header = 2 * time.Second
+	r.env["MAILBOX_HEADER_SECONDS"] = "2"
 	r.start()
 	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
 	held, answers := r.hold(session("ld01", "s1", "p", nil))
@@ -640,17 +642,20 @@ func TestHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	// Below the 10 seconds that are the setting's default.
-	if err := c.SetDeadline(began.Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	// One header follows another until the connection is closed.
+	_, err = io.WriteString(c, "GET /headless HTTP/1.1\r\nHost: mailbox.example.test\r\nX-User-Id: ann\r\n")
+	for err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		if time.Since(began) > 5*header/2 {
+			t.Fatalf("the connection is open after %v", time.Since(began))
+		}
+		if _, err = io.WriteString(c, "X-More: x\r\n"); err != nil {
+			break
+		}
+		if err = c.SetReadDeadline(time.Now().Add(header / 20)); err == nil {
+			_, err = c.Read(make([]byte, 1))
+		}
 	}
-	if _, err := io.WriteString(c, "GET /headless HTTP/1.1\r\nHost: mailbox.example.test\r\nX-User-Id: ann\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal("the connection was not closed")
-	}
-	if spent := time.Since(began); spent < time.Second {
+	if spent := time.Since(began); spent < header {
 		t.Errorf("the connection was closed after %v", spent)
 	}
 
