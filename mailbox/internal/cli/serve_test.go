@@ -823,7 +823,8 @@ func TestLastEvents(t *testing.T) {
 			&run{drain: 2, last: 3, fails: fails, request: "early"},
 			&run{drain: 1, last: 2, fails: fails, request: "cut"},
 			&run{drain: 3, last: 1, fails: fails, request: "cut"},
-			&run{drain: 2, last: 3, fails: fails, request: "late"})
+			&run{drain: 2, last: 3, fails: fails, request: "late"},
+			&run{drain: 3, last: 2, fails: fails, request: "late"})
 	}
 	for _, r := range runs {
 		r.rig = newRig(t, t.TempDir())
@@ -863,7 +864,9 @@ func TestLastEvents(t *testing.T) {
 		case "early":
 			end(r)
 		case "late":
-			r.least = time.Now().Add(time.Duration(r.last) * time.Second)
+			if least := time.Now().Add(time.Duration(r.last) * time.Second); least.After(r.least) {
+				r.least = least
+			}
 			if _, err := io.WriteString(r.c, r.rest); err != nil {
 				t.Fatal(err)
 			}
