@@ -1,0 +1,16 @@
+app = "mailbox"
+description = "Messages between agents and people, each at a name on a host"
+default = false
+mcp = false
+guests = false
+secrets = []
+
+[database]
+engine = "sqlite"
+path = "state/mailbox.db"
+
+[resources]
+memory_max = "128M"
+
+[home]
+group = "core"
