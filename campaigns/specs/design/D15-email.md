@@ -28,7 +28,7 @@ When Google's answer is lost, the email may have gone: the answer says that, and
 
 ## In a sandbox
 
-When `IKIGENBA_SANDBOX` is there, whatever its value, every request to Google is answered by the stand-in, which keeps each message as a file under `state/sandbox-google/mails` and sends nothing. It answers at the two addresses that are set and nowhere else; the two must differ there, since it tells the requests apart by address. The rest runs as on a space, the signed token request included.
+When `IKIGENBA_SANDBOX` is there, whatever its value, every request to Google is answered by the stand-in, which keeps each message as a file under `state/sandbox-google/mails` and sends nothing. It answers at the two addresses that are set and nowhere else; the two must differ there, as a request spells them, since it tells the requests apart by address. Nothing checks that they do: with equal ones the send is answered as a token request, so the email is reported sent and no file is kept. The rest runs as on a space, the signed token request included.
 
 ## What a send holds
 
