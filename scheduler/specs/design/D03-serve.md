@@ -1,12 +1,12 @@
 # D03-serve
 
-The serve path: from `cli.Run` with no arguments to the process being gone, and the route table with the identity each route takes. Behind the routes there is also background work, which reads the calendar, sends the emails and tells campaigns (`D07-calls`, `D15-tracking`); it runs from the start to the stop, whether or not anybody sends a request.
+The serve path: from `cli.Run` with no arguments to the process being gone, and the route table with the identity each route takes. Serving also starts the engine (`D07-calls`), which first takes up what came due or was left undone while the scheduler was down, and until the stop does what falls due, whether or not anybody sends a request.
 
 ## The start
 
 The settings are checked first (`D01-layout-and-run-seam`), then that systemd passed in exactly one socket, as descriptor 3. Without it the scheduler refuses to start and leaves nothing behind, since it binds nothing itself and a run by hand is most likely a mistake. The variables that announce the socket are taken out of the environment through `Unsetenv` once they are read, as they speak to this process alone. A socket that cannot be taken or a database that cannot be opened ends the start with one line that says why, before anything is told that the scheduler is ready.
 
-A start waits for nothing outside the host. Google may be slow or away, so `READY=1` goes out before the calendar is first read. What a visitor gets until then is in `D14-visitor-calls`. A key that cannot be read stops the start, as any setting does; one Google refuses does not, because only asking Google can show that.
+A start waits for nothing outside the host. Google may be slow or away, so `READY=1` does not wait for it. A key that cannot be read stops the start, as any setting does; one Google refuses does not, because only asking Google can show that.
 
 ## The routes
 
@@ -24,7 +24,7 @@ A request's line and headers are bounded at about 1 MiB, the default of Go's HTT
 
 ## Stopping
 
-Everything in progress shares one allowance, `DRAIN_SECONDS` from the moment the stop is asked for. Within it a visitor or the owner still gets an answer, and an email on its way to Gmail is seen through, so that the next start knows it went. A request that takes longer is cut off, and the exit code says so. A request to Google that takes longer is cut off too, but that is no failed stop: nobody was left without an answer, and the next start settles what it left behind (`D07-calls`). No new background reading of the calendar is begun, but one already under way may finish. Telling campaigns of a call is not waited for at all, since the next start tells it again (`D15-tracking`).
+Everything in progress shares one allowance, `DRAIN_SECONDS` from the moment the stop is asked for. Within it a visitor or the owner still gets an answer, and an email on its way to Gmail is seen through, so that the next start knows it went. A request that takes longer is cut off, and the exit code says so. A request to Google that takes longer is cut off too, but that is no failed stop: nobody was left without an answer, and the next start takes the work up again (`D07-calls`, `D16-sender`). Telling campaigns of a call is not waited for at all, since the next start tells it again (`D15-tracking`).
 
 A Confirm still waiting for its Meet link can be among the requests cut off. Its hold stands, and pressing Confirm again goes on from the event already there (`D07-calls`).
 
@@ -32,7 +32,6 @@ A listener that fails ends the run as a failure too, with the same allowance for
 
 ## Recorded decisions
 
-- **Ready comes before the first reading of the calendar**, because a start must not wait on Google.
 - **No bus paths.** The scheduler emits and accepts no event, so `/events` and `/declarations` are the not-found page on the socket and nginx's 404 at the public name.
 - **No `/_appkit/`.** No page uses the suite's shared files, so nothing serves them.
 - **connections is never asked.** The scheduler reaches Google through a service account of its own (`D06-google`), so nothing it does depends on an account somebody connected.

@@ -1,8 +1,10 @@
 # D01-layout-and-run-seam
 
-scheduler lets someone who visits the owner's site schedule a video call with him. It is one Go binary behind the host's nginx: it gives the pages on that site the hours the owner opened, holds the one a visitor picks for two hours, schedules it once they confirm from an email, puts it on the owner's Google Calendar with a Meet link of its own, and lets either side cancel. The visitor gets the link by email, a reminder the day before and the link again 15 minutes before the call. When the owner moves the event on his calendar, the call follows it and the visitor is emailed the new time. The owner opens, closes, sees and cancels on one screen and through four MCP tools at `/mcp`.
+scheduler lets someone who visits the owner's site schedule a video call with him. It is one Go binary behind the host's nginx: it gives the pages on that site the hours the owner opened, holds the one a visitor picks for two hours, schedules it once they confirm from an email, puts it on the owner's Google Calendar with a Meet link of its own, and lets either side cancel. The visitor gets the link by email, a reminder the day before and the link again 15 minutes before the call. The owner opens and closes hours and sees, moves, lengthens and cancels calls on one screen and through MCP tools at `/mcp`.
 
 The bookings, opened hours and outgoing mail live in the app's own SQLite database, `state/scheduler.db` (`D04-store`). It reaches Google itself, the owner's Calendar and his Gmail, through a service account that acts as him (`D06-google`, `D07-calls`), and calls two siblings: telemetry, and campaigns, which it tells of each call that came from a tracking link (`D15-tracking`). It emits nothing on the bus and accepts nothing from it.
+
+The scheduler goes by its own records and reads the owner's calendar only when he acts or looks. Work starts from a request, from a moment that comes due or from the start of the process; one timer waits for the earliest due moment.
 
 This document is the ground the others stand on: the packages, the seam the process is run through, the settings, the addresses and the binary.
 
@@ -18,7 +20,7 @@ This document is the ground the others stand on: the packages, the seam the proc
 - `internal/google`: the Calendar and Gmail client (`D06-google`).
 - `internal/standin`: the Google a sandbox has in place of the real one (`D13-sandbox`).
 - `internal/campaigns`: the client of campaigns' two calls about tracking codes (`D15-tracking`).
-- `internal/calls`: the engine: holding, confirming, cancelling, the work done between requests (`D07-calls`), and telling campaigns (`D15-tracking`).
+- `internal/calls`: the engine: holding, confirming, moving, lengthening and cancelling (`D07-calls`), the sender of every email (`D16-sender`), and telling campaigns (`D15-tracking`).
 - `internal/mails`: the emails and the words of both calendars, the owner's and the visitor's own (`D08-mails`).
 - `internal/entry`: the call as an entry for the visitor's own calendar: two links and a file (`D08-mails`).
 - `internal/pages`: the owner's screen and the forwards from the visitor's old addresses to the site (`D09-pages`), and the name the suite knows the service by.
@@ -30,7 +32,7 @@ Which package imports which is guidance, not contract.
 
 ## The run seam
 
-`cli.Run` takes a context and a `cli.Process` that carries everything the program would otherwise take from the operating system and the network, so a test can run the whole program with a clock, a timer, a random source, a directory and a Google of its own. The caller hands `Run` the MCP server and `Run` puts the scheduler's tools on it. The built program draws the visitors' secrets from the system's cryptographic random source, because whoever could guess one could confirm or cancel someone else's call; no test can tell that from outside, so it is no requirement. A nil `Unsetenv` removes no variable; only the real environment could show that, and no test looks there, so it is no requirement either. `Now` is a member so that a test can move the time to any hour. `HTTP` is the one way to Google, so no setting names an address of Google's. There is no `Banner`, because no page carries the suite's chrome (`D09-pages`).
+`cli.Run` takes a context and a `cli.Process` that carries everything the program would otherwise take from the operating system and the network, so a test can run the whole program with a clock, a timer, a random source, a directory and a Google of its own. The built program draws the visitors' secrets from the system's cryptographic random source, because whoever could guess one could confirm or cancel someone else's call; no test can tell that from outside, so it is no requirement. A nil `Unsetenv` removes no variable; only the real environment could show that, and no test looks there, so it is no requirement either. A test that moves `Now` moves `After` with it. `HTTP` is the one way to Google, so no setting names an address of Google's. There is no `Banner`, because no page carries the suite's chrome (`D09-pages`).
 
 What a nil `HTTP` stands for, the real Google or a sandbox's stand-in, is in `D13-sandbox`. The client `cli.DefaultHTTP` returns gives each whole exchange ten seconds: every request and answer here is small, and a visitor is waiting.
 
@@ -76,14 +78,14 @@ Little here takes outside input. An email address is at most 254 bytes, whoever 
 
 ## Left out on purpose
 
-- **Changing a call's time here**, for the visitor or the owner. The visitor cancels and schedules again. The owner moves the event on his Google Calendar, and the call follows it (`D07-calls`).
-- **An email to the owner when a time is held or when open times run out.** He hears of a call only when it is scheduled or cancelled; a move is his own doing.
+- **Changing a call's time, for the visitor.** They cancel and schedule again.
+- **An email to the owner when a time is held or when open times run out.** He hears of a call only when it is scheduled or cancelled.
 - **A puzzle for visitors to solve.** The limits do the work against bots (`D04-store`).
 
 ## REQUIREMENTS
 
 - R-K3F5-JKUP: The module's root package, imported from the path `github.com/ikigenba/ikigenba/scheduler` with the package name `scheduler`, MUST export `func Assets() fs.FS`, `func Etc() fs.FS` and `func Migrations() fs.FS`, each returning, whatever the working directory, a file system whose root directory holds the files of `assets/`, `etc/` and `migrations/` respectively.
-- R-K7NZ-CJDC: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Sink telemetry.Sink; MCP func(w *telemetry.Writer) *mcp.Server; HTTP *http.Client }`, `telemetry` and `mcp` being appkit's packages, where `Sleep` is the pause between attempts to deliver a telemetry event, `After` the timer of the work repeated every `calls.Every` and every `calls.StartingEvery`, of the wait for a call's Meet link, of the wait for Gmail's answer to a Confirm and of the wait for an answer of campaigns', `MCP` gives the server `Run` serves at `/mcp`, on which `Run` itself, not the caller, registers the scheduler's tools, and `HTTP` is the client of every request to Google.
+- R-BLAY-Z5CN: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Sink telemetry.Sink; MCP func(w *telemetry.Writer) *mcp.Server; HTTP *http.Client }`, `telemetry` and `mcp` being appkit's packages, where `Sleep` is the pause between attempts to deliver a telemetry event, `After` the timer of the wait for the earliest due moment, of a Confirm's wait for Google and of the wait for campaigns' answer, `MCP` gives the server `Run` serves at `/mcp`, on which `Run` itself, not the caller, registers the scheduler's tools, and `HTTP` is the client of every request to Google.
 - R-K8VV-QB41: The `internal/cli` package MUST export `func Run(ctx context.Context, p Process) int`.
 - R-KA3S-42UQ: The `internal/cli` package MUST export `const ExchangeTimeout = 10 * time.Second`.
 - R-KBBO-HULF: The `internal/cli` package MUST export `func DefaultHTTP() *http.Client`, which returns a new client whose `Timeout` is `ExchangeTimeout`.
