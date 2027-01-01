@@ -7,11 +7,10 @@ import (
 	"time"
 )
 
-// untold picks the calls campaigns is still to be told of. Its condition is
-// spelled as that of the index bookings_untold is, so that the index serves it.
-const untold = `SELECT id, tracking, coalesce(moved, start), state = 'cancelled', hold_ends, confirmed, cancelled FROM bookings
+// untold picks the calls campaigns is still to be told of.
+const untold = `SELECT id, tracking, start, state = 'cancelled', hold_ends, confirmed, cancelled FROM bookings
 	WHERE tracking IS NOT NULL AND unknown_code = 0 AND (state = 'scheduled' OR was_scheduled = 1)
-	AND (told_start IS NOT coalesce(moved, start) OR told_cancelled <> (state = 'cancelled'))
+	AND (told_start IS NOT start OR told_cancelled <> (state = 'cancelled'))
 	AND id > ? ORDER BY id LIMIT 1`
 
 // nextTelling reads the first untold telling after a booking. When an earlier

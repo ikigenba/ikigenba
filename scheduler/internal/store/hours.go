@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"slices"
 	"time"
 )
@@ -39,61 +40,71 @@ func (s *Store) each(ctx context.Context, q string, starts []time.Time) (int, er
 	return changed, nil
 }
 
-// Hours returns the hours from a time on that are opened or occupied.
-func (s *Store) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
-	first := from.UnixMilli()
-	if instant(first).Before(from) {
-		first++
+// hour is an hour in milliseconds.
+const hour = int64(time.Hour / time.Millisecond)
+
+// hours returns the start of the first whole hour of the owner's zone that b
+// takes, and the end of the last.
+func (s *Store) hours(b Booking) (first, last int64) {
+	whole := func(t time.Time) int64 {
+		local := t.In(s.cfg.Notice.Zone)
+		past := time.Duration(local.Minute())*time.Minute + time.Duration(local.Second())*time.Second + time.Duration(local.Nanosecond())
+		return t.Add(-past).UnixMilli()
 	}
-	var out []Hour
+	first, last = whole(b.Start), whole(b.End())
+	if last < b.End().UnixMilli() {
+		last += hour
+	}
+	return first, last
+}
+
+// Hours returns the hours from a time on that are opened or taken, in order. A
+// call comes before a hold where an earlier release let both take one.
+func (s *Store) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
+	least := from.UnixMilli()
+	if instant(least).Before(from) {
+		least++
+	}
+	found := map[int64]Hour{}
 	err := s.read(ctx, func(tx *sql.Tx, now int64) error {
-		opened, err := openedFrom(ctx, tx, first)
+		if err := openedFrom(ctx, tx, least, found); err != nil {
+			return err
+		}
+		bookings, err := s.many(ctx, tx, now, "WHERE state IN ('held', 'scheduled') AND start + minutes * 60000 > ? ORDER BY state, start", least)
 		if err != nil {
 			return err
 		}
-		bookings, err := s.many(ctx, tx, now, "WHERE start >= ? AND (state IN ('held', 'scheduled') OR event = 1) ORDER BY start, "+latestLast, first)
-		if err != nil {
-			return err
-		}
-		out = opened
-		for len(bookings) > 0 {
-			start := bookings[0].Start
-			n := 1
-			for n < len(bookings) && bookings[n].Start.Equal(start) {
-				n++
-			}
-			b := occupant(bookings[:n])
-			bookings = bookings[n:]
-			if b == nil {
+		for _, b := range bookings {
+			if !standing(b) {
 				continue
 			}
-			i, found := slices.BinarySearchFunc(out, start, func(h Hour, t time.Time) int { return h.Start.Compare(t) })
-			if !found {
-				out = slices.Insert(out, i, Hour{Start: start})
+			first, last := s.hours(b)
+			for at := first; at < last; at += hour {
+				if at >= least {
+					found[at] = Hour{Start: instant(at), Opened: found[at].Opened, Booking: &b}
+				}
 			}
-			out[i].Booking = b
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return slices.SortedFunc(maps.Values(found), func(a, b Hour) int { return a.Start.Compare(b.Start) }), nil
 }
 
-func openedFrom(ctx context.Context, tx *sql.Tx, first int64) ([]Hour, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT start FROM times WHERE start >= ? ORDER BY start", first)
+func openedFrom(ctx context.Context, tx *sql.Tx, least int64, found map[int64]Hour) error {
+	rows, err := tx.QueryContext(ctx, "SELECT start FROM times WHERE start >= ?", least)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []Hour{}
 	for rows.Next() {
 		var start int64
 		if err := rows.Scan(&start); err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, Hour{Start: instant(start), Opened: true})
+		found[start] = Hour{Start: instant(start), Opened: true}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }

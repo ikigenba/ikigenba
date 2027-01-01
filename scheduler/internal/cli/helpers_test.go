@@ -44,6 +44,8 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
+	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
 	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
@@ -460,10 +462,6 @@ func (g *fakeGoogle) change(id, member string, value any) {
 	}
 }
 
-// remove takes an event off the calendar, as the owner does. Google goes on
-// showing it by its id.
-func (g *fakeGoogle) remove(id string) { g.change(id, "status", "cancelled") }
-
 // held is how many events are not deleted.
 func (g *fakeGoogle) held() int {
 	g.mu.Lock()
@@ -595,12 +593,11 @@ type rig struct {
 	stopped     bool
 	address     string // the client address of every request
 
-	mu     sync.Mutex
-	now    time.Time
-	timers []chan time.Time                 // of the passes
-	runs   []chan time.Time                 // of the starting runs
-	waits  map[time.Duration]chan time.Time // the newest for an answer of campaigns' or of Gmail's to a Confirm
-	other  int                              // timers of anything else, which is the wait for a Meet link
+	mu    sync.Mutex
+	now   time.Time
+	alarm chan time.Time                   // the engine's, for what is due next
+	waits map[time.Duration]chan time.Time // the newest for an answer of campaigns' or of Gmail's to a Confirm
+	other int                              // waits for a Meet link
 }
 
 func newRig(t *testing.T) *rig {
@@ -639,21 +636,22 @@ func newRig(t *testing.T) *rig {
 		},
 		Now:   func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.now },
 		Sleep: func(context.Context, time.Duration) {},
-		// The wait for a Meet link is over at once; those for an answer of
-		// campaigns' and of Gmail's, a pass and a starting run wait for the test.
+		// The wait for a Meet link is over at once, one for an answer of campaigns'
+		// or of Gmail's when the test ends it, and the engine's alarm goes off when
+		// the test sets the clock. A moment gone by is waited for no longer.
 		After: func(d time.Duration) <-chan time.Time {
 			r.mu.Lock()
 			timer := make(chan time.Time, 1)
-			switch d {
-			case calls.Every:
-				r.timers = append(r.timers, timer)
-			case calls.StartingEvery:
-				r.runs = append(r.runs, timer)
-			case campaigns.TellWithin, campaigns.FindWithin, calls.ConfirmWithin:
-				r.waits[d] = timer
-			default:
+			switch {
+			case d <= 0:
+				timer <- r.now
+			case d == google.LinkWait:
 				r.other++
 				timer <- r.now
+			case slices.Contains([]time.Duration{campaigns.TellWithin, campaigns.FindWithin, calls.ConfirmWithin}, d):
+				r.waits[d] = timer
+			default:
+				r.alarm = timer
 			}
 			r.mu.Unlock()
 			b.ring()
@@ -693,8 +691,15 @@ func (r *rig) database(t *testing.T, migrations fs.FS, f func(ctx context.Contex
 // records is database for what a store records.
 func (r *rig) records(t *testing.T, f func(ctx context.Context, s *store.Store) error) {
 	t.Helper()
+	s, err := settings.Read(r.p.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
-		return f(ctx, store.New(d, store.Config{Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000}))
+		return f(ctx, store.New(d, store.Config{
+			Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
+			Write: func(kind string, b store.Booking, now time.Time) ([]byte, error) { return mails.Build(s, kind, b, now) },
+		}))
 	})
 }
 
@@ -768,41 +773,15 @@ func (r *rig) expire(t *testing.T, d time.Duration) {
 	r.waits[d] <- r.now
 }
 
-func (r *rig) clock(now time.Time) { r.mu.Lock(); defer r.mu.Unlock(); r.now = now }
-
-func (r *rig) passes() int { r.mu.Lock(); defer r.mu.Unlock(); return len(r.timers) }
-
-// passed waits until n passes have ended, each telling by the timer it sets.
-func (r *rig) passed(t *testing.T, n int) {
-	t.Helper()
-	r.bell.wait(t, "the end of a pass", func() bool { return r.passes() >= n })
-}
-
-// pass fires the timer of the last pass and waits for the end of the next.
-func (r *rig) pass(t *testing.T) {
-	t.Helper()
+// clock sets the time and has the engine's alarm go off.
+func (r *rig) clock(now time.Time) {
 	r.mu.Lock()
-	n := len(r.timers)
-	r.timers[n-1] <- r.now
-	r.mu.Unlock()
-	r.passed(t, n+1)
-}
-
-// ran waits until n starting runs have ended, each telling by the timer it sets.
-func (r *rig) ran(t *testing.T, n int) {
-	t.Helper()
-	r.bell.wait(t, "the end of a starting run", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.runs) >= n })
-}
-
-// run fires the timer of the last starting run and waits for the end of the
-// next. The first must have ended.
-func (r *rig) run(t *testing.T) {
-	t.Helper()
-	r.mu.Lock()
-	n := len(r.runs)
-	r.runs[n-1] <- r.now
-	r.mu.Unlock()
-	r.ran(t, n+1)
+	defer r.mu.Unlock()
+	r.now = now
+	if r.alarm != nil {
+		r.alarm <- now
+		r.alarm = nil
+	}
 }
 
 func (r *rig) do(t *testing.T, method, path string, form url.Values, c identity.Caller) (int, string, http.Header) {
@@ -1043,6 +1022,12 @@ func linkIn(t *testing.T, raw []byte) string {
 // linkTo returns the link of the first email to an address, once it was sent.
 func (r *rig) linkTo(t *testing.T, address string) string {
 	t.Helper()
+	return linkIn(t, r.emailTo(t, address))
+}
+
+// emailTo returns the first email to an address, once it was sent.
+func (r *rig) emailTo(t *testing.T, address string) []byte {
+	t.Helper()
 	var found []byte
 	r.bell.wait(t, "an email to "+address, func() bool {
 		for _, raw := range r.google.sent() {
@@ -1057,7 +1042,7 @@ func (r *rig) linkTo(t *testing.T, address string) string {
 		}
 		return false
 	})
-	return linkIn(t, found)
+	return found
 }
 
 func (r *rig) sentTo(t *testing.T, n int) [][]byte {

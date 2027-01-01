@@ -86,7 +86,6 @@ func TestRunRecordsRequestsAndTools(t *testing.T) {
 		called = append(called, recorded{"tool.called", telemetry.Attrs{"tool": name, "kind": kind, "outcome": outcome, "duration_us": int64(0)}})
 	}
 	r.start(t)
-	r.passed(t, 1)
 	tool("open_times", "additive", "ok", hours("2027-01-07", "2027-01-07", 10, 11))
 	r.do(t, http.MethodGet, "/visitor/calendar", url.Values{}, identity.Caller{})
 	r.do(t, http.MethodGet, "/nowhere", url.Values{}, owner)
@@ -152,9 +151,9 @@ func TestRunRecordsEachRequestToGoogle(t *testing.T) {
 		})
 	}
 	r.start(t)
-	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	r.hold(t, callStart, typed())
+	// Each email goes out before the clock is set back under it.
+	r.request(t, callStart, typed())
 	settled(1)
 	// The event is there already and has no link.
 	id := r.times(t)[when.ID(callStart)].Call.ID
@@ -162,13 +161,14 @@ func TestRunRecordsEachRequestToGoogle(t *testing.T) {
 	r.google.change(id, "hangoutLink", nil)
 	link := r.linkTo(t, visitor.email)
 	r.press(t, "/visitor/confirm", link)
-	r.holds(t, callStart, store.Scheduled)
 	settled(3)
+	r.holds(t, callStart, store.Scheduled)
 	r.press(t, "/visitor/cancel", link)
+	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
 	settled(4)
 	for _, status := range []int{http.StatusServiceUnavailable, 0} {
 		r.google.fail(isList, status)
-		r.pass(t)
+		r.list(t)
 	}
 	operations := map[any]bool{}
 	for _, one := range want {
@@ -178,14 +178,27 @@ func TestRunRecordsEachRequestToGoogle(t *testing.T) {
 		t.Fatalf("Google was asked only for %v", operations)
 	}
 	r.stop(t)
-	r.assertRecorded(t, want, "google.called")
+	// Requests go out side by side, so their order is nobody's to say.
+	count := func(all []recorded) map[string]int {
+		n := map[string]int{}
+		for _, one := range all {
+			n[fmt.Sprint(one.attrs)]++
+		}
+		return n
+	}
+	var got []recorded
+	for _, e := range r.sink.named("google.called") {
+		got = append(got, recorded{e.Name, e.Attrs})
+	}
+	if !reflect.DeepEqual(count(got), count(want)) {
+		t.Errorf("recorded\n%v\nwant\n%v", got, want)
+	}
 }
 
-// R-RHCN-WSTV
+// R-4YLV-B7N0
 func TestRunRecordsEachChange(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
-	r.passed(t, 1)
 	var want []recorded
 	then := func(name string, attrs telemetry.Attrs) { want = append(want, recorded{name, attrs}) }
 	hour := func(n int) time.Time { return callStart.Add(time.Duration(n) * time.Hour) }
@@ -226,8 +239,13 @@ func TestRunRecordsEachChange(t *testing.T) {
 	wrong, _, fix := hold(0, "wrong@visitor.example", "")
 	id, link, _ := hold(0, "first@visitor.example", fix)
 	cancelled(wrong, 0, "correction")
+	r.google.fail(isSend, http.StatusBadRequest)
+	r.press(t, "/visitor/confirm", link) // which goes wrong
+	r.google.set(nil)
 	confirm(id, link, 0)
 	r.press(t, "/visitor/confirm", link)
+	r.request(t, hour(1), typedAs("first@visitor.example"))
+	r.request(t, hour(0), typedAs("another@visitor.example"))
 	twice(func() {
 		if _, err := r.mcp.CallTool(context.Background(), owner, "cancel_call", json.RawMessage(`{"call":"`+id+`"}`)); err != nil {
 			t.Fatal(err)
@@ -240,205 +258,258 @@ func TestRunRecordsEachChange(t *testing.T) {
 	cancelled(id, 1, "visitor")
 
 	id, link, _ = hold(2, "third@visitor.example", "")
-	r.google.put("theirs", hour(2))
-	twice(func() { r.press(t, "/visitor/confirm", link) })
-	cancelled(id, 2, "conflict")
+	confirm(id, link, 2)
+	twice(func() { r.call(t, "set_call_length", map[string]any{"call": id, "minutes": 90}) })
+	twice(func() { r.call(t, "move_call", map[string]any{"call": id, "time": when.ID(hour(4))}) })
+	twice(func() { r.press(t, "/visitor/cancel", link) })
+	cancelled(id, 4, "visitor")
 
-	id, link, _ = hold(3, "fourth@visitor.example", "")
-	confirm(id, link, 3)
-	r.google.remove(id)
-	twice(func() { r.pass(t) })
-	cancelled(id, 3, "calendar")
-
-	// An earlier try put this one's event there, and the owner deleted it.
-	id, link, _ = hold(4, "fifth@visitor.example", "")
-	r.google.put(id, hour(4))
-	r.google.change(id, "status", "cancelled")
-	twice(func() { r.press(t, "/visitor/confirm", link) })
-	cancelled(id, 4, "calendar")
-
-	// This one's hour is asked for by another, and then its hold runs out.
-	_, link, _ = hold(5, "sixth@visitor.example", "")
-	r.request(t, hour(5), typedAs("seventh@visitor.example"))
+	_, link, _ = hold(6, "fourth@visitor.example", "") // and then it runs out
 	r.clock(runInstant.Add(store.HoldFor))
-	r.pass(t)
 	r.press(t, "/visitor/confirm", link)
+	r.press(t, "/visitor/cancel", link)
+	r.holds(t, hour(6), "")
 	r.assertRecorded(t, want, trail.TimesChanged, trail.BookingHeld, trail.BookingScheduled, trail.BookingCancelled)
 }
 
-// R-R1P2-YE1Y
-func TestRunRecordsEachEmail(t *testing.T) {
-	r := newRig(t)
-	var id string
-	// The email of an earlier hold is of a kind this release does not have.
-	r.records(t, func(ctx context.Context, s *store.Store) error {
-		start := callStart.Add(24 * time.Hour)
-		_, opened := s.Open(ctx, []time.Time{start})
-		b, err := s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "earlier@visitor.example", Zone: "America/Chicago"})
-		id = b.ID
-		return errors.Join(opened, err)
-	})
-	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
-		return d.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "UPDATE mails SET kind = 'owner-moved', attempts = 4")
-			return err
-		})
-	})
-	r.start(t)
-	r.passed(t, 1)
-	r.ran(t, 1)
-	r.open(t, "2027-01-07", "2027-01-11", 10, 12)
-	var want []recorded
-	// finished waits for the record of one more email of the booking id.
-	finished := func(kind, result string, attempts int64) {
-		t.Helper()
-		want = append(want, recorded{trail.MailFinished, telemetry.Attrs{"booking": id, "kind": kind, "result": result, "attempts": attempts}})
-		r.bell.wait(t, kind+" "+result, func() bool { return len(r.sink.named(trail.MailFinished)) >= len(want) })
-	}
-	later := func(d time.Duration) { r.clock(r.p.Now().Add(d)); r.pass(t) }
-	finished("owner-moved", "dropped", 4)
-	hold := func(start time.Time, person map[string]string) {
-		t.Helper()
-		// It may have gone out, which only an email 15 minutes before a call tells.
-		r.google.fail(isSend, http.StatusBadGateway)
-		r.hold(t, start, person)
-		id = r.times(t)[when.ID(start)].Call.ID
-		finished(store.MailConfirm, "failed", 1)
-		// The record comes before the store puts the email off, by the clock it
-		// then reads. A pass begins its errands only once those have ended.
-		r.pass(t)
-	}
-	hold(callStart.Add(time.Hour), typedAs("late@visitor.example"))
-	later(store.HoldFor)
-	finished(store.MailConfirm, "dropped", 1)
-
-	hold(callStart, typed())
-	r.google.fail(isSend, http.StatusInternalServerError)
-	later(2 * time.Minute)
-	finished(store.MailConfirm, "failed", 2)
-	r.google.set(nil)
-	later(4 * time.Minute)
-	finished(store.MailConfirm, "sent", 3)
-
-	// Gmail refuses the scheduler itself at a Confirm, then the email, and then
-	// leaves open whether it took it, so that the call is scheduled and its email
-	// waits.
-	link := r.linkTo(t, visitor.email)
-	r.google.fail(isSend, http.StatusForbidden)
-	r.press(t, "/visitor/confirm", link)
-	r.google.fail(isSend, http.StatusBadRequest)
-	r.press(t, "/visitor/confirm", link)
-	finished(store.MailScheduled, "failed", 1)
-	r.holds(t, callStart, store.Held)
-	r.google.fail(isSend, http.StatusBadGateway)
-	r.press(t, "/visitor/confirm", link)
-	r.holds(t, callStart, store.Scheduled)
-	finished(store.MailScheduled, "failed", 1)
-	finished(store.MailOwnerScheduled, "failed", 1)
-	r.pass(t)
-	later(2 * time.Minute)
-	finished(store.MailScheduled, "failed", 2)
-	finished(store.MailOwnerScheduled, "failed", 2)
-
-	// It refuses the scheduler itself again: once in a pass, and once for the
-	// email that has little time.
-	r.google.fail(isSend, http.StatusForbidden)
-	before := r.google.count(isSend)
-	later(time.Hour)
-	r.clock(callStart.Add(-store.StartingBefore))
-	r.run(t)
-	finished(store.MailStarting, "failed", 1)
-	if n := r.google.count(isSend) - before; n != 2 {
-		t.Fatalf("Gmail refused %d emails; want 2", n)
-	}
-	r.google.fail(isSend, http.StatusBadGateway)
-	r.run(t)
-	finished(store.MailStarting, "unknown", 2)
-	r.google.set(nil)
-	r.run(t)
-	finished(store.MailStarting, "sent", 3)
-	r.pass(t)
-	finished(store.MailOwnerScheduled, "sent", 3)
-
-	// A new start has an email of its own, and its own count. A Confirm's email
-	// that Gmail takes was tried once.
-	moved := callStart.Add(3 * time.Hour)
-	r.google.put(id, moved)
-	r.pass(t)
-	finished(store.MailMoved, "sent", 1)
-	r.clock(moved.Add(-store.StartingBefore))
-	r.run(t)
-	finished(store.MailStarting, "sent", 1)
-	r.hold(t, callStart.AddDate(0, 0, 4), typedAs("last@visitor.example"))
-	id = r.times(t)[when.ID(callStart.AddDate(0, 0, 4))].Call.ID
-	finished(store.MailConfirm, "sent", 1)
-	r.press(t, "/visitor/confirm", r.linkTo(t, "last@visitor.example"))
-	finished(store.MailScheduled, "sent", 1)
-	finished(store.MailOwnerScheduled, "sent", 1)
-	r.assertRecorded(t, want, trail.MailFinished)
+// later has that much time go by. Closing an hour that is not open has the
+// engine look at what is due, should it have been setting its alarm meanwhile.
+func (r *rig) later(t *testing.T, d time.Duration) {
+	t.Helper()
+	r.clock(r.p.Now().Add(d))
+	r.call(t, "close_times", hours("2027-01-07", "2027-01-07", 16, 17))
 }
 
-// R-RL0D-241Y
+// R-4ZTR-OZDP
+func TestRunRecordsEachEmail(t *testing.T) {
+	r := newRig(t)
+	r.start(t)
+	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
+	var id string
+	var want []string
+	// finished is an email of the booking id to be recorded.
+	finished := func(kind, result string, attempts int64) {
+		want = append(want, fmt.Sprint(telemetry.Attrs{"booking": id, "kind": kind, "result": result, "attempts": attempts}))
+	}
+	// recorded waits for as many records.
+	recorded := func() {
+		t.Helper()
+		if !r.bell.heard(func() bool { return len(r.sink.named(trail.MailFinished)) >= len(want) }) {
+			t.Fatalf("recorded\n%s\nwant\n%s", r.trail(), strings.Join(want, "\n"))
+		}
+	}
+	r.google.fail(isSend, http.StatusInternalServerError)
+	r.hold(t, callStart, typed())
+	id = r.times(t)[when.ID(callStart)].Call.ID
+	finished(store.MailConfirm, "failed", 1)
+	recorded()
+	for i, try := range []struct {
+		status int // 0 for none that fails
+		result string
+	}{
+		{http.StatusBadRequest, "failed"}, {http.StatusForbidden, "failed"}, {http.StatusBadGateway, "unknown"}, {0, "sent"},
+	} {
+		r.google.set(nil)
+		if try.status != 0 {
+			r.google.fail(isSend, try.status)
+		}
+		r.later(t, 2*time.Minute<<i)
+		finished(store.MailConfirm, try.result, int64(i+2))
+		recorded()
+	}
+
+	// A Confirm's own try counts as its email's first.
+	link := r.linkTo(t, visitor.email)
+	for _, status := range []int{http.StatusForbidden, http.StatusBadRequest} {
+		r.google.fail(isSend, status)
+		r.press(t, "/visitor/confirm", link)
+		finished(store.MailScheduled, "failed", 1)
+		recorded()
+	}
+	r.google.fail(isSend, http.StatusGatewayTimeout)
+	r.press(t, "/visitor/confirm", link)
+	r.holds(t, callStart, store.Scheduled)
+	finished(store.MailScheduled, "unknown", 1)
+	finished(store.MailOwnerScheduled, "unknown", 1)
+	recorded()
+	r.later(t, 2*time.Minute)
+	finished(store.MailScheduled, "given-up", 2)
+	finished(store.MailOwnerScheduled, "given-up", 2)
+	recorded()
+
+	// One that only failed is given up for its age.
+	r.google.fail(isSend, http.StatusInternalServerError)
+	r.call(t, "move_call", map[string]any{"call": id, "time": when.ID(callStart.Add(time.Hour))})
+	finished(store.MailMoved, "failed", 1)
+	recorded()
+	r.later(t, store.SendFor-time.Minute)
+	finished(store.MailMoved, "given-up", 2)
+	recorded()
+	r.google.set(nil)
+	r.call(t, "cancel_call", map[string]string{"call": id})
+	finished(store.MailOwnerCancelled, "sent", 1)
+	finished(store.MailCancelled, "sent", 1)
+	recorded()
+	r.stop(t)
+
+	// Emails go out side by side, so their order is nobody's to say.
+	var got []string
+	for _, e := range r.sink.named(trail.MailFinished) {
+		got = append(got, fmt.Sprint(e.Attrs))
+		if _, ok := e.Attrs["attempts"].(int64); !ok {
+			t.Errorf("attempts is a %T", e.Attrs["attempts"])
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("recorded\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// R-511O-2R4E
 func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r := newRig(t)
-	r.google.fail(isList, http.StatusServiceUnavailable)
 	r.start(t)
-	r.passed(t, 1)
 	var want []recorded
 	then := func(attrs telemetry.Attrs) {
 		t.Helper()
 		want = append(want, recorded{trail.AccountChanged, attrs})
 		r.bell.wait(t, fmt.Sprint(attrs), func() bool { return len(r.sink.named(trail.AccountChanged)) >= len(want) })
 	}
-	refusing := func(operation string, status int) {
-		t.Helper()
-		then(telemetry.Attrs{"state": calls.GoogleRefusing, "operation": operation, "status": int64(status)})
-	}
-	works := func() {
-		t.Helper()
-		r.google.set(nil)
-		r.pass(t)
-		then(telemetry.Attrs{"state": calls.GoogleWorking})
-	}
-	r.pass(t)
-	then(telemetry.Attrs{"state": calls.GoogleUnavailable})
-	// The calendar answers a visitor's request before a pass has read it.
-	r.google.set(nil)
+	twice := func(do func()) { do(); do() }
+	look := func() { r.list(t) }
+
+	// That both work is no news yet.
 	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
 	r.hold(t, callStart, typed())
 	r.sentTo(t, 1)
-	if state := r.list(t).Google.State; state != calls.GoogleUnknown {
-		t.Fatalf("Google is %q", state)
-	}
-	works()
+	look()
+
+	r.google.fail(isList, http.StatusServiceUnavailable)
+	twice(look)
+	then(telemetry.Attrs{"service": "calendar", "state": calls.GoogleUnavailable})
 	r.google.fail(isList, http.StatusForbidden)
-	r.pass(t)
-	r.pass(t)
-	refusing("events.list", http.StatusForbidden)
-	works()
+	look()
+	r.google.fail(isList, http.StatusUnauthorized) // which is the same state
+	look()
+	then(telemetry.Attrs{"service": "calendar", "state": calls.GoogleRefusing, "operation": "events.list", "status": int64(http.StatusForbidden)})
+
+	// Gmail stands by itself: that the calendar was told of says nothing of it.
+	r.google.set(nil)
+	twice(look)
+	then(telemetry.Attrs{"service": "calendar", "state": calls.GoogleWorking})
+	tried := func(n int) {
+		t.Helper()
+		r.bell.wait(t, "a try at the email", func() bool { return len(r.sink.named(trail.MailFinished)) == n })
+	}
 	r.google.fail(isSend, http.StatusUnauthorized)
 	r.hold(t, callStart.Add(time.Hour), typedAs("other@visitor.example"))
-	refusing("messages.send", http.StatusUnauthorized)
-	works()
-	// What the last pass read is too old when a visitor's request asks again.
-	r.clock(runInstant.Add(calls.Fresh))
-	r.press(t, "/visitor/confirm", r.linkTo(t, visitor.email))
-	then(telemetry.Attrs{"state": calls.GoogleUnavailable})
-	r.sentTo(t, 4) // so that the pass waits for what the confirmation caused
-	works()
+	tried(2)
+	then(telemetry.Attrs{"service": "gmail", "state": calls.GoogleRefusing, "operation": "messages.send", "status": int64(http.StatusUnauthorized)})
+	r.google.fail(isSend, http.StatusServiceUnavailable)
+	r.later(t, 2*time.Minute)
+	tried(3)
+	then(telemetry.Attrs{"service": "gmail", "state": calls.GoogleUnavailable})
+	r.later(t, 4*time.Minute)
+	tried(4)
+	r.google.set(nil)
+	r.later(t, 8*time.Minute)
+	tried(5)
+	then(telemetry.Attrs{"service": "gmail", "state": calls.GoogleWorking})
+
 	r.clock(runInstant.Add(time.Hour)) // which the token does not outlive
 	r.google.fail(isToken, http.StatusBadRequest)
-	r.pass(t)
-	refusing("token", http.StatusBadRequest)
+	twice(look)
+	then(telemetry.Attrs{"service": "calendar", "state": calls.GoogleRefusing, "operation": "token", "status": int64(http.StatusBadRequest)})
 	r.assertRecorded(t, want, trail.AccountChanged)
+}
 
-	well := newRig(t)
-	well.start(t)
-	well.passed(t, 1)
-	if state := well.list(t).Google.State; state != calls.GoogleWorking {
-		t.Fatalf("Google is %q", state)
+// R-529K-GIV3
+func TestRunRecordsWorkTheStoreFails(t *testing.T) {
+	for step, c := range map[string]struct {
+		// What the run finds to do, and what the store refuses it.
+		cancelled, emailed bool
+		refuse             string
+		repeats            bool // is tried again by itself
+	}{
+		"counts":   {false, false, "DELETE ON counted", false},
+		"removal":  {true, false, "UPDATE OF event ON bookings", true},
+		"trigger":  {false, false, "UPDATE OF reminded ON bookings", true},
+		"mail":     {true, true, "UPDATE ON mails", true},
+		"tracking": {false, false, "UPDATE OF told_start ON bookings", false},
+	} {
+		t.Run(step, func(t *testing.T) {
+			r := newRig(t)
+			campaigns := r.withCampaigns(t, knowing)
+			// A call of tomorrow that came with a code, confirmed a week ago. Its
+			// reminder is due, campaigns is to be told of it, and a client address
+			// is to be forgotten.
+			tomorrow := callStart.AddDate(0, 0, -2)
+			r.clock(runInstant.AddDate(0, 0, -7))
+			r.records(t, func(ctx context.Context, s *store.Store) error {
+				_, opened := s.Open(ctx, []time.Time{tomorrow})
+				b, held := s.Hold(ctx, store.Request{Start: tomorrow, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago", Tracking: visitor.tracking})
+				_, marked := s.Mark(ctx, b.ID)
+				_, scheduled := s.Schedule(ctx, b.ID, ownMeetURL, store.Sent)
+				err := errors.Join(s.Admit(ctx, r.address), opened, held, marked, scheduled)
+				if c.cancelled {
+					_, cancelled := s.Cancel(ctx, b.ID, false)
+					err = errors.Join(err, cancelled)
+				}
+				for waiting := !c.emailed; waiting && err == nil; {
+					var m store.Mail
+					if m, _, waiting, err = s.TakeMail(ctx, nil); waiting {
+						_, err = s.MailDone(ctx, m, store.Sent)
+					}
+				}
+				return err
+			})
+			r.clock(runInstant)
+			r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
+				return d.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, "CREATE TRIGGER refuse BEFORE "+c.refuse+" BEGIN SELECT RAISE(ABORT, 'refused'); END")
+					return err
+				})
+			})
+			r.start(t)
+			want := []recorded{{trail.WorkFailed, telemetry.Attrs{"step": step}}}
+			failed := func() {
+				t.Helper()
+				r.bell.wait(t, "the failure", func() bool { return len(r.sink.named(trail.WorkFailed)) == len(want) })
+			}
+			failed()
+			if c.repeats {
+				r.bell.wait(t, "the next alarm", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.alarm != nil })
+				r.clock(runInstant.Add(store.Delay(1)))
+				want = append(want, want[0])
+				failed()
+			}
+			r.bell.wait(t, "campaigns told", func() bool { return campaigns.told() == 1 })
+			r.assertRecorded(t, want, trail.WorkFailed)
+		})
 	}
-	well.assertRecorded(t, nil, trail.AccountChanged)
+}
+
+// R-529K-GIV3
+func TestRunRecordsThatTheStoreFailsAtItsStop(t *testing.T) {
+	r := newRig(t)
+	// The one waiting email goes out, and the store cannot be told of it.
+	r.records(t, func(ctx context.Context, s *store.Store) error {
+		_, opened := s.Open(ctx, []time.Time{callStart})
+		_, held := s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
+		return errors.Join(opened, held)
+	})
+	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
+		return d.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "CREATE TRIGGER refuse BEFORE DELETE ON mails BEGIN SELECT RAISE(ABORT, 'refused'); END")
+			return err
+		})
+	})
+	r.start(t)
+	r.bell.wait(t, "the failure", func() bool { return len(r.sink.named(trail.WorkFailed)) == 1 })
+	once := recorded{trail.WorkFailed, telemetry.Attrs{"step": "mail"}}
+	r.assertRecorded(t, []recorded{once, once}, trail.WorkFailed) // the second as it stops
 }
 
 // seeded are the visitor's bookings when a run starts, all but held made a week
@@ -468,7 +539,7 @@ func (r *rig) seed(t *testing.T) (s seeded, free time.Time) {
 		call := func(b *store.Booking, start time.Time, name string) error {
 			err := hold(b, start, name)
 			_, marked := records.Mark(ctx, b.ID)
-			_, scheduled := records.Schedule(ctx, b.ID, ownMeetURL, false)
+			_, scheduled := records.Schedule(ctx, b.ID, ownMeetURL, store.Failed)
 			return errors.Join(err, marked, scheduled)
 		}
 		r.clock(runInstant.AddDate(0, 0, -7))
@@ -546,13 +617,10 @@ func TestRunShowsNobodyWhenTheStoreQuotes(t *testing.T) {
 		})
 	})
 	r.start(t)
-	r.passed(t, 1)
 	r.press(t, "/visitor/confirm", s.held.Link)
 	r.holds(t, callStart, store.Held)
+	r.bell.wait(t, "a failure of the store's", func() bool { return len(r.sink.named(trail.WorkFailed)) > 0 })
 	r.stop(t)
-	if len(r.sink.named(trail.WorkFailed)) == 0 {
-		t.Fatal("the store failed nothing")
-	}
 	assertNothingShown(t, r, s.secrets()...)
 }
 
@@ -629,8 +697,6 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 				return tc.quoting(req, body)
 			})
 			r.start(t)
-			r.passed(t, 1)
-			r.ran(t, 1)
 			body := details(free, typedAs("another."+visitor.email))
 			body["tracking"] = visitor.tracking
 			r.ask(t, "/visitor/hold", siteOrigin, body)
@@ -638,7 +704,6 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.list(t)
 			r.press(t, "/visitor/cancel", s.held.Link)
-			r.pass(t)
 			r.bell.wait(t, "campaigns asked", func() bool { return c.told() > 0 && c.seen("/tracking") > 0 })
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())

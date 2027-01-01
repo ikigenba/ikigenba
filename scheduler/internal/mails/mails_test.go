@@ -10,7 +10,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/mail"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -44,11 +43,10 @@ func ownersSettings() settings.Settings {
 // and in a message's body.
 func booking() store.Booking {
 	return store.Booking{
-		ID: "someid", Link: "some&link", Start: time.Date(2027, 1, 5, 4, 0, 0, 0, time.UTC), State: store.Held,
+		ID: "someid", Link: "some&link", Start: time.Date(2027, 1, 5, 4, 0, 0, 0, time.UTC), Minutes: 90, State: store.Held,
 		HoldEnds: now.Add(2 * time.Hour), Name: "Zoë <b>O'Neil</b> & Co", Email: "o'dana&co@example.org",
 		Phone: "+44 <i>20</i> 7946 0000", Zone: "America/Phoenix",
-		Moved: time.Date(2027, 1, 7, 20, 30, 0, 0, time.UTC),
-		Note:  "First line = one\nSecond line <i>é</i>\n.\n--=_ikigenba_scheduler\n" + strings.Repeat("long ", 60),
+		Note: "First line = one\nSecond line <i>é</i>\n.\n--=_ikigenba_scheduler\n" + strings.Repeat("long ", 60),
 	}
 }
 
@@ -145,18 +143,14 @@ func proves(t *testing.T, kind, name string, b store.Booking, at time.Time, data
 	}
 }
 
-// R-QKQA-G556
+// R-CKKX-J7TF
 func TestDeclarations(t *testing.T) {
 	for _, declared := range []struct {
-		wanted func(kind string, b store.Booking, now time.Time) bool
-		build  func(s settings.Settings, kind string, b store.Booking, now time.Time) ([]byte, error)
-		event  func(b store.Booking) (title, description string)
-		entry  func(s settings.Settings, b store.Booking) entry.Entry
-	}{{mails.Wanted, mails.Build, mails.Event, mails.Entry}} {
+		build func(s settings.Settings, kind string, b store.Booking, now time.Time) ([]byte, error)
+		event func(b store.Booking) (title, description string)
+		entry func(s settings.Settings, b store.Booking) entry.Entry
+	}{{mails.Build, mails.Event, mails.Entry}} {
 		s, b := ownersSettings(), booking()
-		if !declared.wanted(store.MailConfirm, b, now) {
-			t.Error("the email of a hold is not wanted")
-		}
 		if raw, err := declared.build(s, store.MailConfirm, b, now); err != nil || len(raw) == 0 {
 			t.Errorf("%d bytes, %v", len(raw), err)
 		}
@@ -169,11 +163,12 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// R-VFPP-CUYN R-X794-DAWY
+// R-VFPP-CUYN R-CN0Q-ARAT
 func TestConfirmEmail(t *testing.T) {
 	s, b := ownersSettings(), booking()
 	for _, late := range []time.Duration{0, 15 * time.Minute, 80 * time.Minute} {
 		at := now.Add(late)
+		b.Start = b.Start.Add(25 * time.Hour) // which the email leaves out
 		proves(t, store.MailConfirm, "email-confirm", b, at, map[string]any{
 			"Owner":      s.Owner(),
 			"ConfirmURL": urls.SiteConfirm(s.SiteURL, b.Link),
@@ -182,7 +177,7 @@ func TestConfirmEmail(t *testing.T) {
 	}
 }
 
-// R-VFPP-CUYN R-RIP8-YMEH R-69UY-6L9R
+// R-VFPP-CUYN R-CO8M-OJ1I R-69UY-6L9R
 func TestEmailsWithTheMeetLink(t *testing.T) {
 	s := ownersSettings()
 	for _, link := range []struct{ own, url, text string }{
@@ -193,7 +188,7 @@ func TestEmailsWithTheMeetLink(t *testing.T) {
 		b.MeetURL = link.own
 		data := map[string]any{
 			"Owner":     s.Owner(),
-			"When":      when.At(b.Start, location(t, b.Zone)),
+			"When":      when.At(b.Start, b.End(), location(t, b.Zone)),
 			"MeetURL":   link.url,
 			"MeetText":  link.text,
 			"ManageURL": urls.SiteCancel(s.SiteURL, b.Link),
@@ -220,37 +215,26 @@ func location(t *testing.T, zone string) *time.Location {
 	return l
 }
 
-// R-VFPP-CUYN R-QN63-7OMK
+// R-VFPP-CUYN R-CPGJ-2AS7
 func TestCancelledEmail(t *testing.T) {
 	s, b := ownersSettings(), booking()
 	proves(t, store.MailCancelled, "email-cancelled", b, now, map[string]any{
 		"Owner":       s.Owner(),
-		"When":        when.At(b.Start, location(t, b.Zone)),
+		"When":        when.At(b.Start, b.End(), location(t, b.Zone)),
 		"CalendarURL": urls.SiteCalendar(s.SiteURL, b.Zone),
 	})
 }
 
-// R-VFPP-CUYN R-RJX5-CE56
+// R-VFPP-CUYN R-CQOF-G2IW
 func TestOwnerEmails(t *testing.T) {
 	b := booking()
 	zone := location(t, ownersSettings().TimeZone)
 	data := map[string]any{
-		"When": when.At(b.Start, zone), "Name": b.Name, "Email": b.Email,
+		"When": when.At(b.Start, b.End(), zone), "Name": b.Name, "Email": b.Email,
 		"Phone": b.Phone, "PhoneDial": settings.Dial(b.Phone), "Note": b.Note,
 	}
 	proves(t, store.MailOwnerScheduled, "email-owner-scheduled", b, now, data)
 	proves(t, store.MailOwnerCancelled, "email-owner-cancelled", b, now, data)
-}
-
-// R-68N1-STJ2
-func TestScheduledEmailAgain(t *testing.T) {
-	first := send(t, ownersSettings(), store.MailScheduled, booking(), now)
-	again := send(t, ownersSettings(), store.MailAlready, booking(), now.Add(time.Hour))
-	delete(first.header, "Date")
-	delete(again.header, "Date")
-	if !reflect.DeepEqual(again, first) {
-		t.Errorf("%+v\nwant\n%+v", again, first)
-	}
 }
 
 // addressed holds a header of an email to one address under a name.
@@ -348,7 +332,7 @@ func TestEvent(t *testing.T) {
 	}
 }
 
-// R-XEKI-NXD4 R-69UY-6L9R
+// R-CRWB-TU9L R-69UY-6L9R
 func TestEntry(t *testing.T) {
 	s, b := ownersSettings(), booking()
 	for own, link := range map[string]string{
@@ -363,7 +347,7 @@ func TestEntry(t *testing.T) {
 			Location:    execute(t, texts(t), "entry-location", data),
 			Description: execute(t, texts(t), "entry", data),
 			Start:       b.Start,
-			End:         b.Start.Add(time.Hour),
+			End:         b.Start.Add(90 * time.Minute),
 		}
 		if got := mails.Entry(s, b); got != want {
 			t.Errorf("%+v, want %+v", got, want)

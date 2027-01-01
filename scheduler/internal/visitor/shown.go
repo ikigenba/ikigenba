@@ -110,18 +110,17 @@ func cut(text string, characters int) string {
 }
 
 // Weeks lays the hours a visitor can book out as the calendar shows them in
-// zone: the weeks that have one, one day of each for each of weekdays. The hour
-// gone cannot be booked, whatever its state.
-func Weeks(hours []calls.Hour, now time.Time, zone *time.Location, gone time.Time) (weekdays []string, weeks []Week, bookable bool) {
+// zone: the weeks that have one, one day of each for each of weekdays.
+func Weeks(hours []calls.Hour, now time.Time, zone *time.Location) (weekdays []string, weeks []Week, bookable bool) {
 	slots := make(map[time.Time][]Slot)
 	var mondays []time.Time
 	var saturday, sunday bool
 	for _, hour := range hours {
-		if !hour.Opened || !hour.Start.After(now) || hour.State != calls.Open || hour.Start.Equal(gone) {
+		if !hour.Opened || !hour.Start.After(now) || hour.State != calls.Open {
 			continue
 		}
 		date := civil(hour.Start, zone)
-		slots[date] = append(slots[date], Slot{Time: when.At(hour.Start, zone).Time, ID: when.ID(hour.Start)})
+		slots[date] = append(slots[date], Slot{Time: when.At(hour.Start, hour.Start.Add(time.Hour), zone).Time, ID: when.ID(hour.Start)})
 		monday := date.AddDate(0, 0, -(int(date.Weekday())+6)%7)
 		if len(mondays) == 0 || !mondays[len(mondays)-1].Equal(monday) {
 			mondays = append(mondays, monday)
@@ -162,9 +161,6 @@ func civil(t time.Time, zone *time.Location) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// callLasts is how long after its start a call is over.
-const callLasts = time.Hour
-
 // State returns the state a visitor is told a booking is in at now.
 func State(b store.Booking, now time.Time) string {
 	switch b.State {
@@ -181,7 +177,7 @@ func State(b store.Booking, now time.Time) string {
 	switch {
 	case now.Before(b.Start):
 		return StateScheduled
-	case now.Before(b.Start.Add(callLasts)):
+	case now.Before(b.End()):
 		return StateUnderWay
 	}
 	return StateCallOver

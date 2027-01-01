@@ -1,6 +1,6 @@
-// Package calls is the engine: what holding, confirming and cancelling a call
-// do and in which order, the pass that runs behind them, and the run that sends
-// the email shortly before a call.
+// Package calls is the engine: what opening, holding, confirming, moving and
+// cancelling do, and, behind them, one alarm for all that falls due, the sender of
+// every email and the telling of campaigns.
 package calls
 
 import (
@@ -15,36 +15,30 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
-	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 const (
-	// Every is the wait between two passes.
-	Every = 2 * time.Minute
-	// StartingEvery is the wait between two starting runs.
-	StartingEvery = 30 * time.Second
-	// Fresh is how long the busy times a pass read are trusted.
-	Fresh = 10 * time.Minute
-	// RemindBefore is how long before a call its reminder may go out.
-	RemindBefore = 24 * time.Hour
-	// MoveAfter is how long a move waits before the call follows it, and how near
-	// a start is for which there is no such wait.
-	MoveAfter = 15 * time.Minute
 	// ConfirmWithin is how long after a Confirm began Gmail has to answer.
 	ConfirmWithin = 45 * time.Second
+	// LengthStep is what the minutes of a call's length are a multiple of.
+	LengthStep = 30
+	// MaxLength is the most minutes a call can have.
+	MaxLength = 1440
+	// SendAtOnce is how many waiting emails are tried at the same time.
+	SendAtOnce = 4
 )
 
 // The states of an hour.
 const (
+	Empty     = "empty"
 	Open      = "open"
 	Soon      = "soon"
 	Held      = "held"
 	Scheduled = "scheduled"
-	Blocked   = "blocked"
 )
 
-// The states of the scheduler's access to Google.
+// The states of a contact with one of Google's services.
 const (
 	GoogleUnknown     = "unknown"
 	GoogleWorking     = "working"
@@ -52,12 +46,25 @@ const (
 	GoogleUnavailable = "unavailable"
 )
 
-// ErrUnavailable says that Google could not be asked, or that the engine has
-// stopped.
-var ErrUnavailable = errors.New("calls: unavailable")
-
-// slot is how long a call lasts.
-const slot = time.Hour
+var (
+	// ErrUnavailable says that Google did not do its part of a confirmation, or
+	// that the engine has stopped.
+	ErrUnavailable = errors.New("calls: unavailable")
+	// ErrBusy says that the owner's calendar has something at that time.
+	ErrBusy = errors.New("calls: busy on the calendar")
+	// ErrPast says that a start is no whole hour still to come.
+	ErrPast = errors.New("calls: no hour to come")
+	// ErrBegun says that the call has begun.
+	ErrBegun = errors.New("calls: call has begun")
+	// ErrGone says that the booking is no scheduled call.
+	ErrGone = errors.New("calls: no scheduled call")
+	// ErrUnread says that the owner's calendar could not be read.
+	ErrUnread = errors.New("calls: calendar not read")
+	// ErrRefused says that Google refused to change the event.
+	ErrRefused = errors.New("calls: change refused")
+	// ErrUnsure says that the event may have been changed all the same.
+	ErrUnsure = errors.New("calls: change unanswered")
+)
 
 // Config is what an engine works with. Without Campaigns it is as if there were
 // none on the host.
@@ -71,18 +78,9 @@ type Config struct {
 	After     func(d time.Duration) <-chan time.Time
 }
 
-// Hour is an hour that is opened or occupied, and what it is to a visitor.
-type Hour struct {
-	Start   time.Time
-	State   string
-	Opened  bool
-	Booking *store.Booking
-}
-
-// Engine holds, confirms and cancels calls, and does the work behind them. It is
-// safe for concurrent use. Locks are taken in the order errand, calendar,
-// changes, mu; starting is taken with mu inside it, and inside errand only when
-// it is free.
+// Engine opens hours and holds, confirms, moves and cancels calls, and does the
+// work behind them. It is safe for concurrent use. Of its locks changes is taken
+// before mu.
 type Engine struct {
 	cfg  Config
 	zone *time.Location
@@ -97,55 +95,26 @@ type Engine struct {
 	hush    context.CancelFunc
 	work    sync.WaitGroup
 
-	// errand is held by the one run of the errands there is at a time, and
-	// while calls follow their events, so that no call is given another start in
-	// the middle of an email about it. It guards sent, the email Gmail
-	// accepted whose row could not be removed, empty for none.
-	errand sync.Mutex
-	sent   store.Mail
+	// woken has the alarm look again at what is due, and untold has campaigns
+	// told of what is owed.
+	woken, untold chan struct{}
 
-	// starting is held by the one starting run there is at a time, by Stop after
-	// it, and by the errands while they tell the store what is owed, unless a run
-	// has it: no such email waits for other work, nor other work for it. It guards
-	// owed, what became of a starting email when the store could not be told, empty
-	// for none.
-	starting sync.Mutex
-	owed     outcome
-
-	// calendar is held over every change to the calendar: a whole Confirm, and
-	// the removal of one event.
-	calendar sync.Mutex
-
-	// changes is held over every hold, scheduling, cancellation and following of
-	// a move and its record, so that the engine knows which call ended a booking and the
-	// trail tells the changes in the order they happened. It is also held over the
-	// marks that Google may hold an event for a hold.
-	// It also guards sending, the hold whose scheduled email a Confirm is having
-	// Gmail take, nil for none. A correction or a followed move that would end it
-	// waits for emailed first, and lets changes go meanwhile.
+	// changes is held over every change to a booking and its record, so that the
+	// trail tells them in the order they happened and the engine knows what each
+	// one ended. It guards what follows, and settled tells that some of it ended:
+	// at, the bookings whose event is being put, changed or removed, and moving,
+	// the change to a call that Google is being asked about, nil for none.
 	changes sync.Mutex
-	sending *store.Booking
-	emailed *sync.Cond
+	settled *sync.Cond
+	at      map[string]bool
+	moving  *move
 
 	// mu guards what follows.
-	mu      sync.Mutex
-	stopped bool
-	mailing prompted            // the errands
-	telling prompted            // the telling runs
-	busy    []google.Busy       // of the last pass that read them
-	read    time.Time           // when it had, zero before the first
-	removed []string            // the events taken off the calendar since a pass last asked for them
-	fault   error               // of the last calendar contact, nil when it succeeded
-	refusal *google.DeniedError // Gmail's, while a mail refusal stands
-	refused map[string]bool     // the bookings whose starting email is left refused
-	told    string              // the state the last account.changed told
-}
-
-// prompted is work that runs in the background when it is asked for, one run at
-// a time.
-type prompted struct {
-	wanted  bool // it is to run once more
-	running bool // a goroutine is seeing to wanted
+	mu              sync.Mutex
+	stopped         bool
+	calendar, gmail contact
+	tries           map[int64]*try     // the emails being tried, and those whose end the store was not told
+	removals        map[string]removal // the events that could not be removed
 }
 
 // New returns an engine that does nothing by itself until Start.
@@ -156,51 +125,43 @@ func New(cfg Config) *Engine {
 		cfg.Campaigns = campaigns.New(campaigns.Config{})
 	}
 	e := &Engine{
-		cfg:     cfg,
-		refused: map[string]bool{},
-		zone:    cfg.Settings.Location(),
-		life:    life,
-		abandon: abandon,
-		halt:    make(chan struct{}),
-		talk:    talk,
-		hush:    hush,
+		cfg:      cfg,
+		zone:     cfg.Settings.Location(),
+		life:     life,
+		abandon:  abandon,
+		halt:     make(chan struct{}),
+		talk:     talk,
+		hush:     hush,
+		woken:    make(chan struct{}, 1),
+		untold:   make(chan struct{}, 1),
+		at:       map[string]bool{},
+		calendar: contact{service: "calendar", last: Contact{State: GoogleUnknown}},
+		gmail:    contact{service: "gmail", last: Contact{State: GoogleUnknown}},
+		tries:    map[int64]*try{},
+		removals: map[string]removal{},
 	}
-	e.emailed = sync.NewCond(&e.changes)
+	e.settled = sync.NewCond(&e.changes)
 	return e
 }
 
-// Start begins a pass and a starting run, and another of each Every and
-// StartingEvery after the end of the one before, until ctx is done or Stop is
-// called.
+// Start takes up what came due or was left undone, and from then on does what
+// falls due, until ctx is done or Stop is called.
 func (e *Engine) Start(ctx context.Context) {
-	e.repeat(ctx, Every, e.pass)
-	e.repeat(ctx, StartingEvery, e.sendStarting)
-}
-
-// repeat has run run in the background, and once more each time wait has gone by
-// since it ended.
-func (e *Engine) repeat(ctx context.Context, wait time.Duration, run func()) {
-	if !e.begin() {
-		return
-	}
-	go func() {
-		defer e.work.Done()
-		for ctx.Err() == nil && !e.halted() {
-			run()
-			select {
-			case <-ctx.Done():
-			case <-e.halt:
-			case <-e.cfg.After(wait):
-			}
+	for _, run := range []func(context.Context){e.watch, e.tellCampaigns} {
+		if !e.begin() {
+			return
 		}
-	}()
+		go func() {
+			defer e.work.Done()
+			run(ctx)
+		}()
+	}
 }
 
 // Stop begins nothing new, breaks off telling campaigns, which the next start
 // takes up again, lets what else is under way finish until ctx is done, then
-// abandons it, and returns when nothing of the engine runs any more. The store is
-// told once more what became of a starting email when it could not be told before,
-// so that the next start does not send it again.
+// abandons it, and returns when nothing of the engine runs any more and the store
+// was told what became of every try at an email.
 func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Lock()
 	if !e.stopped {
@@ -211,12 +172,10 @@ func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Unlock()
 
 	unhook := context.AfterFunc(ctx, e.abandon)
-	e.starting.Lock()
-	e.tellOwed(e.life)
-	e.starting.Unlock()
 	e.work.Wait()
 	unhook()
 	e.abandon()
+	_ = e.settleMail(true)
 }
 
 // begin counts a piece of work Stop waits for, and is false once Stop was
@@ -231,6 +190,32 @@ func (e *Engine) begin() bool {
 	return true
 }
 
+// enter begins what somebody asked for. Its context has ctx's values and ends
+// only with done or when the engine abandons its work, whatever becomes of ctx,
+// so that nobody who leaves stops what they started. done also has the alarm look
+// at what has come due.
+func (e *Engine) enter(ctx context.Context) (inner context.Context, done func(), err error) {
+	if !e.begin() {
+		return nil, nil, ErrUnavailable
+	}
+	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unhook := context.AfterFunc(e.life, cancel)
+	return inner, func() {
+		unhook()
+		cancel()
+		prompt(e.woken)
+		e.work.Done()
+	}, nil
+}
+
+// prompt has whoever waits for c run once more, now or after the run there is.
+func prompt(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 func (e *Engine) halted() bool {
 	select {
 	case <-e.halt:
@@ -240,84 +225,22 @@ func (e *Engine) halted() bool {
 	}
 }
 
-// outlive returns a context with ctx's values that ends only when the engine
-// abandons its work, whatever becomes of ctx.
-func (e *Engine) outlive(ctx context.Context) (context.Context, context.CancelFunc) {
-	return e.within(context.WithoutCancel(ctx))
+// occupy waits until nothing else is done to the event of a booking.
+func (e *Engine) occupy(id string) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	for e.at[id] {
+		e.settled.Wait()
+	}
+	e.at[id] = true
 }
 
-// within returns a context that ends with ctx, or when the engine abandons its
-// work.
-func (e *Engine) within(ctx context.Context) (context.Context, context.CancelFunc) {
-	out, cancel := context.WithCancel(ctx)
-	unhook := context.AfterFunc(e.life, cancel)
-	return out, func() {
-		unhook()
-		cancel()
-	}
-}
-
-// Hours returns the hours not before from that are opened or occupied, but
-// for those gone by without a call.
-func (e *Engine) Hours(ctx context.Context, from time.Time) ([]Hour, error) {
-	stored, err := e.cfg.Store.Hours(ctx, from)
-	if err != nil {
-		return nil, err
-	}
-	e.mu.Lock()
-	busy := e.busy
-	e.mu.Unlock()
-	now := e.cfg.Now()
-
-	hours := make([]Hour, 0, len(stored))
-	for _, s := range stored {
-		h := Hour{Start: s.Start, Opened: s.Opened, Booking: s.Booking}
-		switch {
-		case s.Booking != nil && s.Booking.State == store.Scheduled:
-			h.State = Scheduled
-		case !s.Start.After(now):
-			continue
-		case s.Booking != nil && s.Booking.State == store.Held:
-			h.State = Held
-		case s.Booking != nil:
-			h.State, h.Booking = Blocked, nil
-		case conflicts(s.Start, busy):
-			h.State = Blocked
-		case !e.cfg.Settings.Notice().Met(s.Start, now):
-			h.State = Soon
-		default:
-			h.State = Open
-		}
-		hours = append(hours, h)
-	}
-	return hours, nil
-}
-
-// OpenTimes opens the hours that start then and returns how many were not.
-func (e *Engine) OpenTimes(ctx context.Context, starts []time.Time) (int, error) {
-	return e.change(ctx, "opened", starts, e.cfg.Store.Open)
-}
-
-// CloseTimes closes the hours that start then and returns how many were open.
-func (e *Engine) CloseTimes(ctx context.Context, starts []time.Time) (int, error) {
-	return e.change(ctx, "closed", starts, e.cfg.Store.Close)
-}
-
-func (e *Engine) change(ctx context.Context, how string, starts []time.Time, apply func(context.Context, []time.Time) (int, error)) (int, error) {
-	if !e.begin() {
-		return 0, ErrUnavailable
-	}
-	defer e.work.Done()
-	ctx, cancel := e.within(ctx)
-	defer cancel()
-	n, err := apply(ctx, starts)
-	if err != nil {
-		return n, err
-	}
-	if n > 0 {
-		e.cfg.Telemetry.Emit(ctx, trail.TimesChanged, telemetry.Attrs{"change": how, "hours": int64(n)})
-	}
-	return n, nil
+// vacate ends occupy.
+func (e *Engine) vacate(id string) {
+	e.changes.Lock()
+	defer e.changes.Unlock()
+	delete(e.at, id)
+	e.settled.Broadcast()
 }
 
 // Find returns the booking with that link.
@@ -330,11 +253,21 @@ func (e *Engine) FindFix(ctx context.Context, secret string) (store.Booking, err
 	return e.cfg.Store.ByFix(ctx, secret)
 }
 
-// conflicts says whether one of busy takes away the hour from start.
-func conflicts(start time.Time, busy []google.Busy) bool {
-	end := start.Add(slot)
+// FindID returns the booking with that id.
+func (e *Engine) FindID(ctx context.Context, id string) (store.Booking, error) {
+	return e.cfg.Store.ByID(ctx, id)
+}
+
+// overlap says whether two spans of time have a moment in common.
+func overlap(start, end, otherStart, otherEnd time.Time) bool {
+	return start.Before(otherEnd) && otherStart.Before(end)
+}
+
+// inTheWay says whether an event of busy, other than the one with the id own,
+// takes some of the time from start to end.
+func inTheWay(busy []google.Busy, start, end time.Time, own string) bool {
 	for _, b := range busy {
-		if b.Start.Before(end) && b.End.After(start) {
+		if b.ID != own && overlap(b.Start, b.End, start, end) {
 			return true
 		}
 	}

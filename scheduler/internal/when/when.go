@@ -47,7 +47,7 @@ var renamed = map[string]string{
 	"Pacific/Truk":       "Chuuk",
 }
 
-// Moment is one hour as a person reads it.
+// Moment is a span of time as a person reads it.
 type Moment struct{ Date, Time, Start, Zone string }
 
 // Until is the end of a hold as a person reads it.
@@ -140,12 +140,11 @@ func Name(l *time.Location) string {
 	return strings.ReplaceAll(city, "_", " ") + CityTime
 }
 
-// At describes the hour from start in l.
-func At(start time.Time, l *time.Location) Moment {
-	from := start.In(l)
-	to := from.Add(time.Hour)
+// At describes the time from start to end in l.
+func At(start, end time.Time, l *time.Location) Moment {
+	from, to := start.In(l), end.In(l)
 	layout := "3:04"
-	if from.Format("PM") != to.Format("PM") {
+	if from.Format("PM") != to.Format("PM") || !civil(from, l).Equal(civil(to, l)) {
 		layout = clockLayout
 	}
 	return Moment{

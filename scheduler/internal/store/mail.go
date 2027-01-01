@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"time"
 )
 
 // The kinds of count behind the limits.
@@ -63,92 +65,173 @@ func (s *Store) emailsFull(ctx context.Context, tx *sql.Tx, now int64) (bool, er
 	return n >= s.cfg.EmailsPerDay, err
 }
 
-// emailStranger queues an email a stranger caused and counts it.
-func (s *Store) emailStranger(ctx context.Context, tx *sql.Tx, now int64, kind, booking string) error {
-	if err := queue(ctx, tx, now, kind, booking); err != nil {
+// emailStranger hands over an email a stranger caused and counts it.
+func (s *Store) emailStranger(ctx context.Context, tx *sql.Tx, now int64, kind string, b Booking) error {
+	if err := s.hand(ctx, tx, now, kind, b); err != nil {
 		return err
 	}
 	return record(ctx, tx, now, countedEmail, "")
 }
 
-func queue(ctx context.Context, tx *sql.Tx, now int64, kind, booking string) error {
-	return exec(ctx, tx, "INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 0, ?)", kind, booking, now)
-}
+// kinds are the kinds of email this release has.
+var kinds = []any{MailConfirm, MailAlready, MailScheduled, MailMoved, MailReminder, MailStarting, MailCancelled, MailOwnerScheduled, MailOwnerCancelled}
 
-// firstDelay is how long an email waits, in milliseconds, after it first failed.
-const firstDelay = 120000
+// maxUnknown is how many tries of an email may each have sent it; after them it
+// is given up.
+const maxUnknown = 2
 
-// queueFailed queues an email that was tried once already.
-func queueFailed(ctx context.Context, tx *sql.Tx, now int64, kind, booking string) error {
-	return exec(ctx, tx, "INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 1, ?)", kind, booking, now+firstDelay)
-}
-
-// NextMail returns the email that has been due longest, if any is due.
-func (s *Store) NextMail(ctx context.Context) (Mail, bool, error) {
-	var m Mail
-	err := s.read(ctx, func(tx *sql.Tx, now int64) error {
-		err := tx.QueryRowContext(ctx, "SELECT id, kind, booking, attempts FROM mails WHERE due <= ? ORDER BY due, id LIMIT 1", now).
-			Scan(&m.ID, &m.Kind, &m.Booking, &m.Attempts)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	})
-	if errors.Is(err, ErrNotFound) {
-		return Mail{}, false, nil
+// Delay is how long after the last of so many tries the next one comes: 2
+// minutes, doubled for each try before the last, and never more than an hour.
+func Delay(tries int) time.Duration {
+	switch {
+	case tries < 1:
+		return 0
+	case tries > 5:
+		return time.Hour
 	}
+	return 2 * time.Minute << (tries - 1)
+}
+
+// hand hands an email over to the sender, its message written now.
+func (s *Store) hand(ctx context.Context, tx *sql.Tx, now int64, kind string, b Booking) error {
+	return s.insert(ctx, tx, now, kind, b, 0, 0)
+}
+
+// handTried hands over an email that was tried once, with the result r.
+func (s *Store) handTried(ctx context.Context, tx *sql.Tx, now int64, kind string, b Booking, r Result) error {
+	unknown := 0
+	if r == Unknown {
+		unknown = 1
+	}
+	return s.insert(ctx, tx, now, kind, b, 1, unknown)
+}
+
+func (s *Store) insert(ctx context.Context, tx *sql.Tx, now int64, kind string, b Booking, attempts, unknown int) error {
+	message, err := s.cfg.Write(kind, b, instant(now))
 	if err != nil {
-		return Mail{}, false, err
+		return err
 	}
-	return m, true, nil
+	return exec(ctx, tx, "INSERT INTO mails (kind, booking, attempts, due, message, handed, unknown) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		kind, b.ID, attempts, now+Delay(attempts).Milliseconds(), message, now, unknown)
 }
 
-// thisMail finds a queued email by its id, its kind and its booking, because the
-// id of one removed while it was being sent may be another's by now.
-const thisMail = "WHERE id = ? AND kind = ? AND booking = ?"
-
-// MailDone removes an email that was sent or is no longer wanted. One that was
-// sent and carries the call's time and link ends the booking's mark that it was
-// not sent. The scheduled email sent again takes the place of a first one or one
-// with a new time still queued, and a reminder that of those Gmail refused.
-func (s *Store) MailDone(ctx context.Context, m Mail, sent bool) error {
-	return s.write(ctx, func(tx *sql.Tx, _ int64) error {
-		removed, err := changed(ctx, tx, "DELETE FROM mails "+thisMail, m.ID, m.Kind, m.Booking)
+// TakeMail returns the waiting email due longest, leaving out those in trying,
+// and counts a try of it, or returns when the next one is due, the zero time for
+// none. Until MailDone the try is one that may have sent it, so that a crash
+// leaves it as that.
+func (s *Store) TakeMail(ctx context.Context, trying []int64) (m Mail, next time.Time, ok bool, err error) {
+	// An empty list, never null, which would match nothing.
+	ids, err := json.Marshal(append([]int64{}, trying...))
+	if err != nil {
+		return Mail{}, time.Time{}, false, err
+	}
+	const others = "id NOT IN (SELECT value FROM json_each(?))"
+	err = s.write(ctx, func(tx *sql.Tx, now int64) error {
+		if err := exec(ctx, tx, "DELETE FROM mails WHERE kind NOT IN (?, ?, ?, ?, ?, ?, ?, ?, ?)", kinds...); err != nil {
+			return err
+		}
+		if err := s.adopt(ctx, tx, now); err != nil {
+			return err
+		}
+		if _, err := giveUp(ctx, tx, others, string(ids)); err != nil {
+			return err
+		}
+		var due int64
+		err := tx.QueryRowContext(ctx, "SELECT id, kind, booking, attempts, message, due FROM mails WHERE "+others+" ORDER BY due, id LIMIT 1", string(ids)).
+			Scan(&m.ID, &m.Kind, &m.Booking, &m.Attempts, &m.Message, &due)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if !removed || !sent {
+		if due > now {
+			next = instant(due)
 			return nil
 		}
-		switch m.Kind {
-		case MailScheduled, MailMoved:
-		case MailAlready, MailReminder:
-			if err := exec(ctx, tx, "DELETE FROM mails WHERE kind IN (?, ?) AND booking = ? AND (refused = 1 OR ?)",
-				MailScheduled, MailMoved, m.Booking, m.Kind == MailAlready); err != nil {
+		m.Attempts++
+		ok = true
+		return exec(ctx, tx, "UPDATE mails SET attempts = ?, unknown = unknown + 1, due = ? WHERE id = ?", m.Attempts, now+Delay(m.Attempts).Milliseconds(), m.ID)
+	})
+	if err != nil || !ok {
+		return Mail{}, next, false, err
+	}
+	return m, time.Time{}, true, nil
+}
+
+// adopt hands over the emails that an earlier release left waiting, which have no
+// message, whatever that release put them off to. All are at once, so that none
+// tells of what became of its booking while it waited for its turn.
+func (s *Store) adopt(ctx context.Context, tx *sql.Tx, now int64) error {
+	for {
+		var m Mail
+		err := tx.QueryRowContext(ctx, "SELECT id, kind, booking FROM mails WHERE message IS NULL ORDER BY id LIMIT 1").Scan(&m.ID, &m.Kind, &m.Booking)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b, err := s.one(ctx, tx, now, "WHERE id = ?", m.Booking)
+		if err != nil {
+			return err
+		}
+		message, err := s.cfg.Write(m.Kind, b, instant(now))
+		if err != nil {
+			return err
+		}
+		if err := exec(ctx, tx, "UPDATE mails SET message = ?, handed = ?, due = ?, attempts = 0, unknown = 0 WHERE id = ?", message, now, now, m.ID); err != nil {
+			return err
+		}
+	}
+}
+
+// MailDone records what became of a try and says whether the email is given up.
+// An email with the call's time and link that was sent ends the booking's mark
+// that it was not.
+func (s *Store) MailDone(ctx context.Context, m Mail, r Result) (gaveUp bool, err error) {
+	err = s.write(ctx, func(tx *sql.Tx, now int64) error {
+		if r == Sent {
+			if err := exec(ctx, tx, "DELETE FROM mails WHERE id = ?", m.ID); err != nil {
 				return err
 			}
-		default:
+			switch m.Kind {
+			case MailScheduled, MailAlready, MailMoved, MailReminder, MailStarting:
+				return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", m.Booking)
+			}
 			return nil
 		}
-		return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", m.Booking)
-	})
-}
-
-// MailFailed puts an email off: 2 minutes, doubled for each attempt before
-// this one, and never more than an hour. One Gmail refused is marked so, and,
-// when it is the scheduled email or one with a new time, its booking as not sent.
-func (s *Store) MailFailed(ctx context.Context, m Mail, refused bool) error {
-	return s.write(ctx, func(tx *sql.Tx, now int64) error {
-		waits, err := changed(ctx, tx, "UPDATE mails SET attempts = attempts + 1, refused = max(refused, ?), due = ? + CASE WHEN attempts < 5 THEN ? << attempts ELSE 3600000 END "+thisMail, refused, now, firstDelay, m.ID, m.Kind, m.Booking)
-		if err != nil {
+		// The email is marked refused before its booking is marked, as the release
+		// before does: by a trigger of its own a booking marked while no email of
+		// its is refused has its scheduled email marked.
+		if err := exec(ctx, tx, "UPDATE mails SET unknown = unknown - ?, refused = max(refused, ?), due = ? WHERE id = ?",
+			r != Unknown, r == Refused, now+Delay(m.Attempts).Milliseconds(), m.ID); err != nil {
 			return err
 		}
-		if !waits || !refused || m.Kind != MailScheduled && m.Kind != MailMoved {
-			return nil
+		if r == Refused && (m.Kind == MailScheduled || m.Kind == MailMoved) {
+			if err := exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = ?", m.Booking); err != nil {
+				return err
+			}
 		}
-		// The email is marked before its booking: a trigger marks the scheduled
-		// email of a booking marked while none of its emails is, which is how an
-		// earlier release leaves one, and here that email may only have failed.
-		return exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id = ?", m.Booking)
+		gaveUp, err = giveUp(ctx, tx, "id = ?", m.ID)
+		return err
 	})
+	return gaveUp && err == nil, err
+}
+
+// giveUp removes those of the emails where picks that are not to be tried again,
+// and says whether there were any: one that two tries may have sent, and one
+// whose next try would come too long after it was handed over. That is judged
+// only once it was tried.
+func giveUp(ctx context.Context, tx *sql.Tx, where string, arg any) (bool, error) {
+	where = " WHERE (unknown >= ? OR attempts > 0 AND due > handed + ?) AND " + where
+	args := []any{maxUnknown, SendFor.Milliseconds(), arg}
+	// Marked first for the trigger MailDone tells of.
+	if err := exec(ctx, tx, "UPDATE mails SET refused = 1"+where, args...); err != nil {
+		return false, err
+	}
+	if err := exec(ctx, tx, "UPDATE bookings SET not_sent = 1 WHERE id IN (SELECT booking FROM mails"+where+" AND kind IN ('scheduled', 'moved'))", args...); err != nil {
+		return false, err
+	}
+	return changed(ctx, tx, "DELETE FROM mails"+where, args...)
 }

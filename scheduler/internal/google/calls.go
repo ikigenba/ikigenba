@@ -27,6 +27,8 @@ const (
 	eventsURL  = CalendarURL + "/calendars/primary/events"
 	listFields = "nextPageToken,items(id,status,transparency,start,end,attendees)"
 	pageSize   = 250
+	// zonesApart is the most that the clocks of two zones differ.
+	zonesApart = 26 * time.Hour
 	cancelled  = "cancelled"
 	confirmed  = "confirmed"
 )
@@ -57,15 +59,15 @@ func (c *Client) Busy(ctx context.Context, from, to time.Time, zone *time.Locati
 	}
 	query := url.Values{
 		"singleEvents": {"true"},
-		"timeMin":      {from.UTC().Format(time.RFC3339)},
-		"timeMax":      {to.UTC().Format(time.RFC3339)},
+		"timeMin":      {from.Add(-zonesApart).UTC().Format(time.RFC3339)},
+		"timeMax":      {to.Add(zonesApart).UTC().Format(time.RFC3339)},
 		"maxResults":   {strconv.Itoa(pageSize)},
 		"maxAttendees": {"1"},
 		"fields":       {listFields},
 	}
 	var busy []Busy
 	for range MaxPages {
-		next, err := c.page(ctx, token, query, zone, &busy)
+		next, err := c.page(ctx, token, query, from, to, zone, &busy)
 		if err != nil {
 			return nil, err
 		}
@@ -77,8 +79,10 @@ func (c *Client) Busy(ctx context.Context, from, to time.Time, zone *time.Locati
 	return nil, unavailable(opList, "too many pages")
 }
 
-// page appends one page's busy times and returns the next page's token.
-func (c *Client) page(ctx context.Context, token string, query url.Values, zone *time.Location, busy *[]Busy) (string, error) {
+// page appends one page's busy times and returns the next page's token. Which
+// events overlap is judged here: Google, asked for more, goes by the calendar's
+// own zone for an all-day event, and the stand-in lists them all.
+func (c *Client) page(ctx context.Context, token string, query url.Values, from, to time.Time, zone *time.Location, busy *[]Busy) (string, error) {
 	response, err := c.exchange(ctx, token, opList, http.MethodGet, eventsURL+"?"+query.Encode(), nil)
 	if err != nil {
 		return "", err
@@ -102,7 +106,9 @@ func (c *Client) page(ctx context.Context, token string, query url.Values, zone 
 		if err != nil {
 			return "", unavailable(opList, "unreadable answer")
 		}
-		*busy = append(*busy, Busy{ID: event.ID, Start: start, End: end})
+		if end.After(from) && start.Before(to) {
+			*busy = append(*busy, Busy{ID: event.ID, Start: start, End: end})
+		}
 	}
 	return answer.NextPageToken, nil
 }
@@ -138,53 +144,17 @@ func (m moment) in(zone *time.Location) (time.Time, error) {
 	return time.ParseInLocation(time.DateOnly, m.Date, zone)
 }
 
-// Stands reports whether the event id is still on the calendar and, when it
-// is, its start, which is the zero time for an all-day event.
-func (c *Client) Stands(ctx context.Context, id string) (start time.Time, stands bool, err error) {
-	token, err := c.token(ctx)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	var event struct {
-		Status string `json:"status"`
-		Start  moment `json:"start"`
-	}
-	there, err := c.get(ctx, token, id, &event)
-	if err != nil || !there || event.Status == cancelled {
-		return time.Time{}, false, err
-	}
-	if event.Start.DateTime == "" && event.Start.Date != "" {
-		return time.Time{}, true, nil
-	}
-	start, err = time.Parse(time.RFC3339, event.Start.DateTime)
-	if err != nil {
-		return time.Time{}, false, unavailable(opGet, "unreadable answer")
-	}
-	return start, true, nil
-}
-
-// get reads the event id into v and reports whether there is one, which may be
-// a cancelled one.
-func (c *Client) get(ctx context.Context, token, id string, v any) (there bool, err error) {
-	return c.event(ctx, token, opGet, http.MethodGet, eventURL(id), nil, v)
-}
-
-// event makes a request about one event, reads the event answered into v and
-// reports whether there is one.
-func (c *Client) event(ctx context.Context, token, operation, method, target string, body, v any) (there bool, err error) {
+// event makes a request about one event and reads the event answered into v.
+func (c *Client) event(ctx context.Context, token, operation, method, target string, body, v any) error {
 	response, err := c.exchange(ctx, token, operation, method, target, body)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = response.Body.Close() }()
-	switch response.StatusCode {
-	case http.StatusNotFound, http.StatusGone:
-		return false, nil
-	case http.StatusOK:
-		err = decode(operation, response.Body, MaxAnswer, v)
-		return err == nil, err
+	if response.StatusCode != http.StatusOK {
+		return c.refusal(operation, token, response)
 	}
-	return false, c.refusal(operation, token, response)
+	return decode(operation, response.Body, MaxAnswer, v)
 }
 
 // Delete takes the event id off the calendar. When tell is true Google tells

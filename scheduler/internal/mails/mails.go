@@ -47,26 +47,6 @@ func zone(b store.Booking) *time.Location {
 	return time.UTC
 }
 
-// Wanted reports whether an email of this kind still has a point at now.
-func Wanted(kind string, b store.Booking, now time.Time) bool {
-	if !b.Start.After(now) {
-		return false
-	}
-	switch kind {
-	case store.MailConfirm:
-		return b.State == store.Held
-	case store.MailScheduled, store.MailMoved, store.MailAlready:
-		return b.State == store.Scheduled
-	case store.MailReminder:
-		return b.State == store.Scheduled && when.Tomorrow(b.Start, now, zone(b))
-	case store.MailOwnerScheduled:
-		return b.State == store.Scheduled || b.State == store.Cancelled
-	case store.MailCancelled, store.MailOwnerCancelled:
-		return b.State == store.Cancelled
-	}
-	return false
-}
-
 // meetLink returns the link a visitor joins the call by: its own when it has
 // one, and otherwise the owner's standing one.
 func meetLink(s settings.Settings, b store.Booking) string {
@@ -100,7 +80,7 @@ func Entry(s settings.Settings, b store.Booking) entry.Entry {
 		Location:    words("entry-location", data),
 		Description: words("entry", data),
 		Start:       b.Start,
-		End:         b.Start.Add(time.Hour),
+		End:         b.End(),
 	}
 }
 
@@ -175,7 +155,7 @@ func Build(s settings.Settings, kind string, b store.Booking, now time.Time) ([]
 func visitorData(s settings.Settings, kind string, b store.Booking, now time.Time) map[string]any {
 	data := map[string]any{"Owner": s.Owner()}
 	if kind != store.MailConfirm {
-		data["When"] = when.At(b.Start, zone(b))
+		data["When"] = when.At(b.Start, b.End(), zone(b))
 	}
 	switch kind {
 	case store.MailConfirm:
@@ -200,7 +180,7 @@ func visitorData(s settings.Settings, kind string, b store.Booking, now time.Tim
 
 func ownerData(s settings.Settings, b store.Booking) map[string]any {
 	return map[string]any{
-		"When":      when.At(b.Start, s.Location()),
+		"When":      when.At(b.Start, b.End(), s.Location()),
 		"Name":      b.Name,
 		"Email":     b.Email,
 		"Phone":     b.Phone,

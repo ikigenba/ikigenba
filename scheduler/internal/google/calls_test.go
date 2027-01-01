@@ -28,14 +28,18 @@ func halifax() *time.Location {
 	return zone
 }
 
-// list answers as events.list does for a calendar in Halifax's zone: with the
+// list answers as events.list does for a calendar in the fake's zone: with the
 // events that overlap the time asked for, two to a page, an occurrence of a
 // repeating one only when asked for each by itself, and with the members asked
 // for.
 func (f *fakeGoogle) list(query url.Values) reply {
+	zone := f.zone
+	if zone == nil {
+		zone = halifax()
+	}
 	at := func(moment any) time.Time {
 		if day, ok := dig(moment, "date").(string); ok {
-			midnight, _ := time.ParseInLocation(time.DateOnly, day, halifax())
+			midnight, _ := time.ParseInLocation(time.DateOnly, day, zone)
 			return midnight
 		}
 		text, _ := dig(moment, "dateTime").(string)
@@ -121,6 +125,36 @@ func TestBusy(t *testing.T) {
 	}
 }
 
+func TestBusyOfAnAllDayEventInAnotherZone(t *testing.T) {
+	// R-ZNOZ-MJH8
+	west, east := time.FixedZone("west", -12*60*60), time.FixedZone("east", 14*60*60)
+	chicago, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, zones := range []struct{ calendar, asked *time.Location }{
+		{halifax(), chicago}, {chicago, halifax()}, {east, west}, {west, east},
+	} {
+		r := newRig(t)
+		r.google.zone = zones.calendar
+		r.google.events = map[string]map[string]any{"all-day": {
+			"id": "all-day", "status": "confirmed", "start": map[string]any{"date": "2027-01-06"}, "end": map[string]any{"date": "2027-01-07"},
+		}}
+		start := time.Date(2027, 1, 6, 0, 0, 0, 0, zones.asked)
+		for hour, want := range map[int]int{-1: 0, 0: 1, 23: 1, 24: 0} {
+			// In UTC, so that only the zone asked for tells when the day is.
+			from := start.Add(time.Duration(hour) * time.Hour).UTC()
+			got, err := r.client.Busy(t.Context(), from, from.Add(time.Hour), zones.asked)
+			if err != nil || len(got) != want {
+				t.Errorf("calendar in %v, hour %d of the day in %v: %v, %v, want %d", zones.calendar, hour, zones.asked, got, err, want)
+			}
+			if len(got) == 1 && (!got[0].Start.Equal(start) || !got[0].End.Equal(start.Add(24*time.Hour))) {
+				t.Errorf("the day in %v is %v", zones.asked, got[0])
+			}
+		}
+	}
+}
+
 func TestBusyIsNeverCutShort(t *testing.T) {
 	// R-ZNOZ-MJH8
 	busy := func(r *rig) ([]google.Busy, error) {
@@ -139,45 +173,6 @@ func TestBusyIsNeverCutShort(t *testing.T) {
 	}
 	if got, err := busy(r); err == nil && len(got) != all {
 		t.Errorf("%d events of %d and no error", len(got), all)
-	}
-}
-
-// deleted are the answers that an event is deleted.
-func deleted() map[string]reply {
-	return map[string]reply{
-		"404": answer(404, `{}`), "410": answer(410, `{}`),
-		"cancelled": answer(200, `{"status":"cancelled","start":{"dateTime":"2027-01-05T15:00:00Z"},"hangoutLink":"`+meetURL+`"}`),
-	}
-}
-
-func TestStands(t *testing.T) {
-	// R-SJIB-7K8F
-	for name, given := range deleted() {
-		if stands, err := newRig(t, given).stands(); stands || err != nil {
-			t.Errorf("%s: stands %t, %v", name, stands, err)
-		}
-	}
-	for _, status := range []string{"confirmed", "tentative"} {
-		if stands, err := newRig(t, answer(200, `{"status":"`+status+`","start":{"dateTime":"2027-01-05T15:00:00Z"}}`)).stands(); !stands || err != nil {
-			t.Errorf("%s: stands %t, %v", status, stands, err)
-		}
-	}
-}
-
-func TestStandsGivesTheStart(t *testing.T) {
-	// R-SKQ7-LBZ4
-	for name, x := range map[string]struct {
-		event string
-		want  time.Time
-	}{
-		"as inserted": {`"start":{"dateTime":"2027-01-05T15:00:00Z"},"end":{"dateTime":"2027-01-05T16:00:00Z"}`, call.Start},
-		"moved":       {`"start":{"dateTime":"2027-01-06T09:30:00-06:00"},"end":{"dateTime":"2027-01-06T11:00:00-06:00"}`, time.Date(2027, 1, 6, 15, 30, 0, 0, time.UTC)},
-		"all-day":     {`"start":{"date":"2027-01-06"},"end":{"date":"2027-01-07"}`, time.Time{}},
-	} {
-		start, stands, err := newRig(t, answer(200, `{"status":"confirmed",`+x.event+`}`)).client.Stands(context.Background(), eventID)
-		if err != nil || !stands || !start.Equal(x.want) || start.IsZero() != x.want.IsZero() {
-			t.Errorf("%s: stands %t from %v, %v, want from %v", name, stands, start, err, x.want)
-		}
 	}
 }
 

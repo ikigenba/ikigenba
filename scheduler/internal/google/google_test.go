@@ -2,17 +2,16 @@ package google_test
 
 import (
 	"context"
-	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
@@ -33,8 +32,8 @@ func TestConstants(t *testing.T) {
 }
 
 func TestDeclarations(t *testing.T) {
-	// R-C8JH-OYZD
-	kinds := []error{google.ErrUnavailable, google.ErrRefused, google.ErrNoLink, google.ErrGone, google.ErrMaybeSent}
+	// R-HW8B-IE2D
+	kinds := []error{google.ErrUnavailable, google.ErrRefused, google.ErrNoLink, google.ErrMaybeSent}
 	for i, kind := range kinds {
 		if kind == nil {
 			t.Fatalf("error %d is nil", i)
@@ -46,32 +45,28 @@ func TestDeclarations(t *testing.T) {
 		}
 	}
 	var _ error = &google.DeniedError{}
-	// The conversions compile only for exactly these fields in this order.
-	_ = struct {
-		Operation         string
-		Status            int
-		Code, Description string
-	}(google.DeniedError{})
-	_ = struct {
-		Email, ID string
-		Private   *rsa.PrivateKey
-	}(google.Key{})
-	_ = struct {
-		HTTP      *http.Client
-		Key       google.Key
-		Account   string
-		Telemetry *telemetry.Writer
-		Now       func() time.Time
-		After     func(d time.Duration) <-chan time.Time
-	}(google.Config{})
-	_ = struct {
-		ID         string
-		Start, End time.Time
-	}(google.Busy{})
-	_ = struct {
-		ID, Summary, Description string
-		Start, End               time.Time
-	}(google.Event{})
+	for _, c := range []struct {
+		value any
+		want  []string
+	}{
+		{google.DeniedError{}, []string{"Operation string", "Status int", "Code string", "Description string"}},
+		{google.Key{}, []string{"Email string", "ID string", "Private *rsa.PrivateKey"}},
+		{google.Config{}, []string{
+			"HTTP *http.Client", "Key google.Key", "Account string", "Telemetry *telemetry.Writer",
+			"Now func() time.Time", "After func(time.Duration) <-chan time.Time",
+		}},
+		{google.Busy{}, []string{"ID string", "Start time.Time", "End time.Time"}},
+		{google.Event{}, []string{"ID string", "Summary string", "Description string", "Start time.Time", "End time.Time"}},
+	} {
+		declared := reflect.TypeOf(c.value)
+		var got []string
+		for i := range declared.NumField() {
+			got = append(got, declared.Field(i).Name+" "+declared.Field(i).Type.String())
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%v has the fields %q, want %q", declared, got, c.want)
+		}
+	}
 	declared := struct {
 		New func(google.Config) *google.Client
 	}{google.New}
@@ -81,11 +76,11 @@ func TestDeclarations(t *testing.T) {
 }
 
 func TestMethods(*testing.T) {
-	// R-SIAE-TSHQ
+	// R-HXG7-W5T2
 	var _ interface {
 		Busy(ctx context.Context, from, to time.Time, zone *time.Location) ([]google.Busy, error)
-		Stands(ctx context.Context, id string) (start time.Time, stands bool, err error)
-		Insert(ctx context.Context, e google.Event, restore bool) (link string, err error)
+		Insert(ctx context.Context, e google.Event) (link string, err error)
+		Put(ctx context.Context, e google.Event) error
 		Delete(ctx context.Context, id string, tell bool) error
 		Send(ctx context.Context, raw []byte) error
 	} = (*google.Client)(nil)
@@ -104,17 +99,15 @@ func tokenFault(reason, message string) string {
 }
 
 func TestFailures(t *testing.T) {
-	// R-ZK1A-H895
+	// R-HYO4-9XJR
 	const tooMany = "rateLimitExceeded"
 	kinds := map[int]error{
 		400: google.ErrRefused, 401: errDenied, 404: google.ErrRefused, 409: google.ErrRefused, 410: google.ErrRefused, 499: google.ErrRefused,
 		302: google.ErrUnavailable, 408: google.ErrUnavailable, 429: google.ErrUnavailable, 500: google.ErrUnavailable,
 		502: google.ErrUnavailable, 503: google.ErrUnavailable, 504: google.ErrUnavailable,
 	}
-	// These say that an event is deleted or an id is on the calendar already.
-	noFailure := map[string][]int{
-		"events.get": {404, 410}, "events.patch": {404, 410}, "events.delete": {404, 410}, "events.insert": {409},
-	}
+	// These say that an event is gone already or an id is on the calendar already.
+	noFailure := map[string][]int{"events.delete": {404, 410}, "events.insert": {409}}
 	reasons := map[string]error{
 		tooMany: google.ErrUnavailable, "userRateLimitExceeded": google.ErrUnavailable,
 		"quotaExceeded": google.ErrUnavailable, "dailyLimitExceeded": google.ErrUnavailable,

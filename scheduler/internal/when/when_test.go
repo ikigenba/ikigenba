@@ -133,28 +133,33 @@ func TestName(t *testing.T) {
 	}
 }
 
-// R-HDET-QDLW
+// R-4O13-PNML
 func TestAt(t *testing.T) {
 	for _, tc := range []struct {
-		zone string
-		at   time.Time
-		want when.Moment
+		zone       string
+		start, end time.Time
+		want       when.Moment
 	}{
-		{"America/Chicago", utc(1, 4, 16, 0), when.Moment{Date: "Monday, January 4", Time: "10:00–11:00 AM", Start: "10:00 AM", Zone: when.CentralTime}},
-		{"America/Chicago", utc(1, 4, 17, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 AM–12:00 PM", Start: "11:00 AM", Zone: when.CentralTime}},
-		{"America/New_York", utc(1, 5, 4, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 PM–12:00 AM", Start: "11:00 PM", Zone: when.EasternTime}},
+		{"America/Chicago", utc(1, 4, 16, 0), utc(1, 4, 17, 0), when.Moment{Date: "Monday, January 4", Time: "10:00–11:00 AM", Start: "10:00 AM", Zone: when.CentralTime}},
+		{"America/Chicago", utc(1, 4, 17, 0), utc(1, 4, 18, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 AM–12:00 PM", Start: "11:00 AM", Zone: when.CentralTime}},
+		{"America/Chicago", utc(1, 4, 20, 0), utc(1, 4, 20, 45), when.Moment{Date: "Monday, January 4", Time: "2:00–2:45 PM", Start: "2:00 PM", Zone: when.CentralTime}},
+		// Another day in UTC alone.
+		{"America/Chicago", utc(1, 4, 23, 0), utc(1, 5, 1, 30), when.Moment{Date: "Monday, January 4", Time: "5:00–7:30 PM", Start: "5:00 PM", Zone: when.CentralTime}},
+		// Another day, and the same half of it.
+		{"America/Chicago", utc(1, 5, 5, 0), utc(1, 6, 4, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 PM–10:00 PM", Start: "11:00 PM", Zone: when.CentralTime}},
+		{"America/New_York", utc(1, 5, 4, 0), utc(1, 5, 5, 0), when.Moment{Date: "Monday, January 4", Time: "11:00 PM–12:00 AM", Start: "11:00 PM", Zone: when.EasternTime}},
 		// The clock skips from 2 to 3 within the hour.
-		{"America/Chicago", utc(3, 14, 7, 0), when.Moment{Date: "Sunday, March 14", Time: "1:00–3:00 AM", Start: "1:00 AM", Zone: when.CentralTime}},
+		{"America/Chicago", utc(3, 14, 7, 0), utc(3, 14, 8, 0), when.Moment{Date: "Sunday, March 14", Time: "1:00–3:00 AM", Start: "1:00 AM", Zone: when.CentralTime}},
 	} {
-		if got := when.At(tc.at, zone(t, tc.zone)); got != tc.want {
-			t.Errorf("%v in %s: %+v, want %+v", tc.at, tc.zone, got, tc.want)
+		if got := when.At(tc.start, tc.end, zone(t, tc.zone)); got != tc.want {
+			t.Errorf("%v to %v in %s: %+v, want %+v", tc.start, tc.end, tc.zone, got, tc.want)
 		}
 	}
 }
 
 // The other tests use the other functions and methods the requirement declares.
 //
-// R-1WPM-YBMN
+// R-4LLA-Y457
 func TestTomorrowAndEnds(t *testing.T) {
 	end := utc(1, 5, 6, 30)
 	for _, tc := range []struct {

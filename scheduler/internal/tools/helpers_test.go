@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
@@ -87,36 +89,127 @@ type reply struct {
 	body   string
 }
 
-// refusing is the calendar's refusal of the scheduler.
+// refusing is Google's refusal of the scheduler.
 var refusing = reply{http.StatusForbidden, `{"error":{"errors":[{"reason":"madeUpReason"}],"message":"made-up words"}}`}
 
-// fakeGoogle gives a token and answers what is asked of the calendar by
-// calendar, and until that is set gives no answer at all.
+// The operations of the fake Google.
+const (
+	opToken  = "token"
+	opList   = "list"
+	opInsert = "insert"
+	opPatch  = "patch"
+	opDelete = "delete"
+	opSend   = "send"
+)
+
+type event struct{ start, end time.Time }
+
+// fakeGoogle answers as the token endpoint, the calendar and the mailbox do.
 type fakeGoogle struct {
-	mu       sync.Mutex
-	calendar reply
+	mu      sync.Mutex
+	events  map[string]event
+	failing map[string]reply // by operation, what it is answered with and not done
 }
 
-func (g *fakeGoogle) connect(calendar reply) {
+func (g *fakeGoogle) add(id string, start, end time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.calendar = calendar
+	g.events[id] = event{start.UTC(), end.UTC()}
+}
+
+func (g *fakeGoogle) event(id string) event {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.events[id]
+}
+
+// fail has every request for operation answered so until works.
+func (g *fakeGoogle) fail(operation string, answer reply) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failing[operation] = answer
+}
+
+func (g *fakeGoogle) works() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.failing)
+}
+
+// moment is a time as the calendar spells it.
+type moment struct {
+	DateTime time.Time `json:"dateTime"`
 }
 
 func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
 	if r.Body != nil {
+		var err error
+		body, err = io.ReadAll(r.Body)
 		_ = r.Body.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	out := g.calendar
-	if out.status == 0 {
-		return nil, errors.New("no answer from the fake")
-	}
-	if r.URL.String() == google.AccessURL {
-		out = reply{http.StatusOK, `{"access_token":"made-up-access-token","expires_in":3600}`}
+	out, err := g.answer(r, body)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Response{StatusCode: out.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(out.body)), Request: r}, nil
+}
+
+// answer does what r asks. mu is held.
+func (g *fakeGoogle) answer(r *http.Request, body []byte) (reply, error) {
+	const events = google.CalendarURL + "/calendars/primary/events"
+	address, _, _ := strings.Cut(r.URL.String(), "?")
+	id, one := strings.CutPrefix(address, events+"/")
+	operation := map[string]string{
+		"POST " + google.AccessURL: opToken,
+		"GET " + events:            opList,
+		"POST " + events:           opInsert,
+		"POST " + google.GmailURL + "/users/me/messages/send": opSend,
+	}[r.Method+" "+address]
+	if one {
+		operation = map[string]string{http.MethodPatch: opPatch, http.MethodDelete: opDelete}[r.Method]
+	}
+	if out, fails := g.failing[operation]; fails {
+		return out, nil
+	}
+	var sent struct {
+		ID         string
+		Start, End moment
+	}
+	answer := map[string]any{}
+	switch operation {
+	case opToken:
+		answer["access_token"], answer["expires_in"] = "made-up-access-token", 3600
+	case opList:
+		items := []map[string]any{}
+		for id, e := range g.events {
+			items = append(items, map[string]any{"id": id, "start": moment{e.start}, "end": moment{e.end}})
+		}
+		answer["items"] = items
+	case opInsert, opPatch:
+		if err := json.Unmarshal(body, &sent); err != nil {
+			return reply{}, err
+		}
+		if operation == opInsert {
+			id = sent.ID
+		} else if _, known := g.events[id]; !known {
+			return reply{status: http.StatusNotFound}, nil
+		}
+		g.events[id] = event{sent.Start.DateTime, sent.End.DateTime}
+		answer["id"], answer["hangoutLink"] = id, "https://meet.example.com/own-"+id
+	case opDelete:
+		delete(g.events, id)
+	case opSend:
+	default:
+		return reply{}, errors.New("the fake was sent something unexpected")
+	}
+	raw, err := json.Marshal(answer)
+	return reply{http.StatusOK, string(raw)}, err
 }
 
 type rig struct {
@@ -127,17 +220,16 @@ type rig struct {
 	engine  *calls.Engine
 	writer  *telemetry.Writer
 	capture *telemetry.Capture
-	// passed receives once for each background pass that ended.
-	passed chan struct{}
-	client *mcp.Client
+	client  *mcp.Client
 }
 
-// newRig builds one with no campaigns, unless an option gives the engine one.
+// newRig builds one with an engine that is never started and no campaigns, unless an
+// option gives it one.
 func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Config)) *rig {
 	t.Helper()
 	t.Setenv(services.Variable, "")
 	r := &rig{
-		clock: &clock{at: at}, google: &fakeGoogle{}, capture: &telemetry.Capture{}, passed: make(chan struct{}, 8),
+		clock: &clock{at: at}, google: &fakeGoogle{events: map[string]event{}, failing: map[string]reply{}}, capture: &telemetry.Capture{},
 	}
 	set := settings.Settings{
 		DrainSeconds: 5, OwnerName: "Olive Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
@@ -152,7 +244,10 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 		t.Fatal(err)
 	}
 	r.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: r.capture, Stderr: io.Discard, Now: r.clock.now, Sleep: func(context.Context, time.Duration) {}, Rand: &counting{}})
-	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: &counting{}, Notice: set.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100})
+	r.store = store.New(r.db, store.Config{Now: r.clock.now, Rand: &counting{}, Notice: set.Notice(), RequestsPerHour: 100, MaxHolds: 100, EmailsPerDay: 100,
+		Write: func(kind string, b store.Booking, now time.Time) ([]byte, error) {
+			return mails.Build(set, kind, b, now)
+		}})
 	cfg := calls.Config{
 		Store: r.store,
 		Google: google.New(google.Config{
@@ -160,13 +255,8 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 			Account: account, Telemetry: r.writer, Now: r.clock.now,
 		}),
 		Settings: set, Telemetry: r.writer, Now: r.clock.now,
-		After: func(d time.Duration) <-chan time.Time {
-			if d == calls.StartingEvery || d == calls.ConfirmWithin {
-				return nil
-			}
-			r.passed <- struct{}{}
-			return nil
-		},
+		// No test moves its clock on while something waits.
+		After: func(time.Duration) <-chan time.Time { return nil },
 	}
 	for _, option := range options {
 		option(r, &cfg)
@@ -175,7 +265,6 @@ func newRig(t *testing.T, at time.Time, options ...func(r *rig, cfg *calls.Confi
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		r.engine.Stop(ctx)
 		r.writer.Shutdown(ctx, "test")
 		if err := r.db.Close(); err != nil {
 			t.Error(err)
@@ -196,19 +285,6 @@ func encode(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-// pass starts the engine and waits for its first pass, in which the calendar
-// answers so.
-func (r *rig) pass(t *testing.T, calendar reply) {
-	t.Helper()
-	r.google.connect(calendar)
-	r.engine.Start(context.Background())
-	select {
-	case <-r.passed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no pass ended")
-	}
 }
 
 func (r *rig) call(t *testing.T, c identity.Caller, name string, args any) mcp.Result {
@@ -300,12 +376,25 @@ func (r *rig) hold(t *testing.T, start time.Time, name, code string) store.Booki
 	return b
 }
 
+// schedule makes a call of an hour with its event on the calendar.
 func (r *rig) schedule(t *testing.T, start time.Time, name, code string) store.Booking {
 	t.Helper()
-	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name, code).ID, "", false)
+	b, err := r.store.Schedule(context.Background(), r.hold(t, start, name, code).ID, "", store.Sent)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.google.add(b.ID, b.Start, b.End())
+	return b
+}
+
+// lengthen gives a call another length, whatever is in the way on the calendar.
+func (r *rig) lengthen(t *testing.T, b store.Booking, minutes int) store.Booking {
+	t.Helper()
+	b, err := r.store.Change(context.Background(), b.ID, b.Start, minutes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.google.add(b.ID, b.Start, b.End())
 	return b
 }
 
@@ -319,26 +408,34 @@ func (r *rig) state(t *testing.T, b store.Booking) string {
 	return b.State
 }
 
-// unsent has Google refuse for good the email with a call's link. The emails
-// queued before it are taken as sent.
-func (r *rig) unsent(t *testing.T, b store.Booking) {
+// unsent makes a call whose visitor could not be sent its time: the email that
+// told them it moved there was refused.
+func (r *rig) unsent(t *testing.T, from, start time.Time, name string) store.Booking {
 	t.Helper()
-	now := r.clock.now()
-	defer r.clock.set(now)
-	r.clock.set(now.Add(2 * time.Minute)) // when the email is due again
+	b, err := r.store.Change(context.Background(), r.schedule(t, from, name, "").ID, start, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.google.add(b.ID, b.Start, b.End())
 	for {
-		m, queued, err := r.store.NextMail(context.Background())
-		if err != nil || !queued {
-			t.Fatalf("no email with the link of %s is queued: %v", b.Name, err)
+		m, _, due, err := r.store.TakeMail(context.Background(), nil)
+		if err != nil || !due {
+			t.Fatalf("no email with the new time of %s waits: %v", name, err)
 		}
-		if m.Booking == b.ID && m.Kind == store.MailScheduled {
-			if err := r.store.MailFailed(context.Background(), m, true); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-		if err := r.store.MailDone(context.Background(), m, true); err != nil {
+		if _, err := r.store.MailDone(context.Background(), m, store.Refused); err != nil {
 			t.Fatal(err)
 		}
+		if m.Booking == b.ID && m.Kind == store.MailMoved {
+			return b
+		}
 	}
+}
+
+// fields are the names and types of the fields of T, in order.
+func fields[T any]() []string {
+	var out []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[T]()) {
+		out = append(out, field.Name+" "+field.Type.String())
+	}
+	return out
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -48,6 +49,7 @@ func (r *sequence) Read(p []byte) (int, error) {
 type fixture struct {
 	*store.Store
 	t    *testing.T
+	path string
 	d    *db.DB
 	cfg  store.Config
 	rand *sequence
@@ -58,19 +60,28 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, rand: &sequence{}, now: time.Date(2030, 3, 4, 13, 0, 0, 0, time.UTC)}
 	clock := func() time.Time { return f.now }
-	d, err := db.Open(t.Context(), db.Config{Path: filepath.Join(t.TempDir(), "scheduler.db"), Migrations: scheduler.Migrations(), Now: clock, Service: "scheduler", Stderr: io.Discard})
-	if err != nil {
-		t.Fatal(err)
+	f.path = filepath.Join(t.TempDir(), "scheduler.db")
+	f.cfg = store.Config{Now: clock, Rand: f.rand, Notice: when.Notice{Days: 0, Zone: time.UTC}, RequestsPerHour: 1, MaxHolds: 100, EmailsPerDay: 100,
+		Write: func(kind string, b store.Booking, _ time.Time) ([]byte, error) { return []byte(kind + " " + b.ID), nil }}
+	f.reopen(scheduler.Migrations())
+	return f
+}
+
+// reopen opens the database, closed first when it is open, with those migrations,
+// and a store over it, as another start does.
+func (f *fixture) reopen(migrations fs.FS) {
+	f.t.Helper()
+	if f.d != nil {
+		ok(f.t, f.d.Close())
 	}
-	t.Cleanup(func() {
+	d, err := db.Open(f.t.Context(), db.Config{Path: f.path, Migrations: migrations, Now: f.cfg.Now, Service: "scheduler", Stderr: io.Discard})
+	ok(f.t, err)
+	f.t.Cleanup(func() {
 		if err := d.Close(); err != nil {
-			t.Error(err)
+			f.t.Error(err)
 		}
 	})
-	f.d = d
-	f.cfg = store.Config{Now: clock, Rand: f.rand, Notice: when.Notice{Days: 0, Zone: time.UTC}, RequestsPerHour: 1, MaxHolds: 100, EmailsPerDay: 100}
-	f.Store = store.New(d, f.cfg)
-	return f
+	f.d, f.Store = d, store.New(d, f.cfg)
 }
 
 func request(email string, start time.Time) store.Request {
@@ -113,19 +124,83 @@ func ok(t *testing.T, err error) {
 	}
 }
 
-// R-JR72-R0D9
+// R-R8IA-MLUR
 func TestConstants(t *testing.T) {
 	const (
-		_ string        = store.Held + store.Scheduled + store.Cancelled + store.Expired
-		_ string        = store.MailConfirm + store.MailAlready + store.MailScheduled + store.MailMoved + store.MailReminder + store.MailStarting + store.MailCancelled + store.MailOwnerScheduled + store.MailOwnerCancelled
-		_ time.Duration = store.HoldFor + store.RequestWindow + store.EmailWindow + store.StartingBefore
-		_ int           = store.MaxUnknown
+		held, scheduled, cancelled, expired string        = store.Held, store.Scheduled, store.Cancelled, store.Expired
+		holdFor, requestWindow, emailWindow time.Duration = store.HoldFor, store.RequestWindow, store.EmailWindow
+		remind, starting, sendFor           time.Duration = store.RemindBefore, store.StartingBefore, store.SendFor
+		sent, failed, refused, unknown      store.Result  = store.Sent, store.Failed, store.Refused, store.Unknown
+		confirm, already, confirmed, moved  string        = store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved
+		reminder, soon, gone                string        = store.MailReminder, store.MailStarting, store.MailCancelled
+		ownerScheduled, ownerCancelled      string        = store.MailOwnerScheduled, store.MailOwnerCancelled
 	)
-	eq(t, []string{store.Held, store.Scheduled, store.Cancelled, store.Expired}, []string{"held", "scheduled", "cancelled", "expired"})
-	eq(t, []time.Duration{store.HoldFor, store.RequestWindow, store.EmailWindow, store.StartingBefore}, []time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour, 15 * time.Minute})
-	eq(t, store.MaxUnknown, 2)
-	eq(t, []string{store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved, store.MailReminder, store.MailStarting, store.MailCancelled, store.MailOwnerScheduled, store.MailOwnerCancelled},
+	eq(t, []string{held, scheduled, cancelled, expired}, []string{"held", "scheduled", "cancelled", "expired"})
+	eq(t, []time.Duration{holdFor, requestWindow, emailWindow, remind, starting, sendFor},
+		[]time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour, 24 * time.Hour, 15 * time.Minute, 24 * time.Hour})
+	eq(t, reflect.TypeFor[store.Result]().Kind(), reflect.String)
+	eq(t, []store.Result{sent, failed, refused, unknown}, []store.Result{"sent", "failed", "refused", "unknown"})
+	eq(t, []string{confirm, already, confirmed, moved, reminder, soon, gone, ownerScheduled, ownerCancelled},
 		[]string{"confirm", "already-booked", "scheduled", "moved", "reminder", "starting", "cancelled", "owner-scheduled", "owner-cancelled"})
+}
+
+// fields are those of a struct in their order, each with its type.
+func fields[T any]() []string {
+	var all []string
+	for f := range reflect.TypeFor[T]().Fields() {
+		all = append(all, f.Name+" "+f.Type.String())
+	}
+	return all
+}
+
+// R-R9Q7-0DLG
+func TestTypes(t *testing.T) {
+	func(func(*db.DB, store.Config) *store.Store) {}(store.New)
+	eq(t, fields[store.Config](), []string{
+		"Now func() time.Time", "Rand io.Reader", "Notice when.Notice", "RequestsPerHour int", "MaxHolds int", "EmailsPerDay int",
+		"Write func(string, store.Booking, time.Time) ([]uint8, error)",
+	})
+	eq(t, fields[store.Booking](), []string{
+		"ID string", "Link string", "Fix string", "Start time.Time", "Minutes int", "State string", "HoldEnds time.Time",
+		"Name string", "Email string", "Phone string", "Note string", "Zone string", "Event bool", "Taken bool", "NotSent bool", "MeetURL string", "Tracking string",
+	})
+	eq(t, fields[store.Request](), []string{
+		"Start time.Time", "Name string", "Email string", "Phone string", "Note string", "Zone string", "Fix string", "Tracking string",
+	})
+	eq(t, fields[store.Hour](), []string{"Start time.Time", "Opened bool", "Booking *store.Booking"})
+	eq(t, fields[store.Mail](), []string{"ID int64", "Kind string", "Booking string", "Attempts int", "Message []uint8"})
+	eq(t, fields[store.Telling](), []string{"Booking string", "Code string", "Start time.Time", "Confirmed time.Time", "Cancelled time.Time"})
+}
+
+// methods is what a store offers.
+type methods interface {
+	Open(ctx context.Context, starts []time.Time) (int, error)
+	Close(ctx context.Context, starts []time.Time) (int, error)
+	Hours(ctx context.Context, from time.Time) ([]store.Hour, error)
+	Admit(ctx context.Context, address string) error
+	Forget(ctx context.Context) error
+	Hold(ctx context.Context, r store.Request) (store.Booking, error)
+	ByLink(ctx context.Context, link string) (store.Booking, error)
+	ByFix(ctx context.Context, secret string) (store.Booking, error)
+	ByID(ctx context.Context, id string) (store.Booking, error)
+	Mark(ctx context.Context, id string) (store.Booking, error)
+	Schedule(ctx context.Context, id, meetURL string, r store.Result) (store.Booking, error)
+	Cancel(ctx context.Context, id string, byOwner bool) (store.Booking, error)
+	Change(ctx context.Context, id string, start time.Time, minutes int) (store.Booking, error)
+	Marked(ctx context.Context) ([]store.Booking, error)
+	Unmark(ctx context.Context, id string) error
+	Trigger(ctx context.Context) (next time.Time, err error)
+	TakeMail(ctx context.Context, trying []int64) (m store.Mail, next time.Time, ok bool, err error)
+	MailDone(ctx context.Context, m store.Mail, r store.Result) (gaveUp bool, err error)
+	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
+	Told(ctx context.Context, t store.Telling, known bool) error
+}
+
+// R-CJ7D-Q6IT
+func TestMethods(t *testing.T) {
+	var _ methods = newFixture(t).Store
+	func(func(a, b string) bool) {}(store.SameAddress)
+	func(func(store.Booking) time.Time) {}(store.Booking.End)
 }
 
 // R-VSIK-0XM8
@@ -145,100 +220,6 @@ func TestErrorsAndCopy(t *testing.T) {
 	}
 }
 
-// R-JSEZ-4S3Y: each conversion compiles only for exactly these fields in this order.
-func TestTypes(t *testing.T) {
-	newStore := []func(*db.DB, store.Config) *store.Store{store.New}[0]
-	f := newFixture(t)
-	if newStore(f.d, store.Config(struct {
-		Now                                     func() time.Time
-		Rand                                    io.Reader
-		Notice                                  when.Notice
-		RequestsPerHour, MaxHolds, EmailsPerDay int
-	}(f.cfg))) == nil {
-		t.Fatal("no store")
-	}
-	eq(t, store.Booking(struct {
-		ID, Link, Fix                  string
-		Start                          time.Time
-		State                          string
-		HoldEnds                       time.Time
-		Name, Email, Phone, Note, Zone string
-		Event, Taken, NotSent          bool
-		Moved, MovedAt                 time.Time
-		MeetURL, Tracking              string
-	}{ID: "i"}), store.Booking{ID: "i"})
-	eq(t, store.Request(struct {
-		Start                                         time.Time
-		Name, Email, Phone, Note, Zone, Fix, Tracking string
-	}{Fix: "f"}), store.Request{Fix: "f"})
-	eq(t, store.Hour(struct {
-		Start   time.Time
-		Opened  bool
-		Booking *store.Booking
-	}{Opened: true}), store.Hour{Opened: true})
-	eq(t, store.Mail(struct {
-		ID            int64
-		Kind, Booking string
-		Attempts      int
-	}{ID: 7}), store.Mail{ID: 7})
-	eq(t, store.Starting(struct {
-		Booking  store.Booking
-		Attempts int
-	}{Attempts: 1}), store.Starting{Attempts: 1})
-	eq(t, store.Telling(struct {
-		Booking, Code               string
-		Start, Confirmed, Cancelled time.Time
-	}{Code: "c"}), store.Telling{Code: "c"})
-}
-
-// methods is what a store offers.
-type methods interface {
-	Open(ctx context.Context, starts []time.Time) (int, error)
-	Close(ctx context.Context, starts []time.Time) (int, error)
-	Hours(ctx context.Context, from time.Time) ([]store.Hour, error)
-	Admit(ctx context.Context, address string) error
-	Forget(ctx context.Context) error
-	Hold(ctx context.Context, r store.Request) (store.Booking, error)
-	ByLink(ctx context.Context, link string) (store.Booking, error)
-	ByFix(ctx context.Context, secret string) (store.Booking, error)
-	ByID(ctx context.Context, id string) (store.Booking, error)
-	Mark(ctx context.Context, id string) (store.Booking, error)
-	Schedule(ctx context.Context, id, meetURL string, sent bool) (store.Booking, error)
-	Cancel(ctx context.Context, id string, byOwner bool) (store.Booking, error)
-	MarkTaken(ctx context.Context, id string) (store.Booking, error)
-	Marked(ctx context.Context) ([]store.Booking, error)
-	Unmark(ctx context.Context, id string) error
-	SetWithdrawn(ctx context.Context, id string, withdrawn bool) (store.Booking, error)
-	Withdrawn(ctx context.Context, id string) (bool, error)
-	Replaced(ctx context.Context, id string) ([]string, error)
-	Remind(ctx context.Context, id string) (bool, error)
-	Move(ctx context.Context, id string, start time.Time) error
-	Follow(ctx context.Context, id string) (followed bool, ended *store.Booking, err error)
-	NextMail(ctx context.Context) (store.Mail, bool, error)
-	MailDone(ctx context.Context, m store.Mail, sent bool) error
-	MailFailed(ctx context.Context, m store.Mail, refused bool) error
-	TakeStarting(ctx context.Context, after time.Time) (store.Starting, bool, error)
-	StartingDone(ctx context.Context, s store.Starting, sent bool) error
-	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
-	Told(ctx context.Context, t store.Telling, known bool) error
-}
-
-// R-RZKX-1W49
-func TestMethods(t *testing.T) {
-	var _ methods = newFixture(t).Store
-	same := []func(a, b string) bool{store.SameAddress}[0]
-	eq(t, same("Dana@example.com ", "dana@example.com"), true)
-	eq(t, same("dana@example.com", "eve@example.com"), false)
-}
-
-// tried marks a hold as a Confirm does that has been answered since.
-func (f *fixture) tried(b store.Booking) store.Booking {
-	f.t.Helper()
-	ctx, answered := context.WithCancel(f.t.Context())
-	defer answered()
-	return must(f.Mark(ctx, b.ID))(f.t)
-}
-
 // R-IJV1-CU37
 func TestIsSecret(t *testing.T) {
 	const secret = "abcdefghijklmnopqrstuvwxyz"
@@ -252,72 +233,5 @@ func TestIsSecret(t *testing.T) {
 	}
 	for _, text := range []string{"", secret[1:], secret + "a"} {
 		eq(t, store.IsSecret(text), false)
-	}
-}
-
-// R-PZY6-OE7E: every booking the store returns tells the state now, and nothing
-// runs between the hold and its end but the clock.
-func TestHoldEnds(t *testing.T) {
-	for name, tc := range map[string]struct{ start, lasts time.Duration }{
-		"after HoldFor":            {store.HoldFor + time.Hour, store.HoldFor},
-		"at the start of its hour": {time.Hour, time.Hour},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			ctx := t.Context()
-			made := f.now
-			start := made.Add(tc.start)
-			b := f.hold(request("dana@example.com", start))
-			eq(t, b.State, store.Held)
-			// With a Confirm tried, the lists have it before and after its end.
-			eq(t, f.tried(b).State, store.Held)
-			reads := func(want string) {
-				t.Helper()
-				eq(t, must(f.ByID(ctx, b.ID))(t).State, want)
-				eq(t, must(f.ByLink(ctx, b.Link))(t).State, want)
-				eq(t, must(f.ByFix(ctx, b.Fix))(t).State, want)
-				marked := must(f.Marked(ctx))(t)
-				eq(t, len(marked), 1)
-				eq(t, marked[0].State, want)
-				hours := must(f.Hours(ctx, start))(t)
-				eq(t, len(hours), 1)
-				eq(t, hours[0].Booking.State, want)
-			}
-			f.now = made.Add(tc.lasts - time.Millisecond)
-			reads(store.Held)
-			f.now = made.Add(tc.lasts)
-			reads(store.Expired)
-			eq(t, f.tried(b).State, store.Expired)
-			eq(t, must(f.Schedule(ctx, b.ID, "", false))(t).State, store.Expired)
-			eq(t, must(f.MarkTaken(ctx, b.ID))(t).State, store.Expired)
-			refused, err := f.Cancel(ctx, b.ID, false)
-			errIs(t, err, store.ErrNotCancellable)
-			eq(t, refused.State, store.Expired)
-			ok(t, f.Unmark(ctx, b.ID))
-			eq(t, must(f.Hours(ctx, start))(t), []store.Hour{{Start: start, Opened: true}})
-		})
-	}
-}
-
-// R-PZY6-OE7E: the hour of an ended hold is another's at once, or, when a
-// Confirm was tried, once its event is known to be gone.
-func TestEndedHoldFreesItsHour(t *testing.T) {
-	for name, tried := range map[string]bool{"no Confirm tried": false, "a Confirm tried": true} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			ctx := t.Context()
-			b := f.hold(request("dana@example.com", noon))
-			if tried {
-				f.tried(b)
-			}
-			f.now = f.now.Add(store.HoldFor)
-			other := request("other@example.com", noon)
-			if tried {
-				_, err := f.Hold(ctx, other)
-				errIs(t, err, store.ErrTaken)
-				ok(t, f.Unmark(ctx, b.ID))
-			}
-			eq(t, must(f.Hold(ctx, other))(t).State, store.Held)
-		})
 	}
 }

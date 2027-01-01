@@ -14,6 +14,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 	"github.com/ikigenba/ikigenba/scheduler/internal/tools"
+	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 // Made-up tracking codes.
@@ -105,7 +106,7 @@ func (r *rig) trackings(t *testing.T) map[string]*tools.Tracking {
 	return all
 }
 
-// R-NZAS-UYLV R-UEMC-NG9F R-UKPU-KAYW
+// R-NZAS-UYLV R-4ZOR-CM5P R-4YGU-YUF0 R-ASJK-194H
 func TestTrackingAnswers(t *testing.T) {
 	const _ string = tools.TrackingKnown + tools.TrackingUnknown + tools.TrackingUnavailable
 	same(t, []string{tools.TrackingKnown, tools.TrackingUnknown, tools.TrackingUnavailable}, []string{"known", "unknown", "unavailable"})
@@ -131,12 +132,20 @@ func TestTrackingAnswers(t *testing.T) {
 		"bare":   nil,
 	})
 	c.set(reply{http.StatusOK, known})
+	change := func(b store.Booking, want *tools.Tracking) {
+		t.Helper()
+		same(t, answer[tools.CallResult](t, r, "move_call", tools.MoveArgs{Call: b.ID, Time: when.ID(b.Start.Add(5 * time.Hour))}).Call.Tracking, want)
+		same(t, answer[tools.CallResult](t, r, "set_call_length", tools.LengthArgs{Call: b.ID, Minutes: 30}).Call.Tracking, want)
+	}
+	change(letter, ofLetter)
+	change(nobody, &tools.Tracking{State: "unknown", Code: byNobody})
+	change(bare, nil)
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: letter.ID}).Tracking, ofLetter)
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: nobody.ID}).Tracking, tools.Tracking{State: "unknown", Code: byNobody})
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: bare.ID}).Tracking, nil)
 }
 
-// R-UIA1-SRHI R-NZAS-UYLV
+// R-AOVU-VXWE R-NZAS-UYLV
 func TestCampaignsGivesNoAnswerInTime(t *testing.T) {
 	r, c := newTracked(t)
 	booking := r.schedule(t, at(7, 9), "sven", byLetter)
@@ -148,7 +157,13 @@ func TestCampaignsGivesNoAnswerInTime(t *testing.T) {
 
 	c.set(reply{})
 	same(t, r.list(t), want)
+	person := *want.Times[0].Call
+	person.Time, person.Hours = "2027-01-07T20:00:00Z", "2:00–3:00 PM"
+	same(t, answer[tools.CallResult](t, r, "move_call", tools.MoveArgs{Call: booking.ID, Time: person.Time}), tools.CallResult{Zone: "America/Chicago", Call: person})
+	person.Minutes, person.Hours = 90, "2:00–3:30 PM"
+	same(t, answer[tools.CallResult](t, r, "set_call_length", tools.LengthArgs{Call: booking.ID, Minutes: 90}), tools.CallResult{Zone: "America/Chicago", Call: person})
+	r.stands(t, booking.ID, at(7, 14), 90)
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: booking.ID}),
-		tools.CancelResult{Call: booking.ID, Time: "2027-01-07T15:00:00Z", Date: "Thursday, January 7", Hours: "9:00–10:00 AM", Tracking: unavailable})
+		tools.CancelResult{Call: booking.ID, Time: person.Time, Date: person.Date, Hours: person.Hours, Tracking: unavailable})
 	same(t, r.state(t, booking), store.Cancelled)
 }

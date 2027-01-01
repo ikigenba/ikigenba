@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/mail"
@@ -22,7 +23,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
@@ -30,19 +33,18 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
-	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
-	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 )
 
 const (
 	account  = "account@example.com"
 	token    = "made-up-access-token-of-some-length"
 	patience = 20 * time.Second
-	notice   = 2 // in days
+	stuck    = 3 * time.Minute // of real time, for a bubble on a busy machine
+	notice   = 2               // in days
 	client   = "192.0.2.1"
 )
 
@@ -81,13 +83,12 @@ type request struct {
 }
 
 // verdict is how the fake Google treats one request: a status other than 0 is
-// answered without acting, with the reason why, lost acts and then gives no
-// answer, and late acts and then has the answer wait at a gate.
+// answered without acting, with the reason why, and lost acts and then gives no
+// answer.
 type verdict struct {
 	status int
 	reason string
 	lost   bool
-	late   *gate
 }
 
 // said is how Google words that answer.
@@ -113,7 +114,6 @@ const (
 // fakeGoogle is a token endpoint, a calendar and a mailbox.
 type fakeGoogle struct {
 	mu       sync.Mutex
-	changed  chan struct{} // closed at each change
 	requests []request
 	events   map[string]event
 	meet     string              // what comes of asking for a conference
@@ -124,17 +124,11 @@ type fakeGoogle struct {
 
 func newGoogle() *fakeGoogle {
 	return &fakeGoogle{
-		changed: make(chan struct{}),
-		events:  map[string]event{},
-		meet:    meetMade,
-		links:   map[string][]string{},
-		rules:   map[string]func(context.Context, request) verdict{},
+		events: map[string]event{},
+		meet:   meetMade,
+		links:  map[string][]string{},
+		rules:  map[string]func(context.Context, request) verdict{},
 	}
-}
-
-func (g *fakeGoogle) notify() {
-	close(g.changed)
-	g.changed = make(chan struct{})
 }
 
 // on has rule decide what becomes of each request of op; nil lets them pass.
@@ -211,18 +205,6 @@ func dig(v any, names ...string) any {
 	return v
 }
 
-// shown is the event with that id as Google spells it, empty when there is none.
-func (g *fakeGoogle) shown(t *testing.T, id string) string {
-	t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	raw, err := json.Marshal(g.events[id])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
 // link is the Meet link the event with that id shows, empty for none.
 func (g *fakeGoogle) link(id string) string {
 	g.mu.Lock()
@@ -238,29 +220,13 @@ func (g *fakeGoogle) made(id string) []string {
 	return slices.Clone(g.links[id])
 }
 
-// free marks an event as one that takes no time.
-func (g *fakeGoogle) free(id string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.events[id]["transparency"] = "transparent"
-}
-
 // remove deletes an event as the owner does: Google goes on showing it by its
 // id, and refusing that id to another.
 func (g *fakeGoogle) remove(id string) { g.tell(id, event{"status": "cancelled"}) }
 
 // move gives an event another start as the owner does.
-func (g *fakeGoogle) move(id string, start time.Time) { g.span(id, start, start.Add(time.Hour)) }
-
-// span gives an event another start and end as the owner does.
-func (g *fakeGoogle) span(id string, start, end time.Time) {
-	g.tell(id, event{"start": at(start), "end": at(end)})
-}
-
-// allDay makes an event one of the whole day of start in the owner's zone.
-func (g *fakeGoogle) allDay(id string, start time.Time) {
-	day := start.In(chicago())
-	g.tell(id, event{"start": event{"date": day.Format(time.DateOnly)}, "end": event{"date": day.AddDate(0, 0, 1).Format(time.DateOnly)}})
+func (g *fakeGoogle) move(id string, start time.Time) {
+	g.tell(id, event{"start": at(start), "end": at(start.Add(time.Hour))})
 }
 
 // ids returns the ids of the events that are not deleted.
@@ -309,13 +275,7 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	g.mu.Lock()
 	g.requests = append(g.requests, q)
 	rule := g.rules[q.op]
-	g.notify()
 	g.mu.Unlock()
-	defer func() {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		g.notify()
-	}()
 
 	var v verdict
 	if rule != nil {
@@ -334,10 +294,6 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if v.lost {
 		return nil, errLost
-	}
-	if v.late != nil {
-		v.late.arrived <- struct{}{}
-		<-v.late.open
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
 }
@@ -495,28 +451,35 @@ func (g *fakeGoogle) log(op string) []request {
 	return out
 }
 
-// awaitSent waits until n emails have been accepted.
-func (g *fakeGoogle) awaitSent(t *testing.T, n int) {
-	t.Helper()
-	g.until(t, "emails", func() bool { return len(g.sent) >= n })
+// asked counts the requests the fake Google received.
+func (g *fakeGoogle) asked() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.requests)
 }
 
-func (g *fakeGoogle) until(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	deadline := time.After(patience)
-	for {
-		g.mu.Lock()
-		ok, changed := done(), g.changed
-		g.mu.Unlock()
-		if ok {
-			return
-		}
-		select {
-		case <-changed:
-		case <-deadline:
-			t.Fatalf("Google never saw the %s waited for", what)
+// triesTo counts the emails to that address the fake Google was asked to send.
+func (g *fakeGoogle) triesTo(email string) int {
+	n := 0
+	for _, r := range g.log(opSend) {
+		if addressee(r) == email {
+			n++
 		}
 	}
+	return n
+}
+
+// addressee is whom the email a request carries goes to.
+func addressee(r request) string {
+	m, err := mail.ReadMessage(strings.NewReader(message(r.body)))
+	if err != nil {
+		return err.Error()
+	}
+	to, err := mail.ParseAddress(m.Header.Get("To"))
+	if err != nil {
+		return err.Error()
+	}
+	return to.Address
 }
 
 // messages returns the emails sent so far.
@@ -524,34 +487,6 @@ func (g *fakeGoogle) messages() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.sent)
-}
-
-// recipients returns whom each email sent so far is to, in order.
-func (g *fakeGoogle) recipients(t *testing.T) []string {
-	t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := []string{}
-	for _, raw := range g.sent {
-		out = append(out, addressee(t, raw))
-	}
-	return out
-}
-
-// addressee is whom an email is to.
-func addressee(t *testing.T, raw string) string {
-	t.Helper()
-	m, err := mail.ReadMessage(strings.NewReader(raw))
-	if err != nil {
-		t.Error(err)
-		return ""
-	}
-	to, err := m.Header.AddressList("To")
-	if err != nil {
-		t.Error(err)
-		return ""
-	}
-	return to[0].Address
 }
 
 // gate holds the requests of one operation until it is opened, or until their
@@ -601,22 +536,30 @@ func receive[T any](t *testing.T, c <-chan T, what string) T {
 	}
 }
 
-// clock is the time everything under test reads.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
+// bubble runs a test in a bubble of synctest, where time goes by only once
+// everything waits, and then at once. One that hangs is ended by the time outside.
+func bubble(t *testing.T, test func(t *testing.T)) {
+	t.Helper()
+	defer time.AfterFunc(stuck, func() { panic(t.Name() + " hangs") }).Stop()
+	synctest.Test(t, test)
 }
 
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
+// clock is the time everything under test reads: that of the bubble, which the
+// timers go by, and how far it was set ahead.
+type clock struct{ ahead atomic.Int64 }
 
+func (c *clock) Now() time.Time { return time.Now().Round(0).UTC().Add(time.Duration(c.ahead.Load())) }
+
+// set has the time come, and with it all that falls due until then, and waits for
+// what that began. It sets the time back without more.
 func (c *clock) set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
+	d := t.Sub(c.Now())
+	if d < 0 {
+		c.ahead.Add(int64(d))
+		return
+	}
+	time.Sleep(d)
+	synctest.Wait()
 }
 
 func (c *clock) advance(d time.Duration) { c.set(c.Now().Add(d)) }
@@ -640,105 +583,76 @@ type world struct {
 	store    *store.Store
 	google   *fakeGoogle
 	settings settings.Settings
-	zone     string // the visitors'
 	writer   *telemetry.Writer
 	capture  *telemetry.Capture
 	cfg      calls.Config
 	engine   *calls.Engine
-	tick     chan time.Time     // delivers to After's channel
-	ended    chan time.Duration // what After was asked for, once a pass
-	runTick  chan time.Time     // delivers to After's channel for a starting run
-	runEnded chan struct{}      // receives once a starting run
-	late     chan time.Time     // delivers to After's channel for Gmail's answer to a Confirm
-	begun    chan struct{}      // receives once a Confirm
-	ending   chan struct{}      // receives once a cancellation is on the trail
 }
 
-// after is the one timer of the engine and its client: it delivers a wait for a
-// link at once, never one for an answer of campaigns', and those of the passes,
-// of the starting runs and for Gmail's answer to a Confirm when the test does.
-func (w *world) after(d time.Duration) <-chan time.Time {
-	if d == campaigns.TellWithin || d == campaigns.FindWithin {
-		return nil
-	}
-	if d == calls.StartingEvery {
-		w.runEnded <- struct{}{}
-		return w.runTick
-	}
-	if d == calls.ConfirmWithin {
-		w.begun <- struct{}{}
-		return w.late
-	}
-	if d != google.LinkWait {
-		w.ended <- d
-		return w.tick
-	}
-	now := make(chan time.Time, 1)
-	now <- w.clock.Now()
-	return now
+func opened(path string, now func() time.Time) (*db.DB, error) {
+	return db.Open(context.Background(), db.Config{Path: path, Migrations: scheduler.Migrations(), Now: now, Service: "scheduler", Stderr: io.Discard})
 }
 
-// newWorld builds one where no pass has run.
+// migrated is the file of a database without records. Every world has a copy,
+// since with the race detector the migrations take longer than most tests.
+var migrated = sync.OnceValue(func() []byte {
+	dir, err := os.MkdirTemp("", "sc")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "scheduler.db")
+	d, err := opened(path, func() time.Time { return monday })
+	if err != nil {
+		panic(err)
+	}
+	if err := d.Close(); err != nil {
+		panic(err)
+	}
+	raw, err := fs.ReadFile(os.DirFS(dir), "scheduler.db")
+	if err != nil {
+		panic(err)
+	}
+	return raw
+})
+
+// newWorld builds one whose engine does nothing yet.
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	return newWorldWith(t, notice)
-}
-
-// newWorldWith builds one whose owner wants that many days' notice.
-func newWorldWith(t *testing.T, days int) *world {
-	t.Helper()
 	w := &world{
-		t: t, clock: &clock{now: monday}, google: newGoogle(), zone: "America/New_York",
-		capture: &telemetry.Capture{},
-		tick:    make(chan time.Time), ended: make(chan time.Duration, 100),
-		runTick: make(chan time.Time), runEnded: make(chan struct{}, 100),
-		late: make(chan time.Time, 1), begun: make(chan struct{}, 100),
-		ending: make(chan struct{}, 100),
+		t: t, clock: &clock{}, google: newGoogle(), capture: &telemetry.Capture{},
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
-			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, TimeZone: "America/Chicago",
-			GoogleAccount: account, NoticeDays: days,
+			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
+			GoogleAccount: account, NoticeDays: notice,
 			RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20, SiteURL: "https://example.com/schedule/",
 		},
 	}
-	dir, err := os.MkdirTemp("", "sc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	w.db, err = db.Open(context.Background(), db.Config{
-		Path: filepath.Join(dir, "scheduler.db"), Migrations: scheduler.Migrations(),
-		Now: w.clock.Now, Service: "scheduler", Stderr: io.Discard,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	w.clock.ahead.Store(int64(time.Until(monday)))
+	path := filepath.Join(t.TempDir(), "scheduler.db")
+	w.must(os.WriteFile(path, migrated(), 0600))
+	var err error
+	w.db, err = opened(path, w.clock.Now)
+	w.must(err)
 	t.Cleanup(func() { _ = w.db.Close() })
-	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, Notice: w.settings.Notice(), RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20})
+	w.store = store.New(w.db, store.Config{Now: w.clock.Now, Rand: &source{}, Notice: w.settings.Notice(), RequestsPerHour: 5, MaxHolds: 10, EmailsPerDay: 20,
+		Write: func(kind string, b store.Booking, now time.Time) ([]byte, error) {
+			return mails.Build(w.settings, kind, b, now)
+		}})
 
-	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w, Stderr: io.Discard, Now: w.clock.Now})
+	w.writer = telemetry.New(telemetry.Config{Service: "scheduler", Version: "test", Sink: w.capture, Stderr: io.Discard, Now: w.clock.Now})
 	t.Cleanup(func() { w.writer.Shutdown(context.Background(), "test over") })
 
 	w.cfg = calls.Config{
 		Store: w.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: w.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: w.writer, Now: w.clock.Now, After: w.after,
+			Account: account, Telemetry: w.writer, Now: w.clock.Now, After: time.After,
 		}),
-		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now, After: w.after,
+		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now, After: time.After,
 	}
 	w.engine = w.newEngine()
 	return w
-}
-
-// Deliver keeps an event of the trail, and rings when it tells the end of a
-// booking.
-func (w *world) Deliver(ctx context.Context, e telemetry.Event) error {
-	if e.Name == trail.BookingCancelled {
-		w.ending <- struct{}{}
-	}
-	return w.capture.Deliver(ctx, e)
 }
 
 // newEngine builds another engine over the same store, as a restart would.
@@ -746,6 +660,14 @@ func (w *world) newEngine() *calls.Engine {
 	e := calls.New(w.cfg)
 	w.t.Cleanup(func() { e.Stop(over()) })
 	return e
+}
+
+// restart stops the engine and begins another over the same store.
+func (w *world) restart() {
+	w.t.Helper()
+	w.engine.Stop(context.Background())
+	w.engine = w.newEngine()
+	w.start()
 }
 
 // over is a context that is done.
@@ -762,61 +684,17 @@ func (w *world) must(err error) {
 	}
 }
 
-// start begins the engine and waits for its first pass and its first starting
-// run to end.
+// did checks that what returned this came about.
+func (w *world) did(_ store.Booking, err error) {
+	w.t.Helper()
+	w.must(err)
+}
+
+// start begins the engine and waits until it has done all that is due.
 func (w *world) start() {
 	w.t.Helper()
 	w.engine.Start(context.Background())
-	w.passed()
-	w.ran()
-}
-
-// ran waits for a starting run to end.
-func (w *world) ran() {
-	w.t.Helper()
-	receive(w.t, w.runEnded, "a starting run to end")
-}
-
-// beginRun has the timer of the starting runs deliver, which begins one.
-func (w *world) beginRun() {
-	w.t.Helper()
-	select {
-	case w.runTick <- w.clock.Now():
-	case <-time.After(patience):
-		w.t.Fatal("nothing waits for the timer of the starting runs")
-	}
-}
-
-// run runs one whole starting run.
-func (w *world) run() {
-	w.t.Helper()
-	w.beginRun()
-	w.ran()
-}
-
-func (w *world) passed() {
-	w.t.Helper()
-	if d := receive(w.t, w.ended, "a pass to end"); d != calls.Every {
-		w.t.Fatalf("After was asked for %v, want %v", d, calls.Every)
-	}
-}
-
-// begin has the timer deliver, which begins a pass.
-func (w *world) begin() {
-	w.t.Helper()
-	select {
-	case w.tick <- w.clock.Now():
-	case <-time.After(patience):
-		w.t.Fatal("nothing waits for the timer")
-	}
-}
-
-// pass runs one whole pass. Its errands follow any prompted before it, so
-// what a call before it queued is dealt with when it returns.
-func (w *world) pass() {
-	w.t.Helper()
-	w.begin()
-	w.passed()
+	synctest.Wait()
 }
 
 func (w *world) open(starts ...time.Time) {
@@ -833,9 +711,7 @@ func ask(start time.Time, email string) store.Request {
 func (w *world) held(start time.Time, email string) store.Booking {
 	w.t.Helper()
 	w.open(start)
-	r := ask(start, email)
-	r.Zone = w.zone
-	b, err := w.store.Hold(w.t.Context(), r)
+	b, err := w.store.Hold(w.t.Context(), ask(start, email))
 	w.must(err)
 	return b
 }
@@ -847,25 +723,23 @@ func (w *world) scheduled(start time.Time, email string) store.Booking {
 	b := w.held(start, email)
 	_, err := w.store.Mark(w.t.Context(), b.ID)
 	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "", true)
+	b, err = w.store.Schedule(w.t.Context(), b.ID, "", store.Sent)
 	w.must(err)
 	w.google.put(b.ID, start, start.Add(time.Hour))
 	return b
 }
 
-// drain removes the emails that are due and returns their kinds, in order. No
-// errands may be running.
-func (w *world) drain() []string {
+// drain takes the emails that are due for sent.
+func (w *world) drain() {
 	w.t.Helper()
-	kinds := []string{}
 	for {
-		m, due, err := w.store.NextMail(w.t.Context())
+		m, _, due, err := w.store.TakeMail(w.t.Context(), nil)
 		w.must(err)
 		if !due {
-			return kinds
+			return
 		}
-		kinds = append(kinds, m.Kind)
-		w.must(w.store.MailDone(w.t.Context(), m, false))
+		_, err = w.store.MailDone(w.t.Context(), m, store.Sent)
+		w.must(err)
 	}
 }
 
@@ -902,67 +776,12 @@ func (w *world) recorded(names ...string) []telemetry.Event {
 	return out
 }
 
-// wantGoogle checks the state the engine tells and that nothing denied it.
-func (w *world) wantGoogle(what, state string) {
-	w.t.Helper()
-	wantEqual(w.t, "Google "+what, w.engine.Google(), calls.Google{State: state})
-	wantEqual(w.t, "ready "+what, w.engine.Ready(), state == calls.GoogleWorking)
-}
-
-// wantDenied checks that the engine tells Google refuses it, and by what.
-func (w *world) wantDenied(what, op string, status int, reason string) {
-	w.t.Helper()
-	got := w.engine.Google()
-	wantEqual(w.t, "Google "+what, got.State, calls.GoogleRefusing)
-	if got.Denied == nil {
-		w.t.Fatalf("%s: nothing denied it", what)
-	}
-	wantEqual(w.t, "denied "+what, *got.Denied, google.DeniedError{Operation: op, Status: status, Code: reason})
-	wantEqual(w.t, "ready "+what, w.engine.Ready(), false)
-}
-
-// finished returns the kinds of the emails that ended so, in order.
-func (w *world) finished(result string) []string {
-	w.t.Helper()
-	kinds := []string{}
-	for _, e := range w.recorded("mail.finished") {
-		if e.Attrs["result"] == result {
-			kind, _ := e.Attrs["kind"].(string)
-			kinds = append(kinds, kind)
-		}
-	}
-	return kinds
-}
-
 // built is an email as mails.Build writes it now.
 func (w *world) built(kind string, b store.Booking) string {
 	w.t.Helper()
 	raw, err := mails.Build(w.settings, kind, b, w.clock.Now())
 	w.must(err)
 	return string(raw)
-}
-
-func parse(t *testing.T, s string) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at.UTC()
-}
-
-// together runs n calls started at the same moment and waits for them to end.
-func together(n int, call func()) {
-	begin := make(chan struct{})
-	var wg sync.WaitGroup
-	for range n {
-		wg.Go(func() {
-			<-begin
-			call()
-		})
-	}
-	close(begin)
-	wg.Wait()
 }
 
 func wantErr(t *testing.T, got, want error) {

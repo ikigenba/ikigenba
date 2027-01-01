@@ -102,6 +102,8 @@ func encode(event map[string]json.RawMessage) ([]byte, error) {
 	return stored, nil
 }
 
+// list answers with every event, whenever it is: the Google client keeps those
+// of the time it asked for.
 func (f folder) list() answer {
 	entries, err := f.entries(eventsDir, MaxEvents+1)
 	if err != nil || len(entries) > MaxEvents {

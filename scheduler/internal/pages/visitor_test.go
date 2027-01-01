@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/scheduler"
-	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -23,8 +22,13 @@ import (
 
 // R-GWOK-78CV
 func TestExports(t *testing.T) {
-	// The unkeyed literal compiles for these fields in this order only.
-	_ = pages.Config{(*calls.Engine)(nil), settings.Settings{}, "", func() time.Time { return noon }}
+	var got []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[pages.Config]()) {
+		got = append(got, field.Name+" "+field.Type.String())
+	}
+	if want := []string{"Calls *calls.Engine", "Settings settings.Settings", "ServicesPath string", "Now func() time.Time"}; !slices.Equal(got, want) {
+		t.Errorf("the fields are %q, want %q", got, want)
+	}
 	func(func(pages.Config) http.Handler) {}(pages.New)
 	const name string = pages.ServiceName
 	if name != "scheduler" {
@@ -32,9 +36,9 @@ func TestExports(t *testing.T) {
 	}
 }
 
-// R-JMZG-8MW8
+// R-VJVP-G2LG
 func TestWhatIsAnswered(t *testing.T) {
-	f := newFixture(t, noon).start()
+	f := newFixture(t, noon)
 	get := func(target string, status int, who edit) []byte {
 		t.Helper()
 		w, head := f.get(target, who), f.do(http.MethodHead, target, "", who)
@@ -64,7 +68,7 @@ func TestWhatIsAnswered(t *testing.T) {
 			}
 		}
 	}
-	for _, target := range []string{"/", "/details", "/confirm", "/cancel", "/owner/times", "/owner/cancel"} {
+	for _, target := range []string{"/", "/details", "/confirm", "/cancel", "/owner/times", "/owner/move", "/owner/length", "/owner/cancel"} {
 		if w := f.do(http.MethodPost, target, "", asOwner); w.Code != http.StatusSeeOther {
 			t.Errorf("POST %s answers %d", target, w.Code)
 		}
@@ -72,9 +76,12 @@ func TestWhatIsAnswered(t *testing.T) {
 	for _, c := range []struct{ method, target string }{
 		{http.MethodGet, "/nope"}, {http.MethodGet, "/details/"}, {http.MethodGet, "/ownership"}, {http.MethodGet, "/assets/"}, {http.MethodGet, "/assets/owner.html"},
 		{http.MethodPut, "/"}, {http.MethodDelete, "/confirm"}, {http.MethodPost, "/video-call.ics"}, {http.MethodPost, "/assets/scheduler.css"},
-		{http.MethodGet, "/owner/times"}, {http.MethodGet, "/owner/cancel"}, {http.MethodGet, "/owner/nope"}, {http.MethodPost, "/owner"}, {http.MethodDelete, "/owner"},
+		{http.MethodGet, "/owner/times"}, {http.MethodGet, "/owner/move"}, {http.MethodGet, "/owner/length"}, {http.MethodGet, "/owner/cancel"}, {http.MethodGet, "/owner/nope"}, {http.MethodPost, "/owner"}, {http.MethodDelete, "/owner"},
 	} {
 		f.want(f.do(c.method, c.target, "", asOwner), "notfound", data{"CalendarURL": siteURL})
+		if !strings.HasPrefix(c.target, "/owner") || c.target == "/ownership" {
+			f.want(f.do(c.method, c.target, "", guest), "notfound", data{"CalendarURL": siteURL})
+		}
 	}
 }
 
@@ -97,7 +104,7 @@ func TestPagesInTheOwnersYear(t *testing.T) {
 	// The owner's screen, the fourth page, is TestOwnerScreen's.
 }
 
-// R-3D0P-7LBF R-4JYR-0Z0K R-84RV-X6RP
+// R-VL3L-TUC5 R-4JYR-0Z0K R-84RV-X6RP
 func TestForwards(t *testing.T) {
 	f := newFixture(t, noon, func(s *settings.Settings) { s.RequestsPerHour = 1 })
 	held := f.hold(at(2027, time.January, 5, 9), "Dana Green", ownerZ)
@@ -148,24 +155,11 @@ func TestForwards(t *testing.T) {
 		f.wantForward(f.do(http.MethodPost, "/?zone="+zone, "name=Kim"), http.StatusSeeOther, urls.SiteCalendar(siteURL, ""))
 		f.wantForward(f.do(http.MethodPost, "/", "zone=Nowhere/At_All"), http.StatusSeeOther, urls.SiteCalendar(siteURL, ownerZ))
 	}
-	if f.engine.Ready() {
-		t.Fatal("the engine is ready before a pass")
-	}
 	records := f.records()
-	unchanged := func() {
-		t.Helper()
-		if after := f.records(); !reflect.DeepEqual(after, records) {
-			t.Errorf("the records went from %+v to %+v", records, after)
-		}
-	}
 	check()
-	unchanged()
-	f.start()
-	if !f.engine.Ready() {
-		t.Fatal("the engine is not ready")
+	if after := f.records(); !reflect.DeepEqual(after, records) {
+		t.Errorf("the records went from %+v to %+v", records, after)
 	}
-	check()
-	unchanged()
 	f.db.SetFailing(true)
 	check()
 	f.db.SetFailing(false)

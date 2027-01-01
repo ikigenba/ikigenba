@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
@@ -30,6 +33,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler"
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/pages"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -46,7 +50,8 @@ const (
 	tokyo   = "Asia/Tokyo"
 	account = "account@example.com"
 	token   = "made-up-access-token"
-	wait    = 20 * time.Second
+	// patience is how long a test that hangs is waited for.
+	patience = 20 * time.Second
 )
 
 // noon of a Monday in the owner's zone, the time most tests start at.
@@ -69,10 +74,17 @@ func at(year int, month time.Month, day, hour int) time.Time {
 // Monday.
 func january(day int) time.Time { return at(2027, time.January, day, 9) }
 
+// bubble runs a test in a bubble of synctest, where time goes by only once
+// everything waits, and then at once. One that hangs is ended by the time outside.
+func bubble(t *testing.T, test func(t *testing.T)) {
+	t.Helper()
+	defer time.AfterFunc(patience, func() { panic(t.Name() + " hangs") }).Stop()
+	synctest.Test(t, test)
+}
+
 type fixture struct {
 	t        *testing.T
-	mu       sync.Mutex
-	clock    time.Time
+	ahead    atomic.Int64 // of the bubble's time, which the timers go by
 	db       *db.DB
 	store    *store.Store
 	google   *fakeGoogle
@@ -80,18 +92,18 @@ type fixture struct {
 	settings settings.Settings
 	handler  http.Handler
 	trail    *telemetry.Writer
-	tick     chan time.Time
-	passed   chan struct{}
+	sink     *telemetry.Capture
+	// reading, when there is one, is called before each reading of the clock.
+	reading atomic.Pointer[func()]
 }
 
-// newFixture builds the calls over a real engine and store and a fake Google.
-// The engine makes no pass until start is called.
+// newFixture builds the calls over a real engine and store and a fake Google, in
+// a bubble. The engine does nothing by itself until start is called.
 func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 	t.Helper()
 	t.Setenv(services.Variable, "")
 	f := &fixture{
-		t: t, clock: noon, google: &fakeGoogle{events: map[string]event{}},
-		tick: make(chan time.Time), passed: make(chan struct{}, 64),
+		t: t, google: &fakeGoogle{events: map[string]event{}}, sink: &telemetry.Capture{},
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Owen Owner", OwnerEmail: "owen@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: chicago,
@@ -99,6 +111,7 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 			RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000, SiteURL: siteURL,
 		},
 	}
+	f.ahead.Store(int64(time.Until(noon)))
 	for _, o := range options {
 		o(&f.settings)
 	}
@@ -108,24 +121,24 @@ func newFixture(t *testing.T, options ...func(*settings.Settings)) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Close() })
-	f.store = store.New(f.db, store.Config{Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), Notice: f.settings.Notice(), RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay})
-	f.trail = telemetry.New(telemetry.Config{Service: "scheduler", Sink: &telemetry.Capture{}, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2}), Sleep: func(context.Context, time.Duration) {}})
+	f.store = store.New(f.db, store.Config{
+		Now: f.now, Rand: mathrand.NewChaCha8([32]byte{1}), Notice: f.settings.Notice(),
+		RequestsPerHour: f.settings.RequestsPerHour, MaxHolds: f.settings.MaxHolds, EmailsPerDay: f.settings.EmailsPerDay,
+		Write: func(kind string, b store.Booking, now time.Time) ([]byte, error) {
+			return mails.Build(f.settings, kind, b, now)
+		},
+	})
+	f.trail = telemetry.New(telemetry.Config{Service: "scheduler", Sink: f.sink, Stderr: io.Discard, Now: f.now, Rand: mathrand.NewChaCha8([32]byte{2})})
 	t.Cleanup(func() { f.trail.Shutdown(context.Background(), "test") })
 	f.engine = calls.New(calls.Config{
 		Store: f.store,
 		Google: google.New(google.Config{
 			HTTP: &http.Client{Transport: f.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
-			Account: account, Telemetry: f.trail, Now: f.now, After: atOnce,
+			Account: account, Telemetry: f.trail, Now: f.now, After: time.After,
 		}),
-		Settings: f.settings, Telemetry: f.trail, Now: f.now,
-		After: func(d time.Duration) <-chan time.Time {
-			if d == calls.StartingEvery || d == calls.ConfirmWithin {
-				return nil
-			}
-			f.passed <- struct{}{}
-			return f.tick
-		},
+		Settings: f.settings, Telemetry: f.trail, Now: f.now, After: time.After,
 	})
+	t.Cleanup(func() { f.engine.Stop(context.Background()) })
 	f.handler = visitor.New(visitor.Config{Calls: f.engine, Settings: f.settings, Now: f.now})
 	return f
 }
@@ -140,53 +153,31 @@ func (f *fixture) everything() http.Handler {
 	})
 }
 
-// atOnce is a timer that is over as soon as it is set, for the wait for a Meet
-// link.
-func atOnce(time.Duration) <-chan time.Time {
-	over := make(chan time.Time, 1)
-	over <- time.Time{}
-	return over
-}
-
 func (f *fixture) now() time.Time {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.clock
+	if reading := f.reading.Load(); reading != nil {
+		(*reading)()
+	}
+	return time.Now().Round(0).UTC().Add(time.Duration(f.ahead.Load()))
 }
 
+// setClock has a time come, and with it all that falls due until then, and waits
+// for what that began. It sets the time back without more.
 func (f *fixture) setClock(now time.Time) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.clock = now
+	d := now.Sub(f.now())
+	if d < 0 {
+		f.ahead.Add(int64(d))
+		return
+	}
+	time.Sleep(d)
+	synctest.Wait()
 }
 
-// start begins the engine and returns once its first pass has ended.
+// start begins the engine and returns once it has done all that is due.
 func (f *fixture) start() *fixture {
 	f.t.Helper()
 	f.engine.Start(context.Background())
-	f.t.Cleanup(func() { f.engine.Stop(context.Background()) })
-	f.awaitPass()
+	synctest.Wait()
 	return f
-}
-
-// pass runs one more pass, errands included.
-func (f *fixture) pass() {
-	f.t.Helper()
-	select {
-	case f.tick <- f.now():
-	case <-time.After(wait):
-		f.t.Fatal("the engine does not wait for the timer")
-	}
-	f.awaitPass()
-}
-
-func (f *fixture) awaitPass() {
-	f.t.Helper()
-	select {
-	case <-f.passed:
-	case <-time.After(wait):
-		f.t.Fatal("no pass ended")
-	}
 }
 
 func (f *fixture) open(starts ...time.Time) {
@@ -214,7 +205,7 @@ func (f *fixture) schedule(start time.Time, name string) store.Booking {
 	if _, err := f.store.Mark(context.Background(), b.ID); err != nil {
 		f.t.Fatal(err)
 	}
-	b, err := f.store.Schedule(context.Background(), b.ID, "", true)
+	b, err := f.store.Schedule(context.Background(), b.ID, "", store.Sent)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -222,11 +213,38 @@ func (f *fixture) schedule(start time.Time, name string) store.Booking {
 	return b
 }
 
-func (f *fixture) cancel(b store.Booking) {
+// longer has a call take 90 minutes.
+func (f *fixture) longer(b store.Booking) store.Booking {
 	f.t.Helper()
-	if _, err := f.store.Cancel(context.Background(), b.ID, false); err != nil {
+	b, err := f.store.Change(context.Background(), b.ID, b.Start, 90)
+	if err != nil {
 		f.t.Fatal(err)
 	}
+	return b
+}
+
+// taken makes a booking an earlier release ended because the owner's calendar
+// took its hour, which none of this release does.
+func (f *fixture) taken(start time.Time, name string) store.Booking {
+	f.t.Helper()
+	b := f.cancelled(start, name)
+	if err := f.db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE bookings SET taken = 1 WHERE id = ?", b.ID)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return f.booking(b.ID)
+}
+
+// cancelled makes a hold that was given up.
+func (f *fixture) cancelled(start time.Time, name string) store.Booking {
+	f.t.Helper()
+	b, err := f.store.Cancel(context.Background(), f.hold(start, name).ID, false)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.booking(b.ID)
 }
 
 func (f *fixture) booking(id string) store.Booking {
@@ -368,7 +386,7 @@ func calendar(zone string, columns []string, weeks [][]string, s slots) data {
 }
 
 func free(start time.Time, zone string) data {
-	return data{"time": when.At(start, zoneOf(zone)).Time, "id": when.ID(start)}
+	return data{"time": when.At(start, start.Add(time.Hour), zoneOf(zone)).Time, "id": when.ID(start)}
 }
 
 // form is the members of the details answer.
@@ -386,7 +404,7 @@ func person(start time.Time, name string) data {
 
 // stands is the members of the answer for a booking whose hour is told.
 func stands(b store.Booking) data {
-	m := when.At(b.Start, zoneOf(b.Zone))
+	m := when.At(b.Start, b.End(), zoneOf(b.Zone))
 	return data{"zone": b.Zone, "when": data{"date": m.Date, "time": m.Time, "start": m.Start, "zone": m.Zone}}
 }
 
@@ -453,13 +471,17 @@ func signed(body []byte) bool {
 // fakeGoogle answers as the token endpoint, the calendar and the mailbox do,
 // and counts every request.
 type fakeGoogle struct {
-	mu       sync.Mutex
-	events   map[string]event
-	contacts int
-	mailed   int  // the emails taken
-	failing  int  // the status every request is answered with, unless 0
-	unmailed int  // the status Gmail answers every email with, unless 0
-	linkless bool // no Meet link is made
+	mu         sync.Mutex
+	events     map[string]event
+	contacts   int
+	mailed     int  // the emails taken
+	failing    int  // the status every request is answered with, unless 0
+	uncalendar int  // the status the calendar answers every request with, unless 0
+	unmailed   int  // the status Gmail answers every email with, unless 0
+	linkless   bool // no Meet link is made
+	// held has each event to be put on the calendar or changed wait until it is closed, once
+	// it has told of itself on asked; nil for none.
+	held, asked chan struct{}
 }
 
 // noAnswer is the status of a request that gets none.
@@ -522,6 +544,14 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	request := sent.ConferenceData.CreateRequest.RequestID
+	const events = "/calendar/v3/calendars/primary/events"
+	g.mu.Lock()
+	held, asked := g.held, g.asked
+	g.mu.Unlock()
+	if held != nil && strings.HasPrefix(r.URL.Path, events) && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
+		asked <- struct{}{}
+		<-held
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.contacts++
@@ -529,7 +559,6 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		request = ""
 	}
 	status, answer := http.StatusOK, any(map[string]any{})
-	const events = "/calendar/v3/calendars/primary/events"
 	id := strings.TrimPrefix(r.URL.Path, events+"/")
 	standing, exists := g.events[id]
 	switch {
@@ -543,6 +572,12 @@ func (g *fakeGoogle) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = http.StatusBadRequest
 	case r.Header.Get("Authorization") != "Bearer "+token:
 		status = http.StatusUnauthorized
+	case strings.HasPrefix(r.URL.Path, events) && g.uncalendar == noAnswer:
+		return nil, errors.New("no answer")
+	case strings.HasPrefix(r.URL.Path, events) && g.uncalendar != 0:
+		status = g.uncalendar
+	case r.URL.Path == "/gmail/v1/users/me/messages/send" && g.unmailed == noAnswer:
+		return nil, errors.New("no answer")
 	case r.URL.Path == "/gmail/v1/users/me/messages/send" && g.unmailed != 0:
 		status = g.unmailed
 	case r.URL.Path == "/gmail/v1/users/me/messages/send":

@@ -23,20 +23,30 @@ const (
 	Expired   = "expired"
 )
 
-// The lengths of a hold and of the counting windows, and how long before a call
-// its starting email is due.
+// The lengths of a hold and of the counting windows, how long before a call its
+// reminder and its starting email are due, and how long an email is tried for.
 const (
 	HoldFor        = 2 * time.Hour
 	RequestWindow  = time.Hour
 	EmailWindow    = 24 * time.Hour
+	RemindBefore   = 24 * time.Hour
 	StartingBefore = 15 * time.Minute
+	SendFor        = 24 * time.Hour
 )
 
-// MaxUnknown is how many attempts at a call's starting email may end without
-// anybody knowing whether it went out; after them it is left.
-const MaxUnknown = 2
+// Result is what became of a try at an email.
+type Result string
 
-// The kinds of email. All but the starting one are queued.
+// The results of a try. Failed surely sent nothing, Refused is Gmail's answer to
+// what the message is, and after Unknown it may have gone out.
+const (
+	Sent    Result = "sent"
+	Failed  Result = "failed"
+	Refused Result = "refused"
+	Unknown Result = "unknown"
+)
+
+// The kinds of email.
 const (
 	MailConfirm        = "confirm"
 	MailAlready        = "already-booked"
@@ -63,13 +73,15 @@ var (
 	ErrNotCancellable = errors.New("booking cannot be cancelled")
 )
 
-// Config supplies the clock, the randomness, the notice a call needs and the
-// limits; none has a default.
+// Config supplies the clock, the randomness, the notice a call needs, whose zone
+// is the owner's, the limits and what writes an email's message; none has a
+// default.
 type Config struct {
 	Now                                     func() time.Time
 	Rand                                    io.Reader
 	Notice                                  when.Notice
 	RequestsPerHour, MaxHolds, EmailsPerDay int
+	Write                                   func(kind string, b Booking, now time.Time) ([]byte, error)
 }
 
 // Store owns the records over an existing database handle.
@@ -84,25 +96,27 @@ type Store struct {
 // New builds a store without opening a database.
 func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 
-// Booking is one person's hold on one hour; its State is its state now. Link is
+// Booking is one person's hold or call; its State is its state now. Link is
 // the secret its emails carry, Fix the one its browser is given to correct it
 // and nothing else, empty when a release that had none stored the booking.
-// Taken tells a hold whose time the calendar took before it was confirmed,
-// NotSent that Gmail refused the email with the call's time and link, Moved where
-// the owner moved the call's event until the call follows it, MovedAt when it was
-// first found there, zero when only an earlier release found it, and MeetURL the
-// call's own Meet link, empty when it has the owner's standing one. Tracking is the code of the
+// Event tells that Google may hold an event for it, Taken a hold that an earlier
+// release ended because the calendar took its time, NotSent that the visitor was
+// not sent the call's time and link, and MeetURL is the call's own Meet link,
+// empty when it has the owner's standing one. Tracking is the code of the
 // tracking link that brought the visitor, empty for none.
 type Booking struct {
 	ID, Link, Fix                  string
 	Start                          time.Time
+	Minutes                        int
 	State                          string
 	HoldEnds                       time.Time
 	Name, Email, Phone, Note, Zone string
 	Event, Taken, NotSent          bool
-	Moved, MovedAt                 time.Time
 	MeetURL, Tracking              string
 }
+
+// End is when the call is over.
+func (b Booking) End() time.Time { return b.Start.Add(time.Duration(b.Minutes) * time.Minute) }
 
 // Request asks to hold an hour; Fix is that of the hold it corrects. Tracking is
 // whatever was sent as the visitor's tracking code.
@@ -111,29 +125,23 @@ type Request struct {
 	Name, Email, Phone, Note, Zone, Fix, Tracking string
 }
 
-// Hour is an hour that is opened, occupied by a booking, or both.
+// Hour is an hour that is opened, taken by a booking, or both.
 type Hour struct {
 	Start   time.Time
 	Opened  bool
 	Booking *Booking
 }
 
-// Mail is a queued email.
+// Mail is a waiting email that is being tried; Attempts counts this try.
 type Mail struct {
 	ID            int64
 	Kind, Booking string
 	Attempts      int
+	Message       []byte
 }
 
-// Starting is a call whose starting email is to be sent, with the attempts made
-// at it so far, the one it was returned for among them.
-type Starting struct {
-	Booking  Booking
-	Attempts int
-}
-
-// Telling is what campaigns is told of a call that has a tracking code. Start
-// is where its event starts, and Cancelled is zero while it stands.
+// Telling is what campaigns is told of a call that has a tracking code.
+// Cancelled is zero while it stands.
 type Telling struct {
 	Booking, Code               string
 	Start, Confirmed, Cancelled time.Time

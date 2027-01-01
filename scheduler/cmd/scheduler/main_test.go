@@ -283,32 +283,28 @@ func start(t *testing.T, dir string, env map[string]string) *child {
 	return c
 }
 
-// reachesStandIn waits until list_times tells how Google answered the first
-// pass, which only the stand-in can have done without a fault.
+// reachesStandIn checks that the calendar list_times reads answers, as only the
+// stand-in's can.
 func (c *child) reachesStandIn(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	state := calls.GoogleUnknown
-	for state == calls.GoogleUnknown {
-		result, err := c.mcp.CallTool(ctx, identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
-		if err != nil || result.IsError() {
-			t.Fatalf("list_times: %+v, %v", result, err)
-		}
-		text, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var answer struct {
-			StructuredContent tools.TimesResult `json:"structuredContent"`
-		}
-		if err := json.Unmarshal(text, &answer); err != nil {
-			t.Fatal(err)
-		}
-		state = answer.StructuredContent.Google.State
+	result, err := c.mcp.CallTool(ctx, identity.Caller{UserID: "binary-owner", Email: ownerEmail}, "list_times", json.RawMessage(`{}`))
+	if err != nil || result.IsError() {
+		t.Fatalf("list_times: %+v, %v", result, err)
 	}
-	if state != calls.GoogleWorking {
-		t.Fatalf("Google is %s", state)
+	text, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		StructuredContent tools.TimesResult `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(text, &answer); err != nil {
+		t.Fatal(err)
+	}
+	if state := answer.StructuredContent.Calendar.State; state != calls.GoogleWorking {
+		t.Fatalf("the calendar is %s", state)
 	}
 }
 

@@ -10,10 +10,11 @@ const (
 	BookingCancelled = "booking.cancelled"
 	// TimesChanged names hours opened or closed.
 	TimesChanged = "times.changed"
-	// MailFinished names an attempt at an email, or one dropped.
+	// MailFinished names a try at an email that has ended.
 	MailFinished = "mail.finished"
-	// AccountChanged names a change in whether Google works for the scheduler.
+	// AccountChanged names a change in how the last contact with Google's Calendar
+	// or Gmail went.
 	AccountChanged = "account.changed"
-	// WorkFailed names a step of the background work the store failed.
+	// WorkFailed names a step of the work no answer waits for that the store failed.
 	WorkFailed = "work.failed"
 )

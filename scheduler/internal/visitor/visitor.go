@@ -175,23 +175,18 @@ type calendarAnswer struct {
 }
 
 func (h *handler) getCalendar(w http.ResponseWriter, r *http.Request) {
-	h.calendar(w, r, h.zone(r.URL.Query().Get("zone")), StateCalendar, time.Time{})
+	h.calendar(w, r, h.zone(r.URL.Query().Get("zone")), StateCalendar)
 }
 
-// calendar answers the calendar in zone, with state while an hour other than
-// gone is bookable.
-func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Location, state string, gone time.Time) {
-	if !h.cfg.Calls.Ready() {
-		tell(w, r, StateWentWrong)
-		return
-	}
+// calendar answers the calendar in zone, with state while an hour is bookable.
+func (h *handler) calendar(w http.ResponseWriter, r *http.Request, zone *time.Location, state string) {
 	now := h.cfg.Now()
 	hours, err := h.cfg.Calls.Hours(r.Context(), now)
 	if err != nil {
 		tell(w, r, StateWentWrong)
 		return
 	}
-	weekdays, weeks, bookable := Weeks(hours, now, zone, gone)
+	weekdays, weeks, bookable := Weeks(hours, now, zone)
 	if !bookable {
 		state = StateCalendarFull
 	}
@@ -268,10 +263,6 @@ func (h *handler) postDetails(w http.ResponseWriter, r *http.Request) {
 // offer answers the form for an hour the visitor can have, and the calendar for
 // any other.
 func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f Fields, p problems) {
-	if !h.cfg.Calls.Ready() {
-		tell(w, r, StateWentWrong)
-		return
-	}
 	if v.fix == nil || !v.fix.Start.Equal(v.start) {
 		bookable, err := h.open(r, v.start)
 		if err != nil {
@@ -279,20 +270,14 @@ func (h *handler) offer(w http.ResponseWriter, r *http.Request, v visit, f Field
 			return
 		}
 		if !bookable {
-			h.taken(w, r, v)
+			h.calendar(w, r, v.zone, StateCalendarTaken)
 			return
 		}
 	}
 	send(w, r, StateDetails, detailsAnswer{State: StateDetails, Fix: v.secret(), Fields: f, problems: p})
 }
 
-// taken answers the calendar to a visitor who cannot have the hour he asked
-// for, which leaves that hour out even if the engine does not know yet.
-func (h *handler) taken(w http.ResponseWriter, r *http.Request, v visit) {
-	h.calendar(w, r, v.zone, StateCalendarTaken, v.start)
-}
-
-// open says whether a visitor can book the hour, Google allowing. An hour that
+// open says whether a visitor can book the hour. An hour that
 // has passed is not looked up, since a list from it could be a long one.
 func (h *handler) open(r *http.Request, start time.Time) (bool, error) {
 	if !start.After(h.cfg.Now()) {
@@ -350,7 +335,7 @@ func (h *handler) postHold(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrLimit):
 		tell(w, r, StateTooMany)
 	case errors.Is(err, store.ErrTaken):
-		h.taken(w, r, v)
+		h.calendar(w, r, v.zone, StateCalendarTaken)
 	default:
 		tell(w, r, StateWentWrong)
 	}
@@ -412,7 +397,7 @@ func (h *handler) booking(w http.ResponseWriter, r *http.Request, b store.Bookin
 	answer := bookingAnswer{State: State(b, h.cfg.Now()), Zone: b.Zone}
 	switch answer.State {
 	case StateHeld, StateScheduled, StateUnderWay:
-		m := moment(when.At(b.Start, h.zone(b.Zone)))
+		m := moment(when.At(b.Start, b.End(), h.zone(b.Zone)))
 		answer.When = &m
 	}
 	send(w, r, answer.State, answer)

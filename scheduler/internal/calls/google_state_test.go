@@ -2,367 +2,173 @@ package calls_test
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
-	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 )
 
-// blocked is a world whose calendar blocks the one hour that is opened, so that
-// a visit makes one calendar contact and nothing else.
-func blocked(t *testing.T) *world {
-	t.Helper()
-	w := newWorld(t)
-	w.open(thursday)
-	w.google.put("theirs", thursday, thursday.Add(time.Hour))
-	return w
+// contact is a calls.Contact with its refusal in place of a pointer to it.
+type contact struct {
+	state  string
+	denied google.DeniedError
 }
 
-// visit has a visitor ask for the hour that is blocked.
-func (w *world) visit() {
+func refusing(op string, v verdict) contact {
+	return contact{calls.GoogleRefusing, google.DeniedError{Operation: op, Status: v.status, Code: v.reason}}
+}
+
+// contacts returns what a Look tells of the last contact with each service.
+func (w *world) contacts() (calendar, gmail contact) {
 	w.t.Helper()
-	if _, err := w.request(thursday, "dana@example.com", ""); !errors.Is(err, store.ErrTaken) && !errors.Is(err, calls.ErrUnavailable) {
-		w.t.Fatalf("a visit ended with %v", err)
+	_, g, err := w.engine.Look(w.t.Context(), monday)
+	w.must(err)
+	flat := func(c calls.Contact) contact {
+		if c.Denied == nil {
+			return contact{state: c.State}
+		}
+		return contact{c.State, *c.Denied}
 	}
+	return flat(g.Calendar), flat(g.Gmail)
 }
 
-// contacts are the ways the engine asks something of the calendar but its list.
-// Each prepares one after a pass and returns what makes it, which can be
-// repeated until Google answers.
-var contacts = map[string]func(w *world) (contact func()){
-	opInsert: func(w *world) func() {
-		b := w.held(thursday, "dana@example.com")
-		return func() { _, _ = w.engine.Confirm(w.t.Context(), b.Link) }
-	},
-	opPatch: func(w *world) func() {
-		b := w.held(thursday, "dana@example.com")
-		w.linkless(b)
-		return func() { _, _ = w.engine.Confirm(w.t.Context(), b.Link) }
-	},
-	opGet: func(w *world) func() {
-		w.google.remove(w.scheduled(thursday, "dana@example.com").ID)
-		return w.pass
-	},
-	opDelete: func(w *world) func() {
-		w.cancelled(w.scheduled(thursday, "dana@example.com"))
-		return w.pass
-	},
+// answers are what Google can say to a request of an operation, and what the
+// contact then is.
+func answers(op string) map[string]struct {
+	verdict
+	want contact
+} {
+	type said = struct {
+		verdict
+		want contact
+	}
+	all := map[string]said{}
+	for _, v := range []verdict{{status: 400}, {}} {
+		all[fmt.Sprintf("%s answered %d", op, v.status)] = said{v, contact{state: calls.GoogleWorking}}
+	}
+	for _, v := range []verdict{{status: 401, reason: "authError"}, {status: 403, reason: "accessNotConfigured"}} {
+		all[fmt.Sprintf("%s answered %d", op, v.status)] = said{v, refusing(op, v)}
+	}
+	for _, v := range []verdict{{status: 403, reason: "rateLimitExceeded"}, {status: 429}, {status: 503}, {lost: true}} {
+		all[fmt.Sprintf("%s answered %d %s, lost %v", op, v.status, v.reason, v.lost)] = said{v, contact{state: calls.GoogleUnavailable}}
+	}
+	return all
 }
 
-func TestGoogleRefusingTheCalendar(t *testing.T) {
-	// R-MRHH-1P4A R-N00R-Q3B5
-	for op, refusal := range map[string]verdict{
-		opList:  {status: 401, reason: "authError"},
-		opToken: {status: 400, reason: "invalid_grant"},
-	} {
-		t.Run(op+" before a pass has read the calendar", func(t *testing.T) {
-			w := blocked(t)
-			w.google.refuse(op, refusal.status, refusal.reason)
-			w.visit()
-			w.wantDenied("after a visit", op, refusal.status, refusal.reason)
-			w.engine = w.newEngine()
-			w.start()
-			w.wantDenied("after a pass", op, refusal.status, refusal.reason)
-		})
+var (
+	working     = contact{state: calls.GoogleWorking}
+	unknown     = contact{state: calls.GoogleUnknown}
+	noToken     = verdict{status: 400, reason: "invalid_grant"}
+	shutOut     = verdict{status: 403, reason: "forbidden"}
+	outOfOrder  = verdict{status: 503}
+	unavailable = contact{state: calls.GoogleUnavailable}
+)
+
+// saying has Google answer every request of op so, the zero verdict being as it
+// does by itself.
+func (w *world) saying(op string, v verdict) {
+	w.google.on(op, func(context.Context, request) verdict { return v })
+}
+
+func TestTheLastContactWithCalendar(t *testing.T) {
+	// R-BEIG-S2CA
+	t.Parallel()
+	check := func(w *world, when string, want contact) {
+		w.t.Helper()
+		calendar, gmail := w.contacts()
+		wantEqual(w.t, "Calendar "+when, calendar, want)
+		wantEqual(w.t, "Gmail "+when, gmail, unknown)
 	}
-	t.Run("the list and then a token", func(t *testing.T) {
+	eachIn(t, answers(opList), func(t *testing.T, c struct {
+		verdict
+		want contact
+	}) {
 		w := newWorld(t)
-		w.start()
-		w.google.refuse(opList, 403, "accessNotConfigured")
-		w.pass()
-		w.wantDenied("while the list is refused", opList, 403, "accessNotConfigured")
-		w.clock.advance(calls.Fresh + time.Second)
-		w.wantDenied("with the reading stale", opList, 403, "accessNotConfigured")
-		w.google.refuse(opToken, 400, "invalid_grant")
-		w.google.fail(opList, 401) // which has the token thrown away
-		w.pass()
-		w.pass()
-		w.wantDenied("while a token is refused", opToken, 400, "invalid_grant")
-		w.google.on(opToken, nil)
-		w.google.on(opList, nil)
-		w.pass()
-		w.wantGoogle("once it answers", calls.GoogleWorking)
+		before, as := shutOut, refusing(opList, shutOut)
+		if c.want.state == calls.GoogleRefusing {
+			before, as = verdict{}, working
+		}
+		w.saying(opList, before)
+		check(w, "before", as)
+		w.saying(opList, c.verdict)
+		check(w, "after that answer", c.want)
+		w.saying(opList, verdict{})
+		check(w, "once it answers", working)
 	})
-	for op, prepare := range contacts {
-		t.Run(op, func(t *testing.T) {
+	for v, want := range map[verdict]contact{noToken: refusing(opToken, noToken), outOfOrder: unavailable, {lost: true}: unavailable} {
+		bubble(t, func(t *testing.T) {
 			w := newWorld(t)
-			w.start()
-			contact := prepare(w)
-			w.google.refuse(op, 403, "forbidden")
-			contact()
-			w.wantDenied("while it is refused", op, 403, "forbidden")
-			w.google.on(op, nil)
-			contact()
-			w.pass()
-			w.wantGoogle("once it answers", calls.GoogleWorking)
+			w.saying(opToken, v)
+			check(w, "without a token", want)
+			w.saying(opToken, verdict{})
+			check(w, "with one", working)
 		})
 	}
 }
 
-func TestGoogleRefusingGmail(t *testing.T) {
-	// R-MSPD-FGUZ R-N00R-Q3B5
-	const reason = "accessNotConfigured"
-	t.Run("before a pass has read the calendar", func(t *testing.T) {
-		w := newWorld(t)
-		w.soon(thursday)
-		w.google.refuse(opSend, 403, reason)
-		gate := w.google.hold(t, opList)
-		w.engine.Start(context.Background())
-		gate.wait(t)
-		w.ran()
-		w.wantDenied("while the first pass reads it", opSend, 403, reason)
-		gate.release()
-		w.passed()
-	})
-	t.Run("until Gmail takes an email", func(t *testing.T) {
-		w := newWorld(t)
-		w.start()
-		w.held(thursday, "dana@example.com")
-		w.google.refuse(opSend, 403, reason)
-		w.pass()
-		w.wantDenied("while Gmail refuses", opSend, 403, reason)
-		w.clock.advance(calls.Fresh + time.Second)
-		w.wantDenied("with the reading stale", opSend, 403, reason)
-		w.google.fail(opList, 500)
-		w.pass()
-		w.wantDenied("with the calendar out", opSend, 403, reason)
-		w.google.on(opList, nil)
-		w.google.fail(opSend, 503)
-		w.pass()
-		w.wantDenied("after an email that got no answer", opSend, 403, reason)
-		w.google.on(opSend, nil)
-		w.pass()
-		w.wantGoogle("once Gmail takes an email", calls.GoogleWorking)
-	})
-	t.Run("the email of a Confirm", func(t *testing.T) {
-		w := newWorld(t)
-		w.start()
-		b := w.held(thursday, "dana@example.com")
-		w.drain()
-		w.refuses(b, verdict{status: 403, reason: reason})
-		w.wantDenied("after the Confirm", opSend, 403, reason)
-		w.google.fail(opList, 500)
-		_, _ = w.engine.Confirm(t.Context(), b.Link)
-		w.wantDenied("with the calendar out", opSend, 403, reason)
-		w.google.on(opList, nil)
-		w.confirm(b)
-		w.wantGoogle("once Gmail takes the email", calls.GoogleWorking)
-	})
-	t.Run("until it refuses only the email", func(t *testing.T) {
-		w := newWorld(t)
-		w.held(thursday, "dana@example.com")
-		w.google.refuse(opSend, 403, reason)
-		w.start()
-		w.wantDenied("while Gmail refuses", opSend, 403, reason)
-		w.google.fail(opSend, 400)
-		w.pass()
-		w.wantGoogle("once it refuses only the email", calls.GoogleWorking)
-	})
-	// With no email left to find out by, a refusal ends within two passes.
-	t.Run("until the refused email has lost its point", func(t *testing.T) {
-		w := newWorld(t)
-		w.held(thursday, "dana@example.com")
-		w.google.refuse(opSend, 403, reason)
-		w.start()
-		w.wantDenied("while Gmail refuses", opSend, 403, reason)
-		w.clock.advance(store.HoldFor)
-		w.pass()
-		w.pass()
-		w.wantGoogle("once the hold has ended", calls.GoogleWorking)
-	})
-	t.Run("until Gmail takes the email before a call", func(t *testing.T) {
-		w := newWorld(t)
-		w.soon(thursday)
-		w.google.refuse(opSend, 403, reason)
-		w.start()
-		w.wantDenied("while Gmail refuses", opSend, 403, reason)
-		w.google.on(opSend, nil)
-		w.run()
-		w.wantGoogle("once Gmail takes it", calls.GoogleWorking)
-	})
-	t.Run("until the call of a refused email starts", func(t *testing.T) {
-		w := newWorld(t)
-		w.soon(thursday)
-		w.google.refuse(opSend, 403, reason)
-		w.start()
-		w.pass()
-		w.pass()
-		w.wantDenied("until the call starts", opSend, 403, reason)
-		w.clock.set(thursday)
-		w.run()
-		w.pass()
-		w.pass()
-		w.wantGoogle("once it has started", calls.GoogleWorking)
-	})
-}
-
-func TestGoogleUnavailable(t *testing.T) {
-	// R-MTX9-T8LO R-N00R-Q3B5
-	outages := map[string]verdict{"fails": {status: 503}, "gives no answer": {lost: true}}
-	for name, outage := range outages {
-		for _, op := range []string{opList, opToken} {
-			t.Run(op+" "+name+" before a pass has read the calendar", func(t *testing.T) {
-				w := blocked(t)
-				w.google.on(op, func(context.Context, request) verdict { return outage })
-				w.visit()
-				w.wantGoogle("after a visit", calls.GoogleUnavailable)
-				w.engine = w.newEngine()
+func TestTheLastContactWithGmail(t *testing.T) {
+	// R-BEIG-S2CA
+	t.Parallel()
+	// Each has one more email tried, the nth of its world.
+	ways := map[string]func(w *world, n int){
+		"by the sender": func(w *world, n int) {
+			if n == 0 {
 				w.start()
-				w.wantGoogle("after a pass", calls.GoogleUnavailable)
+			}
+			w.open(hourAfter(n))
+			w.did(w.request(hourAfter(n), fmt.Sprintf("%d@example.com", n), ""))
+			synctest.Wait()
+		},
+		"by a confirmation": func(w *world, n int) {
+			b := w.held(hourAfter(n), fmt.Sprintf("%d@example.com", n))
+			w.drain()
+			_, _ = w.engine.Confirm(w.t.Context(), b.Link)
+		},
+	}
+	check := func(w *world, when string, wantCalendar, want contact) {
+		w.t.Helper()
+		calendar, gmail := w.contacts()
+		wantEqual(w.t, "Calendar "+when, calendar, wantCalendar)
+		wantEqual(w.t, "Gmail "+when, gmail, want)
+	}
+	for name, try := range ways {
+		t.Run(name, func(t *testing.T) {
+			eachIn(t, answers(opSend), func(t *testing.T, c struct {
+				verdict
+				want contact
+			}) {
+				w := newWorld(t)
+				check(w, "before any email", working, unknown)
+				before, as := shutOut, refusing(opSend, shutOut)
+				if c.want.state == calls.GoogleRefusing {
+					before, as = verdict{}, working
+				}
+				w.saying(opSend, before)
+				try(w, 0)
+				check(w, "before", working, as)
+				w.saying(opSend, c.verdict)
+				try(w, 1)
+				w.saying(opList, outOfOrder)
+				check(w, "after that answer, with the calendar out", unavailable, c.want)
+				w.saying(opList, verdict{})
+				check(w, "after that answer", working, c.want)
+				w.saying(opSend, verdict{})
+				try(w, 2)
+				check(w, "once it takes an email", working, working)
+				w.engine = w.newEngine()
+				check(w, "in another run", working, unknown)
 			})
-		}
-		t.Run(opList+" "+name, func(t *testing.T) {
-			w := blocked(t)
-			w.start()
-			for what, contact := range map[string]func(){"visit": w.visit, "pass": w.pass} {
-				w.google.on(opList, func(context.Context, request) verdict { return outage })
-				contact()
-				w.wantGoogle("after a "+what, calls.GoogleUnavailable)
-				w.google.on(opList, nil)
-				w.pass()
-				w.wantGoogle("once it answers", calls.GoogleWorking)
-			}
 		})
 	}
-	for op, prepare := range contacts {
-		t.Run(op, func(t *testing.T) {
+	for v, want := range map[verdict]contact{noToken: refusing(opToken, noToken), outOfOrder: unavailable} {
+		bubble(t, func(t *testing.T) {
 			w := newWorld(t)
-			w.start()
-			contact := prepare(w)
-			w.google.fail(op, 503)
-			contact()
-			w.wantGoogle("while it fails", calls.GoogleUnavailable)
-			w.google.on(op, nil)
-			contact()
-			w.pass()
-			w.wantGoogle("once it answers", calls.GoogleWorking)
+			w.saying(opToken, v)
+			ways["by the sender"](w, 0)
+			w.saying(opToken, verdict{})
+			check(w, "after an email without a token", working, want)
 		})
 	}
-}
-
-func TestGoogleUnknown(t *testing.T) {
-	// R-MV56-70CD R-N00R-Q3B5
-	w := blocked(t)
-	w.start()
-	w.wantGoogle("in an earlier run", calls.GoogleWorking)
-	w.engine.Stop(t.Context())
-	w.engine = w.newEngine()
-	w.wantGoogle("before any contact", calls.GoogleUnknown)
-	w.visit()
-	w.wantGoogle("after a visit", calls.GoogleUnknown)
-	for _, verdict := range []verdict{{status: 503}, {status: 403, reason: "forbidden"}} {
-		w.google.refuse(opList, verdict.status, verdict.reason)
-		w.visit()
-		w.google.on(opList, nil)
-		w.visit()
-		w.wantGoogle("after visits of which the last was answered", calls.GoogleUnknown)
-	}
-
-	// Gmail takes an email, and fails to take another, before the pass has read
-	// the calendar.
-	w.scheduled(hourAfter(1), "kim@example.com")
-	w.soon(hourAfter(2))
-	w.clock.set(hourAfter(1).Add(-time.Minute))
-	w.answering(verdict{}, verdict{status: 503})
-	gate := w.google.hold(t, opList)
-	w.engine.Start(context.Background())
-	gate.wait(t)
-	w.ran()
-	w.clock.set(hourAfter(2).Add(-time.Minute))
-	w.run()
-	wantEqual(t, "emails tried", w.tries(), 2)
-	w.wantGoogle("while the first pass reads the calendar", calls.GoogleUnknown)
-	gate.release()
-	w.passed()
-	w.wantGoogle("after it", calls.GoogleWorking)
-
-	w = blocked(t)
-	w.google.fail(opList, 503)
-	w.start()
-	w.google.on(opList, nil)
-	w.visit()
-	w.wantGoogle("after a pass that failed and a visit that was answered", calls.GoogleUnknown)
-}
-
-func TestGoogleReadTooLongAgo(t *testing.T) {
-	// R-MWD2-KS32 R-N00R-Q3B5
-	w := blocked(t)
-	w.start()
-	w.clock.advance(calls.Fresh + time.Second)
-	w.wantGoogle("once the reading is stale", calls.GoogleUnavailable)
-	w.visit()
-	w.wantGoogle("after a visit the calendar answered", calls.GoogleUnavailable)
-	w.google.fail(opList, 503)
-	w.pass()
-	w.google.on(opList, nil)
-	w.visit()
-	w.wantGoogle("after a pass that failed and a visit that was answered", calls.GoogleUnavailable)
-	w.pass()
-	w.wantGoogle("after another pass", calls.GoogleWorking)
-}
-
-func TestGoogleWorking(t *testing.T) {
-	// R-MXKY-YJTR R-N00R-Q3B5
-	t.Run("while the last reading is fresh", func(t *testing.T) {
-		w := newWorld(t)
-		w.start()
-		for range 3 {
-			w.wantGoogle("after a pass", calls.GoogleWorking)
-			w.clock.advance(calls.Fresh - time.Second)
-			w.wantGoogle("just before the reading is stale", calls.GoogleWorking)
-			w.pass()
-		}
-	})
-	t.Run("whatever becomes of one email", func(t *testing.T) {
-		w := newWorld(t)
-		w.start()
-		for n, failure := range []verdict{{status: 400}, {status: 503}, {lost: true}} {
-			address := string(rune('p'+n)) + "@example.com"
-			w.held(hourAfter(n+4), address)
-			w.sentTo(address, failure)
-			tried := w.tries()
-			w.pass()
-			if w.tries() == tried {
-				t.Fatal("no email was tried")
-			}
-			w.wantGoogle("after an email that failed", calls.GoogleWorking)
-		}
-	})
-	t.Run("whatever becomes of the email before a call", func(t *testing.T) {
-		w := newWorld(t)
-		w.soon(thursday)
-		w.answering(verdict{status: 503}, verdict{status: 400}, verdict{lost: true})
-		w.start()
-		for n := range 3 {
-			wantEqual(t, "emails tried", w.tries(), n+1)
-			w.wantGoogle("after one that failed", calls.GoogleWorking)
-			w.run()
-		}
-	})
-	t.Run("whatever becomes of one event", func(t *testing.T) {
-		w := newWorld(t)
-		w.start()
-		b := w.held(hourAfter(2), "c@example.com")
-		w.google.fail(opInsert, 400)
-		_, _ = w.engine.Confirm(t.Context(), b.Link)
-		w.wantGoogle("after an event was not taken", calls.GoogleWorking)
-		w.google.on(opInsert, nil)
-		w.linkless(b)
-		w.wantGoogle("after an event got no link", calls.GoogleWorking)
-		w.google.remove(b.ID)
-		_, _ = w.engine.Confirm(t.Context(), b.Link)
-		w.wantGoogle("after an event was gone", calls.GoogleWorking)
-		call := w.scheduled(hourAfter(3), "d@example.com")
-		w.google.remove(call.ID)
-		w.google.fail(opGet, 400)
-		w.pass()
-		w.wantGoogle("after no answer about an event", calls.GoogleWorking)
-		w.google.fail(opDelete, 400)
-		_, err := w.engine.CancelCall(t.Context(), call.ID)
-		w.must(err)
-		w.pass()
-		w.wantGoogle("after a removal failed", calls.GoogleWorking)
-	})
 }

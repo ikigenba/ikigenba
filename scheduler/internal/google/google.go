@@ -118,8 +118,6 @@ var (
 	ErrRefused = errors.New("google: request refused")
 	// ErrNoLink means Google answered but the event has no Meet link yet.
 	ErrNoLink = errors.New("google: event has no meet link")
-	// ErrGone means the event was there and has been deleted.
-	ErrGone = errors.New("google: event deleted")
 	// ErrMaybeSent means nobody knows whether Gmail took the message.
 	ErrMaybeSent = errors.New("google: message may have been sent")
 )

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +15,6 @@ import (
 
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/services"
-	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -100,8 +101,8 @@ func (r *rig) withCampaigns(t *testing.T, answer func(path, body string) (int, s
 // tour takes a visitor who came with a code through everything the scheduler
 // shows anyone, an email of each kind among it, and stops the run. It returns
 // the answers, the pages, the emails and what was asked of the calendar, and the
-// secrets among them. told runs once the call is scheduled.
-func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []string) {
+// secrets among them. scheduled runs once the call is.
+func tour(t *testing.T, r *rig, code string, scheduled func()) (shown, minted []string) {
 	t.Helper()
 	visit := func(path, origin string, body map[string]string) string {
 		t.Helper()
@@ -129,12 +130,10 @@ func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []strin
 		return visit("/visitor/hold", siteOrigin, body)
 	}
 	r.start(t)
-	r.passed(t, 1)
-	r.ran(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 12)
 	open(http.MethodGet, "/visitor/calendar", identity.Caller{})
 	wrong := send("wrong."+visitor.email, "")
-	dead := r.linkTo(t, "wrong."+visitor.email) // before the correction, which drops an email still waiting
+	dead := r.linkTo(t, "wrong."+visitor.email)
 	fix := send(visitor.email, wrong)
 	link := r.linkTo(t, visitor.email)
 	minted = []string{wrong, fix, link, dead}
@@ -142,7 +141,7 @@ func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []strin
 	visit("/visitor/booking", siteOrigin, secret)
 	visit("/visitor/confirm", siteOrigin, secret)
 	r.sentTo(t, 4)
-	told()
+	scheduled()
 	send(visitor.email, "")
 	r.sentTo(t, 5)
 	for _, path := range []string{"/confirm?k=", "/cancel?k=", "/video-call.ics?k=", "/visitor/video-call.ics?k="} {
@@ -154,16 +153,13 @@ func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []strin
 	open(http.MethodGet, "/owner?call="+id, owner)
 
 	moved := callStart.Add(time.Hour)
-	r.google.put(id, moved)
-	r.pass(t)
-	r.clock(runInstant.Add(calls.MoveAfter))
-	r.pass(t)
+	if status, body, _ := r.do(t, http.MethodPost, "/owner/move?call="+id, url.Values{"date": {"2027-01-07"}, "hour": {"11"}}, owner); status != http.StatusSeeOther {
+		t.Fatalf("the move is answered %d, %s", status, body)
+	}
 	r.sentTo(t, 6)
-	r.clock(moved.Add(-calls.RemindBefore))
-	r.pass(t)
+	r.clock(moved.Add(-store.RemindBefore))
 	r.sentTo(t, 7)
 	r.clock(moved.Add(-store.StartingBefore))
-	r.run(t)
 	r.sentTo(t, 8)
 	open(http.MethodPost, "/owner/cancel?call="+id, owner)
 	emails := r.sentTo(t, 10)
@@ -179,10 +175,14 @@ func tour(t *testing.T, r *rig, code string, told func()) (shown, minted []strin
 	if len(emails) != 10 || len(kinds) != 9 {
 		t.Fatalf("%d emails of the kinds %v; want 10 of all nine", len(emails), kinds)
 	}
+	// Emails go out side by side, so they are told in an order of their own.
+	var told []string
 	for _, raw := range emails {
 		head, _, _ := strings.Cut(string(raw), "\r\n\r\n")
-		shown = append(append(shown, head), partsOf(t, raw)...)
+		told = append(told, head+"\n"+strings.Join(partsOf(t, raw), "\n"))
 	}
+	slices.Sort(told)
+	shown = append(shown, told...)
 	for _, request := range r.google.seen(func(s seenRequest) bool {
 		return s.Method != http.MethodGet && strings.HasPrefix(s.URL, google.CalendarURL)
 	}) {

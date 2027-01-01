@@ -21,8 +21,18 @@ type linkPage struct {
 
 type ownerPage struct {
 	site
-	Zone, TimesURL, Google string
-	Weeks                  []ownerWeek
+	Zone, TimesURL, Calendar, Gmail string
+	Outcome                         *outcome
+	Weeks                           []ownerWeek
+}
+
+// outcome is what became of something the owner pressed.
+type outcome struct {
+	Action, Result string
+	Hours          []when.Moment
+	Name           string
+	When           when.Moment
+	Hidden         bool
 }
 
 type ownerWeek struct {
@@ -45,6 +55,7 @@ type ownerRow struct {
 type cell struct {
 	State, ID string
 	When      when.Moment
+	Busy      bool
 	Name, URL string
 	Selected  bool
 	NotSent   bool
@@ -56,5 +67,21 @@ type person struct {
 	When                                           when.Moment
 	Until                                          *when.Until
 	NotSent                                        bool
-	CancelURL                                      string
+	Outcome                                        *outcome
+	MoveURL, LengthURL, CancelURL                  string
+	MoveDate, MoveFirst                            string
+	MoveHours                                      []moveHour
+	Lengths                                        []length
+}
+
+// moveHour is an hour of the day a call can be moved to.
+type moveHour struct {
+	Value, Hour string
+	Selected    bool
+}
+
+// length is a length a call can have.
+type length struct {
+	Value, Hours, Minutes int
+	Selected              bool
 }

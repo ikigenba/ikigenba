@@ -1,6 +1,7 @@
 package entry_test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,13 +25,12 @@ func call() entry.Entry {
 //
 // R-DI2E-0IU6
 func TestEntryFields(t *testing.T) {
-	// Assigning to an unnamed struct holds the fields to these names, types and order.
-	var e struct {
-		UID, Title, Location, Description string
-		Start, End                        time.Time
-	} = call()
-	if e.UID != "someid" {
-		t.Fatal(e.UID)
+	var got []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[entry.Entry]()) {
+		got = append(got, field.Name+" "+field.Type.String())
+	}
+	if want := []string{"UID string", "Title string", "Location string", "Description string", "Start time.Time", "End time.Time"}; !slices.Equal(got, want) {
+		t.Errorf("the fields are %q, want %q", got, want)
 	}
 }
 

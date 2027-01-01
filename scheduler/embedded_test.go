@@ -29,7 +29,7 @@ func TestEmbeddedFiles(t *testing.T) {
 		{"migrations", scheduler.Migrations, []string{
 			"0001_scheduler.sql", "0002_drop_accounts.sql", "0003_own_email.sql", "0004_time_taken.sql",
 			"0005_fix.sql", "0006_meet_link.sql", "0007_tracking.sql", "0008_starting_email.sql",
-			"0009_moved_at.sql",
+			"0009_moved_at.sql", "0010_length_and_message.sql",
 		}},
 	} {
 		entries, err := fs.ReadDir(tc.open(), ".")

@@ -119,24 +119,14 @@ func (r *rig) busy(want ...google.Busy) {
 	}
 }
 
-// stands wants the event to be there and to start then.
-func (r *rig) stands(id string, want time.Time) {
-	r.t.Helper()
-	if start, stands, err := r.Stands(r.t.Context(), id); err != nil || !stands || !start.Equal(want) {
-		r.t.Errorf("%s stands %t at %v, %v, want %v", id, stands, start, err, want)
-	}
-}
-
-func (r *rig) gone(id string) {
-	r.t.Helper()
-	if _, stands, err := r.Stands(r.t.Context(), id); err != nil || stands {
-		r.t.Errorf("%s stands %t, %v", id, stands, err)
-	}
+// span is the time an event takes from one hour of that day to another.
+func span(id string, from, to int) google.Busy {
+	return google.Busy{ID: id, Start: at(from), End: at(to)}
 }
 
 func (r *rig) insert(id string) (link string) {
 	r.t.Helper()
-	link, err := r.Insert(r.t.Context(), call(id), false)
+	link, err := r.Insert(r.t.Context(), call(id))
 	if err != nil || link == "" {
 		r.t.Errorf("inserting %s gives %q, %v", id, link, err)
 	}
@@ -184,7 +174,7 @@ func TestFolder(t *testing.T) {
 	}
 	long := call("toolong")
 	long.Description = strings.Repeat("a", standin.MaxFile)
-	if _, err := r.Insert(t.Context(), long, false); err == nil {
+	if _, err := r.Insert(t.Context(), long); err == nil {
 		t.Error("an event longer than a file can be is taken")
 	}
 	if got := r.names("events"); len(got) != 1 {
@@ -193,11 +183,11 @@ func TestFolder(t *testing.T) {
 
 	// What is put there, changed or removed by hand counts at the next request.
 	r.write("events/byhand.json", "{"+hour+"}")
-	r.stands("byhand", at(16))
+	r.busy(span("byhand", 16, 17), span(id, 16, 17))
 	r.write("events/byhand.json", "{"+later+"}")
-	r.stands("byhand", at(18))
+	r.busy(span("byhand", 18, 19), span(id, 16, 17))
 	r.remove("events/byhand.json")
-	r.gone("byhand")
+	r.busy(span(id, 16, 17))
 	r.remove("mails/000001.eml")
 	r.send(message("dana@example.com"))
 	if got := r.names("mails"); !slices.Equal(got, []string{"000001.eml"}) {
@@ -210,9 +200,9 @@ func TestFolder(t *testing.T) {
 	r.write("refuse", "calendar")
 	r.send(message("dana@example.com"))
 	r.remove("refuse")
-	r.stands(id, at(16))
+	r.busy(span(id, 16, 17))
 	r.write("meet", "none")
-	if _, err := r.Insert(t.Context(), call("second"), false); !errors.Is(err, google.ErrNoLink) {
+	if _, err := r.Insert(t.Context(), call("second")); !errors.Is(err, google.ErrNoLink) {
 		t.Errorf("how links are made does not count: %v", err)
 	}
 	r.remove("meet")
@@ -235,7 +225,7 @@ func (r *rig) event(id string) file {
 }
 
 func TestCalendar(t *testing.T) {
-	// R-03ZD-L0OR
+	// R-3WVQ-07X2
 	r := newRig(t)
 	r.busy()
 	r.insert(id)
@@ -243,9 +233,7 @@ func TestCalendar(t *testing.T) {
 	if got := r.names("events"); !slices.Equal(got, []string{"byhand.json", id + ".json"}) {
 		t.Errorf("after an insert there are %v", got)
 	}
-	r.busy(google.Busy{ID: "byhand", Start: at(18), End: at(19)}, google.Busy{ID: id, Start: at(16), End: at(17)})
-	r.stands(id, at(16))
-	r.stands("byhand", at(18))
+	r.busy(span("byhand", 18, 19), span(id, 16, 17))
 
 	kept := r.event(id)
 	kept.Status = "cancelled"
@@ -257,8 +245,7 @@ func TestCalendar(t *testing.T) {
 		if got := r.event(id); got != kept {
 			t.Errorf("a delete leaves %v, want %v", got, kept)
 		}
-		r.gone(id)
-		r.busy(google.Busy{ID: "byhand", Start: at(18), End: at(19)})
+		r.busy(span("byhand", 18, 19))
 	}
 	if err := r.Delete(t.Context(), "byhand", false); err != nil {
 		t.Error(err)
@@ -268,14 +255,50 @@ func TestCalendar(t *testing.T) {
 	}
 	r.busy()
 
+	// One that is new has nothing of the one whose file went.
+	r.write("events/"+id+".json", "{"+later+`,"hangoutLink":"`+standing+`"}`)
 	r.remove("events/" + id + ".json")
-	r.gone(id)
+	r.busy()
 	if err := r.Delete(t.Context(), id, false); err != nil {
 		t.Errorf("deleting an event that has no file: %v", err)
 	}
+	if link := r.insert(id); link == standing {
+		t.Error("a new event has the link of the one that is gone")
+	}
+	r.busy(span(id, 16, 17))
+}
+
+func TestBusyOfTheTimeAskedFor(t *testing.T) {
+	// R-3WVQ-07X2
+	r := newRig(t)
 	r.insert(id)
-	r.stands(id, at(16))
-	r.busy(google.Busy{ID: id, Start: at(16), End: at(17)})
+	r.write("events/byhand.json", "{"+later+"}")
+	r.write("events/allday.json", `{"start":{"date":"2027-01-06"},"end":{"date":"2027-01-07"}}`)
+	// There the day before ends at 5 of this one.
+	zone := time.FixedZone("made-up", -5*60*60)
+	for _, x := range []struct {
+		from, to time.Time
+		want     []string
+	}{
+		{at(0), at(23), []string{"allday", "byhand", id}},
+		{at(4), at(16), []string{"allday"}},
+		{at(5), at(16), nil},
+		{at(5), at(16).Add(time.Minute), []string{id}},
+		{at(17).Add(-time.Minute), at(18), []string{id}},
+		{at(17), at(18), nil},
+		{at(18).Add(time.Minute), at(18).Add(2 * time.Minute), []string{"byhand"}},
+		{at(19), at(23), nil},
+	} {
+		busy, err := r.Busy(t.Context(), x.from, x.to, zone)
+		var got []string
+		for _, one := range busy {
+			got = append(got, one.ID)
+		}
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, x.want) {
+			t.Errorf("from %v to %v: %v, %v, want %v", x.from, x.to, got, err, x.want)
+		}
+	}
 }
 
 func TestFullCalendar(t *testing.T) {
@@ -318,7 +341,7 @@ func TestFullCalendar(t *testing.T) {
 		want = got
 	}
 
-	if _, err := r.Insert(t.Context(), call("refused"), false); !errors.Is(err, google.ErrUnavailable) {
+	if _, err := r.Insert(t.Context(), call("refused")); !errors.Is(err, google.ErrUnavailable) {
 		t.Errorf("a full calendar gives %v", err)
 	}
 	if got := all(); !maps.Equal(got, want) {
@@ -359,7 +382,7 @@ func TestLinks(t *testing.T) {
 		r.write("events/by"+one+".json", "{"+hour+"}")
 		for _, one := range []string{one, "by" + one} {
 			r.write("meet", meet)
-			if link, err := r.Insert(t.Context(), call(one), false); link != "" || !errors.Is(err, google.ErrNoLink) {
+			if link, err := r.Insert(t.Context(), call(one)); link != "" || !errors.Is(err, google.ErrNoLink) {
 				t.Errorf("%q: %s gives %q, %v", meet, one, link, err)
 			}
 			before := r.names("events")
@@ -388,30 +411,22 @@ func TestLinks(t *testing.T) {
 	}
 }
 
-func TestCancelledEvent(t *testing.T) {
-	// R-08UZ-43NJ
-	r := newRig(t)
-	stood := func(one, link string) {
-		t.Helper()
-		want := call(one)
-		got := r.event(one)
-		if got.Status == "cancelled" || got.Summary != want.Summary || got.Description != want.Description || got.HangoutLink != link {
-			t.Errorf("%s came back as %v, want the link %q", one, got, link)
-		}
-		r.stands(one, at(16))
-		r.busy(google.Busy{ID: one, Start: at(16), End: at(17)})
-	}
-	refused := func(one string) {
-		t.Helper()
-		before := r.read("events/" + one + ".json")
-		if link, err := r.Insert(t.Context(), call(one), false); link != "" || !errors.Is(err, google.ErrGone) {
-			t.Errorf("%s gives %q, %v", one, link, err)
-		}
-		if after := r.read("events/" + one + ".json"); after != before {
-			t.Errorf("%s became %s", before, after)
-		}
-	}
+// day is the time of an event the owner made an all-day one.
+const day = `"start":{"date":"2027-01-08"},"end":{"date":"2027-01-09"}`
 
+// stood wants the event to stand in its file as want says, with the link.
+func (r *rig) stood(want google.Event, link string) {
+	r.t.Helper()
+	got := r.event(want.ID)
+	if got.Status == "cancelled" || got.Summary != want.Summary || got.Description != want.Description || got.HangoutLink != link {
+		r.t.Errorf("%s stands as %v, want the link %q", want.ID, got, link)
+	}
+	r.busy(google.Busy{ID: want.ID, Start: want.Start, End: want.End})
+}
+
+func TestCancelledEvent(t *testing.T) {
+	// R-FZIP-E84G
+	r := newRig(t)
 	// One that has a link keeps it, however links are made.
 	had := r.insert(id)
 	for _, meet := range []string{"", "pending", "failed", "none"} {
@@ -419,42 +434,62 @@ func TestCancelledEvent(t *testing.T) {
 		if err := r.Delete(t.Context(), id, false); err != nil {
 			t.Error(err)
 		}
-		refused(id)
-		if link, err := r.Insert(t.Context(), call(id), true); link != had || err != nil {
+		if link, err := r.Insert(t.Context(), call(id)); link != had || err != nil {
 			t.Errorf("%q: gives %q, %v, want %q", meet, link, err, had)
 		}
-		stood(id, had)
+		r.stood(call(id), had)
 	}
 	r.remove("events/" + id + ".json")
 	r.remove("meet")
 
 	const theirs = `,"summary":"theirs","description":"theirs","status":"cancelled"`
-	const day = `"start":{"date":"2027-01-08"},"end":{"date":"2027-01-09"}`
+	byhand := call("byhand")
 	for _, when := range []string{later, day} {
 		r.write("events/byhand.json", "{"+when+theirs+`,"hangoutLink":"`+standing+`"}`)
-		refused("byhand")
-		if link, err := r.Insert(t.Context(), call("byhand"), true); link != standing || err != nil {
+		if link, err := r.Insert(t.Context(), byhand); link != standing || err != nil {
 			t.Errorf("gives %q, %v, want %q", link, err, standing)
 		}
-		stood("byhand", standing)
+		r.stood(byhand, standing)
 
 		for _, meet := range []string{"", "pending", "failed", "none"} {
 			r.write("events/byhand.json", "{"+when+theirs+"}")
-			refused("byhand")
 			if meet != "" {
 				r.write("meet", meet)
-				if link, err := r.Insert(t.Context(), call("byhand"), true); link != "" || !errors.Is(err, google.ErrNoLink) {
+				if link, err := r.Insert(t.Context(), byhand); link != "" || !errors.Is(err, google.ErrNoLink) {
 					t.Errorf("%s: gives %q, %v", meet, link, err)
 				}
-				stood("byhand", "")
+				r.stood(byhand, "")
 				r.remove("meet")
 			}
-			link, err := r.Insert(t.Context(), call("byhand"), true)
+			link, err := r.Insert(t.Context(), byhand)
 			if link == "" || err != nil {
 				t.Errorf("%q: gives %q, %v", meet, link, err)
 			}
-			stood("byhand", link)
+			r.stood(byhand, link)
 		}
+	}
+}
+
+func TestPut(t *testing.T) {
+	// R-G0QL-RZV5
+	r := newRig(t)
+	longer := call(id)
+	longer.End = at(18)
+	for _, when := range []string{later, day} {
+		for _, status := range []string{"confirmed", "cancelled"} {
+			r.write("events/"+id+".json", "{"+when+`,"summary":"theirs","description":"theirs","status":"`+status+`","hangoutLink":"`+standing+`"}`)
+			if err := r.Put(t.Context(), longer); err != nil {
+				t.Errorf("%s at %s: %v", status, when, err)
+			}
+			r.stood(longer, standing)
+		}
+	}
+	r.remove("events/" + id + ".json")
+	if err := r.Put(t.Context(), longer); !errors.Is(err, google.ErrRefused) {
+		t.Errorf("an event without a file gives %v", err)
+	}
+	if got := r.names("events"); len(got) != 0 {
+		t.Errorf("there are %v", got)
 	}
 }
 
@@ -473,15 +508,11 @@ func TestRefuse(t *testing.T) {
 			_, err := r.Busy(t.Context(), at(0), at(23), time.UTC)
 			return err
 		},
-		"Stands": func() error {
-			_, _, err := r.Stands(t.Context(), id)
-			return err
-		},
 		"Insert": func() error {
-			// Delete may have come first.
-			_, err := r.Insert(t.Context(), call(id), true)
+			_, err := r.Insert(t.Context(), call(id))
 			return err
 		},
+		"Put":    func() error { return r.Put(t.Context(), call(id)) },
 		"Delete": func() error { return r.Delete(t.Context(), id, false) },
 	}
 	dana := func() error { return r.Send(t.Context(), message("Dana <dana@example.com>")) }
@@ -506,7 +537,7 @@ func TestRefuse(t *testing.T) {
 			// The client holds a token at first, and after a denial has to ask
 			// for one.
 			r.write("refuse", "")
-			r.gone("nosuchevent")
+			r.insert(id)
 			r.write("refuse", x.refuse)
 			for range 2 {
 				if err := ask(); !as(err) {

@@ -102,7 +102,8 @@ type fakeGoogle struct {
 	before   func() // called when a request comes, when not nil
 	mu       sync.Mutex
 	events   map[string]map[string]any
-	meet     string // what comes of asking for a conference: "" a link, or pending, failure or none
+	zone     *time.Location // the calendar's, Halifax's when nil
+	meet     string         // what comes of asking for a conference: "" a link, or pending, failure or none
 	grants   []reply
 	replies  []reply
 	requests []seen
@@ -356,17 +357,9 @@ func (r *rig) config(client *http.Client) google.Config {
 	}
 }
 
-func (r *rig) insert() (string, error) { return r.client.Insert(context.Background(), call, false) }
-
-// restore inserts the call, bringing its event back when that was deleted.
-func (r *rig) restore() (string, error) { return r.client.Insert(context.Background(), call, true) }
+func (r *rig) insert() (string, error) { return r.client.Insert(context.Background(), call) }
 
 func (r *rig) send() error { return r.client.Send(context.Background(), rawMail) }
-
-func (r *rig) stands() (bool, error) {
-	_, stands, err := r.client.Stands(context.Background(), eventID)
-	return stands, err
-}
 
 // request is one kind of request to Calendar or Gmail and how to have it made.
 type request struct {
@@ -383,10 +376,11 @@ func requests() []request {
 			_, err := r.client.Busy(context.Background(), call.Start, call.End, time.UTC)
 			return err
 		}, []string{`{"items":[{"id":"a"}]}`}},
-		{"get", "events.get", nil, func(r *rig) error { _, err := r.stands(); return err }, []string{`{}`}},
 		{"insert", "events.insert", nil, insert, nil},
 		{"get of an insert", "events.get", []reply{answer(409, `{}`)}, insert, nil},
 		{"patch of an insert", "events.patch", []reply{answer(409, `{}`), answer(200, `{}`)}, insert, nil},
+		{"bringing back of an insert", "events.patch", []reply{answer(409, `{}`), answer(200, `{"status":"cancelled"}`)}, insert, nil},
+		{"put", "events.patch", nil, func(r *rig) error { return r.client.Put(context.Background(), call) }, nil},
 		{"delete", "events.delete", nil, func(r *rig) error { return r.client.Delete(context.Background(), eventID, false) }, nil},
 		{"send", "messages.send", nil, (*rig).send, nil},
 	}
@@ -403,7 +397,6 @@ func requireKind(t *testing.T, err, want error) {
 		google.ErrUnavailable: errors.Is(err, google.ErrUnavailable),
 		google.ErrRefused:     errors.Is(err, google.ErrRefused),
 		google.ErrNoLink:      errors.Is(err, google.ErrNoLink),
-		google.ErrGone:        errors.Is(err, google.ErrGone),
 		errDenied:             errors.As(err, &denied),
 	} {
 		if is != errors.Is(want, kind) {

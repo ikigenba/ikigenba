@@ -62,7 +62,6 @@ const (
 
 // met is an answered event as far as it tells of its Meet link.
 type met struct {
-	absent         bool
 	Status         string `json:"status"`
 	HangoutLink    string `json:"hangoutLink"`
 	ConferenceData struct {
@@ -98,7 +97,7 @@ func (m *met) link() string {
 func (m *met) says() state {
 	code := m.ConferenceData.CreateRequest.Status.Code
 	switch {
-	case m.absent || m.Status == cancelled:
+	case m.Status == cancelled:
 		return gone
 	case m.link() != "":
 		return linked
@@ -159,8 +158,8 @@ func firstID(id string) string { return id + "-1" }
 // Insert puts e on the calendar, with no guest and nobody told, and returns the
 // Meet link Google makes for it. An event already there under e's id is an
 // earlier attempt that got through, and Insert goes on from it. One that was
-// deleted is brought back when restore is true, once, and is ErrGone otherwise.
-func (c *Client) Insert(ctx context.Context, e Event, restore bool) (link string, err error) {
+// deleted is brought back as e says, with the link it had.
+func (c *Client) Insert(ctx context.Context, e Event) (link string, err error) {
 	limit := c.now().Add(LinkWithin)
 	late := func() bool { return !c.now().Before(limit) }
 	token, err := c.token(ctx)
@@ -168,6 +167,7 @@ func (c *Client) Insert(ctx context.Context, e Event, restore bool) (link string
 		return "", err
 	}
 	operation, looks, makes, patched := opInsert, 0, 0, ""
+	restored := false
 	// fresh is the request id an event brought back without a link needs next.
 	fresh := ""
 	last, err := c.add(ctx, token, e)
@@ -176,13 +176,19 @@ func (c *Client) Insert(ctx context.Context, e Event, restore bool) (link string
 		switch {
 		case says == linked:
 			return last.link(), nil
-		case says == gone && restore:
-			restore = false
+		case says == gone && restored:
+			// Somebody keeps deleting it, which could go on for ever.
+			return "", noLink(operation)
+		case says == gone:
+			restored = true
 			fresh = last.newID(e.ID, c.now())
 			operation = opPatch
-			last, err = c.bringBack(ctx, token, e, last.link())
-		case says == gone:
-			return "", fmt.Errorf("%s: %w", operation, ErrGone)
+			had := last.link()
+			last, err = c.put(ctx, token, e)
+			// It keeps the link it had, also when the answer does not show it.
+			if last.link() == "" {
+				last.HangoutLink = had
+			}
 		case says == pending && fresh == "":
 			if looks == MaxLooks || late() {
 				return "", noLink(operation)
@@ -263,16 +269,23 @@ func (c *Client) add(ctx context.Context, token string, e Event) (*met, error) {
 // look reads the event id again.
 func (c *Client) look(ctx context.Context, token, id string) (*met, error) {
 	event := new(met)
-	there, err := c.get(ctx, token, id, event)
-	event.absent = !there
-	return event, err
+	return event, c.event(ctx, token, opGet, http.MethodGet, eventURL(id), nil, event)
 }
 
-// bringBack puts the deleted event of e's id back as e says. The event keeps
-// link, the one it had, also when the answer does not show it.
-func (c *Client) bringBack(ctx context.Context, token string, e Event, link string) (*met, error) {
+// Put gives the event of e's id the title, the text and the times of e, and
+// brings it back if it was deleted. Its link stays and nobody is told.
+func (c *Client) Put(ctx context.Context, e Event) error {
+	token, err := c.token(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.put(ctx, token, e)
+	return err
+}
+
+func (c *Client) put(ctx context.Context, token string, e Event) (*met, error) {
 	event := new(met)
-	there, err := c.event(ctx, token, opPatch, http.MethodPatch, eventURL(e.ID)+quietly, struct {
+	return event, c.event(ctx, token, opPatch, http.MethodPatch, eventURL(e.ID)+quietly, struct {
 		Status      string   `json:"status"`
 		Summary     string   `json:"summary"`
 		Description string   `json:"description"`
@@ -282,11 +295,6 @@ func (c *Client) bringBack(ctx context.Context, token string, e Event, link stri
 		Status: confirmed, Summary: e.Summary, Description: e.Description,
 		Start: dateless{instant: instantOf(e.Start)}, End: dateless{instant: instantOf(e.End)},
 	}, event)
-	event.absent = !there
-	if event.link() == "" {
-		event.HangoutLink = link
-	}
-	return event, err
 }
 
 // patch asks for a link under request, and takes the standing link of an
@@ -294,11 +302,9 @@ func (c *Client) bringBack(ctx context.Context, token string, e Event, link stri
 // the times, which the owner may have changed.
 func (c *Client) patch(ctx context.Context, token string, e Event, request string) (*met, error) {
 	event := new(met)
-	there, err := c.event(ctx, token, opPatch, http.MethodPatch, eventURL(e.ID)+making, struct {
+	return event, c.event(ctx, token, opPatch, http.MethodPatch, eventURL(e.ID)+making, struct {
 		Description    string     `json:"description"`
 		Location       *string    `json:"location"`
 		ConferenceData conference `json:"conferenceData"`
 	}{Description: e.Description, ConferenceData: conferenceRequest(request)}, event)
-	event.absent = !there
-	return event, err
 }

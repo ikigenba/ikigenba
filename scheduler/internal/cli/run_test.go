@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -93,7 +91,7 @@ func oneLine(t *testing.T, text string) string {
 	return said
 }
 
-// R-K7NZ-CJDC R-S7YD-JXK1 R-7PBK-WDGR
+// R-BLAY-Z5CN R-S7YD-JXK1 R-7PBK-WDGR
 func TestRunWorksThroughItsProcess(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
@@ -102,7 +100,6 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		return mcp.NewServer(mcp.ServerConfig{Name: "the-server-given", Version: "of-this-test", Telemetry: w})
 	}
 	r.start(t)
-	r.passed(t, 1)
 	b, err := json.Marshal(r.call(t, "list_times", struct{}{}))
 	if err != nil {
 		t.Fatal(err)
@@ -117,12 +114,6 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the tools are on the server %v", info)
 	}
 
-	lists := r.google.count(isList)
-	r.pass(t)
-	if n := r.google.count(isList); n != lists+1 {
-		t.Fatalf("the calendar was read %d times, then %d after the timer", lists, n)
-	}
-
 	r.open(t, "2027-01-06", "2027-01-08", 9, 11)
 	body := details(callStart, typed())
 	body["tracking"] = visitor.tracking
@@ -130,9 +121,6 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the request is answered %v", answer)
 	}
 	secret := map[string]string{"secret": linkIn(t, r.sentTo(t, 1)[0])}
-	// What a person's action causes is still at work once its email is sent, and
-	// would send what the clock makes due below. A pass waits for that.
-	r.pass(t)
 	// Gmail is silent to the Confirm, so only the timer ends its wait.
 	var silent atomic.Bool
 	r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
@@ -157,7 +145,6 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatalf("the confirmation is answered %v, %v after %d waits for the link", got.answer, got.err, r.others())
 	}
 	r.sentTo(t, 2) // the owner's
-	r.pass(t)
 
 	// Campaigns is silent, so only the timers end what is asked of it.
 	r.bell.wait(t, "campaigns told", func() bool { return c.told() == 1 })
@@ -173,12 +160,8 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.ran(t, 1)
 	r.clock(callStart.Add(-store.StartingBefore))
-	r.run(t)
-	if n := len(r.google.sent()); n != 3 {
-		t.Errorf("%d emails once a starting run has ended; want 3", n)
-	}
+	r.sentTo(t, 4) // the one Gmail was silent to and the one before the call
 	if code := r.stop(t); code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
 		t.Fatalf("Run = %d, %q, %q", code, r.out.String(), r.errout.String())
 	}
@@ -222,7 +205,6 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 		r := newRig(t)
 		r.p.Dir, r.env[limit] = first.p.Dir, "1"
 		r.start(t)
-		r.passed(t, 1)
 		times := r.times(t)
 		if hour := times[when.ID(callStart)]; len(times) != 2 || !times[when.ID(free)].Opened || !reflect.DeepEqual(hour, held) {
 			t.Fatalf("the later run lists %+v; the hold was %+v", times, held.Call)
@@ -241,151 +223,39 @@ func TestRunGoesOnFromTheRecordsOfAnEarlierOne(t *testing.T) {
 	last.holds(t, callStart, store.Scheduled)
 }
 
-func TestRunUsesTheRecordsOfEarlierReleases(t *testing.T) {
-	const callID, callLink = "0123456789abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz"
-	const holdID, holdLink = "ponmlkjihgfedcba9876543210", "zyxwvutsrqponmlkjihgfedcba"
-	const caller, holder = "caller@visitor.example", "holder@visitor.example"
-	files, err := fs.Glob(scheduler.Migrations(), "*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hour := func(n int) time.Time { return callStart.Add(time.Duration(n) * time.Hour) }
-	// record writes what a release with that many migrations did: hours, a call
-	// with its event, a hold with its waiting email, and a count of each kind.
-	record := func(ctx context.Context, tx *sql.Tx, migrations int) error {
-		var failed error
-		exec := func(q string, args ...any) {
-			_, err := tx.ExecContext(ctx, q, args...)
-			failed = errors.Join(failed, err)
+// R-RFTO-X8AX
+func TestAStartForgetsOldCounts(t *testing.T) {
+	var dir string
+	// run is a run at a time, over the records of those before.
+	run := func(at time.Time) *rig {
+		r := newRig(t)
+		r.env["SCHEDULER_REQUESTS_PER_HOUR"] = "1"
+		if dir == "" {
+			dir = r.p.Dir
 		}
-		now := runInstant.UnixMilli()
-		for n := range 4 {
-			exec("INSERT INTO times (start) VALUES (?)", hour(n).UnixMilli())
-		}
-		const booking = "INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 'Dana Reed', ?, ?, '', '', 'America/Chicago')"
-		exec(booking, callID, callLink, hour(0).UnixMilli(), store.Scheduled, now, 1, caller, caller)
-		exec(booking, holdID, holdLink, hour(1).UnixMilli(), store.Held, runInstant.Add(time.Hour).UnixMilli(), 0, holder, holder)
-		exec("INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 0, ?)", store.MailConfirm, holdID, now)
-		exec("INSERT INTO counted (kind, address, at) VALUES ('request', '192.0.2.7', ?), ('email', '', ?)", now, now)
-		if migrations > 1 {
-			exec("UPDATE bookings SET fix = 'fix-of-' || id")
-			exec("UPDATE bookings SET meet_url = ? WHERE id = ?", ownMeetURL, callID)
-			// One this release does not have, due before the other.
-			exec("INSERT INTO mails (kind, booking, attempts, due) VALUES ('owner-moved', ?, 0, ?)", callID, now-1)
-		}
-		return failed
+		r.p.Dir = dir
+		r.clock(at)
+		r.start(t)
+		return r
 	}
-	for _, migrations := range []int{1, len(files) - 1} {
-		for direction, schema := range map[string]fs.FS{"before an upgrade": firstMigrations(t, migrations), "after going back": scheduler.Migrations()} {
-			t.Run(fmt.Sprintf("%d migrations %s", migrations, direction), func(t *testing.T) {
-				r := newRig(t)
-				r.env["SCHEDULER_REQUESTS_PER_HOUR"], r.env["SCHEDULER_EMAILS_PER_DAY"] = "1", "2"
-				r.database(t, schema, func(ctx context.Context, d *db.DB) error {
-					return d.Write(ctx, func(tx *sql.Tx) error { return record(ctx, tx, migrations) })
-				})
-				r.google.put(callID, hour(0))
-				r.start(t)
-				r.passed(t, 1)
-				r.assertEarlier(t, hour, map[int]tools.Person{0: {ID: callID, Email: caller}, 1: {ID: holdID, Email: holder}})
-
-				// The waiting email goes out, and its link confirms the hold.
-				if link := r.linkTo(t, holder); link != holdLink {
-					t.Fatalf("the waiting email has the link %s", link)
-				}
-				r.press(t, "/visitor/confirm", holdLink)
-				r.holds(t, hour(1), store.Scheduled)
-				if migrations > 1 {
-					if _, body, _ := r.do(t, http.MethodGet, "/visitor/video-call.ics?k="+callLink, nil, identity.Caller{}); !strings.Contains(body, ownMeetURL) {
-						t.Errorf("the call lost its Meet link: %s", body)
-					}
-				}
-				// One request of the one, then one email of the two, were counted.
-				for _, ask := range []struct{ address, state string }{
-					{"192.0.2.7", visitorcalls.StateTooMany}, {"192.0.2.8", visitorcalls.StateCheckEmail}, {"192.0.2.9", visitorcalls.StateTooMany},
-				} {
-					r.address = ask.address
-					if answer := r.request(t, hour(2), typedAs(ask.address+"@visitor.example")); answer["state"] != ask.state {
-						t.Errorf("the request from %s is answered %v; want %s", ask.address, answer, ask.state)
-					}
-				}
-			})
-		}
+	first := run(runInstant)
+	first.open(t, "2027-01-07", "2027-01-07", 10, 12)
+	first.hold(t, callStart, typed())
+	first.stop(t)
+	// taken says whether another request comes through at the time of the first,
+	// where a count still kept stops it.
+	taken := func() bool {
+		r := run(runInstant)
+		defer r.stop(t)
+		return r.request(t, callStart.Add(time.Hour), typedAs("other@visitor.example"))["state"] == visitorcalls.StateCheckEmail
 	}
-}
-
-// firstMigrations returns the first n migrations, the schema of an earlier
-// release.
-func firstMigrations(t *testing.T, n int) fs.FS {
-	t.Helper()
-	files, err := fs.Glob(scheduler.Migrations(), "*.sql")
-	if err != nil {
-		t.Fatal(err)
+	run(runInstant.Add(store.RequestWindow - time.Second)).stop(t)
+	if taken() {
+		t.Error("the count was gone before its time")
 	}
-	earlier := fstest.MapFS{}
-	for _, name := range files[:n] {
-		body, err := fs.ReadFile(scheduler.Migrations(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		earlier[name] = &fstest.MapFile{Data: body}
-	}
-	return earlier
-}
-
-func TestRunUsesARefusalAnEarlierReleaseRecorded(t *testing.T) {
-	const refused, failed = "0123456789abcdefghijklmnop", "ponmlkjihgfedcba9876543210"
-	files, err := fs.Glob(scheduler.Migrations(), "*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for direction, schema := range map[string]fs.FS{"before an upgrade": firstMigrations(t, len(files)-1), "after going back": scheduler.Migrations()} {
-		t.Run(direction, func(t *testing.T) {
-			r := newRig(t)
-			now := callStart.Add(-20 * time.Hour)
-			r.clock(now)
-			// Two calls whose scheduled email waits, which Gmail refused for the
-			// first of them, each step in the order an earlier release took it.
-			r.database(t, schema, func(ctx context.Context, d *db.DB) error {
-				return d.Write(ctx, func(tx *sql.Tx) error {
-					var failure error
-					exec := func(q string, args ...any) {
-						_, err := tx.ExecContext(ctx, q, args...)
-						failure = errors.Join(failure, err)
-					}
-					for n, id := range []string{refused, failed} {
-						exec("INSERT INTO bookings (id, link, start, state, live, hold_ends, event, reminded, name, email, email_key, phone, note, zone) VALUES (?, 'link-of-' || ?, ?, ?, 1, ?, 1, 0, 'Dana Reed', ? || '@visitor.example', ?, '', '', 'America/Chicago')",
-							id, id, callStart.Add(time.Duration(n)*time.Hour).UnixMilli(), store.Scheduled, now.UnixMilli(), id, id)
-						exec("INSERT INTO mails (kind, booking, attempts, due) VALUES (?, ?, 0, ?)", store.MailScheduled, id, now.UnixMilli())
-						exec("UPDATE mails SET attempts = 6, due = ? WHERE booking = ?", now.Add(time.Hour).UnixMilli(), id)
-					}
-					exec("UPDATE bookings SET not_sent = 1 WHERE id = ?", refused)
-					return failure
-				})
-			})
-			r.google.put(refused, callStart)
-			r.google.put(failed, callStart.Add(time.Hour))
-			r.start(t)
-			r.passed(t, 1)
-			// The reminder waits for an email that only failed, not for the refused.
-			r.assertRecorded(t, []recorded{{trail.MailFinished, telemetry.Attrs{"booking": refused, "kind": store.MailReminder, "result": "sent", "attempts": int64(1)}}}, trail.MailFinished)
-		})
-	}
-}
-
-// assertEarlier proves that the first four hours are open, those with a person
-// taken by them and the others free.
-func (r *rig) assertEarlier(t *testing.T, hour func(int) time.Time, people map[int]tools.Person) {
-	t.Helper()
-	times := r.times(t)
-	for n := range 4 {
-		got, state := times[when.ID(hour(n))], []string{calls.Scheduled, calls.Held, calls.Open, calls.Open}[n]
-		var id, email string
-		if got.Call != nil {
-			id, email = got.Call.ID, got.Call.Email
-		}
-		if !got.Opened || got.State != state || id != people[n].ID || email != people[n].Email {
-			t.Fatalf("hour %d is %+v with %+v; want %s, %+v", n, got, got.Call, state, people[n])
-		}
+	run(runInstant.Add(store.RequestWindow)).stop(t)
+	if !taken() {
+		t.Error("the count is kept past its time")
 	}
 }
 
@@ -456,8 +326,7 @@ func TestRunWithoutAClientReachesTheRealGoogle(t *testing.T) {
 
 	r.p.HTTP = nil
 	r.start(t)
-	r.passed(t, 1)
-	if state := r.list(t).Google.State; state != calls.GoogleWorking {
+	if state := r.list(t).Calendar.State; state != calls.GoogleWorking {
 		t.Fatalf("Google is %q", state)
 	}
 	if r.google.count(isToken) == 0 || r.google.count(isList) == 0 {
@@ -490,7 +359,7 @@ func TestRunWithoutASinkReachesTelemetrysSocket(t *testing.T) {
 			t.Setenv(services.Variable, servicesFile(t, entry(telemetry.ServiceName, "", serveSocket(t, "telemetry", telemetry.IngestHandler(r.sink)))))
 			r.p.Sink = sink
 			r.start(t)
-			r.passed(t, 1)
+			r.list(t)
 			r.stop(t)
 			if reason := assertTrailEnds(t, r); reason != stopReason {
 				t.Fatalf("the trail's reason is %v", reason)
@@ -526,8 +395,7 @@ func TestRunWithoutADirWorksInTheWorkingDirectory(t *testing.T) {
 	}
 	r.p.Dir, r.p.HTTP, r.env["IKIGENBA_SANDBOX"] = "", nil, "1"
 	r.start(t)
-	r.passed(t, 1)
-	if list := r.list(t); len(list.Times) != 1 || list.Times[0].Time != when.ID(callStart) || list.Google.State != calls.GoogleRefusing {
+	if list := r.list(t); len(list.Times) != 1 || list.Times[0].Time != when.ID(callStart) || list.Calendar.State != calls.GoogleRefusing {
 		t.Fatalf("the run lists %+v", list)
 	}
 }
@@ -557,8 +425,7 @@ func TestRunInASandboxUsesTheStandIn(t *testing.T) {
 			}
 
 			r.start(t)
-			r.passed(t, 1)
-			if state := r.list(t).Google.State; state != calls.GoogleWorking {
+			if state := r.list(t).Calendar.State; state != calls.GoogleWorking {
 				t.Fatalf("Google is %q", state)
 			}
 			r.open(t, "2027-01-07", "2027-01-07", 10, 11)
@@ -622,39 +489,46 @@ func assertTokenRequest(t *testing.T, r seenRequest, at time.Time) {
 func TestRunAsksForTokensAsItsSettingsSay(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
-	r.passed(t, 1)
 	r.open(t, "2027-01-07", "2027-01-07", 10, 11)
-	// Each hour the token is spent, and another's request leads to the next.
-	at := []time.Time{runInstant, runInstant.Add(time.Hour), runInstant.Add(2 * time.Hour), runInstant.Add(3 * time.Hour)}
+	// Each hour the token is spent, and another's request leads to the next, or
+	// to two at once.
+	asked := 0
+	assertAsked := func(at time.Time) {
+		t.Helper()
+		all := r.google.seen(isToken)
+		if len(all) == asked {
+			t.Fatalf("no token was asked for at %s", at)
+		}
+		for _, request := range all[asked:] {
+			assertTokenRequest(t, request, at)
+		}
+		asked = len(all)
+	}
+	assertAsked(runInstant)
 
-	r.clock(at[1])
+	r.clock(runInstant.Add(time.Hour))
 	stranger := identity.Caller{UserID: "user-stranger", Email: "stranger@visitor.example"}
 	if answer, err := r.tryAsk("/visitor/hold", siteOrigin, details(callStart, typed()), stranger); err != nil || answer["state"] != visitorcalls.StateCheckEmail {
 		t.Fatalf("the request is answered %v, %v", answer, err)
 	}
 	r.holds(t, callStart, store.Held)
 	link := linkIn(t, r.sentTo(t, 1)[0])
+	assertAsked(runInstant.Add(time.Hour))
 
-	r.clock(at[2])
+	r.clock(runInstant.Add(2 * time.Hour))
 	if answer, err := r.tryAsk("/visitor/confirm", siteOrigin, map[string]string{"secret": link}, owner); err != nil || answer["state"] != visitorcalls.StateScheduled {
 		t.Fatalf("the confirmation is answered %v, %v", answer, err)
 	}
 	r.holds(t, callStart, store.Scheduled)
 	r.sentTo(t, 3)
+	assertAsked(runInstant.Add(2 * time.Hour))
 
-	r.clock(at[3])
+	r.clock(runInstant.Add(3 * time.Hour))
 	r.call(t, "cancel_call", map[string]string{"call": r.times(t)[when.ID(callStart)].Call.ID})
 	r.bell.wait(t, "the event's removal", func() bool { return r.google.held() == 0 })
 	r.sentTo(t, 5)
 	r.stop(t)
-
-	asked := r.google.seen(isToken)
-	if len(asked) != len(at) {
-		t.Fatalf("%d token requests; want %d", len(asked), len(at))
-	}
-	for i, request := range asked {
-		assertTokenRequest(t, request, at[i])
-	}
+	assertAsked(runInstant.Add(3 * time.Hour))
 }
 
 // R-ZITE-3GIG
@@ -667,7 +541,7 @@ func TestRunFollowsNoRedirectForAToken(t *testing.T) {
 		return resp, nil
 	})
 	r.start(t)
-	r.passed(t, 1)
+	r.list(t)
 	r.stop(t)
 	if tokens, all := r.google.count(isToken), r.google.count(anyRequest); tokens == 0 || all != tokens {
 		t.Fatalf("%d requests for a token and %d elsewhere", tokens, all-tokens)
@@ -695,20 +569,14 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		ln := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
 		r.p.Inherit = func(uintptr) (net.Listener, error) { return ln, nil }
 		begun := time.Now()
-		var lists []time.Duration
-		r.google.set(func(req *http.Request, _ []byte) (*http.Response, error) {
-			if isList(seenRequest{Method: req.Method, URL: req.URL.String()}) {
-				lists = append(lists, time.Since(begun))
-			}
-			return nil, nil
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 2*calls.Every+calls.Every/2)
+		r.p.Now = func() time.Time { return runInstant.Add(time.Since(begun)) }
+		reminded := callStart.Add(-store.RemindBefore).Sub(runInstant)
+		ctx, cancel := context.WithTimeout(context.Background(), reminded+time.Hour)
 		defer cancel()
 		done := make(chan int, 1)
 		go func() { done <- cli.Run(ctx, r.p) }()
 
-		// Once the first pass has ended a Confirm waits for its Meet link, and
-		// then campaigns is told.
+		// A Confirm waits for its Meet link, and then campaigns is told.
 		synctest.Wait()
 		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: ln.dial}}
 		asked := time.Now()
@@ -723,12 +591,20 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		if took := time.Since(asked); answer.State != visitorcalls.StateScheduled || took != google.LinkWait {
 			t.Errorf("the confirmation is answered %s after %s", answer.State, took)
 		}
+		synctest.Wait()
+		before := len(r.google.sent())
+		time.Sleep(reminded - time.Since(begun) - time.Second)
+		synctest.Wait()
+		if n := len(r.google.sent()); n != before {
+			t.Errorf("%d emails a second before the reminder is due; want %d", n, before)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if n := len(r.google.sent()); n != before+1 {
+			t.Errorf("%d emails once it is due; want %d", n, before+1)
+		}
 		if code := <-done; code != cli.ExitSuccess {
 			t.Errorf("Run = %d, %q", code, r.errout.String())
-		}
-		// The Confirm read it too, at the time of the first pass.
-		if got, want := slices.Compact(lists), []time.Duration{0, calls.Every, 2 * calls.Every}; !slices.Equal(got, want) {
-			t.Errorf("the calendar was read at %v; want %v", got, want)
 		}
 	})
 	if told.told() != 1 {
@@ -971,7 +847,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-K7NZ-CJDC
+// R-BLAY-Z5CN
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -1012,11 +888,10 @@ func TestRunGoesByItsSettings(t *testing.T) {
 		if old, err = s.Hold(ctx, store.Request{Start: start, Name: "Dana Reed", Email: "dana@visitor.example", Zone: "Asia/Tokyo"}); err != nil {
 			return err
 		}
-		_, err = s.Schedule(ctx, old.ID, "", true)
+		_, err = s.Schedule(ctx, old.ID, "", store.Sent)
 		return err
 	})
 	r.start(t)
-	r.passed(t, 1)
 
 	change := func(tool string, end int) mcp.Result {
 		t.Helper()
@@ -1057,7 +932,7 @@ func TestRunGoesByItsSettings(t *testing.T) {
 	if answer := r.ask(t, "/visitor/hold", site, details(later, typed())); answer["state"] != visitorcalls.StateCheckEmail {
 		t.Fatalf("the request is answered %v", answer)
 	}
-	email := strings.Join(partsOf(t, r.sentTo(t, 2)[1]), "\n") // after the owner's of the old call
+	email := strings.Join(partsOf(t, r.emailTo(t, visitor.email)), "\n")
 	for _, value := range []string{"Ada Marsh", ada.Email, "(612) 555-0142", site + "/calls/"} {
 		if !strings.Contains(email, value) {
 			t.Errorf("the email does not hold %q", value)

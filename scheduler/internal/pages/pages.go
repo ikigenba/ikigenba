@@ -132,6 +132,10 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request) bool {
 			h.forwardLink(w, r, urls.SiteCancel)
 		case timesPath:
 			h.postTimes(w, r)
+		case movePath:
+			h.postMove(w, r)
+		case lengthPath:
+			h.postLength(w, r)
 		case cancelCallPath:
 			h.postCancelCall(w, r)
 		default:

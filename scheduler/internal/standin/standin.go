@@ -286,8 +286,8 @@ func serve(f folder, r *http.Request, target string, body []byte) answer {
 				return f.patch(id, to)
 			}
 		case r.Method == http.MethodPatch && telling("none"):
-			if to, ok := restoring(body); ok {
-				return f.restore(id, to)
+			if to, ok := putting(body); ok {
+				return f.put(id, to)
 			}
 		}
 		return unknown

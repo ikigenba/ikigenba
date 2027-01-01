@@ -68,7 +68,7 @@ func TestInsertPutsTheEventOnTheCalendar(t *testing.T) {
 	}
 	r := newRig(t)
 	r.google.events = map[string]map[string]any{eventID: {"id": eventID, "status": "cancelled"}}
-	if _, err := r.restore(); err != nil {
+	if _, err := r.insert(); err != nil {
 		t.Error(err)
 	}
 	if changes := requireQuiet(t, r); changes[http.MethodPatch] == 0 {
@@ -131,13 +131,11 @@ func TestInsertKeepsALinkThatIsThere(t *testing.T) {
 			members["id"], members["status"], members["summary"], members["location"] = eventID, "confirmed", "the owner's", "a place"
 			r.google.events = map[string]map[string]any{eventID: members}
 			before := r.google.event()
-			for _, insert := range []func() (string, error){r.insert, r.restore} {
-				if link, err := insert(); link != meetURL || err != nil {
-					t.Errorf("gave %q, %v", link, err)
-				}
-				if after := r.google.event(); !reflect.DeepEqual(after, before) {
-					t.Errorf("made %v of %v", after, before)
-				}
+			if link, err := r.insert(); link != meetURL || err != nil {
+				t.Errorf("gave %q, %v", link, err)
+			}
+			if after := r.google.event(); !reflect.DeepEqual(after, before) {
+				t.Errorf("made %v of %v", after, before)
 			}
 		})
 	}
@@ -170,57 +168,24 @@ func TestInsertAsksForAMissingLink(t *testing.T) {
 	}
 }
 
-func TestInsertOfADeletedEvent(t *testing.T) {
-	// R-SJIB-7K8F
-	for name, before := range map[string][]reply{
-		"there already": {answer(409, `{}`)},
-		"waiting":       {answer(200, `{"conferenceData":{"createRequest":{"status":{"statusCode":"pending"}}}}`)},
-		"asking again":  {answer(409, `{}`), answer(200, `{}`)},
-	} {
-		for what, given := range deleted() {
-			// The answer to a patch that brings the event back.
-			back := answer(200, `{"status":"confirmed","hangoutLink":"`+meetURL+`"}`)
-			t.Run(name+" "+what, func(t *testing.T) {
-				link, err := newRig(t, append(slices.Clone(before), given, back)...).insert()
-				requireKind(t, err, google.ErrGone)
-				if link != "" {
-					t.Errorf("gave %q", link)
-				}
-			})
-			t.Run(name+" "+what+", brought back", func(t *testing.T) {
-				if link, err := newRig(t, append(slices.Clone(before), given, back)...).restore(); link != meetURL || err != nil {
-					t.Errorf("gave %q, %v", link, err)
-				}
-			})
-			t.Run(name+" "+what+", not brought back", func(t *testing.T) {
-				link, err := newRig(t, append(slices.Clone(before), given, answer(404, `{}`))...).restore()
-				requireKind(t, err, google.ErrGone)
-				if link != "" {
-					t.Errorf("gave %q", link)
-				}
-			})
-		}
-	}
-}
-
-// requireCall checks that the calendar holds the call as given, and not as
+// requireCall checks that the calendar holds the call as want says, and not as
 // deleted.
-func requireCall(t *testing.T, r *rig) {
+func requireCall(t *testing.T, r *rig, want google.Event) {
 	t.Helper()
 	event := r.google.event()
-	if event["status"] != "confirmed" || event["summary"] != call.Summary || event["description"] != call.Description {
+	if event["status"] != "confirmed" || event["summary"] != want.Summary || event["description"] != want.Description {
 		t.Errorf("the calendar holds %v", event)
 	}
-	for name, want := range map[string]time.Time{"start": call.Start, "end": call.End} {
+	for name, at := range map[string]time.Time{"start": want.Start, "end": want.End} {
 		text, _ := dig(event[name], "dateTime").(string)
-		if got, err := time.Parse(time.RFC3339, text); err != nil || !got.Equal(want) || dig(event[name], "date") != nil {
-			t.Errorf("%s is %v, want %v", name, event[name], want)
+		if got, err := time.Parse(time.RFC3339, text); err != nil || !got.Equal(at) || dig(event[name], "date") != nil {
+			t.Errorf("%s is %v, want %v", name, event[name], at)
 		}
 	}
 }
 
 func TestInsertBringsADeletedEventBack(t *testing.T) {
-	// R-SLY3-Z3PT
+	// R-LZDB-R80A
 	timed := map[string]any{"dateTime": "2027-01-06T15:00:00Z"}
 	for name, at := range map[string]map[string]any{"moved": timed, "all-day": {"date": "2027-01-06"}} {
 		for _, link := range []any{meetURL, nil} {
@@ -232,10 +197,10 @@ func TestInsertBringsADeletedEventBack(t *testing.T) {
 				if link != nil {
 					r.google.events[eventID]["hangoutLink"] = link
 				}
-				if _, err := r.restore(); err != nil {
+				if _, err := r.insert(); err != nil {
 					t.Fatal(err)
 				}
-				requireCall(t, r)
+				requireCall(t, r, call)
 			})
 		}
 	}
@@ -248,15 +213,62 @@ func TestInsertBringsADeletedEventBack(t *testing.T) {
 				r.google.meet = ""
 			}
 		}
-		if _, err := r.restore(); err != nil {
+		if _, err := r.insert(); err != nil {
 			t.Fatal(err)
 		}
-		requireCall(t, r)
+		requireCall(t, r, call)
+	})
+	t.Run("deleted before it asks again", func(t *testing.T) {
+		r := newRig(t, answer(409, `{}`), answer(200, `{"status":"confirmed"}`), answer(200, `{"status":"cancelled"}`))
+		r.google.events = map[string]map[string]any{eventID: {"id": eventID, "status": "cancelled", "hangoutLink": meetURL}}
+		if link, err := r.insert(); link != meetURL || err != nil {
+			t.Errorf("gave %q, %v", link, err)
+		}
+		requireCall(t, r, call)
 	})
 }
 
+func TestPut(t *testing.T) {
+	// R-M0L8-4ZQZ
+	longer := call
+	longer.End = call.End.Add(30 * time.Minute)
+	timed := map[string]any{"dateTime": "2027-01-06T15:00:00Z"}
+	for name, at := range map[string]map[string]any{"moved": timed, "all-day": {"date": "2027-01-06"}} {
+		for _, status := range []string{"confirmed", "cancelled"} {
+			t.Run(name+" "+status, func(t *testing.T) {
+				r := newRig(t)
+				r.google.events = map[string]map[string]any{eventID: {
+					"id": eventID, "status": status, "summary": "the owner's", "description": "the owner's", "start": at, "end": at, "hangoutLink": meetURL,
+				}}
+				// Once more changes nothing.
+				for range 2 {
+					if err := r.client.Put(t.Context(), longer); err != nil {
+						t.Fatal(err)
+					}
+					requireCall(t, r, longer)
+					if link := r.google.event()["hangoutLink"]; link != meetURL {
+						t.Errorf("the event has the link %v", link)
+					}
+				}
+				if changes := requireQuiet(t, r); len(changes) == 0 {
+					t.Error("asked for no change")
+				}
+			})
+		}
+	}
+	for _, status := range []int{404, 410} {
+		r := newRig(t, answer(status, `{}`))
+		if err := r.client.Put(t.Context(), call); err == nil {
+			t.Errorf("status %d is no error", status)
+		}
+		if event := r.google.event(); event != nil {
+			t.Errorf("status %d: added %v", status, event)
+		}
+	}
+}
+
 func TestInsertKeepsTheLinkOfAnEventItBringsBack(t *testing.T) {
-	// R-W8D5-7WRY
+	// R-LZDB-R80A
 	r := newRig(t)
 	had, err := r.insert()
 	if err != nil {
@@ -266,7 +278,7 @@ func TestInsertKeepsTheLinkOfAnEventItBringsBack(t *testing.T) {
 		if err := r.client.Delete(t.Context(), eventID, false); err != nil {
 			t.Fatal(err)
 		}
-		if link, err := r.restore(); link != had || err != nil {
+		if link, err := r.insert(); link != had || err != nil {
 			t.Errorf("gave %q, %v, want %q", link, err, had)
 		}
 		if link := r.google.event()["hangoutLink"]; link != had {
@@ -279,7 +291,7 @@ func TestInsertKeepsTheLinkOfAnEventItBringsBack(t *testing.T) {
 	} {
 		// The answer that it is back does not show the link.
 		r := newRig(t, answer(409, `{}`), answer(200, `{"status":"cancelled",`+link+`}`), answer(200, `{"status":"confirmed"}`))
-		if link, err := r.restore(); link != meetURL || err != nil {
+		if link, err := r.insert(); link != meetURL || err != nil {
 			t.Errorf("%s: gave %q, %v", name, link, err)
 		}
 	}
@@ -305,7 +317,7 @@ func (f *fakeGoogle) asked(t *testing.T) []any {
 }
 
 func TestInsertAsksAnewForAnEventItBringsBack(t *testing.T) {
-	// R-W8D5-7WRY
+	// R-LZDB-R80A
 	for _, meet := range []string{"none", "failure", "pending"} {
 		// Whether the event still shows which request was the last.
 		for _, shows := range []bool{true, false} {
@@ -329,7 +341,7 @@ func TestInsertAsksAnewForAnEventItBringsBack(t *testing.T) {
 						r.clock.add(time.Minute)
 					}
 					r.google.meet = next
-					link, err := r.restore()
+					link, err := r.insert()
 					if next != "" {
 						requireKind(t, err, google.ErrNoLink)
 					} else if want := r.google.event()["hangoutLink"]; err != nil || link == "" || link != want {
@@ -347,7 +359,7 @@ func TestInsertAsksAnewForAnEventItBringsBack(t *testing.T) {
 }
 
 func TestInsertGoesOnFromTheLinkItAsksAnew(t *testing.T) {
-	// R-W8D5-7WRY, R-ZRCO-RUPB
+	// R-LZDB-R80A, R-ZRCO-RUPB
 	for meet, requests := range map[string]int{"pending": 1, "failure": 2} {
 		t.Run(meet, func(t *testing.T) {
 			r := newRig(t)
@@ -363,7 +375,7 @@ func TestInsertGoesOnFromTheLinkItAsksAnew(t *testing.T) {
 					r.google.meet = ""
 				}
 			}
-			link, err := r.restore()
+			link, err := r.insert()
 			if want := r.google.event()["hangoutLink"]; err != nil || link == "" || link != want {
 				t.Errorf("gave %q, %v, want %v", link, err, want)
 			}
@@ -396,7 +408,7 @@ func TestInsertWithoutALink(t *testing.T) {
 				begin := func() { begun = append(begun, r.clock.Now().Sub(called)) }
 				r.clock.before = begin
 				r.google.before = func() { begin(); r.clock.add(took) }
-				_, err := r.restore()
+				_, err := r.insert()
 				requireKind(t, err, google.ErrNoLink)
 				if len(begun) < first {
 					t.Fatalf("began at %v", begun)
@@ -409,4 +421,14 @@ func TestInsertWithoutALink(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestInsertOfAnEventDeletedAgainAndAgain(t *testing.T) {
+	// R-ZSKL-5MG0
+	r := newRig(t, answer(409, `{}`))
+	for range 50 {
+		r.google.replies = append(r.google.replies, answer(200, `{"status":"cancelled"}`))
+	}
+	_, err := r.insert()
+	requireKind(t, err, google.ErrNoLink)
 }

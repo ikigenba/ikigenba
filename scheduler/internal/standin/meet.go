@@ -227,9 +227,9 @@ func (f folder) patch(id string, to change) answer {
 	return shown(id, event)
 }
 
-// restoring returns the members body gives an event, if it is the scheduler's
-// patch that brings a deleted one back.
-func restoring(body []byte) (map[string]json.RawMessage, bool) {
+// putting returns the members body gives an event, if it is the scheduler's
+// patch that has the event stand as the call is, deleted or not.
+func putting(body []byte) (map[string]json.RawMessage, bool) {
 	sent := members(body)
 	for _, name := range []string{"summary", "description"} {
 		var words *string
@@ -247,9 +247,9 @@ func restoring(body []byte) (map[string]json.RawMessage, bool) {
 	return sent, len(sent) == 5 && string(sent["status"]) == statusConfirmed
 }
 
-// restore gives the event those members and leaves its others, the link among
-// them, as they are.
-func (f folder) restore(id string, to map[string]json.RawMessage) answer {
+// put gives the event those members and leaves its others, the link among them,
+// as they are.
+func (f folder) put(id string, to map[string]json.RawMessage) answer {
 	path, event, err := f.find(id)
 	if err != nil {
 		return refusal(err)
