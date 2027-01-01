@@ -704,7 +704,6 @@ func TestEmailsAtTheSameTime(t *testing.T) {
 }
 
 func TestTheMarkOfACallNotSent(t *testing.T) {
-	// R-E0H4-WQLT
 	t.Parallel()
 	// waiting has an email of each kind about a call be the only one that waits.
 	// The scheduled email is one its confirmation tried.

@@ -136,7 +136,6 @@ func week(weekdays, dates []string, s map[string][]visitor.Slot) visitor.Week {
 	return w
 }
 
-// R-HOHM-EXIX
 func TestWeeks(t *testing.T) {
 	hour := func(start time.Time, state string) calls.Hour {
 		return calls.Hour{Start: start, State: state, Opened: true}

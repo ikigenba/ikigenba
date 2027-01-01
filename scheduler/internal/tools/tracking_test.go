@@ -145,7 +145,7 @@ func TestTrackingAnswers(t *testing.T) {
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: bare.ID}).Tracking, nil)
 }
 
-// R-AOVU-VXWE R-NZAS-UYLV
+// R-NZAS-UYLV
 func TestCampaignsGivesNoAnswerInTime(t *testing.T) {
 	r, c := newTracked(t)
 	booking := r.schedule(t, at(7, 9), "sven", byLetter)

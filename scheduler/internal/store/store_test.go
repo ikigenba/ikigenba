@@ -124,7 +124,6 @@ func ok(t *testing.T, err error) {
 	}
 }
 
-// R-R8IA-MLUR
 func TestConstants(t *testing.T) {
 	const (
 		held, scheduled, cancelled, expired string        = store.Held, store.Scheduled, store.Cancelled, store.Expired

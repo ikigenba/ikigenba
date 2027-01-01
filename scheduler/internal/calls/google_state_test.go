@@ -73,7 +73,6 @@ func (w *world) saying(op string, v verdict) {
 }
 
 func TestTheLastContactWithCalendar(t *testing.T) {
-	// R-BEIG-S2CA
 	t.Parallel()
 	check := func(w *world, when string, want contact) {
 		w.t.Helper()
@@ -109,7 +108,6 @@ func TestTheLastContactWithCalendar(t *testing.T) {
 }
 
 func TestTheLastContactWithGmail(t *testing.T) {
-	// R-BEIG-S2CA
 	t.Parallel()
 	// Each has one more email tried, the nth of its world.
 	ways := map[string]func(w *world, n int){

@@ -367,7 +367,6 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	}
 }
 
-// R-511O-2R4E
 func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r := newRig(t)
 	r.start(t)

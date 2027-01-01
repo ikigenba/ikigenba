@@ -368,7 +368,6 @@ func (w *world) byID(b store.Booking) (store.Booking, error) {
 }
 
 func TestTheReminder(t *testing.T) {
-	// R-BWSY-IMGP
 	t.Parallel()
 	day := 24 * time.Hour
 	type reminder struct {
