@@ -428,7 +428,9 @@ func TestRunRecordsHowGoogleStands(t *testing.T) {
 // R-529K-GIV3
 func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 	for step, c := range map[string]struct {
-		// What the run finds to do, and what the store refuses it.
+		// What the run finds to do, and what the store refuses it. Nothing else may
+		// prompt the engine meanwhile, as the end of a removal or of an email does,
+		// or it fails the step again before its alarm.
 		cancelled, emailed bool
 		refuse             string
 		repeats            bool // is tried again by itself
@@ -436,7 +438,7 @@ func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 		"counts":   {false, false, "DELETE ON counted", false},
 		"removal":  {true, false, "UPDATE OF event ON bookings", true},
 		"trigger":  {false, false, "UPDATE OF reminded ON bookings", true},
-		"mail":     {true, true, "UPDATE ON mails", true},
+		"mail":     {false, true, "UPDATE ON mails", true},
 		"tracking": {false, false, "UPDATE OF told_start ON bookings", false},
 	} {
 		t.Run(step, func(t *testing.T) {
@@ -491,13 +493,15 @@ func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 	}
 }
 
-// R-529K-GIV3
+// R-529K-GIV3 R-4ZTR-OZDP
 func TestRunRecordsThatTheStoreFailsAtItsStop(t *testing.T) {
 	r := newRig(t)
+	var b store.Booking
 	// The one waiting email goes out, and the store cannot be told of it.
 	r.records(t, func(ctx context.Context, s *store.Store) error {
 		_, opened := s.Open(ctx, []time.Time{callStart})
-		_, held := s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
+		var held error
+		b, held = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
 		return errors.Join(opened, held)
 	})
 	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
@@ -510,6 +514,8 @@ func TestRunRecordsThatTheStoreFailsAtItsStop(t *testing.T) {
 	r.bell.wait(t, "the failure", func() bool { return len(r.sink.named(trail.WorkFailed)) == 1 })
 	once := recorded{trail.WorkFailed, telemetry.Attrs{"step": "mail"}}
 	r.assertRecorded(t, []recorded{once, once}, trail.WorkFailed) // the second as it stops
+	sent := recorded{trail.MailFinished, telemetry.Attrs{"booking": b.ID, "kind": store.MailConfirm, "result": "sent", "attempts": int64(1)}}
+	r.assertRecorded(t, []recorded{sent}, trail.MailFinished)
 }
 
 // seeded are the visitor's bookings when a run starts, all but held made a week

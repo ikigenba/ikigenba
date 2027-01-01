@@ -369,6 +369,30 @@ func TestAChangeThatIsRefused(t *testing.T) {
 		}
 	})
 
+	// Another call is on its way to the hour, which Google has yet to answer.
+	eachIn(t, map[string]string{"as the calendar is read for another": opList, "as another's event changes": opPatch}, func(t *testing.T, op string) {
+		w, b := aCall(t)
+		late := w.called(hourAfter(1), "eve@example.com")
+		event := w.google.shown(late.ID)
+		gate := w.google.first(t, op, verdict{})
+		to := moveTo(hourAfter(5))
+		one := begin(func(ctx context.Context) (store.Booking, error) { return to(ctx, w.engine, b.ID) })
+		gate.wait(t)
+		two := begin(func(ctx context.Context) (store.Booking, error) { return to(ctx, w.engine, late.ID) })
+		synctest.Wait()
+		gate.release()
+		moved, err := one.wait(t)
+		w.must(err)
+		_, err = two.wait(t)
+		wantErr(t, err, store.ErrTaken)
+		synctest.Wait()
+		wantEqual(t, "the first call's start", moved.Start.Equal(hourAfter(5)), true)
+		w.wantEvent(moved)
+		wantEqual(t, "the second call", w.booking(late.ID), late)
+		wantEqual(t, "its event", w.google.shown(late.ID), event)
+		wantEqual(t, "its emails with a new time", w.sentTimes(late.ID, store.MailMoved), 0)
+	})
+
 	t.Run("of no booking", func(t *testing.T) {
 		t.Parallel()
 		bubble(t, func(t *testing.T) {

@@ -155,6 +155,28 @@ func TestTheEventOfABookingThatEnded(t *testing.T) {
 		})
 	})
 
+	t.Run("a hold whose second Confirm puts back what the first took off", func(t *testing.T) {
+		t.Parallel()
+		bubble(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.start()
+			b := w.waiting()
+			gate := w.google.first(t, opSend, verdict{status: 400})
+			first := w.pressing(b)
+			gate.wait(t)
+			second := w.pressing(b)
+			w.google.on(opPatch, func(context.Context, request) verdict { return verdict{lost: true} })
+			gate.release()
+			wantErr(t, receive(t, first, "the first Confirm").err, calls.ErrUnavailable)
+			wantErr(t, receive(t, second, "the second Confirm").err, calls.ErrUnavailable)
+			w.google.on(opPatch, nil)
+			wantEqual(t, "removals", len(w.google.log(opDelete)), 1)
+			wantEqual(t, "calendar while it stands", w.google.ids(), []string{b.ID})
+			w.clock.set(b.HoldEnds)
+			wantEqual(t, "calendar", w.google.ids(), []string{})
+		})
+	})
+
 	for how, end := range endings {
 		answers := map[string]verdict{how + " while Google fails": {status: 503}}
 		if how == "a call the owner cancels" { // one ending shows that every failure counts alike
@@ -295,6 +317,7 @@ func TestACancellationStandsAtOnce(t *testing.T) {
 						gate.wait(t)
 						cancel(w, b)
 						wantEqual(t, "state at once", w.booking(b.ID).State, store.Cancelled)
+						synctest.Wait() // whatever the cancellation sets off comes before Google's answer
 						gate.release()
 						if _, err := changing.wait(t); err == nil {
 							t.Error("the change of a cancelled call came about")

@@ -190,6 +190,10 @@ func TestHours(t *testing.T) {
 			w.must(err)
 			wantEqual(t, "hours from "+from.String(), shown(hours), rest)
 		}
+
+		wantEqual(t, "an open hour before it begins", w.state(hour(1)), calls.Soon)
+		w.clock.set(hour(1))
+		wantEqual(t, "an open hour as it begins", w.state(hour(1)), "")
 	})
 }
 

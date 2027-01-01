@@ -221,10 +221,10 @@ func (s *Store) MailDone(ctx context.Context, m Mail, r Result) (gaveUp bool, er
 
 // giveUp removes those of the emails where picks that are not to be tried again,
 // and says whether there were any: one that two tries may have sent, and one
-// whose next try would come too long after it was handed over. That is judged
-// only once it was tried.
+// whose next try would come too long after it was handed over, which an untried
+// one, due as it is handed over, never is.
 func giveUp(ctx context.Context, tx *sql.Tx, where string, arg any) (bool, error) {
-	where = " WHERE (unknown >= ? OR attempts > 0 AND due > handed + ?) AND " + where
+	where = " WHERE (unknown >= ? OR due > handed + ?) AND " + where
 	args := []any{maxUnknown, SendFor.Milliseconds(), arg}
 	// Marked first for the trigger MailDone tells of.
 	if err := exec(ctx, tx, "UPDATE mails SET refused = 1"+where, args...); err != nil {

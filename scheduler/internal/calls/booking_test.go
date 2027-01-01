@@ -245,14 +245,22 @@ func TestEmailsOfACancellation(t *testing.T) {
 		w.wantSent(0, want...)
 	})
 
-	eachIn(t, map[string]verdict{
-		"a hold, while Gmail takes its scheduled email": {}, "a hold, while Gmail refuses it": {status: 400}, "a hold, while Gmail gives no answer to it": {status: 503},
-	}, func(t *testing.T, answer verdict) {
+	type confirmation struct {
+		op     string // what Google is asked as the hold is given up
+		answer verdict
+		sent   bool
+	}
+	eachIn(t, map[string]confirmation{
+		"a hold, while its event is inserted":           {opInsert, verdict{}, false},
+		"a hold, while Gmail takes its scheduled email": {opSend, verdict{}, true},
+		"a hold, while Gmail refuses it":                {opSend, verdict{status: 400}, false},
+		"a hold, while Gmail gives no answer to it":     {opSend, verdict{status: 503}, false},
+	}, func(t *testing.T, c confirmation) {
 		w := newWorld(t)
 		b := w.held(thursday, "dana@example.com")
 		w.drain()
 		w.start()
-		gate := w.google.first(t, opSend, answer)
+		gate := w.google.first(t, c.op, c.answer)
 		confirmed := make(chan struct{})
 		go func() { defer close(confirmed); _, _ = w.engine.Confirm(context.Background(), b.Link) }()
 		gate.wait(t)
@@ -261,7 +269,7 @@ func TestEmailsOfACancellation(t *testing.T) {
 		receive(t, confirmed, "Confirm")
 		b.MeetURL = w.google.link(b.ID)
 		var want []string
-		if answer == (verdict{}) {
+		if c.sent {
 			want = []string{w.built(store.MailScheduled, b)}
 		}
 		w.clock.advance(time.Hour) // when an email that failed is due again
