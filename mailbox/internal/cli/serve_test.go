@@ -645,7 +645,7 @@ func TestHeader(t *testing.T) {
 	// One header follows another until the connection is closed.
 	_, err = io.WriteString(c, "GET /headless HTTP/1.1\r\nHost: mailbox.example.test\r\nX-User-Id: ann\r\n")
 	for err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		if time.Since(began) > 5*header/2 {
+		if time.Since(began) > 2*header {
 			t.Fatalf("the connection is open after %v", time.Since(began))
 		}
 		if _, err = io.WriteString(c, "X-More: x\r\n"); err != nil {
