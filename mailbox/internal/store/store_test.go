@@ -240,10 +240,13 @@ func TestMethods(t *testing.T) {
 	eq(t, more, false)
 	eq(t, spelled(addresses), []string{"builder@ld02", "reviewer@ld01"})
 
-	// An empty name is the last one, of that host and session id alone.
+	// An empty name is the last one, of that user, host and session id alone.
+	abe := store.Session{User: "abe", Host: "ld01", ID: "s1", Process: "p2"}
+	eq(t, f.register(abe, "editor"), "editor@ld01")
 	resumed := on("ld01", "s1", "p2")
 	eq(t, f.register(resumed, "planner"), "planner@ld01")
 	eq(t, f.register(s, ""), "planner@ld01")
+	eq(t, f.register(abe, ""), "editor@ld01")
 	ok(t, api.end(ctx, s))
 	eq(t, f.register(resumed, ""), "planner@ld01")
 	eq(t, f.register(on("ld01", "s2", "p2"), "planner"), "planner@ld01")
@@ -370,7 +373,7 @@ func TestErrors(t *testing.T) {
 	})
 }
 
-// R-9715-NE44
+// R-9715-NE44, R-NFAQ-LFS7
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	want := []string{"Ab@ld01", "a-b@ld01", "a.b@LD01", "a.b@ld01", "a.b@ld02", "a_b@ld01", "ab@ld01", "ab@ld010", "abc@ld01", "axb@ld02"}
@@ -469,6 +472,9 @@ func TestList(t *testing.T) {
 	eq(t, more, false)
 	got, _ = list(store.Filter{State: store.Silent, Host: "ld01", Name: "a*"}, store.Address{}, 20)
 	eq(t, got, []string{"a.b@ld01", "a_b@ld01", "ab@ld01"})
+	// The one with the open wait is not among them, old as its record is.
+	got, _ = list(store.Filter{State: store.Silent, Name: "a*"}, store.Address{}, 20)
+	eq(t, got, []string{"a.b@LD01", "a.b@ld01", "a_b@ld01", "ab@ld01", "ab@ld010", "axb@ld02"})
 }
 
 // The largest page is whole.
