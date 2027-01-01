@@ -116,7 +116,7 @@ Stopping lets every held wait go at once, as a hold that ran out, so a release n
 - **A refusal is one plain line**, as artifacts answers programs, and the status says which it is. An ambiguous send alone carries more, since the client needs the addresses.
 - **The refusal of a bad `page` is appkit's shared sentence**, which speaks of a tool although mailbox has none. One word is not worth a release of appkit.
 - **The wait is not paged**, as the suite's Listing would have it. An agent gets everything that is there in one turn, and reading it in batches keeps memory bounded.
-- **The hold is long**, so that an idle agent asks rarely. It is under nginx's limit for this service and under the time that makes a session silent.
+- **The hold is long**, so that an idle agent asks rarely. It is under nginx's limit for this service. The time that makes a session silent may be shorter, since an open wait counts as contact.
 - **Taken over and holding none are told apart**, because the one should stop and the other register.
 - **An end is never refused.** Whoever sends it can do nothing about the answer.
 - **A message may be seen twice and is never lost.** A client that fails between delivering and confirming is handed the same messages again.

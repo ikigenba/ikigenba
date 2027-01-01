@@ -21,14 +21,16 @@ Which package imports which is guidance, not contract. The module depends on app
 
 ## Settings
 
-Four settings are read once at start from the environment. Each has a default in the code and is at it when unset or empty:
+Six settings are read once at start from the environment. Each has a default in the code and is at it when unset or empty. Every duration mailbox measures is one of them, in whole seconds from 1, so that it can be checked at a low value:
 
 - `DRAIN_SECONDS`, 5: how long a stop lets requests finish, as in every app. Open waits don't use it, because a stop lets them go at once. It ends at 3600.
 - `MAILBOX_HOLD_SECONDS`, 1800: the longest a wait is held. It ends at 3500, under the 3600 seconds nginx gives an answer.
-- `MAILBOX_SILENT_SECONDS`, 3600: how long nothing is heard from a session before it counts as silent. It starts at 3600, above the longest hold, and ends at a year.
+- `MAILBOX_SILENT_SECONDS`, 3600: how long nothing is heard from a session before it counts as silent. It ends at a year.
+- `MAILBOX_HEADER_SECONDS`, 10: how long a client has to send a request's line and headers. It ends at 3600.
+- `MAILBOX_LAST_EVENTS_SECONDS`, 1: the least time the last events get to be delivered at a stop, even when the requests have used up the drain. It ends at 3600.
 - `MAILBOX_MAX_WAITS`, 200: how many waits may be held at once. Each takes two of nginx's connections, which every app on the host shares, and Debian's default is 768 for each worker. It ends at 10000.
 
-A value outside its range stops the start, with a diagnostic that names the variable and the value, before anything is created. The manifest lists none of the four, because they are meant to stay at their defaults; changing one is a line in `[env]` and a release. The longest text a message may have is a constant and not a setting, because clients rely on it (`D04-http`).
+A value outside its range stops the start, with a diagnostic that names the variable and the value, before anything is created. The manifest lists none of the six, because they are meant to stay at their defaults; changing one is a line in `[env]` and a release. The longest text a message may have is a constant and not a setting, because clients rely on it (`D04-http`).
 
 ## The run seam
 
@@ -73,14 +75,14 @@ Threads, groups, broadcast, attachments, priorities, receipts, a way to send wit
 
 ## Bounds
 
-Nothing in this document grows with use. The settings are four numbers, no command has more than two arguments, and the operating system bounds the length of a refused one, which is repeated whole. The report of `db status` has one line for each migration, so it grows with releases and not with messages. What a wait, a send and a list hold at once is in `D04-http`.
+Nothing in this document grows with use. The settings are six numbers, no command has more than two arguments, and the operating system bounds the length of a refused one, which is repeated whole. The report of `db status` has one line for each migration, so it grows with releases and not with messages. What a wait, a send and a list hold at once is in `D04-http`.
 
 ## REQUIREMENTS
 
 - R-I6T4-MHQZ: The module's root package, imported from the path `github.com/ikigenba/ikigenba/mailbox` with the package name `mailbox`, MUST export `func Assets() fs.FS`, `func Etc() fs.FS` and `func Migrations() fs.FS`, each returning, whatever the working directory, a file system whose root directory holds the files of `assets/`, `etc/` and `migrations/` respectively.
-- R-I98X-E18D: The `internal/settings` package MUST export `type Settings struct { DrainSeconds, HoldSeconds, SilentSeconds, MaxWaits int }` and `func Read(lookup func(key string) (string, bool)) (Settings, error)`.
-- R-IAGT-RSZ2: `settings.Read` MUST take `DrainSeconds` from `DRAIN_SECONDS`, `HoldSeconds` from `MAILBOX_HOLD_SECONDS`, `SilentSeconds` from `MAILBOX_SILENT_SECONDS` and `MaxWaits` from `MAILBOX_MAX_WAITS`, a variable that is unset or empty giving 5, 1800, 3600 and 200 respectively.
-- R-X5I1-98UV: `settings.Read` MUST accept a value that is set and not empty only when it is a whole number in decimal digits, from 1 to 3600 for `DRAIN_SECONDS`, 1 to 3500 for `MAILBOX_HOLD_SECONDS`, 3600 to 31536000 for `MAILBOX_SILENT_SECONDS` and 1 to 10000 for `MAILBOX_MAX_WAITS`, and otherwise return an error whose text holds the variable's name and the value.
+- R-3JMB-HCV5: The `internal/settings` package MUST export `type Settings struct { DrainSeconds, HoldSeconds, SilentSeconds, HeaderSeconds, LastEventsSeconds, MaxWaits int }` and `func Read(lookup func(key string) (string, bool)) (Settings, error)`.
+- R-3KU7-V4LU: `settings.Read` MUST take `DrainSeconds` from `DRAIN_SECONDS`, `HoldSeconds` from `MAILBOX_HOLD_SECONDS`, `SilentSeconds` from `MAILBOX_SILENT_SECONDS`, `HeaderSeconds` from `MAILBOX_HEADER_SECONDS`, `LastEventsSeconds` from `MAILBOX_LAST_EVENTS_SECONDS` and `MaxWaits` from `MAILBOX_MAX_WAITS`, a variable that is unset or empty giving 5, 1800, 3600, 10, 1 and 200 respectively.
+- R-3NA0-MO38: `settings.Read` MUST accept a value that is set and not empty only when it is a whole number in decimal digits, from 1 to 3600 for `DRAIN_SECONDS`, 1 to 3500 for `MAILBOX_HOLD_SECONDS`, 1 to 31536000 for `MAILBOX_SILENT_SECONDS`, 1 to 3600 for `MAILBOX_HEADER_SECONDS`, 1 to 3600 for `MAILBOX_LAST_EVENTS_SECONDS` and 1 to 10000 for `MAILBOX_MAX_WAITS`, and otherwise return an error whose text holds the variable's name and the value.
 - R-ICWM-JCGG: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Banner func(u page.User) page.Banner; Sink telemetry.Sink }`, `page` and `telemetry` being appkit's packages, and `func Run(ctx context.Context, p Process) int`.
 - R-IE4I-X475: The `internal/cli` package MUST export the untyped integer constants `ExitSuccess = 0`, `ExitServerFailed = 1` and `ExitUsage = 2`, and the string constant `Usage`, the help text, a non-empty copy constant whose last byte is a newline.
 - R-IFCF-AVXU: With an empty `Dir`, `Run` MUST do as with the process's working directory, and with a nil `Sink` as with the sink `telemetry.NewSocketSink` returns.
