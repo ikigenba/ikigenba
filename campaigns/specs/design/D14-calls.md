@@ -7,7 +7,7 @@ What the scheduler tells campaigns of calls and asks it about codes. campaigns k
 | `POST /calls` | `{"call","code","start","confirmed","cancelled"}` | `{"known":true}` or `{"known":false}` |
 | `POST /tracking` | `{"codes":["…"]}`, 1 to 100 | `{"tracking":[{"code","id","candidate","label"}]}` |
 
-`call` is the scheduler's id for its booking. `start`, when the call is for, and `confirmed` are RFC 3339 texts, and so is `cancelled`, or it is null. The scheduler tells the whole call each time something changes and again until it gets an answer, so a call told twice is held once. `known` false says that the code stands for nothing and never will, and the scheduler asks no more. Any other failure is told by the status, and it tries again.
+`call` is the scheduler's id for its booking. `start`, when the call is for, and `confirmed` are RFC 3339 texts, and so is `cancelled`, or it is null. The caller tells the whole call each time, and may tell it again, so a call told twice is held once. `known` false says that the code stands for nothing and never will, so there is no use in telling it again. Any other failure is told by the status, and may be tried again.
 
 A code matches in any letter case. One that matches nothing isn't added to the unknown codes: it was, when the visitor opened the link.
 
@@ -35,7 +35,7 @@ One body of at most 64 KB, or one delivery, which appkit bounds at 128 KB, and a
 
 - **Not a tool**: appkit's MCP server refuses a caller without a user.
 - **Calls come by the bus.** Inside a service a database transaction, between services an event. This replaces the decision against the bus, made because its emitter doesn't say that an event was lost. A lost event leaves the count slightly off until a later one for the same call puts it right, and that is accepted.
-- **`/calls` stays as it is beside the events.** The scheduler of this release still tells by it and emits no such event; a later one emits them. So campaigns accepts them a release before anyone sends them, and a scheduler that goes back a release is still heard. A later release may drop `/calls`.
+- **`/calls` stays as it is beside the events.** The scheduler tells by the events alone; the release before it told by `/calls`, and campaigns accepted the events a release before anyone sent them. So a scheduler that goes back a release is still heard. A later release may drop `/calls`.
 - **Known limit: an old start can come back for a while.** After the scheduler goes back a release, an event still queued can arrive after a newer telling by `/calls` and put back an older start. Nothing compares times, since neither form says when it was told, and adding that would take a migration for a case this rare and this small: a cancellation is never undone (`D11-tracking-ids`), and the next telling of the call corrects its start.
 - **An unknown code is a 200.** It is an answer, not a failure, and must not look like an older campaigns, whose page handler answers these paths with a redirect.
 
