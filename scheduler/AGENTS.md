@@ -171,8 +171,8 @@ Since a call keeps the tracking link it came from, with a test id of campaigns' 
 
 - A call scheduled from a browser that opened the id's link shows against the id once confirmed, and as cancelled once cancelled, and `list_times` names the id. Passed on 2026-12-30 on release-133, a correction of the details before confirming included.
 - A call scheduled without a code goes as before, and campaigns shows nothing of it. Passed on 2026-12-30 on release-133, when campaigns was told directly.
-- A call the owner moves, and moves back, shows the right start against the id each time. To be tested.
-- Scheduled, moved and cancelled, a call reaches campaigns each time by an event, and a call without a code doesn't pause campaigns' deliveries. To be tested.
+- A call the owner moves, and moves back, shows the right start against the id each time. The move passed on 2027-01-01 on release-143, by `move_call`; moving it back is to be tested.
+- Scheduled, moved and cancelled, a call reaches campaigns each time by an event, and a call without a code doesn't pause campaigns' deliveries. Scheduled, moved and cancelled passed on 2027-01-01 on release-143: each brought one event, without a user or a request id, and campaigns showed the one call with its start, its new start and its cancellation, and was never told directly. A call without a code is to be tested.
 
 Since the visitor gets an email 15 minutes before a call, with a call at an address the owner controls, for a later hour of the same day with the notice lifted, confirmed more than 15 minutes ahead and cancelled before it starts:
 
