@@ -83,7 +83,7 @@ These rules govern the unit tests: everything `go test ./...` runs.
 
 **Pages and the guest route are raw HTTP.** A test drives `/`, `/campaigns/<id>`, `/tools`, `/about`, `/t/<token>`, `/visitor/visit`, `/visitor/unsubscribe`, `/calls`, `/tracking`, the event bus's two paths and any other path as a browser, a visitor or the bus would: raw HTTP requests on the handler it built, served with `httptest` or on a Unix socket, with the identity headers where the route takes them, and never follows a redirect.
 
-**The addresses are the test's own.** The banner's profile and sign-out addresses and a guest's sign-in address are built on the services file's entry `auth`, and the links to candidates' candidate and prospect list pages and to artifacts' artifact pages on its entries `candidates` and `artifacts`, as design names, or, for auth with none, on the request's scheme and host. A test chooses them: it writes a services file into its own temporary directory whose entry names a URL, or none, and hands its path in the config or names it in `IKIGENBA_SERVICES` through the `LookupEnv` it gives `Run`. The link prefix, the default destination and the unsubscribe page are settings, which a test gives `Run` through that `LookupEnv` or hands in with the settings it builds.
+**The addresses are the test's own.** The banner's profile and sign-out addresses and a guest's sign-in address are built on the services file's entry `auth`, and the links to candidates' candidate and prospect list pages and to artifacts' artifact pages on its entries `candidates` and `artifacts`, as design names, or, for auth with none, on the request's scheme and host. A test chooses them: it writes a services file into its own temporary directory whose entry names a URL, or none, and hands its path in the config or names it in `IKIGENBA_SERVICES` through the `LookupEnv` it gives `Run`. The link prefix, the default destination, the unsubscribe page and Google's two addresses are settings, which a test gives `Run` through that `LookupEnv` or hands in with the settings it builds.
 
 **No test runs the page's scripts.** Every page carries appkit's feedback script. The gates have no browser and no JavaScript engine, and adding one is an external dependency no one has approved, so a test asserts what a response body carries and never what a script would do with it.
 
@@ -129,7 +129,7 @@ campaigns ships in the suite release: `devctl build <sha|tag>` builds it with ev
 
 ## In a sandbox
 
-A sandbox's campaigns has a stand-in Google (`D15-email`) and never the real key. Each email it takes is a file under `~/.local/state/ikigenba/sandbox/<name>/apps/campaigns/state/sandbox-google/mails`, `<name>` from `sandbox ls`; the highest number is the newest. `sandbox up` reads its key from the entry `CAMPAIGNS_LOCALHOST_GOOGLE_KEY`, not `CAMPAIGNS_GOOGLE_KEY`. When `up` says that entry is missing, make a throwaway key; the real one never goes there:
+A sandbox's campaigns has a stand-in Google (`D15-email`) and never the real key. The stand-in answers at the two Google addresses that are set (see Google access), which must differ, and nowhere else. Each email it takes is a file under `~/.local/state/ikigenba/sandbox/<name>/apps/campaigns/state/sandbox-google/mails`, `<name>` from `sandbox ls`; the highest number is the newest. `sandbox up` reads its key from the entry `CAMPAIGNS_LOCALHOST_GOOGLE_KEY`, not `CAMPAIGNS_GOOGLE_KEY`. When `up` says that entry is missing, make a throwaway key; the real one never goes there:
 
 ```
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | jq -Rsc '{client_email: "campaigns@stand-in.example.com", private_key_id: "stand-in", private_key: .}' | secret set CAMPAIGNS_LOCALHOST_GOOGLE_KEY
@@ -144,6 +144,15 @@ campaigns sends as `mike@michaelgreenly.dev`, the account `CAMPAIGNS_GOOGLE_ACCO
 - The key, the secret `CAMPAIGNS_GOOGLE_KEY`, in three places and no others: the owner's secret store on his computer, campaigns' entry in Parameter Store, and its env file on the host.
 
 **The key is a strong secret.** Whoever holds it can send mail as anyone in the domain. It is never printed, logged, committed or put in a report, and a sandbox never gets it.
+
+How campaigns asks Google is four settings, each at its default when unset or empty:
+
+- `CAMPAIGNS_GOOGLE_TOKEN_URL`, the address a token is asked from: `https://oauth2.googleapis.com/token`.
+- `CAMPAIGNS_GOOGLE_SEND_URL`, the address an email is handed to: `https://gmail.googleapis.com/gmail/v1/users/me/messages/send`.
+- `CAMPAIGNS_GOOGLE_SCOPE`, the permission asked for: `https://www.googleapis.com/auth/gmail.send`. Google grants only what the delegation above allows.
+- `CAMPAIGNS_GOOGLE_TIMEOUT_SECONDS`, the seconds one request may take: `10`.
+
+The manifest lists none of them, because opsctl and the sandbox write every `[env]` line into the service's environment, and these are meant to stay at their defaults. To set one, add its line to `[env]` through the design (`D02-cli`) and a release.
 
 To put the key on the space: `devctl secrets push us campaigns`, then a deploy, since only a deploy gives the app its new secrets. Without a key campaigns starts and refuses every send; with one that is not whole it refuses to start, naming `CAMPAIGNS_GOOGLE_KEY` and never what it holds.
 
