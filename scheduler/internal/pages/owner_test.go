@@ -424,7 +424,7 @@ func TestOwnerChangesACall(t *testing.T) {
 // R-6ILM-6CLB
 func TestOutcomes(t *testing.T) {
 	first, busy, taken := at(2027, time.January, 4, 9), at(2027, time.January, 4, 11), at(2027, time.January, 4, 13)
-	saturday := at(2027, time.January, 9, 9)
+	saturday, yesterday := at(2027, time.January, 9, 9), at(2026, time.December, 27, 20)
 	to := func(date, hour string) url.Values { return url.Values{"date": {date}, "hour": {hour}} }
 	long := func(minutes string) url.Values { return url.Values{"minutes": {minutes}} }
 	for name, c := range map[string]struct {
@@ -438,6 +438,7 @@ func TestOutcomes(t *testing.T) {
 		start   time.Time // that the outcome tells, the call's own when zero
 		minutes int       // the same
 		hidden  bool      // whether no cell is the call's then
+		week    string    // the first that has one, that of the first hour when empty
 	}{
 		"moved":                     {action: "move", form: to("2027-01-05", "10"), result: "done"},
 		"moved out of sight":        {action: "move", form: to("2027-01-09", "10"), result: "done", hidden: true},
@@ -450,6 +451,12 @@ func TestOutcomes(t *testing.T) {
 		"longer past the last week": {on: at(2027, time.January, 25, 9), action: "length", form: long("90"), result: "done", hidden: true},
 		"longer into the hours":     {on: at(2027, time.January, 5, 8), action: "length", form: long("90"), result: "done"},
 		"longer into the next day":  {on: at(2027, time.January, 5, 20), action: "length", form: long("1440"), result: "done"},
+		"longer from a hidden day":  {on: at(2027, time.January, 10, 20), action: "length", form: long("1440"), result: "done", week: "2027-01-11"},
+		"longer into a hidden day":  {on: at(2027, time.January, 8, 20), action: "length", form: long("1440"), result: "done", hidden: true},
+		"longer from a shown hour":  {on: at(2027, time.January, 8, 12), action: "length", form: long("1440"), result: "done"},
+		"longer until the morning":  {on: at(2027, time.January, 5, 20), action: "length", form: long("780"), result: "done", hidden: true},
+		"longer out of the weeks":   {on: at(2027, time.January, 24, 20), action: "length", form: long("1440"), result: "done", hidden: true},
+		"longer since yesterday":    {on: yesterday, before: func(f *fixture, id string) { f.change(f.booking(id), yesterday, 1440) }, action: "length", form: long("90"), result: "begun", week: "2026-12-28"},
 		"longer up to the hours":    {on: at(2027, time.January, 5, 7), action: "length", form: long("120"), result: "done", hidden: true},
 		"moved onto an appointment": {action: "move", form: to("2027-01-04", "11"), result: "busy", start: busy},
 		"moved from out of sight":   {on: saturday, action: "move", form: to("2027-01-04", "11"), result: "busy", start: busy, hidden: true},
@@ -503,7 +510,7 @@ func TestOutcomes(t *testing.T) {
 				s.bookings = append(s.bookings, call)
 			}
 			if !c.hidden {
-				s.week = "2027-01-04"
+				s.week = cmp.Or(c.week, "2027-01-04")
 			}
 			if !call.Start.Equal(first) || c.hidden {
 				s.open = []time.Time{first}
