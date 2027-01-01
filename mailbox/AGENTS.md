@@ -2,7 +2,7 @@
 
 An app of the Ikigenba platform: a mailbox for each named agent or person, served at `mailbox.<host>`. One Go binary serves on the listening socket it is passed as descriptor 3 (`/run/ikigenba/mailbox.sock` on a host), behind the host's nginx. A session registers a name on a host, sends texts to other names, and waits for its own messages in one held request that is answered the moment a message arrives. A message is handed over until the session confirms it, which it does by waiting again with the last number it saw. Names belong to the signed-in user: a user sees, sends to and waits on only their own. The name a message comes from is what its sender registered, not proof of who sent it.
 
-**It has no MCP tools.** Every other service that agents use offers them tools through the gateway; mailbox is reached over plain HTTP alone, under `/api/`, by a client program on each machine, because MCP gave no way to wake an idle agent on every client without losing something. nginx checks `/api/` with auth and answers a caller without a credential 401, never a redirect to sign in; the client sends a personal access token from auth. `README.md` describes the HTTP interface for whoever writes a client, and is meant to be enough on its own.
+**It has no MCP tools.** Every other service that agents use offers them tools through the gateway; mailbox is reached over plain HTTP alone, under `/api/`, by a client program on each machine, because MCP gave no way to wake an idle agent on every client without losing something. nginx checks `/api/` with auth and answers a caller without a credential 401 and one whose token auth refuses 403, never a redirect to sign in; the client sends a personal access token from auth. `README.md` describes the HTTP interface for whoever writes a client, and is meant to be enough on its own.
 
 mailbox calls no sibling but telemetry, which its trail goes to, and outside the suite it reaches nothing. It neither emits nor accepts an event on the bus. It keeps its sessions and messages in its own SQLite database, `state/mailbox.db` resolved against the working directory and opened through appkit's `db` package; it is the only writer of it. Its manifest sets `guests = false`, so nginx lets no request without a credential through. Its pages are the three the suite asks of a service: a landing page at `/` that says what it is for, an about screen at `/about` and a not-found page. They show no mailbox and no message, carry no form of their own and change nothing. On a host it runs as `bin/mailbox` of its release with `/var/opt/ikigenba/mailbox` as its working directory and its environment from `/etc/opt/ikigenba/mailbox/env`; a developer runs the same binary from the checkout. The module path is `github.com/ikigenba/ikigenba/mailbox`. It requires appkit (`github.com/ikigenba/ikigenba/appkit`) and uses appkit's packages `page` (the banner and footer, and the shared static files under `/_appkit/`), `identity` (the caller nginx authenticated, required on every route), `telemetry` (the event contract, the request middleware and the writer mailbox's events go through), `db` (the database's handle and its migrations), `paging` (the listing tokens), `services` (the services file) and `version` (the identity `main` reads). It requires no other module. The contract is the documents in `specs/design/`. This file restates none of it. mailbox is an app, so it has no stories: its intent is the brief that delivered it, or what was agreed in conversation, together with its templates under `assets/`, and the design is the record.
 
@@ -20,7 +20,7 @@ mailbox holds no copy of the stylesheet, fonts, or licences; appkit's `page` pac
 
 - Go 1.26 (`go version` must report 1.26+)
 - a C compiler `cgo` can use (`gcc`, say): `go test -race` needs it, and without one gate 4 fails with `go: -race requires cgo`. The release build itself is cgo-free, which gate 3 proves.
-- the modules `go.mod` requires, in the Go module cache; `go.sum` is committed, and the gates themselves run offline. `go.mod` starts with no requirement; the build run sets the one below and its `go.sum` lines, and moves to another release only when this file names one:
+- the modules `go.mod` requires, in the Go module cache; `go.sum` is committed, and the gates themselves run offline. The build run makes `go.mod` with `go mod init github.com/ikigenba/ikigenba/mailbox`, sets the one requirement below and its `go.sum` lines, and moves to another release only when this file names one:
   - appkit `v0.33.0`, set with `go get github.com/ikigenba/ikigenba/appkit@v0.33.0`: a release that exports the `db`, `paging` and `version` packages, and whose `page.Banner` carries the trail, the home link and the tools flag, with `Release` and `Commit`. See Adopting appkit below.
 
   appkit and the modules it pulls in are mailbox's only dependencies.
@@ -32,7 +32,11 @@ mailbox holds no copy of the stylesheet, fonts, or licences; appkit's `page` pac
 
 ### Adopting appkit
 
-appkit is required only at a published release, here `v0.33.0`, fetched through the ordinary module proxy and checked against the checksum database (see the root `AGENTS.md`); the build run sets it with `go get github.com/ikigenba/ikigenba/appkit@v0.33.0`. No `replace` directive, no `go.work`, no local module cache stands in for it.
+appkit is required only at a published release, here `v0.33.0`, fetched through the ordinary module proxy and checked against the checksum database (see the root `AGENTS.md`); the build run sets it with `go get github.com/ikigenba/ikigenba/appkit@v0.33.0`.
+
+`go get` alone leaves `go.sum` without the lines of the modules appkit brings, and the gates then fail on `modernc.org/sqlite`. So once the source imports appkit's packages, and again whenever an import is added, run `go mod tidy` and commit `go.mod` and `go.sum` as it leaves them. Not before: with no import yet it removes the requirement. It needs the network, as `go get` does; the gates don't.
+
+No `replace` directive, no `go.work`, no local module cache stands in for it.
 
 ## Test files
 
