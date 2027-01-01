@@ -1,11 +1,13 @@
 package tools_test
 
 import (
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -29,13 +31,56 @@ const known = `{"tracking":[{"code":"` + byLetter + `","id":"T-1","candidate":"m
 	`{"code":"` + byAd + `","id":"T-2","candidate":"","label":"A made-up ad"}]}`
 
 // fakeCampaigns is campaigns' socket. It answers what is asked of codes by
-// answer, and not at all while that has no status.
+// answer, and not at all after silent.
 type fakeCampaigns struct {
 	mu     sync.Mutex
 	answer reply
-	// late ends the wait for an answer, once the request that is to have none
-	// is there.
-	late chan time.Time
+	// late ends every wait for an answer begun until then. It is closed once
+	// all of unasked has been asked about.
+	late    chan time.Time
+	unasked []string
+	over    bool // whether late is closed
+	again   int  // the waits begun after that
+}
+
+// silent has it answer nothing from now on, and the waits for an answer end once
+// it was asked about each of codes.
+func (c *fakeCampaigns) silent(codes ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answer, c.late, c.unasked, c.over, c.again = reply{}, make(chan time.Time), codes, false, 0
+}
+
+// wait begins a wait for an answer.
+func (c *fakeCampaigns) wait() <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over {
+		c.again++
+	}
+	return c.late
+}
+
+// asked notes a request that gets no answer.
+func (c *fakeCampaigns) asked(codes []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unasked = slices.DeleteFunc(c.unasked, func(code string) bool { return slices.Contains(codes, code) })
+	if len(c.unasked) == 0 && !c.over {
+		c.over = true
+		close(c.late)
+	}
+}
+
+// waitedOnce proves that since silent every code was asked about, and that nothing
+// waited for an answer again once the time for them all was over.
+func (c *fakeCampaigns) waitedOnce(t *testing.T, tool string) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.unasked) != 0 || c.again != 0 {
+		t.Errorf("%s left %q unasked and waited %d times more", tool, c.unasked, c.again)
+	}
 }
 
 func (c *fakeCampaigns) set(answer reply) {
@@ -45,6 +90,8 @@ func (c *fakeCampaigns) set(answer reply) {
 }
 
 func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Codes []string }
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	_, _ = io.Copy(io.Discard, r.Body)
 	c.mu.Lock()
 	out := c.answer
@@ -53,7 +100,7 @@ func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path != "/tracking":
 		w.WriteHeader(http.StatusServiceUnavailable)
 	case out.status == 0:
-		c.late <- time.Time{}
+		c.asked(body.Codes)
 		<-r.Context().Done()
 	default:
 		w.WriteHeader(out.status)
@@ -64,7 +111,7 @@ func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // newTracked builds a rig with a campaigns that knows its codes.
 func newTracked(t *testing.T) (*rig, *fakeCampaigns) {
 	t.Helper()
-	c := &fakeCampaigns{answer: reply{http.StatusOK, known}, late: make(chan time.Time, 1)}
+	c := &fakeCampaigns{answer: reply{http.StatusOK, known}, late: make(chan time.Time)}
 	dir, err := os.MkdirTemp("", "sc")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +136,7 @@ func newTracked(t *testing.T) (*rig, *fakeCampaigns) {
 			if d != campaigns.FindWithin {
 				return nil
 			}
-			return c.late
+			return c.wait()
 		}})
 	}), c
 }
@@ -145,25 +192,36 @@ func TestTrackingAnswers(t *testing.T) {
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: bare.ID}).Tracking, nil)
 }
 
-// R-NZAS-UYLV
+// R-AOVU-VXWE R-NZAS-UYLV
 func TestCampaignsGivesNoAnswerInTime(t *testing.T) {
 	r, c := newTracked(t)
 	booking := r.schedule(t, at(7, 9), "sven", byLetter)
 	r.hold(t, at(7, 10), "hana", "")
+	r.hold(t, at(7, 11), "ad", byAd)
+	r.schedule(t, at(7, 12), "nobody", byNobody)
 	r.open(t, at(8, 9))
 	want := r.list(t)
 	unavailable := &tools.Tracking{State: tools.TrackingUnavailable, Code: byLetter}
 	want.Times[0].Call.Tracking = unavailable
+	want.Times[2].Call.Tracking = &tools.Tracking{State: tools.TrackingUnavailable, Code: byAd}
+	want.Times[3].Call.Tracking = &tools.Tracking{State: tools.TrackingUnavailable, Code: byNobody}
 
-	c.set(reply{})
+	c.silent(byLetter, byAd, byNobody)
 	same(t, r.list(t), want)
+	c.waitedOnce(t, "list_times")
 	person := *want.Times[0].Call
 	person.Time, person.Hours = "2027-01-07T20:00:00Z", "2:00–3:00 PM"
+	c.silent(byLetter)
 	same(t, answer[tools.CallResult](t, r, "move_call", tools.MoveArgs{Call: booking.ID, Time: person.Time}), tools.CallResult{Zone: "America/Chicago", Call: person})
+	c.waitedOnce(t, "move_call")
+	c.silent(byLetter)
 	person.Minutes, person.Hours = 90, "2:00–3:30 PM"
 	same(t, answer[tools.CallResult](t, r, "set_call_length", tools.LengthArgs{Call: booking.ID, Minutes: 90}), tools.CallResult{Zone: "America/Chicago", Call: person})
+	c.waitedOnce(t, "set_call_length")
 	r.stands(t, booking.ID, at(7, 14), 90)
+	c.silent(byLetter)
 	same(t, answer[tools.CancelResult](t, r, "cancel_call", tools.CallArgs{Call: booking.ID}),
 		tools.CancelResult{Call: booking.ID, Time: person.Time, Date: person.Date, Hours: person.Hours, Tracking: unavailable})
+	c.waitedOnce(t, "cancel_call")
 	same(t, r.state(t, booking), store.Cancelled)
 }

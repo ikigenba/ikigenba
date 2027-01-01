@@ -124,12 +124,13 @@ func ok(t *testing.T, err error) {
 	}
 }
 
+// R-R8IA-MLUR
 func TestConstants(t *testing.T) {
 	const (
 		held, scheduled, cancelled, expired string        = store.Held, store.Scheduled, store.Cancelled, store.Expired
 		holdFor, requestWindow, emailWindow time.Duration = store.HoldFor, store.RequestWindow, store.EmailWindow
 		remind, starting, sendFor           time.Duration = store.RemindBefore, store.StartingBefore, store.SendFor
-		sent, failed, refused, unknown      store.Result  = store.Sent, store.Failed, store.Refused, store.Unknown
+		_, _, _, _                          store.Result  = store.Sent, store.Failed, store.Refused, store.Unknown
 		confirm, already, confirmed, moved  string        = store.MailConfirm, store.MailAlready, store.MailScheduled, store.MailMoved
 		reminder, soon, gone                string        = store.MailReminder, store.MailStarting, store.MailCancelled
 		ownerScheduled, ownerCancelled      string        = store.MailOwnerScheduled, store.MailOwnerCancelled
@@ -138,7 +139,11 @@ func TestConstants(t *testing.T) {
 	eq(t, []time.Duration{holdFor, requestWindow, emailWindow, remind, starting, sendFor},
 		[]time.Duration{2 * time.Hour, time.Hour, 24 * time.Hour, 24 * time.Hour, 15 * time.Minute, 24 * time.Hour})
 	eq(t, reflect.TypeFor[store.Result]().Kind(), reflect.String)
-	eq(t, []store.Result{sent, failed, refused, unknown}, []store.Result{"sent", "failed", "refused", "unknown"})
+	if reflect.TypeFor[store.Result]() == reflect.TypeFor[string]() {
+		t.Error("a result is of no type of its own")
+	}
+	// As values of any they keep the type they have by themselves.
+	eq(t, []any{store.Sent, store.Failed, store.Refused, store.Unknown}, []any{store.Result("sent"), store.Result("failed"), store.Result("refused"), store.Result("unknown")})
 	eq(t, []string{confirm, already, confirmed, moved, reminder, soon, gone, ownerScheduled, ownerCancelled},
 		[]string{"confirm", "already-booked", "scheduled", "moved", "reminder", "starting", "cancelled", "owner-scheduled", "owner-cancelled"})
 }

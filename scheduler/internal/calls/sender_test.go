@@ -704,6 +704,7 @@ func TestEmailsAtTheSameTime(t *testing.T) {
 }
 
 func TestTheMarkOfACallNotSent(t *testing.T) {
+	// R-E0H4-WQLT
 	t.Parallel()
 	// waiting has an email of each kind about a call be the only one that waits.
 	// The scheduled email is one its confirmation tried.
@@ -810,6 +811,68 @@ func TestTheMarkOfACallNotSent(t *testing.T) {
 				wantEqual(t, "not sent, once it was sent", w.booking(b.ID).NotSent, false)
 			})
 		}
+	})
+	// An email still waits as the call is moved, and those about a move are refused
+	// at first. Each is tried again at a moment of its own.
+	type stale struct {
+		kind   string
+		starts []time.Time
+	}
+	moves := map[string]stale{store.MailScheduled + " email from before a move away and back": {store.MailScheduled, []time.Time{hourAfter(5), thursday}}}
+	for _, kind := range []string{store.MailScheduled, store.MailMoved, store.MailAlready, store.MailReminder, store.MailStarting} {
+		moves[kind+" email from before a move"] = stale{kind, []time.Time{hourAfter(5)}}
+	}
+	for name, c := range moves {
+		t.Run("once the "+name+" is sent", func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(t *testing.T) {
+				w := newWorld(t)
+				b := waiting[c.kind](w)
+				old := w.built(c.kind, b)
+				w.google.fail(opSend, 503)
+				w.start()
+				w.clock.advance(time.Minute)
+				w.google.on(opSend, func(_ context.Context, r request) verdict {
+					if message(r.body) == old {
+						return verdict{}
+					}
+					return verdict{status: 400}
+				})
+				for _, start := range c.starts {
+					w.did(w.engine.Move(t.Context(), b.ID, start))
+					synctest.Wait()
+				}
+				text := w.built(store.MailMoved, w.booking(b.ID))
+				wantEqual(t, "not sent, once the new one is refused", w.booking(b.ID).NotSent, true)
+				w.clock.advance(time.Minute)
+				wantEqual(t, "times the old one arrived", count(w.google.messages(), old), 1)
+				w.wantTries("of the new one by then", text, 1)
+				back := c.starts[len(c.starts)-1].Equal(b.Start)
+				wantEqual(t, "not sent, once the old one is sent", w.booking(b.ID).NotSent, !back)
+				w.google.on(opSend, nil)
+				w.clock.advance(time.Minute)
+				wantEqual(t, "times the new one arrived", count(w.google.messages(), text), 1)
+				wantEqual(t, "not sent, once the new one is sent", w.booking(b.ID).NotSent, false)
+			})
+		})
+	}
+	t.Run("once the email that asked to confirm is sent", func(t *testing.T) {
+		t.Parallel()
+		bubble(t, func(t *testing.T) {
+			w := newWorld(t)
+			b := w.held(thursday, "dana@example.com")
+			w.google.fail(opSend, 503)
+			w.start()
+			w.clock.advance(30 * time.Second) // so that its tries come before the scheduled email's
+			w.confirm(b)
+			w.google.fail(opSend, 400)
+			w.clock.advance(2 * time.Minute)
+			wantEqual(t, "not sent, once the scheduled email is refused", w.booking(b.ID).NotSent, true)
+			w.google.on(opSend, nil)
+			w.clock.advance(3*time.Minute + 30*time.Second)
+			wantEqual(t, "emails sent of each kind", []int{w.sentTimes(b.ID, store.MailConfirm), w.sentTimes(b.ID, store.MailScheduled)}, []int{1, 0})
+			wantEqual(t, "not sent", w.booking(b.ID).NotSent, true)
+		})
 	})
 	t.Run("once the owner's notice is sent", func(t *testing.T) {
 		t.Parallel()

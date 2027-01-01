@@ -368,6 +368,7 @@ func (w *world) byID(b store.Booking) (store.Booking, error) {
 }
 
 func TestTheReminder(t *testing.T) {
+	// R-BWSY-IMGP
 	t.Parallel()
 	day := 24 * time.Hour
 	type reminder struct {
@@ -402,6 +403,19 @@ func TestTheReminder(t *testing.T) {
 		wantEqual(t, "emails", len(w.google.messages()), want+1) // the other is the one 15 minutes before
 	})
 
+	t.Run("of a call confirmed on the day before, less than a day ahead", func(t *testing.T) {
+		t.Parallel()
+		bubble(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.shortNotice()
+			w.start()
+			w.clock.set(hourAfter(-20))
+			b := w.called(thursday, "dana@example.com")
+			wantEqual(t, "reminders at once", count(w.google.messages(), w.built(store.MailReminder, b)), 1)
+			w.clock.set(hourAfter(1))
+			wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), 1)
+		})
+	})
 	t.Run("of a call confirmed on its own day", func(t *testing.T) {
 		t.Parallel()
 		bubble(t, func(t *testing.T) {

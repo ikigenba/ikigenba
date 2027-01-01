@@ -136,6 +136,7 @@ func week(weekdays, dates []string, s map[string][]visitor.Slot) visitor.Week {
 	return w
 }
 
+// R-HOHM-EXIX
 func TestWeeks(t *testing.T) {
 	hour := func(start time.Time, state string) calls.Hour {
 		return calls.Hour{Start: start, State: state, Opened: true}
@@ -153,6 +154,11 @@ func TestWeeks(t *testing.T) {
 		hour(noon.Add(-time.Hour), calls.Open), hour(noon, calls.Open), // passed, and starting now
 		hour(day(4, 9), calls.Soon), hour(day(4, 11), calls.Open), hour(day(5, 9), calls.Held), hour(day(5, 10), calls.Scheduled),
 		hour(day(6, 9), calls.Empty), closed, hour(day(18, 9), calls.Open),
+	}
+	// On a Saturday and on a Sunday each: one passed, one not opened and one not open.
+	hidden := []calls.Hour{
+		hour(at(2026, time.December, 26, 9), calls.Open), hour(at(2026, time.December, 27, 9), calls.Open), hour(day(4, 9), calls.Open),
+		{Start: day(9, 9), State: calls.Open}, hour(day(9, 10), calls.Held), {Start: day(10, 9), State: calls.Open}, hour(day(10, 10), calls.Soon),
 	}
 	slot := func(text, id string) visitor.Slot { return visitor.Slot{Time: text, ID: id} }
 	days := func(from ...string) []string { return append(slices.Clone(workdays), from...) }
@@ -178,6 +184,7 @@ func TestWeeks(t *testing.T) {
 		{"several of one day", open(day(4, 9), day(4, 10), day(5, 9)), chicago, workdays, [][]string{first}, columns{
 			"January 4": {slot(nine, monday), slot("10:00–11:00 AM", "2027-01-04T16:00:00Z")}, "January 5": {slot(nine, "2027-01-05T15:00:00Z")},
 		}, true},
+		{"a weekend not shown", hidden, chicago, workdays, [][]string{first}, columns{"January 4": {slot(nine, monday)}}, true},
 		{"a Saturday", open(day(8, 9)), tokyo, days("Saturday"), [][]string{append(slices.Clone(first), "January 9")}, columns{
 			"January 9": {slot("12:00–1:00 AM", "2027-01-08T15:00:00Z")},
 		}, true},

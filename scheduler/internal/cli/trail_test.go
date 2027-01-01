@@ -367,6 +367,7 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	}
 }
 
+// R-511O-2R4E
 func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
@@ -422,6 +423,52 @@ func TestRunRecordsHowGoogleStands(t *testing.T) {
 	twice(look)
 	then(telemetry.Attrs{"service": "calendar", "state": calls.GoogleRefusing, "operation": "token", "status": int64(http.StatusBadRequest)})
 	r.assertRecorded(t, want, trail.AccountChanged)
+}
+
+// R-511O-2R4E
+func TestRunRecordsEachGoogleServiceByItself(t *testing.T) {
+	unavailable := func(service string) recorded {
+		return recorded{trail.AccountChanged, telemetry.Attrs{"service": service, "state": calls.GoogleUnavailable}}
+	}
+	told := func(t *testing.T, r *rig, n int) {
+		t.Helper()
+		r.bell.wait(t, "a change told", func() bool { return len(r.sink.named(trail.AccountChanged)) >= n })
+	}
+	t.Run("calendar first", func(t *testing.T) {
+		r := newRig(t)
+		r.start(t)
+		r.open(t, "2027-01-07", "2027-01-07", 10, 12)
+		r.google.fail(isList, http.StatusServiceUnavailable)
+		r.list(t)
+		told(t, r, 1)
+		// Gmail's first contact goes well, and its next does not.
+		r.request(t, callStart, typed())
+		r.bell.wait(t, "the email's end", func() bool { return len(r.sink.named(trail.MailFinished)) == 1 })
+		r.google.fail(isSend, http.StatusServiceUnavailable)
+		r.request(t, callStart.Add(time.Hour), typedAs("other@visitor.example"))
+		told(t, r, 2)
+		r.assertRecorded(t, []recorded{unavailable("calendar"), unavailable("gmail")}, trail.AccountChanged)
+	})
+	t.Run("gmail first", func(t *testing.T) {
+		r := newRig(t)
+		// An email waits at the start, so Gmail is asked before the calendar is.
+		r.records(t, func(ctx context.Context, s *store.Store) error {
+			_, opened := s.Open(ctx, []time.Time{callStart})
+			_, held := s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
+			return errors.Join(opened, held)
+		})
+		r.google.fail(isSend, http.StatusServiceUnavailable)
+		r.start(t)
+		told(t, r, 1)
+		if n := r.google.count(isList); n != 0 {
+			t.Fatalf("the calendar was read %d times already", n)
+		}
+		// The calendar's first contact goes well, and its next does not.
+		r.list(t)
+		r.google.fail(isList, http.StatusServiceUnavailable)
+		r.list(t)
+		r.assertRecorded(t, []recorded{unavailable("gmail"), unavailable("calendar")}, trail.AccountChanged)
+	})
 }
 
 // R-529K-GIV3

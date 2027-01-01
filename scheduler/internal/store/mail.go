@@ -187,19 +187,14 @@ func (s *Store) adopt(ctx context.Context, tx *sql.Tx, now int64) error {
 }
 
 // MailDone records what became of a try and says whether the email is given up.
-// An email with the call's time and link that was sent ends the booking's mark
-// that it was not.
+// One that was sent is not sent again, and may end its booking's mark.
 func (s *Store) MailDone(ctx context.Context, m Mail, r Result) (gaveUp bool, err error) {
 	err = s.write(ctx, func(tx *sql.Tx, now int64) error {
 		if r == Sent {
-			if err := exec(ctx, tx, "DELETE FROM mails WHERE id = ?", m.ID); err != nil {
+			if err := s.unmark(ctx, tx, now, m); err != nil {
 				return err
 			}
-			switch m.Kind {
-			case MailScheduled, MailAlready, MailMoved, MailReminder, MailStarting:
-				return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ?", m.Booking)
-			}
-			return nil
+			return exec(ctx, tx, "DELETE FROM mails WHERE id = ?", m.ID)
 		}
 		// The email is marked refused before its booking is marked, as the release
 		// before does: by a trigger of its own a booking marked while no email of
@@ -217,6 +212,31 @@ func (s *Store) MailDone(ctx context.Context, m Mail, r Result) (gaveUp bool, er
 		return err
 	})
 	return gaveUp && err == nil, err
+}
+
+// unmark ends the mark that a booking's visitor was not sent its time and link, if
+// the email m, just sent, told them: if it is what one of its kind, written when it
+// was handed over, would say of the booking as it is now. One from before a move is
+// not, unless the call is back at the start it tells. When that cannot be written
+// the mark stays, as the email must be noted as sent all the same.
+func (s *Store) unmark(ctx context.Context, tx *sql.Tx, now int64, m Mail) error {
+	switch m.Kind {
+	case MailScheduled, MailAlready, MailMoved, MailReminder, MailStarting:
+	default:
+		return nil
+	}
+	b, err := s.one(ctx, tx, now, "WHERE id = ?", m.Booking)
+	if err != nil {
+		return err
+	}
+	var handed int64 // 0 when this was noted before and the email is gone
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(handed), 0) FROM mails WHERE id = ?", m.ID).Scan(&handed); err != nil {
+		return err
+	}
+	if message, err := s.cfg.Write(m.Kind, b, instant(handed)); err == nil {
+		return exec(ctx, tx, "UPDATE bookings SET not_sent = 0 WHERE id = ? AND EXISTS (SELECT 1 FROM mails WHERE id = ? AND message = ?)", b.ID, m.ID, message)
+	}
+	return nil
 }
 
 // giveUp removes those of the emails where picks that are not to be tried again,

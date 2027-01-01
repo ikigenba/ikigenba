@@ -8,6 +8,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
+	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
 
 // contact is a calls.Contact with its refusal in place of a pointer to it.
@@ -73,6 +74,7 @@ func (w *world) saying(op string, v verdict) {
 }
 
 func TestTheLastContactWithCalendar(t *testing.T) {
+	// R-BEIG-S2CA
 	t.Parallel()
 	check := func(w *world, when string, want contact) {
 		w.t.Helper()
@@ -108,6 +110,7 @@ func TestTheLastContactWithCalendar(t *testing.T) {
 }
 
 func TestTheLastContactWithGmail(t *testing.T) {
+	// R-BEIG-S2CA
 	t.Parallel()
 	// Each has one more email tried, the nth of its world.
 	ways := map[string]func(w *world, n int){
@@ -160,6 +163,22 @@ func TestTheLastContactWithGmail(t *testing.T) {
 			})
 		})
 	}
+	t.Run("by a confirmation whose time runs out", func(t *testing.T) {
+		t.Parallel()
+		bubble(t, func(t *testing.T) {
+			w := newWorld(t)
+			ways["by a confirmation"](w, 0)
+			check(w, "before", working, working)
+			b := w.held(hourAfter(1), "eve@example.com")
+			w.drain()
+			gate := w.google.hold(t, opSend)
+			confirming := begin(func(ctx context.Context) (store.Booking, error) { return w.engine.Confirm(ctx, b.Link) })
+			gate.wait(t)
+			w.clock.advance(calls.ConfirmWithin)
+			_, _ = confirming.wait(t)
+			check(w, "after no answer in time", working, unavailable)
+		})
+	})
 	for v, want := range map[verdict]contact{noToken: refusing(opToken, noToken), outOfOrder: unavailable} {
 		bubble(t, func(t *testing.T) {
 			w := newWorld(t)

@@ -290,7 +290,7 @@ func (f *fixture) opened() []time.Time {
 	return opened
 }
 
-// R-VSF0-4GSB
+// R-VSF0-4GSB R-6ILM-6CLB
 func TestOwnerTimes(t *testing.T) {
 	f := newFixture(t, noon)
 	friday, saturday := at(2027, time.January, 8, 16), at(2027, time.January, 9, 10)
@@ -421,6 +421,7 @@ func TestOwnerChangesACall(t *testing.T) {
 	f.wantRedirect(f.press("length", "nobody", url.Values{"minutes": {"90"}}), http.StatusSeeOther, "/owner")
 }
 
+// R-6ILM-6CLB
 func TestOutcomes(t *testing.T) {
 	first, busy, taken := at(2027, time.January, 4, 9), at(2027, time.January, 4, 11), at(2027, time.January, 4, 13)
 	saturday := at(2027, time.January, 9, 9)
@@ -436,21 +437,30 @@ func TestOutcomes(t *testing.T) {
 		result  string
 		start   time.Time // that the outcome tells, the call's own when zero
 		minutes int       // the same
+		hidden  bool      // whether no cell is the call's then
 	}{
 		"moved":                     {action: "move", form: to("2027-01-05", "10"), result: "done"},
-		"moved out of sight":        {action: "move", form: to("2027-01-09", "10"), result: "done"},
+		"moved out of sight":        {action: "move", form: to("2027-01-09", "10"), result: "done", hidden: true},
+		"moved out of the hours":    {action: "move", form: to("2027-01-05", "20"), result: "done", hidden: true},
+		"moved past the last week":  {action: "move", form: to("2027-01-26", "10"), result: "done", hidden: true},
 		"moved into sight":          {on: saturday, action: "move", form: to("2027-01-05", "10"), result: "done"},
 		"longer":                    {action: "length", form: long("90"), result: "done"},
-		"longer out of sight":       {on: saturday, action: "length", form: long("90"), result: "done"},
+		"longer out of sight":       {on: saturday, action: "length", form: long("90"), result: "done", hidden: true},
+		"longer out of the hours":   {on: at(2027, time.January, 5, 17), action: "length", form: long("90"), result: "done", hidden: true},
+		"longer past the last week": {on: at(2027, time.January, 25, 9), action: "length", form: long("90"), result: "done", hidden: true},
+		"longer into the hours":     {on: at(2027, time.January, 5, 8), action: "length", form: long("90"), result: "done"},
+		"longer into the next day":  {on: at(2027, time.January, 5, 20), action: "length", form: long("1440"), result: "done"},
+		"longer up to the hours":    {on: at(2027, time.January, 5, 7), action: "length", form: long("120"), result: "done", hidden: true},
 		"moved onto an appointment": {action: "move", form: to("2027-01-04", "11"), result: "busy", start: busy},
-		"moved from out of sight":   {on: saturday, action: "move", form: to("2027-01-04", "11"), result: "busy", start: busy},
+		"moved from out of sight":   {on: saturday, action: "move", form: to("2027-01-04", "11"), result: "busy", start: busy, hidden: true},
 		"longer into one":           {action: "length", form: long("150"), result: "busy", minutes: 150},
 		"moved onto a call":         {action: "move", form: to("2027-01-04", "13"), result: "taken", start: taken},
 		"longer into a call":        {on: at(2027, time.January, 4, 12), action: "length", form: long("90"), result: "taken", minutes: 90},
 		"moved once begun":          {before: func(f *fixture, _ string) { f.setClock(first) }, action: "move", form: to("2027-01-05", "10"), result: "begun"},
 		"longer once over":          {before: func(f *fixture, _ string) { f.setClock(first.Add(90 * time.Minute)) }, action: "length", form: long("90"), result: "begun"},
-		"moved once cancelled":      {before: (*fixture).cancel, action: "move", form: to("2027-01-05", "10"), result: "gone"},
-		"longer once cancelled":     {before: (*fixture).cancel, action: "length", form: long("90"), result: "gone"},
+		"moved a week later":        {before: func(f *fixture, _ string) { f.setClock(first.AddDate(0, 0, 7)) }, action: "move", form: to("2027-01-12", "10"), result: "begun", hidden: true},
+		"moved once cancelled":      {before: (*fixture).cancel, action: "move", form: to("2027-01-05", "10"), result: "gone", hidden: true},
+		"longer once cancelled":     {before: (*fixture).cancel, action: "length", form: long("90"), result: "gone", hidden: true},
 		"moved to the past":         {action: "move", form: to("2026-12-28", "9"), result: "past"},
 		"moved unread":              {action: "move", form: to("2027-01-05", "10"), fails: opList, status: 503, result: "unread"},
 		"longer unread":             {action: "length", form: long("90"), fails: opList, status: 403, result: "unread"},
@@ -483,20 +493,22 @@ func TestOutcomes(t *testing.T) {
 			}
 			told.Minutes = cmp.Or(c.minutes, told.Minutes)
 			s := screen{weeks: mondays(2026, time.December, 28, 4), bookings: []store.Booking{other}, busy: []time.Time{busy}, call: call.ID}
-			if !f.now().Before(first) {
+			switch {
+			case !f.now().Before(first.AddDate(0, 0, 7)):
+				s.weeks = mondays(2027, time.January, 11, 4)
+			case !f.now().Before(first):
 				s.weeks = mondays(2027, time.January, 4, 4)
 			}
 			if call.State == store.Scheduled {
 				s.bookings = append(s.bookings, call)
 			}
-			visible := call.State == store.Scheduled && call.Start.In(zoneOf(ownerZ)).Weekday() != time.Saturday
-			if visible {
+			if !c.hidden {
 				s.week = "2027-01-04"
 			}
-			if !call.Start.Equal(first) || !visible {
+			if !call.Start.Equal(first) || c.hidden {
 				s.open = []time.Time{first}
 			}
-			s.outcome = data{"Action": c.action, "Result": c.result, "Name": call.Name, "When": when.At(told.Start, told.End(), zoneOf(ownerZ)), "Hidden": !visible}
+			s.outcome = data{"Action": c.action, "Result": c.result, "Name": call.Name, "When": when.At(told.Start, told.End(), zoneOf(ownerZ)), "Hidden": c.hidden}
 			f.wantOutcome(w, s)
 		})
 	}
@@ -511,6 +523,7 @@ func (f *fixture) cancel(id string) {
 	f.google.remove(id)
 }
 
+// R-6ILM-6CLB
 func TestOutcomeOfAHold(t *testing.T) {
 	f := newFixture(t, noon)
 	held := f.hold(at(2027, time.January, 4, 9), "Dana Green", ownerZ)
