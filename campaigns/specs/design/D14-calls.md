@@ -21,7 +21,7 @@ An event is recorded as a `/calls` body with its attributes as members would be,
 
 - `ok`: the call is recorded.
 - `skip`: the event is nothing to campaigns. It has no code, or one that stands for nothing, or it is malformed.
-- `error`: the store can't be used, and the events app delivers it again.
+- `error`: the store can't be used, and the events app delivers it again, until it has failed too often and campaigns' deliveries pause. `AGENTS.md`, Deploy, says how to bring them back.
 
 The scheduler tells of every call, and most may have no code. The events app pauses a subscriber that goes on failing, so a call that is nothing to campaigns must never be a failure: one without a code is skipped before the store is asked, and a malformed event, which a second delivery wouldn't mend, is skipped too.
 
