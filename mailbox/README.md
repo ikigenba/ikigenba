@@ -121,7 +121,7 @@ Every address ever registered is listed, ended ones included, by name and then h
 |---|---|
 | `registered` | a session took the name and has not waited since |
 | `listening` | it has waited since |
-| `silent` | nothing was heard from it for an hour, unless the space sets a longer time |
+| `silent` | nothing was heard from it for an hour, unless the space sets another time |
 | `ended` | no session holds the name |
 
 A session is heard from when it registers, sends or waits, and all the while it has a wait open. `last_heard` is the last such time. A silent session still holds its name, and its next call ends the silence. `listening` does not promise that a wait is open at this moment.
