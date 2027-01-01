@@ -14,25 +14,13 @@ import (
 // settled is a call on thursday none of whose emails wait.
 func (w *world) settled() store.Booking {
 	w.t.Helper()
-	b := w.scheduled(thursday, "dana@example.com")
-	w.drain()
-	return b
+	return w.settledAt(thursday)
 }
 
-// settledIn is a call from that start, by a visitor in that zone, none of whose
-// emails wait.
-func (w *world) settledIn(zone string, start time.Time) store.Booking {
+// settledAt is a call from that start none of whose emails wait.
+func (w *world) settledAt(start time.Time) store.Booking {
 	w.t.Helper()
-	w.open(start)
-	r := ask(start, "dana@example.com")
-	r.Zone = zone
-	b, err := w.store.Hold(w.t.Context(), r)
-	w.must(err)
-	_, err = w.store.Mark(w.t.Context(), b.ID)
-	w.must(err)
-	b, err = w.store.Schedule(w.t.Context(), b.ID, "", store.Sent)
-	w.must(err)
-	w.google.put(b.ID, start, b.End())
+	b := w.scheduled(start, "dana@example.com")
 	w.drain()
 	return b
 }
@@ -368,66 +356,43 @@ func (w *world) byID(b store.Booking) (store.Booking, error) {
 }
 
 func TestTheReminder(t *testing.T) {
-	// R-BWSY-IMGP
+	// R-36YF-Q1XO
 	t.Parallel()
 	day := 24 * time.Hour
-	type reminder struct {
-		zone      string
-		start, at time.Time // at is zero for no reminder
-	}
-	eachIn(t, map[string]reminder{
-		"a day before":                                     {"America/New_York", thursday, thursday.Add(-day)},
-		"just after midnight of the visitor's":             {"America/New_York", time.Date(2027, 1, 7, 5, 0, 0, 0, time.UTC), time.Date(2027, 1, 6, 5, 0, 0, 0, time.UTC)},
-		"in a zone whose date is another than the owner's": {"Asia/Tokyo", thursday, thursday.Add(-day)},
-		"off the hour":                                     {"America/New_York", thursday.Add(10 * time.Minute), thursday.Add(10*time.Minute - day)},
-		// New York's 2027-03-14 has 23 hours and its 2027-11-07 has 25.
-		"half past midnight after a short day":              {"America/New_York", time.Date(2027, 3, 15, 4, 30, 0, 0, time.UTC), time.Date(2027, 3, 14, 5, 0, 0, 0, time.UTC)},
-		"later after a short day":                           {"America/New_York", time.Date(2027, 3, 15, 14, 0, 0, 0, time.UTC), time.Date(2027, 3, 14, 14, 0, 0, 0, time.UTC)},
-		"late on a short day":                               {"America/New_York", time.Date(2027, 3, 15, 3, 0, 0, 0, time.UTC), time.Date(2027, 3, 14, 3, 0, 0, 0, time.UTC)},
-		"half past midnight after a long day":               {"America/New_York", time.Date(2027, 11, 8, 5, 30, 0, 0, time.UTC), time.Date(2027, 11, 7, 5, 30, 0, 0, time.UTC)},
-		"half past eleven on a long day":                    {"America/New_York", time.Date(2027, 11, 8, 4, 30, 0, 0, time.UTC), time.Time{}},
-		"half past eleven on a day long only for the owner": {"America/Phoenix", time.Date(2027, 11, 8, 6, 30, 0, 0, time.UTC), time.Date(2027, 11, 7, 6, 30, 0, 0, time.UTC)},
-	}, func(t *testing.T, c reminder) {
+	eachIn(t, map[string]time.Time{
+		"on the hour":  thursday,
+		"off the hour": thursday.Add(10 * time.Minute),
+		// 11:30 PM in New York on 2027-11-07, a day of 25 hours.
+		"late on a long day": time.Date(2027, 11, 8, 4, 30, 0, 0, time.UTC),
+	}, func(t *testing.T, start time.Time) {
 		w := newWorld(t)
-		w.clock.set(c.start.Add(-3 * day))
-		b := w.settledIn(c.zone, c.start)
+		w.clock.set(start.Add(-3 * day))
+		b := w.settledAt(start)
 		w.start()
-		want := 0
-		if !c.at.IsZero() {
-			w.brings(c.at, store.MailReminder, b)
-			want = 1
-		}
-		w.clock.set(c.start.Add(-time.Second))
-		w.clock.advance(day)
-		wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), want)
-		wantEqual(t, "emails", len(w.google.messages()), want+1) // the other is the one 15 minutes before
+		w.brings(start.Add(-store.RemindBefore), store.MailReminder, b)
+		w.clock.set(start.Add(day))
+		wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), 1)
 	})
 
-	t.Run("of a call confirmed on the day before, less than a day ahead", func(t *testing.T) {
-		t.Parallel()
-		bubble(t, func(t *testing.T) {
-			w := newWorld(t)
-			w.shortNotice()
-			w.start()
-			w.clock.set(hourAfter(-20))
-			b := w.called(thursday, "dana@example.com")
-			wantEqual(t, "reminders at once", count(w.google.messages(), w.built(store.MailReminder, b)), 1)
-			w.clock.set(hourAfter(1))
-			wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), 1)
+	for name, confirmed := range map[string]time.Time{
+		"less than a day ahead": hourAfter(-20),
+		"on its own day":        hourAfter(-3),
+		"just before its start": thursday.Add(-time.Minute),
+	} {
+		t.Run("of a call confirmed "+name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.shortNotice()
+				w.start()
+				w.clock.set(confirmed)
+				b := w.called(thursday, "dana@example.com")
+				wantEqual(t, "reminders at once", count(w.google.messages(), w.built(store.MailReminder, b)), 1)
+				w.clock.set(hourAfter(1))
+				wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), 1)
+			})
 		})
-	})
-	t.Run("of a call confirmed on its own day", func(t *testing.T) {
-		t.Parallel()
-		bubble(t, func(t *testing.T) {
-			w := newWorld(t)
-			w.shortNotice()
-			w.start()
-			w.clock.set(time.Date(2027, 1, 7, 5, 0, 0, 0, time.UTC)) // midnight in New York
-			b := w.called(thursday, "dana@example.com")
-			w.clock.set(hourAfter(1))
-			wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder), 0)
-		})
-	})
+	}
 	t.Run("of a cancelled call and of a hold", func(t *testing.T) {
 		t.Parallel()
 		bubble(t, func(t *testing.T) {
@@ -449,7 +414,7 @@ func TestTheEmailShortlyBefore(t *testing.T) {
 	t.Parallel()
 	eachIn(t, map[string]time.Time{"on the hour": thursday, "off the hour": thursday.Add(10 * time.Minute)}, func(t *testing.T, start time.Time) {
 		w := newWorld(t)
-		b := w.settledIn("America/New_York", start)
+		b := w.settledAt(start)
 		w.start()
 		w.brings(start.Add(-store.StartingBefore), store.MailStarting, b)
 		w.clock.set(start.Add(24 * time.Hour))
@@ -532,34 +497,27 @@ func TestTheEmailsOfANewStart(t *testing.T) {
 }
 
 func TestTheEmailsWhoseMomentPassed(t *testing.T) {
-	// R-C0GN-NXOS
+	// R-386C-3TOD
 	t.Parallel()
-	midnight := time.Date(2027, 1, 7, 5, 0, 0, 0, time.UTC) // of thursday in New York
-	const york, angeles = "America/New_York", "America/Los_Angeles"
 	both := []string{store.MailReminder, store.MailStarting}
 	type passed struct {
-		zone       string
-		start, now time.Time
-		want       []string
+		now  time.Time
+		want []string
 	}
 	cases := map[string]passed{
-		"a little after the reminder's":                 {york, thursday, hourAfter(-23), both[:1]},
-		"a second before the visitor's midnight":        {york, thursday, midnight.Add(-time.Second), both[:1]},
-		"at the visitor's midnight":                     {york, thursday, midnight, nil},
-		"after the owner's midnight, not the visitor's": {angeles, thursday, midnight.Add(2 * time.Hour), both[:1]},
-		"on the day of the call":                        {york, thursday, hourAfter(-3), nil},
-		"at the other's":                                {york, thursday, thursday.Add(-store.StartingBefore), both[1:]},
-		"a second before the call":                      {york, thursday, thursday.Add(-time.Second), both[1:]},
-		"at the start of the call":                      {york, thursday, thursday, nil},
-		"after the call":                                {york, thursday, hourAfter(1), nil},
-		"both's, just before the visitor's midnight":    {york, midnight, midnight.Add(-10 * time.Minute), both},
+		"a little after the reminder's": {hourAfter(-23), both[:1]},
+		"on the day of the call":        {hourAfter(-3), both[:1]},
+		"at the other's":                {thursday.Add(-store.StartingBefore), both},
+		"a second before the call":      {thursday.Add(-time.Second), both},
+		"at the start of the call":      {thursday, nil},
+		"after the call":                {hourAfter(1), nil},
 	}
 	for name, c := range cases {
 		t.Run("stopped until "+name, func(t *testing.T) {
 			t.Parallel()
 			bubble(t, func(t *testing.T) {
 				w := newWorld(t)
-				b := w.settledIn(c.zone, c.start)
+				b := w.settled()
 				w.clock.set(c.now)
 				var want []string
 				for _, kind := range c.want {
@@ -571,19 +529,19 @@ func TestTheEmailsWhoseMomentPassed(t *testing.T) {
 				w.wantSent(0, want...)
 			})
 		})
-		if !c.now.Before(c.start) {
+		if !c.now.Before(thursday) {
 			continue
 		}
 		t.Run("moved "+name, func(t *testing.T) {
 			t.Parallel()
 			bubble(t, func(t *testing.T) {
 				w := newWorld(t)
-				b := w.settledIn(c.zone, hourAfter(100))
+				b := w.settledAt(hourAfter(100))
 				w.start()
 				w.clock.set(c.now)
-				w.did(w.engine.Move(t.Context(), b.ID, c.start))
+				w.did(w.engine.Move(t.Context(), b.ID, thursday))
 				synctest.Wait()
-				b.Start = c.start
+				b.Start = thursday
 				want := []string{w.built(store.MailMoved, b)}
 				for _, kind := range c.want {
 					want = append(want, w.built(kind, b))
@@ -606,7 +564,7 @@ func TestTheEmailsWhoseMomentPassed(t *testing.T) {
 			b.Start = monday.Add(time.Hour)
 			w.did(w.engine.Move(t.Context(), b.ID, b.Start))
 			synctest.Wait()
-			want := []string{w.built(store.MailMoved, b), w.built(store.MailStarting, b)}
+			want := []string{w.built(store.MailMoved, b), w.built(store.MailReminder, b), w.built(store.MailStarting, b)}
 			w.wantSent(n, want...)
 			w.clock.set(hourAfter(1))
 			w.wantSent(n, want...)

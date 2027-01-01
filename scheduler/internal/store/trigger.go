@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"time"
-
-	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
 // coming is a call to come as far as its reminder and its starting email go by
@@ -13,15 +11,14 @@ import (
 type coming struct {
 	id               string
 	start            time.Time
-	zone             *time.Location
 	remind, starting bool
 }
 
 // toTrigger picks the calls to come with an email still to be handed over. When a
 // call was confirmed counts only against the start it was confirmed for. What an
 // earlier release could not tell to have sent it has left.
-const toTrigger = `SELECT id, start, zone, reminded = 0, starting FROM (
-	SELECT id, start, zone, reminded, starting_sent = 0 AND starting_unknown < ? AND (followed = 1 OR coalesce(confirmed, 0) <= start - ?) AS starting
+const toTrigger = `SELECT id, start, reminded = 0, starting FROM (
+	SELECT id, start, reminded, starting_sent = 0 AND starting_unknown < ? AND (followed = 1 OR coalesce(confirmed, 0) <= start - ?) AS starting
 	FROM bookings WHERE state IN ('held', 'scheduled') AND state = 'scheduled' AND start > ?)
 	WHERE reminded = 0 OR starting ORDER BY start`
 
@@ -49,13 +46,11 @@ func (s *Store) triggerOne(ctx context.Context, tx *sql.Tx, now int64) (handed b
 	}
 	for _, c := range calls {
 		if c.remind {
-			at, ever := remindAt(c.start, c.zone)
-			switch {
-			case ever && at.After(instant(now)):
-				next = Earliest(next, at)
-			case ever && when.Tomorrow(c.start, instant(now), c.zone):
+			at := c.start.Add(-RemindBefore)
+			if !at.After(instant(now)) {
 				return true, time.Time{}, s.trigger(ctx, tx, now, c.id, MailReminder, "reminded")
 			}
+			next = Earliest(next, at)
 		}
 		if c.starting {
 			at := c.start.Add(-StartingBefore)
@@ -78,15 +73,10 @@ func callsToCome(ctx context.Context, tx *sql.Tx, now int64) ([]coming, error) {
 	for rows.Next() {
 		var c coming
 		var start int64
-		var zone string
-		if err := rows.Scan(&c.id, &start, &zone, &c.remind, &c.starting); err != nil {
+		if err := rows.Scan(&c.id, &start, &c.remind, &c.starting); err != nil {
 			return nil, err
 		}
 		c.start = instant(start)
-		var ok bool
-		if c.zone, ok = when.Zone(zone); !ok {
-			c.zone = time.UTC // as the emails read such a zone
-		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -103,19 +93,6 @@ func (s *Store) trigger(ctx context.Context, tx *sql.Tx, now int64, id, kind, ma
 		return err
 	}
 	return s.hand(ctx, tx, now, kind, b)
-}
-
-// remindAt is the first moment at which a start is at most RemindBefore ahead and
-// on the day after that moment's in zone, and false when there is none, as on a
-// day longer than that. Before a shorter day it is the midnight after the 24
-// hours begin.
-func remindAt(start time.Time, zone *time.Location) (time.Time, bool) {
-	for at := start.Add(-RemindBefore); at.Before(start); at = at.Add(time.Minute) {
-		if when.Tomorrow(start, at, zone) {
-			return at, true
-		}
-	}
-	return time.Time{}, false
 }
 
 // Earliest returns the earlier of two moments, the zero time being none.
