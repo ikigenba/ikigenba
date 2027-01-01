@@ -112,7 +112,7 @@ The address stays, with its messages, and new messages are kept for the next ses
 With `limit=1`, for example:
 
 ```json
-{"addresses":[{"address":"reviewer@ld01","state":"listening","last_heard":"2027-01-01T09:30:00Z"}],"next":"AgAAAAhyZXZpZXdlcg"}
+{"addresses":[{"address":"reviewer@ld01","state":"listening","last_heard":"2027-01-01T09:30:00Z"}],"next":"AgAAAAhyZXZpZXdlcgIAAAAEbGQwMRlH5Y4"}
 ```
 
 Every address ever registered is listed, ended ones included, by name and then host. `addresses` is empty when none match. `next` is there only when more follow: the client repeats the call with the same filters and limit, and with `next`, unchanged, as `page`, until an answer has no `next`.
