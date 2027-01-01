@@ -1,6 +1,6 @@
 // Package calls is the engine: what opening, holding, confirming, moving and
-// cancelling do, and, behind them, one alarm for all that falls due, the sender of
-// every email and the telling of campaigns.
+// cancelling do and tell the event bus, and, behind them, one alarm for all that
+// falls due and the sender of every email.
 package calls
 
 import (
@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
@@ -67,13 +68,14 @@ var (
 )
 
 // Config is what an engine works with. Without Campaigns it is as if there were
-// none on the host.
+// none on the host, and without Events nobody is told of a call.
 type Config struct {
 	Store     *store.Store
 	Google    *google.Client
 	Campaigns *campaigns.Client
 	Settings  settings.Settings
 	Telemetry *telemetry.Writer
+	Events    *events.Emitter
 	Now       func() time.Time
 	After     func(d time.Duration) <-chan time.Time
 }
@@ -86,24 +88,20 @@ type Engine struct {
 	zone *time.Location
 
 	// life ends when Stop gives up waiting: everything under way is then
-	// abandoned. halt is closed as soon as Stop is called, and talk, which the
-	// requests that tell campaigns go by, ends with it.
+	// abandoned. halt is closed as soon as Stop is called.
 	life    context.Context
 	abandon context.CancelFunc
 	halt    chan struct{}
-	talk    context.Context
-	hush    context.CancelFunc
 	work    sync.WaitGroup
 
-	// woken has the alarm look again at what is due, and untold has campaigns
-	// told of what is owed.
-	woken, untold chan struct{}
+	// woken has the alarm look again at what is due.
+	woken chan struct{}
 
 	// changes is held over every change to a booking and its record, so that the
-	// trail tells them in the order they happened and the engine knows what each
-	// one ended. It guards what follows, and settled tells that some of it ended:
-	// at, the bookings whose event is being put, changed or removed, and moving,
-	// the change to a call that Google is being asked about, nil for none.
+	// trail and the bus tell them in the order they happened and the engine knows
+	// what each one ended. It guards what follows, and settled tells that some of
+	// it ended: at, the bookings whose event is being put, changed or removed, and
+	// moving, the change to a call that Google is being asked about, nil for none.
 	changes sync.Mutex
 	settled *sync.Cond
 	at      map[string]bool
@@ -120,7 +118,6 @@ type Engine struct {
 // New returns an engine that does nothing by itself until Start.
 func New(cfg Config) *Engine {
 	life, abandon := context.WithCancel(context.Background())
-	talk, hush := context.WithCancel(life)
 	if cfg.Campaigns == nil {
 		cfg.Campaigns = campaigns.New(campaigns.Config{})
 	}
@@ -130,10 +127,7 @@ func New(cfg Config) *Engine {
 		life:     life,
 		abandon:  abandon,
 		halt:     make(chan struct{}),
-		talk:     talk,
-		hush:     hush,
 		woken:    make(chan struct{}, 1),
-		untold:   make(chan struct{}, 1),
 		at:       map[string]bool{},
 		calendar: contact{service: "calendar", last: Contact{State: GoogleUnknown}},
 		gmail:    contact{service: "gmail", last: Contact{State: GoogleUnknown}},
@@ -147,19 +141,16 @@ func New(cfg Config) *Engine {
 // Start takes up what came due or was left undone, and from then on does what
 // falls due, until ctx is done or Stop is called.
 func (e *Engine) Start(ctx context.Context) {
-	for _, run := range []func(context.Context){e.watch, e.tellCampaigns} {
-		if !e.begin() {
-			return
-		}
-		go func() {
-			defer e.work.Done()
-			run(ctx)
-		}()
+	if !e.begin() {
+		return
 	}
+	go func() {
+		defer e.work.Done()
+		e.watch(ctx)
+	}()
 }
 
-// Stop begins nothing new, breaks off telling campaigns, which the next start
-// takes up again, lets what else is under way finish until ctx is done, then
+// Stop begins nothing new, lets what is under way finish until ctx is done, then
 // abandons it, and returns when nothing of the engine runs any more and the store
 // was told what became of every try at an email.
 func (e *Engine) Stop(ctx context.Context) {
@@ -167,7 +158,6 @@ func (e *Engine) Stop(ctx context.Context) {
 	if !e.stopped {
 		e.stopped = true
 		close(e.halt)
-		e.hush()
 	}
 	e.mu.Unlock()
 

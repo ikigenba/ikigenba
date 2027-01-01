@@ -15,11 +15,10 @@ import (
 // The steps of the work no answer waits for, as the trail tells a store failure
 // in one.
 const (
-	stepCounts   = "counts"
-	stepRemoval  = "removal"
-	stepTrigger  = "trigger"
-	stepMail     = "mail"
-	stepTracking = "tracking"
+	stepCounts  = "counts"
+	stepRemoval = "removal"
+	stepTrigger = "trigger"
+	stepMail    = "mail"
 )
 
 // mailGivenUp is the trail's result of the last try at an email that is given up;

@@ -201,10 +201,6 @@ func TestNothingRunsWithNothingDue(t *testing.T) {
 		w.did(w.store.Mark(t.Context(), b.ID))
 		w.did(w.store.Schedule(t.Context(), b.ID, "", store.Sent))
 		w.google.put(b.ID, b.Start, b.End())
-		telling, owed, err := w.store.NextTelling(t.Context(), "")
-		w.must(err)
-		wantEqual(t, "campaigns is owed the call", owed, true)
-		w.must(w.store.Told(t.Context(), telling, true))
 
 		w.start()
 		w.clock.set(c.due.Add(-quiet - time.Minute))

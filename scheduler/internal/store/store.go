@@ -103,7 +103,9 @@ func New(d *db.DB, cfg Config) *Store { return &Store{d: d, cfg: cfg} }
 // release ended because the calendar took its time, NotSent that the visitor was
 // not sent the call's time and link, and MeetURL is the call's own Meet link,
 // empty when it has the owner's standing one. Tracking is the code of the
-// tracking link that brought the visitor, empty for none.
+// tracking link that brought the visitor, empty for none. Confirmed is when it
+// became a call and Cancelled when it was cancelled, each zero when that did not
+// happen or an earlier release stored no time of it.
 type Booking struct {
 	ID, Link, Fix                  string
 	Start                          time.Time
@@ -113,6 +115,7 @@ type Booking struct {
 	Name, Email, Phone, Note, Zone string
 	Event, Taken, NotSent          bool
 	MeetURL, Tracking              string
+	Confirmed, Cancelled           time.Time
 }
 
 // End is when the call is over.
@@ -138,13 +141,6 @@ type Mail struct {
 	Kind, Booking string
 	Attempts      int
 	Message       []byte
-}
-
-// Telling is what campaigns is told of a call that has a tracking code.
-// Cancelled is zero while it stands.
-type Telling struct {
-	Booking, Code               string
-	Start, Confirmed, Cancelled time.Time
 }
 
 // read runs fn in a read transaction, giving it the time now in milliseconds.

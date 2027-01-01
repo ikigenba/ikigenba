@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler"
@@ -37,6 +38,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/mails"
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 )
 
 const (
@@ -585,6 +587,7 @@ type world struct {
 	settings settings.Settings
 	writer   *telemetry.Writer
 	capture  *telemetry.Capture
+	bus      *events.Capture
 	cfg      calls.Config
 	engine   *calls.Engine
 }
@@ -620,7 +623,7 @@ var migrated = sync.OnceValue(func() []byte {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{
-		t: t, clock: &clock{}, google: newGoogle(), capture: &telemetry.Capture{},
+		t: t, clock: &clock{}, google: newGoogle(), capture: &telemetry.Capture{}, bus: &events.Capture{},
 		settings: settings.Settings{
 			DrainSeconds: 5, OwnerName: "Made Up Owner", OwnerEmail: "owner@example.com", OwnerPhone: "(218) 555-0100",
 			MeetURL: "https://meet.example.com/abc-defg-hij", OpenHour: 9, CloseHour: 17, FirstDay: time.Monday, LastDay: time.Friday, TimeZone: "America/Chicago",
@@ -649,10 +652,17 @@ func newWorld(t *testing.T) *world {
 			HTTP: &http.Client{Transport: w.google}, Key: google.Key{Email: "signer@example.com", ID: "made-up-key", Private: private()},
 			Account: account, Telemetry: w.writer, Now: w.clock.Now, After: time.After,
 		}),
-		Settings: w.settings, Telemetry: w.writer, Now: w.clock.Now, After: time.After,
+		Settings: w.settings, Telemetry: w.writer, Events: w.emitter(w.clock.Now), Now: w.clock.Now, After: time.After,
 	}
 	w.engine = w.newEngine()
 	return w
+}
+
+// emitter tells the world's bus of what it is given, and reads the time from now.
+func (w *world) emitter(now func() time.Time) *events.Emitter {
+	e := events.New(events.Config{Service: "scheduler", Sink: w.bus, Stderr: io.Discard, Now: now, Rand: &source{}, Emits: trail.Emits()})
+	w.t.Cleanup(func() { e.Shutdown(context.Background()) })
+	return e
 }
 
 // newEngine builds another engine over the same store, as a restart would.

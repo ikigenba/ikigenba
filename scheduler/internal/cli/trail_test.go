@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
@@ -56,7 +57,7 @@ func TestRunRecordsRequestsAndTools(t *testing.T) {
 	r := newRig(t)
 	c := r.withCampaigns(t, knowing)
 	// Every request the test makes is noted, with what its record is to say.
-	var requests, called, siblings []recorded
+	var requests, called []recorded
 	base := r.http.Transport
 	r.http.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		sent, err := io.ReadAll(req.Body)
@@ -93,15 +94,12 @@ func TestRunRecordsRequestsAndTools(t *testing.T) {
 	body["tracking"] = visitor.tracking
 	r.ask(t, "/visitor/hold", siteOrigin, body)
 	r.press(t, "/visitor/confirm", r.linkTo(t, visitor.email))
-	r.bell.wait(t, "the call told", func() bool { return len(r.sink.named("sibling.called")) == 1 })
 	tool("list_times", "read", "ok", struct{}{})
 	tool("cancel_call", "destructive", "error", map[string]string{"call": "none"})
-	if c.told() != 1 || c.seen("/tracking") != 1 {
-		t.Fatalf("campaigns was told %d times and asked %d times", c.told(), c.seen("/tracking"))
+	if c.seen("/tracking") != 1 {
+		t.Fatalf("campaigns was asked %d times", c.seen("/tracking"))
 	}
-	for _, path := range []string{"/calls", "/tracking"} {
-		siblings = append(siblings, recorded{"sibling.called", telemetry.Attrs{"target": "campaigns", "method": http.MethodPost, "path": path, "status": int64(http.StatusOK), "duration_us": int64(0)}})
-	}
+	siblings := []recorded{{"sibling.called", telemetry.Attrs{"target": "campaigns", "method": http.MethodPost, "path": "/tracking", "status": int64(http.StatusOK), "duration_us": int64(0)}}}
 	r.assertRecorded(t, requests, "request.started", "request.finished")
 	r.assertRecorded(t, called, "tool.called")
 	r.assertRecorded(t, siblings, "sibling.called")
@@ -469,7 +467,7 @@ func TestRunRecordsEachGoogleServiceByItself(t *testing.T) {
 	})
 }
 
-// R-529K-GIV3
+// R-3DOY-92Q8
 func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 	for step, c := range map[string]struct {
 		// What the run finds to do, and what the store refuses it. Nothing else may
@@ -479,18 +477,15 @@ func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 		refuse             string
 		repeats            bool // is tried again by itself
 	}{
-		"counts":   {false, false, "DELETE ON counted", false},
-		"removal":  {true, false, "UPDATE OF event ON bookings", true},
-		"trigger":  {false, false, "UPDATE OF reminded ON bookings", true},
-		"mail":     {false, true, "UPDATE ON mails", true},
-		"tracking": {false, false, "UPDATE OF told_start ON bookings", false},
+		"counts":  {false, false, "DELETE ON counted", false},
+		"removal": {true, false, "UPDATE OF event ON bookings", true},
+		"trigger": {false, false, "UPDATE OF reminded ON bookings", true},
+		"mail":    {false, true, "UPDATE ON mails", true},
 	} {
 		t.Run(step, func(t *testing.T) {
 			r := newRig(t)
-			campaigns := r.withCampaigns(t, knowing)
-			// A call of tomorrow that came with a code, confirmed a week ago. Its
-			// reminder is due, campaigns is to be told of it, and a client address
-			// is to be forgotten.
+			// A call of tomorrow, confirmed a week ago. Its reminder is due, and a
+			// client address is to be forgotten.
 			tomorrow := callStart.AddDate(0, 0, -2)
 			r.clock(runInstant.AddDate(0, 0, -7))
 			r.records(t, func(ctx context.Context, s *store.Store) error {
@@ -531,13 +526,12 @@ func TestRunRecordsWorkTheStoreFails(t *testing.T) {
 				want = append(want, want[0])
 				failed()
 			}
-			r.bell.wait(t, "campaigns told", func() bool { return campaigns.told() == 1 })
 			r.assertRecorded(t, want, trail.WorkFailed)
 		})
 	}
 }
 
-// R-529K-GIV3 R-4ZTR-OZDP
+// R-3DOY-92Q8 R-4ZTR-OZDP
 func TestRunRecordsThatTheStoreFailsAtItsStop(t *testing.T) {
 	r := newRig(t)
 	var b store.Booking
@@ -655,7 +649,7 @@ func assertNothingShown(t *testing.T, r *rig, minted ...string) {
 	}
 }
 
-// R-RM89-FVSN
+// R-3EWU-MUGX
 func TestRunShowsNobodyWhenTheStoreQuotes(t *testing.T) {
 	r := newRig(t)
 	s, _ := r.seed(t)
@@ -674,7 +668,7 @@ func TestRunShowsNobodyWhenTheStoreQuotes(t *testing.T) {
 	assertNothingShown(t, r, s.secrets()...)
 }
 
-// R-RM89-FVSN
+// R-3EWU-MUGX
 func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 	quote := func(req *http.Request, body []byte) string {
 		text := fmt.Sprintf("%s %s %v %s", req.Method, req.URL, req.Header, body)
@@ -713,6 +707,9 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 		func(_, body string) (int, string) { return http.StatusOK, quoted(body) },
 		func(_, body string) (int, string) { return http.StatusFound, quoted(body) },
 	}
+	// So does the events app, which refuses an event or has it wait.
+	refusing := func(_, body string) (int, string) { return http.StatusUnprocessableEntity, quoted(body) }
+	busy := []func(path, body string) (int, string){siblings[0], siblings[2], func(string, string) (int, string) { return 0, "" }}
 	operations := map[string]bool{}
 	for i, tc := range []struct {
 		name    string
@@ -737,6 +734,12 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			c := r.withCampaigns(t, siblings[i%len(siblings)])
+			bus := refusing
+			if i < len(busy) {
+				// The event waits until the stop gives it up.
+				bus, r.env["DRAIN_SECONDS"], r.p.Sleep = busy[i], "1", noEnd
+			}
+			e := r.withEventsSocket(t, bus)
 			s, free := r.seed(t)
 			r.google.put(s.held.ID, callStart)
 			r.google.change(s.held.ID, "hangoutLink", nil)
@@ -754,7 +757,8 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 			r.do(t, http.MethodGet, "/owner", nil, owner)
 			r.list(t)
 			r.press(t, "/visitor/cancel", s.held.Link)
-			r.bell.wait(t, "campaigns asked", func() bool { return c.told() > 0 && c.seen("/tracking") > 0 })
+			r.press(t, "/visitor/cancel", s.thursday.Link)
+			r.bell.wait(t, "campaigns asked and the events app told", func() bool { return c.seen("/tracking") > 0 && e.seen(events.EmitPath) > 0 })
 			if code := r.stop(t); code != cli.ExitSuccess || r.errout.String() != "" {
 				t.Fatalf("Run = %d, %q", code, r.errout.String())
 			}
@@ -762,6 +766,9 @@ func TestRunShowsNobodyWhenOthersQuote(t *testing.T) {
 				if op := fmt.Sprint(e.Attrs["operation"]); !slices.Contains(tc.usual, op) {
 					operations[op] = true
 				}
+			}
+			if len(r.sink.named("event.lost")) == 0 {
+				t.Error("no event was lost")
 			}
 			assertNothingShown(t, r, s.secrets()...)
 		})

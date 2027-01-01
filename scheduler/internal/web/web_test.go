@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -20,7 +21,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 )
 
-// R-P5DC-HBP8: the conversion compiles only for exactly these fields in this order.
+// R-355N-KOJD: the conversion compiles only for exactly these fields in this order.
 func TestConfigShape(_ *testing.T) {
 	_ = web.Config(struct {
 		MCP            *mcp.Server
@@ -28,6 +29,7 @@ func TestConfigShape(_ *testing.T) {
 		Calls          *calls.Engine
 		Settings       settings.Settings
 		Telemetry      *telemetry.Writer
+		Events         *events.Emitter
 		Now            func() time.Time
 	}{})
 	func(func(web.Config) http.Handler) {}(web.Handler)
@@ -45,38 +47,56 @@ func newConfig(t *testing.T) web.Config {
 	return web.Config{MCP: mcp.NewServer(mcp.ServerConfig{Name: "scheduler", Version: "test", Telemetry: w}), Pages: named("pages"), Visitor: named("visitor"), Telemetry: w, Now: time.Now}
 }
 
-// R-KBEM-LKZF
+// delivery is the body of an event the bus hands to a service.
+func delivery(t *testing.T) string {
+	t.Helper()
+	e := events.Event{ID: "evt_0123456789abcdef", Time: time.Unix(0, 0), Service: "elsewhere", Name: "made.up", Seq: 1, Received: time.Unix(1, 0)}
+	raw, err := e.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSuffix(string(raw), "}") + `,"attempt":1}`
+}
+
+// R-36DJ-YGA2
 func TestThePathChoosesWhoAnswers(t *testing.T) {
 	cfg := newConfig(t)
+	cfg.Events = events.New(events.Config{Service: "scheduler", Sink: &events.Capture{}, Emits: []events.Emission{{Event: "made.up", Attrs: []string{"one"}}, {Event: "also.made_up", Attrs: []string{"two"}}}})
+	t.Cleanup(func() { cfg.Events.Shutdown(context.Background()) })
 	h := web.Handler(cfg)
-	ask := func(h http.Handler, method, path, user string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "https://scheduler.example.com"+path, strings.NewReader("{}"))
-		if user != "" {
-			r.Header.Set("X-User-Id", user)
-		}
+	body := delivery(t)
+	// With these headers each of appkit's handlers goes as far as it can.
+	signed := http.Header{"X-User-Id": {"user-other"}, "Content-Type": {"application/json"}, "Accept": {"application/json, text/event-stream"}, events.CauseHeader: {"evt_0123456789abcdef"}, events.DepthHeader: {"1"}}
+	ask := func(h http.Handler, method, path string, header http.Header) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "https://scheduler.example.com"+path, strings.NewReader(body))
+		r.Header = header.Clone()
 		r.Header.Set("X-Request-Id", "made-up-request")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w
 	}
-	for who, paths := range map[string][]string{
-		"mcp":     {"/mcp", "/%6dcp", "/mcp?x=/visitor/"},
-		"visitor": {"/visitor/", "/visitor/hold", "/visitor/../mcp", "/visitor%2Fhold"},
-		"pages":   {"/", "/owner", "/visitor", "/visitors/x", "//visitor/hold", "/x/visitor/hold", "/mcp/", "//mcp", "/x/../mcp", "/MCP", "/?x=/mcp"},
+	for _, c := range []struct {
+		who     string
+		handler http.Handler
+		headers []http.Header
+		paths   []string
+	}{
+		{"mcp", identity.Require(cfg.MCP), []http.Header{signed}, []string{"/mcp", "/%6dcp", "/mcp?x=/visitor/"}},
+		{"the event bus's deliveries", events.DeliveryHandler(nil), []http.Header{{}, signed}, []string{"/events", "/%65vents", "/events?x=/mcp"}},
+		{"the event bus's declarations", events.DeclarationsHandler(cfg.Events, nil), []http.Header{{}, signed}, []string{"/declarations", "/declaration%73", "/declarations?x=/mcp"}},
+		{"visitor", cfg.Visitor, []http.Header{{}, signed}, []string{"/visitor/", "/visitor/hold", "/visitor/../mcp", "/visitor%2Fhold", "/visitor/events"}},
+		{"pages", cfg.Pages, []http.Header{{}, signed}, []string{
+			"/", "/owner", "/visitor", "/visitors/x", "//visitor/hold", "/x/visitor/hold", "/mcp/", "//mcp", "/x/../mcp", "/MCP", "/?x=/mcp",
+			"/events/", "//events", "/Events", "/events/x", "/x/../events", "/declarations/", "//declarations", "/Declarations", "/declarations/x", "/declaration",
+		}},
 	} {
-		for _, path := range paths {
-			for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
-				if who != "mcp" {
-					for _, user := range []string{"", "user-other"} {
-						if by := ask(h, method, path, user).Header().Get("X-Answered-By"); by != who {
-							t.Errorf("%s %s by %q is answered by %q, want %s", method, path, user, by, who)
-						}
+		for _, path := range c.paths {
+			for _, method := range []string{"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"} {
+				for _, header := range c.headers {
+					got, want := ask(h, method, path, header), ask(c.handler, method, path, header)
+					if got.Code != want.Code || !reflect.DeepEqual(got.Header(), want.Header()) || got.Body.String() != want.Body.String() {
+						t.Errorf("%s %s with %v is answered %d %v %q, want by %s %d %v %q", method, path, header, got.Code, got.Header(), got.Body, c.who, want.Code, want.Header(), want.Body)
 					}
-					continue
-				}
-				got, want := ask(h, method, path, "user-other"), ask(identity.Require(cfg.MCP), method, path, "user-other")
-				if got.Code != want.Code || !reflect.DeepEqual(got.Header(), want.Header()) || got.Body.String() != want.Body.String() {
-					t.Errorf("%s %s is answered %d %v %q, want %d %v %q", method, path, got.Code, got.Header(), got.Body, want.Code, want.Header(), want.Body)
 				}
 			}
 		}

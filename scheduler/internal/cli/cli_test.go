@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
@@ -41,7 +42,7 @@ func command(t *testing.T, dir string, args ...string) (code int, stdout, stderr
 	return code, out.String(), errout.String()
 }
 
-// R-BLAY-Z5CN: the conversion compiles only for exactly these fields in this order.
+// R-32PU-T51Z: the conversion compiles only for exactly these fields in this order.
 func TestProcessShape(t *testing.T) {
 	var out bytes.Buffer
 	shape := struct {
@@ -59,6 +60,7 @@ func TestProcessShape(t *testing.T) {
 		Rand      io.Reader
 		Dir       string
 		Sink      telemetry.Sink
+		EventSink events.Sink
 		MCP       func(w *telemetry.Writer) *mcp.Server
 		HTTP      *http.Client
 	}(cli.Process{Args: []string{"--version"}, Version: "of this process", Stdout: &out})

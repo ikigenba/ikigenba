@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/services"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
@@ -24,6 +25,7 @@ import (
 	"github.com/ikigenba/ikigenba/scheduler/internal/settings"
 	"github.com/ikigenba/ikigenba/scheduler/internal/standin"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 	"github.com/ikigenba/ikigenba/scheduler/internal/visitor"
 	"github.com/ikigenba/ikigenba/scheduler/internal/web"
 )
@@ -83,9 +85,10 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	if after == nil {
 		after = time.After
 	}
-	// The writer has no Stderr: a serving scheduler writes nothing there but
-	// what ends it.
+	// Neither the writer nor the emitter has a Stderr: a serving scheduler writes
+	// nothing there but what ends it.
 	w := telemetry.New(telemetry.Config{Service: pages.ServiceName, Version: p.Version, Sink: sink, Now: p.Now, Sleep: p.Sleep, Rand: random})
+	emitter := events.New(events.Config{Service: pages.ServiceName, Sink: p.EventSink, Now: p.Now, Sleep: p.Sleep, Rand: random, Telemetry: w, Emits: trail.Emits()})
 	w.Ready()
 
 	path, _ := p.LookupEnv(services.Variable)
@@ -95,7 +98,7 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	})
 	g := google.New(google.Config{HTTP: googleHTTP(p), Key: s.GoogleKey, Account: s.GoogleAccount, Telemetry: w, Now: p.Now, After: after})
 	c := campaigns.New(campaigns.Config{ServicesPath: path, Telemetry: w, After: after})
-	engine := calls.New(calls.Config{Store: st, Google: g, Campaigns: c, Settings: s, Telemetry: w, Now: p.Now, After: after})
+	engine := calls.New(calls.Config{Store: st, Google: g, Campaigns: c, Settings: s, Telemetry: w, Events: emitter, Now: p.Now, After: after})
 	h := web.Handler(web.Config{
 		MCP:       p.MCP(w),
 		Pages:     pages.New(pages.Config{Calls: engine, Settings: s, ServicesPath: path, Now: p.Now}),
@@ -103,6 +106,7 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 		Calls:     engine,
 		Settings:  s,
 		Telemetry: w,
+		Events:    emitter,
 		Now:       p.Now,
 	})
 
@@ -113,7 +117,10 @@ func serve(ctx context.Context, p Process, s settings.Settings) int {
 	stopped := false
 	stop := func(c context.Context) {
 		stopped = true
+		// The engine's last events go before the emitter ends, and what that gives
+		// up goes to the trail, which ends last.
 		engine.Stop(c)
+		emitter.Shutdown(c)
 		reason := "serving failed"
 		if cause := context.Cause(ctx); cause != nil {
 			reason = cause.Error()

@@ -124,14 +124,15 @@ func (e *Engine) Confirm(ctx context.Context, link string) (store.Booking, error
 	return e.schedule(ctx, b.ID, meetURL, result)
 }
 
-// schedule turns a hold into a call and records it, unless it has ended.
+// schedule turns a hold into a call, records it and tells the bus, unless it has
+// ended.
 func (e *Engine) schedule(ctx context.Context, id, meetURL string, r store.Result) (store.Booking, error) {
 	e.changes.Lock()
 	defer e.changes.Unlock()
 	b, err := e.cfg.Store.Schedule(ctx, id, meetURL, r)
 	if err == nil && b.State == store.Scheduled {
 		e.record(ctx, trail.BookingScheduled, b)
-		prompt(e.untold)
+		e.tell(trail.CallScheduled, b, b.Confirmed)
 	}
 	return b, err
 }
@@ -162,8 +163,8 @@ func (e *Engine) CancelCall(ctx context.Context, id string) (store.Booking, erro
 	return e.cancel(ctx, byOwner, func(ctx context.Context) (store.Booking, error) { return e.cfg.Store.ByID(ctx, id) })
 }
 
-// cancel cancels the booking find finds and records it, and has campaigns told
-// when it was a call. Google is not waited for: the alarm has its event removed.
+// cancel cancels the booking find finds and records it, and tells the bus when it
+// was a call. Google is not waited for: the alarm has its event removed.
 func (e *Engine) cancel(ctx context.Context, by string, find func(context.Context) (store.Booking, error)) (store.Booking, error) {
 	ctx, done, err := e.enter(ctx)
 	if err != nil {
@@ -182,7 +183,7 @@ func (e *Engine) cancel(ctx context.Context, by string, find func(context.Contex
 	}
 	e.recordCancelled(ctx, b, by)
 	if before.State == store.Scheduled {
-		prompt(e.untold)
+		e.tell(trail.CallCancelled, b, b.Cancelled)
 	}
 	return b, nil
 }

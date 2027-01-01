@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 	"github.com/ikigenba/ikigenba/scheduler"
@@ -86,7 +87,8 @@ path = "/visitor/"
 const NginxConf = "location = /events { return 404; }\nlocation = /declarations { return 404; }\n"
 
 // Process carries the process boundary and runtime dependencies. A nil HTTP is
-// the stand-in Google in a sandbox and the client of DefaultHTTP elsewhere.
+// the stand-in Google in a sandbox and the client of DefaultHTTP elsewhere, and
+// a nil Sink or EventSink is the socket of telemetry or of the event bus.
 type Process struct {
 	Args      []string
 	LookupEnv func(key string) (string, bool)
@@ -102,6 +104,7 @@ type Process struct {
 	Rand      io.Reader
 	Dir       string
 	Sink      telemetry.Sink
+	EventSink events.Sink
 	MCP       func(w *telemetry.Writer) *mcp.Server
 	HTTP      *http.Client
 }

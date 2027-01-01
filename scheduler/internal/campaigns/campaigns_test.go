@@ -21,7 +21,6 @@ import (
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
-	"github.com/ikigenba/ikigenba/scheduler/internal/store"
 )
 
 type object = map[string]any
@@ -115,15 +114,13 @@ func eq[T any](t *testing.T, what string, got, want T) {
 	}
 }
 
-var call = store.Telling{Booking: "a-booking", Code: "made-up-code", Start: time.Date(2027, 1, 7, 16, 0, 0, 0, time.UTC), Confirmed: time.Date(2027, 1, 4, 15, 4, 5, 0, time.UTC)}
-
-// R-I5FO-WL1Z: each conversion compiles only for exactly these fields in this order.
+// R-3G4R-0M7M: each conversion compiles only for exactly these fields in this order.
 func TestDeclarations(t *testing.T) {
 	const (
-		tell, find     time.Duration = campaigns.TellWithin, campaigns.FindWithin
+		find           time.Duration = campaigns.FindWithin
 		codes, longest int           = campaigns.MaxCodes, campaigns.MaxAnswer
 	)
-	eq(t, "waits", []time.Duration{tell, find}, []time.Duration{10 * time.Second, 2 * time.Second})
+	eq(t, "wait", find, 2*time.Second)
 	eq(t, "bounds", []int{codes, longest}, []int{100, 1 << 20})
 	if campaigns.ErrUnavailable == nil {
 		t.Fatal("ErrUnavailable is nil")
@@ -136,39 +133,12 @@ func TestDeclarations(t *testing.T) {
 	}{})
 	func(func(campaigns.Config) *campaigns.Client) {}(campaigns.New)
 	func(interface {
-		Tell(ctx context.Context, t store.Telling) (known bool, err error)
 		Find(ctx context.Context, codes []string) (map[string]campaigns.Tracking, error)
 	}) {
 	}((*campaigns.Client)(nil))
 }
 
-// R-24D5-EOGH
-func TestTell(t *testing.T) {
-	tokyo := time.FixedZone("tokyo", 9*3600)
-	cancelled := store.Telling{Booking: call.Booking, Code: call.Code, Start: call.Start.In(tokyo), Confirmed: call.Confirmed.In(tokyo).Add(7 * time.Millisecond), Cancelled: time.Date(2027, 1, 7, 0, 30, 0, 7000000, tokyo)}
-	for _, x := range []struct {
-		telling store.Telling
-		ended   any
-		known   bool
-	}{{call, nil, true}, {cancelled, "2027-01-06T15:30:00Z", false}} {
-		f := newFake(t, says(200, spelled(object{"known": x.known})))
-		known, err := newClient(t, "campaigns", f.socket, never).Tell(t.Context(), x.telling)
-		if err != nil || known != x.known {
-			t.Fatalf("Tell = %v, %v, want %v", known, err, x.known)
-		}
-		seen := f.seen()
-		if len(seen) != 1 || len(seen["POST /calls"]) != 1 {
-			t.Fatalf("requests: %v", seen)
-		}
-		var body object
-		if err := json.Unmarshal([]byte(seen["POST /calls"][0]), &body); err != nil {
-			t.Fatal(err)
-		}
-		eq(t, "body", body, object{"call": "a-booking", "code": "made-up-code", "start": "2027-01-07T16:00:00Z", "confirmed": "2027-01-04T15:04:05Z", "cancelled": x.ended})
-	}
-}
-
-// R-25L1-SG76
+// R-3NG5-B8NS
 func TestFind(t *testing.T) {
 	// It knows every code but those that begin with "un", and tells of one
 	// nobody asked about.
@@ -216,20 +186,17 @@ func TestFind(t *testing.T) {
 	eq(t, "codes asked for", asked, codes)
 }
 
-// unavailable checks that neither method gets a usable answer.
+// unavailable checks that a Find gets no usable answer.
 func unavailable(t *testing.T, what string, c *campaigns.Client) {
 	t.Helper()
-	if _, err := c.Tell(t.Context(), call); !errors.Is(err, campaigns.ErrUnavailable) {
-		t.Errorf("%s: Tell: %v", what, err)
-	}
-	if _, err := c.Find(t.Context(), []string{"a"}); !errors.Is(err, campaigns.ErrUnavailable) {
-		t.Errorf("%s: Find: %v", what, err)
+	if found, err := c.Find(t.Context(), []string{"a"}); !errors.Is(err, campaigns.ErrUnavailable) {
+		t.Errorf("%s: %v, %v", what, found, err)
 	}
 }
 
-// R-26SY-67XV
+// R-3HCN-EDYB
 func TestNoUsableAnswer(t *testing.T) {
-	const usable = `{"known":true,"tracking":[]}`
+	const usable = `{"tracking":[]}`
 	good := newFake(t, says(200, usable))
 	unavailable(t, "no services file", at(t, filepath.Join(t.TempDir(), "none"), never))
 	unavailable(t, "no campaigns", newClient(t, "telemetry", good.socket, never))
@@ -249,61 +216,49 @@ func TestNoUsableAnswer(t *testing.T) {
 
 	longest := usable + strings.Repeat(" ", campaigns.MaxAnswer-len(usable))
 	c := newClient(t, "campaigns", newFake(t, says(200, longest)).socket, never)
-	_, told := c.Tell(t.Context(), call)
-	_, found := c.Find(t.Context(), []string{"a"})
-	if told != nil || found != nil {
-		t.Errorf("the longest answer: %v, %v", told, found)
+	if _, err := c.Find(t.Context(), []string{"a"}); err != nil {
+		t.Errorf("the longest answer: %v", err)
 	}
 	for what, body := range map[string]string{
 		"too long": longest + " ", "empty": "", "no JSON": "<p>", "no object": "[]", "null": "null", "more than an object": usable + "{}", "no member": "{}",
-		"null members": `{"known":null,"tracking":null}`, "text": `{"known":"true","tracking":"a"}`, "objects": `{"known":{},"tracking":{}}`,
+		"a null member": `{"tracking":null}`, "a text": `{"tracking":"a"}`, "an object": `{"tracking":{}}`,
 		"no code": `{"tracking":[{"code":"a","id":"1"},{"id":"1"}]}`, "no id": `{"tracking":[{"code":"a","id":"1"},{"code":"b"}]}`, "a tracking that is no object": `{"tracking":["a"]}`,
 	} {
 		unavailable(t, what, newClient(t, "campaigns", newFake(t, says(200, body)).socket, never))
 	}
 }
 
-// R-26SY-67XV
+// R-3HCN-EDYB
 func TestLateAnswer(t *testing.T) {
 	var many []string // two requests' worth
 	for n := range campaigns.MaxCodes + 1 {
 		many = append(many, fmt.Sprint("code ", n))
 	}
-	for what, begun := range map[string]string{"no answer": "", "half an answer": `{"known":true,"tracking":[]`} {
-		for _, x := range []struct {
-			within time.Duration
-			ask    func(*campaigns.Client) error
-		}{
-			{campaigns.TellWithin, func(c *campaigns.Client) error { _, err := c.Tell(t.Context(), call); return err }},
-			{campaigns.FindWithin, func(c *campaigns.Client) error { _, err := c.Find(t.Context(), many); return err }},
-		} {
-			timer := make(chan time.Time, 1)
-			var answered sync.Once
-			f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
-				first := false
-				if r.URL.Path == "/tracking" {
-					answered.Do(func() { first = true })
-				}
-				if first {
-					says(200, `{"tracking":[]}`)(w, r)
-					return
-				}
-				if begun != "" {
-					_, _ = io.WriteString(w, begun)
-					_ = http.NewResponseController(w).Flush()
-				}
-				timer <- time.Time{} // the wait is over
-				<-r.Context().Done()
-			})
-			var waits []time.Duration
-			c := newClient(t, "campaigns", f.socket, func(d time.Duration) <-chan time.Time {
-				waits = append(waits, d)
-				return timer
-			})
-			if err := x.ask(c); !errors.Is(err, campaigns.ErrUnavailable) {
-				t.Errorf("%s: %v", what, err)
+	for what, begun := range map[string]string{"no answer": "", "half an answer": `{"tracking":[]`} {
+		timer := make(chan time.Time, 1)
+		var answered sync.Once
+		f := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+			first := false
+			answered.Do(func() { first = true })
+			if first {
+				says(200, `{"tracking":[]}`)(w, r)
+				return
 			}
-			eq(t, "waits", waits, []time.Duration{x.within})
+			if begun != "" {
+				_, _ = io.WriteString(w, begun)
+				_ = http.NewResponseController(w).Flush()
+			}
+			timer <- time.Time{} // the wait is over
+			<-r.Context().Done()
+		})
+		var waits []time.Duration
+		c := newClient(t, "campaigns", f.socket, func(d time.Duration) <-chan time.Time {
+			waits = append(waits, d)
+			return timer
+		})
+		if found, err := c.Find(t.Context(), many); !errors.Is(err, campaigns.ErrUnavailable) {
+			t.Errorf("%s: %v, %v", what, found, err)
 		}
+		eq(t, "waits", waits, []time.Duration{campaigns.FindWithin})
 	}
 }

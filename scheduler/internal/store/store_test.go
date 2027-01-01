@@ -157,7 +157,7 @@ func fields[T any]() []string {
 	return all
 }
 
-// R-R9Q7-0DLG
+// R-3A19-3RI5
 func TestTypes(t *testing.T) {
 	func(func(*db.DB, store.Config) *store.Store) {}(store.New)
 	eq(t, fields[store.Config](), []string{
@@ -167,13 +167,13 @@ func TestTypes(t *testing.T) {
 	eq(t, fields[store.Booking](), []string{
 		"ID string", "Link string", "Fix string", "Start time.Time", "Minutes int", "State string", "HoldEnds time.Time",
 		"Name string", "Email string", "Phone string", "Note string", "Zone string", "Event bool", "Taken bool", "NotSent bool", "MeetURL string", "Tracking string",
+		"Confirmed time.Time", "Cancelled time.Time",
 	})
 	eq(t, fields[store.Request](), []string{
 		"Start time.Time", "Name string", "Email string", "Phone string", "Note string", "Zone string", "Fix string", "Tracking string",
 	})
 	eq(t, fields[store.Hour](), []string{"Start time.Time", "Opened bool", "Booking *store.Booking"})
 	eq(t, fields[store.Mail](), []string{"ID int64", "Kind string", "Booking string", "Attempts int", "Message []uint8"})
-	eq(t, fields[store.Telling](), []string{"Booking string", "Code string", "Start time.Time", "Confirmed time.Time", "Cancelled time.Time"})
 }
 
 // methods is what a store offers.
@@ -196,11 +196,9 @@ type methods interface {
 	Trigger(ctx context.Context) (next time.Time, err error)
 	TakeMail(ctx context.Context, trying []int64) (m store.Mail, next time.Time, ok bool, err error)
 	MailDone(ctx context.Context, m store.Mail, r store.Result) (gaveUp bool, err error)
-	NextTelling(ctx context.Context, after string) (store.Telling, bool, error)
-	Told(ctx context.Context, t store.Telling, known bool) error
 }
 
-// R-CJ7D-Q6IT
+// R-3B95-HJ8U
 func TestMethods(t *testing.T) {
 	var _ methods = newFixture(t).Store
 	func(func(a, b string) bool) {}(store.SameAddress)

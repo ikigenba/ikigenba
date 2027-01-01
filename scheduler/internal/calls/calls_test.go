@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/calls"
@@ -55,7 +56,7 @@ type field struct {
 func named[T any](name string) field { return field{name: name, typ: reflect.TypeFor[T]()} }
 
 func TestTypes(t *testing.T) {
-	// R-B9MV-8ZDI
+	// R-3CH1-VAZJ
 	t.Parallel()
 	for _, c := range []struct {
 		typ  reflect.Type
@@ -63,7 +64,7 @@ func TestTypes(t *testing.T) {
 	}{
 		{reflect.TypeFor[calls.Config](), []field{
 			named[*store.Store]("Store"), named[*google.Client]("Google"), named[*campaigns.Client]("Campaigns"),
-			named[settings.Settings]("Settings"), named[*telemetry.Writer]("Telemetry"),
+			named[settings.Settings]("Settings"), named[*telemetry.Writer]("Telemetry"), named[*events.Emitter]("Events"),
 			named[func() time.Time]("Now"), named[func(time.Duration) <-chan time.Time]("After"),
 		}},
 		{reflect.TypeFor[calls.Hour](), []field{

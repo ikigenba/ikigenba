@@ -7,6 +7,7 @@ import (
 
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
+	"github.com/ikigenba/ikigenba/scheduler/internal/trail"
 	"github.com/ikigenba/ikigenba/scheduler/internal/when"
 )
 
@@ -48,8 +49,8 @@ func (e *Engine) SetLength(ctx context.Context, id string, minutes int) (store.B
 
 // change makes a call what to returns for it, unless something is in the way. to
 // says also from when until when the owner's calendar has to be free, which is
-// read only when that is some time. The calendar is changed first and the records
-// follow once it has taken the change.
+// read only when that is some time. The calendar is changed first, and the records
+// and the bus follow once it has taken the change.
 func (e *Engine) change(ctx context.Context, id string, to func(store.Booking) (store.Booking, time.Time, time.Time, error)) (store.Booking, error) {
 	ctx, done, err := e.enter(ctx)
 	if err != nil {
@@ -99,7 +100,7 @@ func (e *Engine) change(ctx context.Context, id string, to func(store.Booking) (
 	case after.State != store.Scheduled:
 		return after, ErrGone // cancelled meanwhile, and its event goes again
 	case !after.Start.Equal(b.Start):
-		prompt(e.untold)
+		e.tell(trail.CallMoved, after, e.cfg.Now())
 	}
 	return after, nil
 }

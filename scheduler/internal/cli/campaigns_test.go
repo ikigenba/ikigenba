@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/services"
+	"github.com/ikigenba/ikigenba/scheduler/internal/campaigns"
 	"github.com/ikigenba/ikigenba/scheduler/internal/cli"
 	"github.com/ikigenba/ikigenba/scheduler/internal/google"
 	"github.com/ikigenba/ikigenba/scheduler/internal/store"
@@ -36,10 +39,10 @@ func typedAs(email string) map[string]string {
 	return map[string]string{"name": visitor.name, "email": email, "phone": visitor.phone, "note": visitor.note}
 }
 
-// fakeCampaigns is the socket of a run's campaigns entry. It answers with what
-// answer returns, and holds a request until the client gives it up when that
+// fakeSibling is the socket of an entry for another service, campaigns or the
+// events app. It answers with what answer returns, and holds a request until the client gives it up when that
 // is no status.
-type fakeCampaigns struct {
+type fakeSibling struct {
 	bell   *bell
 	answer func(path, body string) (int, string)
 
@@ -47,7 +50,7 @@ type fakeCampaigns struct {
 	requests []string // their paths
 }
 
-func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (c *fakeSibling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	c.mu.Lock()
 	c.requests = append(c.requests, r.URL.Path)
@@ -66,7 +69,7 @@ func (c *fakeCampaigns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // seen counts the requests to a path.
-func (c *fakeCampaigns) seen(path string) int {
+func (c *fakeSibling) seen(path string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
@@ -78,11 +81,9 @@ func (c *fakeCampaigns) seen(path string) int {
 	return n
 }
 
-func (c *fakeCampaigns) told() int { return c.seen("/calls") }
-
 // knowing answers as campaigns does when it knows the visitor's code.
 func knowing(string, string) (int, string) {
-	text, err := json.Marshal(map[string]any{"known": true, "tracking": []map[string]string{{"code": visitor.tracking, "id": "marmalade-77", "candidate": visitor.candidate, "label": visitor.label}}})
+	text, err := json.Marshal(map[string]any{"tracking": []map[string]string{{"code": visitor.tracking, "id": "marmalade-77", "candidate": visitor.candidate, "label": visitor.label}}})
 	if err != nil {
 		panic(err)
 	}
@@ -90,11 +91,20 @@ func knowing(string, string) (int, string) {
 }
 
 // withCampaigns gives the run's services file an entry for a campaigns.
-func (r *rig) withCampaigns(t *testing.T, answer func(path, body string) (int, string)) *fakeCampaigns {
+func (r *rig) withCampaigns(t *testing.T, answer func(path, body string) (int, string)) *fakeSibling {
 	t.Helper()
-	c := &fakeCampaigns{bell: r.bell, answer: answer}
+	c := &fakeSibling{bell: r.bell, answer: answer}
 	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", r.connections.name),
 		entry("scheduler", ownBase, ""), entry("campaigns", "https://campaigns.example.test", serveSocket(t, "campaigns", c)))
+	return c
+}
+
+// withEventsSocket has the run tell the bus by the socket of an events app.
+func (r *rig) withEventsSocket(t *testing.T, answer func(path, body string) (int, string)) *fakeSibling {
+	t.Helper()
+	c := &fakeSibling{bell: r.bell, answer: answer}
+	t.Setenv(services.Variable, servicesFile(t, entry(events.ServiceName, "", serveSocket(t, "events", c))))
+	r.p.EventSink = nil
 	return c
 }
 
@@ -191,7 +201,7 @@ func tour(t *testing.T, r *rig, code string, scheduled func()) (shown, minted []
 	return shown, minted
 }
 
-// R-2E4C-GUE1 R-XULW-SPIW R-RM89-FVSN
+// R-3IKJ-S5P0 R-XULW-SPIW R-3EWU-MUGX
 func TestRunShowsNothingOfACode(t *testing.T) {
 	answers := func(status int, body string) func(string, string) (int, string) {
 		return func(string, string) (int, string) { return status, body }
@@ -203,31 +213,52 @@ func TestRunShowsNothingOfACode(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string
 		answer     func(path, body string) (int, string)
+		bus        func(ctx context.Context) error // nil takes every event
 	}{
-		{"no code", "", knowing},
-		{"a malformed code", "marmalade", knowing},
-		{"a known code", strings.ToUpper(visitor.tracking), knowing},
-		{"an unknown code", visitor.tracking, answers(http.StatusOK, `{"known":false,"tracking":[]}`)},
-		{"campaigns that fails", visitor.tracking, answers(http.StatusInternalServerError, known)},
-		{"campaigns that never answers", visitor.tracking, answers(0, "")},
+		{"no code", "", knowing, nil},
+		{"a malformed code", "marmalade", knowing, nil},
+		{"a known code", strings.ToUpper(visitor.tracking), knowing, nil},
+		{"an unknown code", visitor.tracking, answers(http.StatusOK, `{"tracking":[]}`), nil},
+		{"campaigns that fails", visitor.tracking, answers(http.StatusInternalServerError, known), nil},
+		{"campaigns that never answers", visitor.tracking, answers(0, ""), nil},
+		{"an events app that refuses", visitor.tracking, knowing, busRefuses},
+		{"an events app that fails", visitor.tracking, knowing, busFails},
+		{"an events app that never answers", visitor.tracking, knowing, busSilent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
+			// An event that cannot be delivered is waited for no longer than this at
+			// the stop, and is tried again only after that.
+			r.env["DRAIN_SECONDS"], r.p.Sleep = "1", noEnd
+			r.bus.set(tc.bus)
 			c := r.withCampaigns(t, tc.answer)
+			asks := strings.EqualFold(tc.code, visitor.tracking)
 			shown, minted := tour(t, r, tc.code, func() {
-				if strings.EqualFold(tc.code, visitor.tracking) {
-					r.bell.wait(t, "campaigns told", func() bool { return c.told() > 0 })
+				r.bell.wait(t, "the bus told", func() bool { return len(r.bus.attempts()) > 0 })
+				if !asks {
+					return
 				}
-				if tc.name == "a known code" {
-					r.list(t)
+				listed := make(chan error, 1)
+				go func() {
+					_, err := r.mcp.CallTool(context.Background(), owner, "list_times", json.RawMessage(`{}`))
+					listed <- err
+				}()
+				r.bell.wait(t, "campaigns asked", func() bool { return c.seen("/tracking") == 1 })
+				if status, _ := tc.answer("", ""); status == 0 {
+					r.expire(t, campaigns.FindWithin)
+				}
+				if err := <-listed; err != nil {
+					t.Fatal(err)
 				}
 			})
-			if tc.name == "a known code" {
-				if c.seen("/tracking") == 0 {
-					t.Fatal("campaigns was not asked about the code")
-				}
-				assertNothingShown(t, r, minted...)
+			// Only the owner's tools ask campaigns of a code.
+			if n := c.seen("/tracking"); asks && n != 1 || !asks && n != 0 {
+				t.Fatalf("campaigns was asked %d times", n)
 			}
+			if took := len(r.bus.events()); tc.bus == nil && took != 3 || tc.bus != nil && took != 0 {
+				t.Fatalf("the events app took %d events", took)
+			}
+			assertNothingShown(t, r, minted...)
 			for i, text := range shown {
 				for _, private := range []string{visitor.tracking, visitor.candidate, "marmalade"} {
 					if strings.Contains(strings.ToLower(text), private) {

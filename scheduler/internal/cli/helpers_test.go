@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/services"
@@ -196,6 +197,65 @@ func (s *ringingSink) named(name string) []telemetry.Event {
 	}
 	return found
 }
+
+// fakeBus is the events app of a run. It keeps each attempt at an event and each
+// event it took, and rings for both.
+type fakeBus struct {
+	bell *bell
+
+	mu sync.Mutex
+	// fails, when set, sees each attempt first and has it fail unless its result
+	// is nil.
+	fails func(ctx context.Context) error
+	tried []events.Event
+	taken []events.Event
+}
+
+func (b *fakeBus) Deliver(ctx context.Context, e events.Event) error {
+	b.mu.Lock()
+	b.tried = append(b.tried, e)
+	fails := b.fails
+	b.mu.Unlock()
+	b.bell.ring()
+	if fails != nil {
+		if err := fails(ctx); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	b.taken = append(b.taken, e)
+	b.mu.Unlock()
+	b.bell.ring()
+	return nil
+}
+
+func (b *fakeBus) set(fails func(ctx context.Context) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fails = fails
+}
+
+func (b *fakeBus) attempts() []events.Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.tried)
+}
+
+func (b *fakeBus) events() []events.Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.taken)
+}
+
+// What an events app does that takes no event.
+var (
+	busRefuses = func(context.Context) error { return fmt.Errorf("%w: not this one", events.ErrRejected) }
+	busFails   = func(context.Context) error { return errors.New("not now") }
+	busSilent  = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+)
+
+// noEnd is a pause that only the end of the run ends.
+func noEnd(ctx context.Context, _ time.Duration) { <-ctx.Done() }
 
 // countingReader never repeats a block of sixteen bytes. It is not safe for
 // two readers at once, which the race detector and overlap both tell.
@@ -583,6 +643,7 @@ type rig struct {
 	google      *fakeGoogle
 	connections *watched
 	sink        *ringingSink
+	bus         *fakeBus
 	out, errout *safeOutput
 	ln          net.Listener
 	notify      *net.UnixConn
@@ -591,7 +652,8 @@ type rig struct {
 	cancel      context.CancelCauseFunc
 	done        chan int
 	stopped     bool
-	address     string // the client address of every request
+	address     string          // the client address of every request
+	mints       *countingReader // for what the test records itself
 
 	mu    sync.Mutex
 	now   time.Time
@@ -614,9 +676,9 @@ func newRig(t *testing.T) *rig {
 	b := new(bell)
 	r := &rig{
 		connections: watch(t),
-		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]map[string]any{}}, sink: &ringingSink{bell: b},
+		env:         settingsEnv(), bell: b, google: &fakeGoogle{bell: b, events: map[string]map[string]any{}}, sink: &ringingSink{bell: b}, bus: &fakeBus{bell: b},
 		out: new(safeOutput), errout: new(safeOutput), ln: ln, notify: notify, done: make(chan int, 1), now: runInstant, address: "192.0.2.7",
-		waits: map[time.Duration]chan time.Time{},
+		waits: map[time.Duration]chan time.Time{}, mints: &countingReader{n: 1 << 40},
 	}
 	r.env["LISTEN_PID"], r.env["LISTEN_FDS"], r.env["NOTIFY_SOCKET"] = "241", "1", notify.LocalAddr().String()
 	r.env[services.Variable] = servicesFile(t, entry("connections", "https://connections.example.test", r.connections.name), entry("scheduler", ownBase, ""))
@@ -648,7 +710,7 @@ func newRig(t *testing.T) *rig {
 			case d == google.LinkWait:
 				r.other++
 				timer <- r.now
-			case slices.Contains([]time.Duration{campaigns.TellWithin, campaigns.FindWithin, calls.ConfirmWithin}, d):
+			case slices.Contains([]time.Duration{campaigns.FindWithin, calls.ConfirmWithin}, d):
 				r.waits[d] = timer
 			default:
 				r.alarm = timer
@@ -657,7 +719,7 @@ func newRig(t *testing.T) *rig {
 			b.ring()
 			return timer
 		},
-		Rand: new(countingReader), Dir: t.TempDir(), Sink: r.sink, HTTP: &http.Client{Transport: r.google},
+		Rand: new(countingReader), Dir: t.TempDir(), Sink: r.sink, EventSink: r.bus, HTTP: &http.Client{Transport: r.google},
 		MCP: func(w *telemetry.Writer) *mcp.Server {
 			return mcp.NewServer(mcp.ServerConfig{Name: "scheduler", Version: r.p.Version, Telemetry: w})
 		},
@@ -697,7 +759,7 @@ func (r *rig) records(t *testing.T, f func(ctx context.Context, s *store.Store) 
 	}
 	r.database(t, scheduler.Migrations(), func(ctx context.Context, d *db.DB) error {
 		return f(ctx, store.New(d, store.Config{
-			Now: r.p.Now, Rand: &countingReader{n: 1 << 40}, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
+			Now: r.p.Now, Rand: r.mints, Notice: when.Notice{Days: 2, Zone: time.UTC}, RequestsPerHour: 1000, MaxHolds: 1000, EmailsPerDay: 1000,
 			Write: func(kind string, b store.Booking, now time.Time) ([]byte, error) { return mails.Build(s, kind, b, now) },
 		}))
 	})

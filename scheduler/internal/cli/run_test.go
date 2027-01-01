@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/mcp"
 	"github.com/ikigenba/ikigenba/appkit/services"
@@ -91,11 +92,11 @@ func oneLine(t *testing.T, text string) string {
 	return said
 }
 
-// R-BLAY-Z5CN R-S7YD-JXK1 R-7PBK-WDGR
+// R-32PU-T51Z R-S7YD-JXK1 R-7PBK-WDGR
 func TestRunWorksThroughItsProcess(t *testing.T) {
 	r := newRig(t)
 	r.google.slow = true
-	c := r.withCampaigns(t, func(string, string) (int, string) { return 0, "" })
+	r.withCampaigns(t, func(string, string) (int, string) { return 0, "" })
 	r.p.MCP = func(w *telemetry.Writer) *mcp.Server {
 		return mcp.NewServer(mcp.ServerConfig{Name: "the-server-given", Version: "of-this-test", Telemetry: w})
 	}
@@ -146,10 +147,8 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 	}
 	r.sentTo(t, 2) // the owner's
 
-	// Campaigns is silent, so only the timers end what is asked of it.
-	r.bell.wait(t, "campaigns told", func() bool { return c.told() == 1 })
-	r.expire(t, campaigns.TellWithin)
-	r.bell.wait(t, "the end of the telling", func() bool { return len(r.sink.named("sibling.called")) == 1 })
+	r.bell.wait(t, "the bus told", func() bool { return len(r.bus.events()) == 1 })
+	// Campaigns is silent, so only the timer ends what is asked of it.
 	listed := make(chan error, 1)
 	go func() {
 		_, err := r.mcp.CallTool(context.Background(), owner, "list_times", json.RawMessage(`{}`))
@@ -174,11 +173,11 @@ func TestRunWorksThroughItsProcess(t *testing.T) {
 // returns the reason it gives.
 func assertTrailEnds(t *testing.T, r *rig) (reason any) {
 	t.Helper()
-	events := r.sink.Events()
-	if len(events) < 2 || events[0].Name != "service.started" || events[0].Attrs["version"] != r.p.Version || len(r.sink.named("service.started")) != 1 {
-		t.Fatalf("the trail begins %+v", events)
+	all := r.sink.Events()
+	if len(all) < 2 || all[0].Name != "service.started" || all[0].Attrs["version"] != r.p.Version || len(r.sink.named("service.started")) != 1 {
+		t.Fatalf("the trail begins %+v", all)
 	}
-	last := events[len(events)-1]
+	last := all[len(all)-1]
 	if last.Name != "service.stopping" || len(r.sink.named("service.stopping")) != 1 {
 		t.Fatalf("the trail ends %+v", last)
 	}
@@ -371,6 +370,28 @@ func TestRunWithoutASinkReachesTelemetrysSocket(t *testing.T) {
 	}
 }
 
+// R-33XR-6WSO
+func TestRunWithoutAnEventSinkReachesTheEventsAppsSocket(t *testing.T) {
+	// Of a nil EventSink and the one it stands for, the events reach the socket
+	// that the services file of the process's own environment names.
+	for name, sink := range map[string]events.Sink{"nil": nil, "the socket's": events.NewSocketSink()} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			t.Setenv(services.Variable, servicesFile(t, entry(events.ServiceName, "", serveSocket(t, "events", events.EmitHandler(r.bus)))))
+			r.p.EventSink = sink
+			b := r.booked(t, callStart, visitor.email, "")
+			r.start(t)
+			r.press(t, "/visitor/cancel", b.Link)
+			if code := r.stop(t); code != cli.ExitSuccess {
+				t.Fatalf("Run = %d", code)
+			}
+			if got := r.bus.events(); len(got) != 1 || got[0].Name != trail.CallCancelled || got[0].Attrs["call"] != b.ID {
+				t.Fatalf("the events app was brought %+v", got)
+			}
+		})
+	}
+}
+
 // R-KEZD-N5TI
 func TestRunWithoutADirWorksInTheWorkingDirectory(t *testing.T) {
 	r := newRig(t)
@@ -554,14 +575,13 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 	delete(r.env, "NOTIFY_SOCKET")
 	r.p.After = nil
 	r.google.slow = true
-	told := r.withCampaigns(t, knowing)
 	var held store.Booking
 	r.records(t, func(ctx context.Context, s *store.Store) error {
 		if _, err := s.Open(ctx, []time.Time{callStart}); err != nil {
 			return err
 		}
 		var err error
-		held, err = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago", Tracking: visitor.tracking})
+		held, err = s.Hold(ctx, store.Request{Start: callStart, Name: visitor.name, Email: visitor.email, Zone: "America/Chicago"})
 		return err
 	})
 	// The bubble's clock runs through every wait at once.
@@ -576,7 +596,7 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 		done := make(chan int, 1)
 		go func() { done <- cli.Run(ctx, r.p) }()
 
-		// A Confirm waits for its Meet link, and then campaigns is told.
+		// A Confirm waits for its Meet link.
 		synctest.Wait()
 		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: ln.dial}}
 		asked := time.Now()
@@ -607,9 +627,6 @@ func TestRunNilAfterIsTimeAfter(t *testing.T) {
 			t.Errorf("Run = %d, %q", code, r.errout.String())
 		}
 	})
-	if told.told() != 1 {
-		t.Errorf("campaigns was told %d times", told.told())
-	}
 }
 
 // pipeListener takes the connections made with dial, which are all in memory,
@@ -847,7 +864,7 @@ func (s *refusingSink) Deliver(ctx context.Context, e telemetry.Event) error {
 	return s.ringingSink.Deliver(ctx, e)
 }
 
-// R-BLAY-Z5CN
+// R-32PU-T51Z
 func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	r := newRig(t)
 	sink := &refusingSink{ringingSink: r.sink}
@@ -861,6 +878,30 @@ func TestRunPausesItsTrailWithSleep(t *testing.T) {
 	close(pauses)
 	if n := len(pauses); n != 2 {
 		t.Fatalf("%d pauses between three attempts", n)
+	}
+}
+
+// R-32PU-T51Z
+func TestRunPausesItsEventsWithSleep(t *testing.T) {
+	r := newRig(t)
+	b := r.booked(t, callStart, visitor.email, "")
+	var refusals atomic.Int32
+	refusals.Store(2)
+	r.bus.set(func(context.Context) error {
+		if refusals.Add(-1) >= 0 {
+			return errors.New("not now")
+		}
+		return nil
+	})
+	pauses := make(chan time.Duration, 8)
+	r.p.Sleep = func(_ context.Context, d time.Duration) { pauses <- d }
+	r.start(t)
+	r.press(t, "/visitor/cancel", b.Link)
+	r.bell.wait(t, "the refused event's delivery", func() bool { return len(r.bus.events()) == 1 })
+	r.stop(t)
+	close(pauses)
+	if n := len(pauses); n != 2 || len(r.bus.attempts()) != 3 {
+		t.Fatalf("%d pauses between %d attempts", n, len(r.bus.attempts()))
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const selectBooking = "SELECT id, link, coalesce(fix, ''), start, minutes, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, coalesce(meet_url, ''), coalesce(tracking, '') FROM bookings "
+const selectBooking = "SELECT id, link, coalesce(fix, ''), start, minutes, state, hold_ends, name, email, phone, note, zone, event, taken, not_sent, coalesce(meet_url, ''), coalesce(tracking, ''), confirmed, cancelled FROM bookings "
 
 // byFix finds a booking by the secret that corrects it. One stored without it
 // has NULL there, which equals nothing.
@@ -26,15 +26,25 @@ const firstLength = 60
 func (s *Store) scanBooking(row interface{ Scan(...any) error }, now int64) (Booking, error) {
 	var b Booking
 	var start, ends int64
-	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.Minutes, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &b.MeetURL, &b.Tracking); err != nil {
+	var confirmed, cancelled sql.NullInt64
+	if err := row.Scan(&b.ID, &b.Link, &b.Fix, &start, &b.Minutes, &b.State, &ends, &b.Name, &b.Email, &b.Phone, &b.Note, &b.Zone, &b.Event, &b.Taken, &b.NotSent, &b.MeetURL, &b.Tracking, &confirmed, &cancelled); err != nil {
 		return Booking{}, err
 	}
 	b.Start, b.HoldEnds = instant(start), instant(ends)
+	b.Confirmed, b.Cancelled = recorded(confirmed), recorded(cancelled)
 	if b.State == Held && ends <= now && (start <= now || !s.confirming.outlasts(b.ID, ends)) {
 		b.State = Expired
 	}
 	b.NotSent = b.State == Scheduled && b.NotSent
 	return b, nil
+}
+
+// recorded is the time a column holds, zero when it has none.
+func recorded(at sql.NullInt64) time.Time {
+	if !at.Valid {
+		return time.Time{}
+	}
+	return instant(at.Int64)
 }
 
 func (s *Store) one(ctx context.Context, tx *sql.Tx, now int64, where string, args ...any) (Booking, error) {
@@ -241,8 +251,8 @@ func (s *Store) putAway(ctx context.Context, tx *sql.Tx, now int64, fix string) 
 	return cancel(ctx, tx, now, fix)
 }
 
-// cancel ends a booking. was_scheduled tells a cancelled call, which campaigns
-// hears of, from a hold given up.
+// cancel ends a booking. was_scheduled tells a cancelled call from a hold given
+// up, for the release before this one, which reads it.
 func cancel(ctx context.Context, tx *sql.Tx, now int64, id string) error {
 	return exec(ctx, tx, "UPDATE bookings SET was_scheduled = (state = 'scheduled'), state = 'cancelled', live = 0, cancelled = ? WHERE id = ?", now, id)
 }
@@ -319,7 +329,7 @@ func (s *Store) Schedule(ctx context.Context, id, meetURL string, r Result) (Boo
 		if b.State != Held {
 			return nil
 		}
-		b.State, b.MeetURL = Scheduled, meetURL
+		b.State, b.MeetURL, b.Confirmed = Scheduled, meetURL, instant(now)
 		if err := exec(ctx, tx, "UPDATE bookings SET state = 'scheduled', meet_url = ?, confirmed = ? WHERE id = ?", meetURL, now, id); err != nil {
 			return err
 		}
@@ -333,10 +343,9 @@ func (s *Store) Schedule(ctx context.Context, id, meetURL string, r Result) (Boo
 }
 
 // Change gives a scheduled call a start and a length, or is ErrTaken. A new start
-// has a reminder and a starting email of its own, is told to campaigns, also when
-// it is the one they last answered about, and to the visitor by an email. What an
-// earlier release noted of a move of the event is over. Any other booking is
-// returned as it is.
+// has a reminder and a starting email of its own, and the visitor is told of it by
+// an email. What an earlier release noted of a move of the event is over. Any
+// other booking is returned as it is.
 func (s *Store) Change(ctx context.Context, id string, start time.Time, minutes int) (Booking, error) {
 	return s.change(ctx, id, func(tx *sql.Tx, now int64, b *Booking) error {
 		if b.State != Scheduled {
@@ -355,7 +364,7 @@ func (s *Store) Change(ctx context.Context, id string, start time.Time, minutes 
 			return err
 		}
 		// followed has the starting email go out however late the call was confirmed.
-		if err := exec(ctx, tx, `UPDATE bookings SET followed = 1, told_start = NULL, reminded = 0,
+		if err := exec(ctx, tx, `UPDATE bookings SET followed = 1, reminded = 0,
 			starting_attempts = 0, starting_unknown = 0, starting_sent = 0 WHERE id = ?`, id); err != nil {
 			return err
 		}
@@ -373,7 +382,7 @@ func (s *Store) Cancel(ctx context.Context, id string, byOwner bool) (Booking, e
 			return nil
 		}
 		called := b.State == Scheduled
-		b.State, b.NotSent = Cancelled, false
+		b.State, b.NotSent, b.Cancelled = Cancelled, false, instant(now)
 		if err := cancel(ctx, tx, now, id); err != nil {
 			return err
 		}
