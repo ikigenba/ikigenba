@@ -49,8 +49,6 @@ func told(name string, b store.Booking, start time.Time, confirmed, cancelled st
 }
 
 func TestTheEventsOfACall(t *testing.T) {
-	// R-3L0C-JP6E
-	// R-3M88-XGX3
 	t.Parallel()
 	for name, cancel := range cancels {
 		for _, code := range []string{tracking, ""} {
@@ -94,7 +92,6 @@ func TestTheEventsOfACall(t *testing.T) {
 }
 
 func TestACallConfirmedAtNoKnownTime(t *testing.T) {
-	// R-3M88-XGX3
 	t.Parallel()
 	changes := map[string]func(w *world, b store.Booking, confirmed string) events.Event{
 		"moved": func(w *world, b store.Booking, confirmed string) events.Event {
@@ -136,7 +133,6 @@ func TestACallConfirmedAtNoKnownTime(t *testing.T) {
 }
 
 func TestWhatBringsNoEvent(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -187,7 +183,6 @@ func TestWhatBringsNoEvent(t *testing.T) {
 }
 
 func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	// What the store refuses: the change itself, or the email written after it.
 	for what, refused := range map[string]string{"the change": "UPDATE OF start, confirmed, cancelled ON bookings", "its email": "INSERT ON mails"} {
@@ -224,7 +219,6 @@ func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
 }
 
 func TestEventsInTheOrderOfTheChanges(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	// One change after the other, each overtaken as its event is made, if it can be.
 	bubble(t, func(t *testing.T) {

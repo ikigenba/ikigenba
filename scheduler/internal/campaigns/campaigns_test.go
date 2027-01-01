@@ -138,7 +138,6 @@ func TestDeclarations(t *testing.T) {
 	}((*campaigns.Client)(nil))
 }
 
-// R-3NG5-B8NS
 func TestFind(t *testing.T) {
 	// It knows every code but those that begin with "un", and tells of one
 	// nobody asked about.

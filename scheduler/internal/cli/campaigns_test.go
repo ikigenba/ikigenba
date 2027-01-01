@@ -201,7 +201,7 @@ func tour(t *testing.T, r *rig, code string, scheduled func()) (shown, minted []
 	return shown, minted
 }
 
-// R-3IKJ-S5P0 R-XULW-SPIW R-3EWU-MUGX
+// R-XULW-SPIW R-3EWU-MUGX
 func TestRunShowsNothingOfACode(t *testing.T) {
 	answers := func(status int, body string) func(string, string) (int, string) {
 		return func(string, string) (int, string) { return status, body }
