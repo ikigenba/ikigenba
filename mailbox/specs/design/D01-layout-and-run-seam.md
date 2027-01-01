@@ -1,0 +1,88 @@
+# D01-layout-and-run-seam
+
+mailbox is the suite's messaging service: it keeps a mailbox for each named agent or person and hands a message over the moment it arrives to whoever is waiting for it. A session registers a name on a host and then goes by the address `name@host`; it sends texts to other addresses and waits for its own in one held request. A message is handed over until the session confirms it, which it does by waiting again with the last number it saw. Everything belongs to the signed-in user: a user sees, sends to and waits on only their own addresses.
+
+It is one Go binary behind the host's nginx. Its sessions and messages live in its own SQLite database, `state/mailbox.db` (`D03-store`). Its one interface for clients is plain HTTP under `/api/` (`D04-http`), used by a program on each machine that signs in with a personal access token from auth. It calls no sibling but telemetry and reaches nothing outside the suite.
+
+This document is the ground the others stand on: the packages, the settings, the seam the process is run through, the commands, the manifest, the nginx fragment and the binary. `D02-serve-and-pages` has the start, the stop, the routes and the pages.
+
+## Packages
+
+- the root package, named `mailbox`: what the module embeds, `Assets`, `Etc` and `Migrations`. The module is `github.com/ikigenba/ikigenba/mailbox` and its binary is `cmd/mailbox`.
+- `internal/settings`: the settings (this document).
+- `internal/cli`: the run seam, the commands, the manifest and the nginx fragment (this document), and the serve path (`D02-serve-and-pages`).
+- `internal/server`, `internal/web` and `internal/pages`: a listener's life, the route table, and the pages with the name the suite knows the service by (`D02-serve-and-pages`).
+- `internal/store`: the sessions and messages (`D03-store`).
+- `internal/api`: the HTTP interface (`D04-http`).
+
+Which package imports which is guidance, not contract. The module depends on appkit alone.
+
+## Settings
+
+Four settings are read once at start from the environment. Each has a default in the code and is at it when unset or empty:
+
+- `DRAIN_SECONDS`, 5: how long a stop lets requests finish, as in every app. Open waits don't use it, because a stop lets them go at once. It ends at 3600.
+- `MAILBOX_HOLD_SECONDS`, 1800: the longest a wait is held. It ends at 3500, under the 3600 seconds nginx gives an answer.
+- `MAILBOX_SILENT_SECONDS`, 3600: how long nothing is heard from a session before it counts as silent. It starts at 3600, above the longest hold, and ends at a year.
+- `MAILBOX_MAX_WAITS`, 200: how many waits may be held at once. Each takes two of nginx's connections, which every app on the host shares, and Debian's default is 768 for each worker. It ends at 10000.
+
+A value outside its range stops the start, with a diagnostic that names the variable and the value, before anything is created. The manifest lists none of the four, because they are meant to stay at their defaults; changing one is a line in `[env]` and a release. The longest text a message may have is a constant and not a setting, because clients rely on it (`D04-http`).
+
+## The run seam
+
+`cli.Run` takes a context and a `cli.Process` that carries everything the program would otherwise take from the operating system, so a test can run the whole program with a clock, timers, a directory and a trail of its own. `Sleep` is the pause between attempts to deliver a telemetry event, and `After` the timer that ends a hold. A test that moves `Now` moves `After` with it. `Rand` is what request ids are drawn from.
+
+A nil `Inherit`, `Now`, `Sleep`, `After` or `Rand` stands for the real thing, and a nil `Unsetenv` removes no variable. Only the binary leaves them out. Its test sees the real socket and clock; no permitted test can see the real timers or random source, so those are in no requirement.
+
+## Commands
+
+With no arguments the program serves. The commands are for the operator and the platform's tools: `--version` prints the release identity, `manifest` the deployment manifest, `--help` the help text, and `db status` which migrations the database has had and which are pending. A command needs no setting and no socket, changes and creates no database, and adds nothing to the trail.
+
+The release identity comes from the host through appkit and is not built into the binary. Where the host gave none, `--version` prints an empty line and succeeds. The report of `db status` is appkit's, passed on unchanged.
+
+Anything else is a usage error that names the first argument mailbox does not take and points to `--help`. The exit codes tell a caller's mistake from trouble on the host: 2 for arguments or settings that are wrong or a socket not passed in as it should be, 1 for a socket, a database or a server that failed, 0 for success.
+
+## On a space
+
+opsctl reads the manifest on a space and the sandbox reads it on a developer's machine. It lets no guest through, so every request mailbox sees carries a signed-in user. It offers no MCP, holds no secret, and puts mailbox in home's `core` group, where webhooks and artifacts are. The group is only where the tile stands: mailbox is a service a customer chooses, not one of the suite's core.
+
+The nginx fragment is there for the held wait and nothing else. nginx gives up on an answer after 60 seconds unless told otherwise, and the fragment makes that 3600, for every path of the app, so a hold of half an hour ends by mailbox's own timer and not by nginx's. nginx's limit on a request's body stays at its default of 1 MiB, above the largest body mailbox reads.
+
+## Departures from the suite
+
+- **No MCP tools.** Agents use every other service through the gateway. MCP gave no way to wake an idle agent on every client without losing something, and waking one is what mailbox is for.
+- **Nothing emitted or accepted on the bus.** Messages go from one session to another and no service takes part. The fragment has no lines for `/events` and `/declarations`, as other apps' have: mailbox itself answers them as not found.
+- **No page beyond the three the suite asks of a service**, a landing page, an about screen and a not-found page. None shows a mailbox or a message. Agents and their client programs are the users, and they need none.
+- **A wait is not paged.** An agent gets everything it has not confirmed in one answer, because each further request costs it context. The answer is written as it is read from the database, a batch at a time, so memory does not grow with the backlog.
+
+## Accepted limits
+
+- **A message may be seen twice, never lost.** It is handed over until it is confirmed, so an answer lost on the way costs a repeat.
+- **A sender's name is what it registered, not proof of who sent it.** All agents of a user hold that user's tokens, and nothing in a request tells one from another.
+- **A send repeated after a lost answer is a second message.** Nothing marks the two as one.
+- **The wait of a client that vanished may stay open until its hold ends**, and keep its place among the waits. A client whose connection dies in silence learns of it only by TCP keepalive, which it sets on its own side.
+
+## Left out on purpose
+
+Threads, groups, broadcast, attachments, priorities, receipts, a way to send without waking, deleting or expiring messages, and sharing names between users. The service is meant to be as simple as messaging can be, for agents first.
+
+## Bounds
+
+Nothing in this document grows with use. The settings are four numbers, no command has more than two arguments, and the operating system bounds the length of a refused one, which is repeated whole. The report of `db status` has one line for each migration, so it grows with releases and not with messages. What a wait, a send and a list hold at once is in `D04-http`.
+
+## REQUIREMENTS
+
+- R-I6T4-MHQZ: The module's root package, imported from the path `github.com/ikigenba/ikigenba/mailbox` with the package name `mailbox`, MUST export `func Assets() fs.FS`, `func Etc() fs.FS` and `func Migrations() fs.FS`, each returning, whatever the working directory, a file system whose root directory holds the files of `assets/`, `etc/` and `migrations/` respectively.
+- R-I98X-E18D: The `internal/settings` package MUST export `type Settings struct { DrainSeconds, HoldSeconds, SilentSeconds, MaxWaits int }` and `func Read(lookup func(key string) (string, bool)) (Settings, error)`.
+- R-IAGT-RSZ2: `settings.Read` MUST take `DrainSeconds` from `DRAIN_SECONDS`, `HoldSeconds` from `MAILBOX_HOLD_SECONDS`, `SilentSeconds` from `MAILBOX_SILENT_SECONDS` and `MaxWaits` from `MAILBOX_MAX_WAITS`, a variable that is unset or empty giving 5, 1800, 3600 and 200 respectively.
+- R-X5I1-98UV: `settings.Read` MUST accept a value that is set and not empty only when it is a whole number in decimal digits, from 1 to 3600 for `DRAIN_SECONDS`, 1 to 3500 for `MAILBOX_HOLD_SECONDS`, 3600 to 31536000 for `MAILBOX_SILENT_SECONDS` and 1 to 10000 for `MAILBOX_MAX_WAITS`, and otherwise return an error whose text holds the variable's name and the value.
+- R-ICWM-JCGG: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Banner func(u page.User) page.Banner; Sink telemetry.Sink }`, `page` and `telemetry` being appkit's packages, and `func Run(ctx context.Context, p Process) int`.
+- R-IE4I-X475: The `internal/cli` package MUST export the untyped integer constants `ExitSuccess = 0`, `ExitServerFailed = 1` and `ExitUsage = 2`, and the string constant `Usage`, the help text, a non-empty copy constant whose last byte is a newline.
+- R-IFCF-AVXU: With an empty `Dir`, `Run` MUST do as with the process's working directory, and with a nil `Sink` as with the sink `telemetry.NewSocketSink` returns.
+- R-IGKB-ONOJ: When `Args` is empty and `settings.Read` refuses what `LookupEnv` gives, `Run` MUST write to `Stderr` `mailbox: ` and that error's text, create nothing under `Dir`, and return `ExitUsage`.
+- R-IHS8-2FF8: When `Args` is exactly `["--version"]`, `["manifest"]` or `["--help"]`, `Run` MUST write exactly `p.Version + "\n"`, `Manifest` or `Usage` to `Stdout`, nothing to `Stderr`, and return `ExitSuccess`.
+- R-IJ04-G75X: When `Args` is exactly `["db", "status"]`, `Run` MUST write to `Stdout` exactly what appkit's `db.Status` writes for `state/mailbox.db` under `Dir` and the root package's `Migrations()`, and return `ExitSuccess` with nothing on `Stderr`, or, when that returns an error, write `mailbox: ` and its text on one line, newlines as spaces, to `Stderr` and return `ExitServerFailed`.
+- R-IK80-TYWM: On any `Args` but none, `--version`, `manifest`, `--help` and `db status`, `Run` MUST write to `Stderr` `mailbox: `, a message that holds as given the first argument it does not take, which is `db` when that stands alone, an empty line and further detail that does not hold `Usage`, write nothing to `Stdout`, and return `ExitUsage`.
+- R-ILFX-7QNB: The `internal/cli` package MUST export the string constants `Manifest` and `NginxConf`, the bytes of `manifest.toml` and `nginx.conf` in the root package's `Etc()`, `NginxConf` being `"proxy_read_timeout 3600s;\n"`.
+- R-IMNT-LIE0: `cli.Manifest` MUST be a TOML document that holds exactly these keys and values: at the top `app = "mailbox"`, `description` the one line that is `pages.Description` (`D02-serve-and-pages`), `default = false`, `mcp = false`, `guests = false` and `secrets = []`; in `[database]` `engine = "sqlite"` and `path = "state/mailbox.db"`; in `[resources]` `memory_max = "128M"`; and in `[home]` `group = "core"`.
+- R-IHIL-D2R0: The `mailbox` binary MUST behave as `cli.Run` does given the binary's arguments, environment, process id, output streams and inherited descriptors, the real clock, what `String` returns for appkit's `version.Read()` as `Version`, the `Banner` method of `page.New(pages.ServiceName, version.Read())` as `Banner`, an empty `Dir`, a nil `Sink`, and a context that `SIGTERM` or `SIGINT` cancels with a cause whose text is that signal's name, and exit with the code `Run` returns; so that, served on an inherited socket, it answers a signed-in user's `POST /api/register` (`D04-http`) with 200 and their `GET /about` with a page that holds the release and the commit of `version.Read()`, and `state/mailbox.db` is then under its working directory.
