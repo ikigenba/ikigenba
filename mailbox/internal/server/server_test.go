@@ -252,6 +252,7 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 
 // What goes wrong in one request is not written to the process's log, which is
 // standard error.
+// R-5XIG-E2VC
 func TestPanicIsNotLogged(t *testing.T) {
 	var logged bytes.Buffer
 	before := log.Writer()

@@ -1,0 +1,763 @@
+package cli_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/identity"
+	"github.com/ikigenba/ikigenba/appkit/page"
+	"github.com/ikigenba/ikigenba/appkit/services"
+	"github.com/ikigenba/ikigenba/appkit/telemetry"
+	"github.com/ikigenba/ikigenba/mailbox"
+	"github.com/ikigenba/ikigenba/mailbox/internal/api"
+	"github.com/ikigenba/ikigenba/mailbox/internal/cli"
+	"github.com/ikigenba/ikigenba/mailbox/internal/pages"
+	"github.com/ikigenba/ikigenba/mailbox/internal/store"
+)
+
+const (
+	pid = 4711
+	// deadline fails a test that waits for something it started.
+	deadline = 10 * time.Second
+)
+
+// m is the members of a JSON object.
+type m map[string]any
+
+// output is a stream that the program writes to while the test reads it.
+type output struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (o *output) Write(b []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.Write(b)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
+}
+
+// sink keeps the events and passes each on to the test.
+type sink struct {
+	telemetry.Capture
+	arrived chan telemetry.Event
+}
+
+func (s *sink) Deliver(ctx context.Context, e telemetry.Event) error {
+	_ = s.Capture.Deliver(ctx, e)
+	s.arrived <- e
+	return nil
+}
+
+// listener says when the program has closed it.
+type listener struct {
+	net.Listener
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (l *listener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return err
+}
+
+// timer is one the program asked After for.
+type timer struct {
+	d    time.Duration
+	fire chan time.Time
+}
+
+// rig is a run of the program with a clock, timers and a trail of the test's.
+type rig struct {
+	t           *testing.T
+	p           cli.Process
+	env         map[string]string
+	out, errout *output
+	ln          *listener
+	notify      *net.UnixConn
+	trail       *sink
+	timers      chan timer
+	stop        context.CancelCauseFunc
+	done        chan int
+
+	mu      sync.Mutex
+	now     time.Time
+	removed []string
+}
+
+// shortDir is a directory whose path leaves room for a socket's name.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "mailbox-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func newRig(t *testing.T, dir string) *rig {
+	t.Helper()
+	t.Setenv(services.Variable, "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	notify, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: filepath.Join(shortDir(t), "notify"), Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = notify.Close() })
+	r := &rig{
+		t: t, out: &output{}, errout: &output{}, ln: &listener{Listener: ln, closed: make(chan struct{})}, notify: notify,
+		trail: &sink{arrived: make(chan telemetry.Event, 1000)}, timers: make(chan timer, 100), done: make(chan int, 1),
+		now: time.Date(2030, 3, 4, 13, 0, 0, 0, time.UTC),
+	}
+	r.env = map[string]string{"LISTEN_PID": strconv.Itoa(pid), "LISTEN_FDS": "1", "NOTIFY_SOCKET": notify.LocalAddr().String()}
+	r.p = cli.Process{
+		LookupEnv: func(key string) (string, bool) { value, ok := r.env[key]; return value, ok },
+		Unsetenv: func(key string) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.removed = append(r.removed, key)
+			return nil
+		},
+		Pid: pid, Stdout: r.out, Stderr: r.errout, Version: "a release (a commit)",
+		Inherit: func(fd uintptr) (net.Listener, error) {
+			if fd != 3 {
+				t.Errorf("descriptor %d was taken", fd)
+			}
+			return r.ln, nil
+		},
+		Now:   r.clock,
+		Sleep: func(context.Context, time.Duration) {},
+		After: func(d time.Duration) <-chan time.Time {
+			fire := make(chan time.Time, 1)
+			r.timers <- timer{d, fire}
+			return fire
+		},
+		Rand: bytes.NewReader(bytes.Repeat([]byte{7}, 1<<16)), Dir: dir, Banner: banner, Sink: r.trail,
+	}
+	return r
+}
+
+// banner is the process's, which shows the user it is given.
+func banner(u page.User) page.Banner {
+	return page.Banner{Service: "mailbox", Release: "a banner of the test's", Email: u.Email, ProfileURL: u.ProfileURL, LogoutURL: u.LogoutURL}
+}
+
+func (r *rig) clock() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.now
+}
+
+func (r *rig) advance(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = r.now.Add(d)
+}
+
+func receive[T any](t *testing.T, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(deadline):
+		t.Fatal("what the test waits for did not happen")
+		panic("unreachable")
+	}
+}
+
+// datagram is the next one sent to NOTIFY_SOCKET.
+func (r *rig) datagram() string {
+	r.t.Helper()
+	if err := r.notify.SetReadDeadline(time.Now().Add(deadline)); err != nil {
+		r.t.Fatal(err)
+	}
+	b := make([]byte, 128)
+	n, _, err := r.notify.ReadFromUnix(b)
+	if err != nil {
+		r.t.Fatalf("no datagram: %v; standard error %q", err, r.errout)
+	}
+	return string(b[:n])
+}
+
+// silent says that nothing more was sent to NOTIFY_SOCKET by a run that is over:
+// what the test sends itself is the next there.
+func (r *rig) silent() {
+	r.t.Helper()
+	c, err := net.DialUnix("unixgram", nil, r.notify.LocalAddr().(*net.UnixAddr))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write([]byte("the test's own")); err != nil {
+		r.t.Fatal(err)
+	}
+	if got := r.datagram(); got != "the test's own" {
+		r.t.Fatalf("NOTIFY_SOCKET was sent %q", got)
+	}
+}
+
+func (r *rig) start() {
+	r.t.Helper()
+	ctx, stop := context.WithCancelCause(context.WithoutCancel(r.t.Context()))
+	r.stop = stop
+	r.t.Cleanup(func() { stop(nil) })
+	go func() { r.done <- cli.Run(ctx, r.p) }()
+	if r.env["NOTIFY_SOCKET"] != "" {
+		if got := r.datagram(); got != "READY=1" {
+			r.t.Fatalf("NOTIFY_SOCKET was sent %q", got)
+		}
+	}
+}
+
+// finish stops the run, which has to succeed in silence.
+func (r *rig) finish() {
+	r.t.Helper()
+	r.stop(errors.New("the test is over"))
+	r.succeeded()
+}
+
+func (r *rig) succeeded() {
+	r.t.Helper()
+	if code := receive(r.t, r.done); code != cli.ExitSuccess || r.out.String() != "" || r.errout.String() != "" {
+		r.t.Fatalf("exit code %d, %q, %q", code, r.out, r.errout)
+	}
+}
+
+func (r *rig) failed() {
+	r.t.Helper()
+	if code := receive(r.t, r.done); code != cli.ExitServerFailed || r.out.String() != "" || !oneLine(r.errout.String()) {
+		r.t.Fatalf("exit code %d, %q, %q", code, r.out, r.errout)
+	}
+}
+
+// answer is a response that was read whole.
+type answer struct {
+	status int
+	body   string
+}
+
+func (r *rig) request(method, path, user, body string) (answer, error) {
+	req, err := http.NewRequestWithContext(r.t.Context(), method, "http://"+r.ln.Addr().String()+path, strings.NewReader(body))
+	if err != nil {
+		return answer{}, err
+	}
+	req.Host = "mailbox.example.test"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-User-Email", "ann@example.test")
+	if user != "" {
+		req.Header.Set("X-User-Id", user)
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: deadline}
+	response, err := client.Do(req)
+	if err != nil {
+		return answer{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	read, err := io.ReadAll(response.Body)
+	return answer{response.StatusCode, string(read)}, err
+}
+
+func (r *rig) do(method, path, user, body string) answer {
+	r.t.Helper()
+	got, err := r.request(method, path, user, body)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return got
+}
+
+// session is the members that name one of ann's sessions.
+func session(host, id, process string, further m) string {
+	members := m{"host": host, "session": id, "process": process}
+	for name, value := range further {
+		members[name] = value
+	}
+	body, err := json.Marshal(members)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
+// call posts for ann and is answered 200 with the JSON object want.
+func (r *rig) call(name, body, want string) {
+	r.t.Helper()
+	if got := r.do(http.MethodPost, "/api/"+name, "ann", body); got != (answer{http.StatusOK, want}) {
+		r.t.Fatalf("%s = %+v; want %s", name, got, want)
+	}
+}
+
+// hold starts a wait and returns its timer once it is held.
+func (r *rig) hold(body string) (timer, <-chan answer) {
+	r.t.Helper()
+	answers := make(chan answer, 1)
+	go func() {
+		got, err := r.request(http.MethodPost, "/api/wait", "ann", body)
+		if err != nil {
+			got.body = err.Error()
+		}
+		answers <- got
+	}()
+	select {
+	case held := <-r.timers:
+		return held, answers
+	case got := <-answers:
+		r.t.Fatalf("the wait was not held but answered %+v", got)
+	case <-time.After(deadline):
+		r.t.Fatal("the wait was not held")
+	}
+	panic("unreachable")
+}
+
+// unfinished starts a register whose body lacks its last byte, and returns once
+// the program is answering it.
+func (r *rig) unfinished(name string) (c net.Conn, rest string) {
+	r.t.Helper()
+	c, err := net.Dial("tcp", r.ln.Addr().String())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(deadline)); err != nil {
+		r.t.Fatal(err)
+	}
+	body := session("ld01", name, "p", m{"name": name})
+	if _, err := fmt.Fprintf(c, "POST /api/register HTTP/1.1\r\nHost: mailbox.example.test\r\nX-User-Id: ann\r\nX-Request-Id: %s\r\nContent-Length: %d\r\n\r\n%s", name, len(body), body[:len(body)-1]); err != nil {
+		r.t.Fatal(err)
+	}
+	for e := receive(r.t, r.trail.arrived); e.RequestID != name; {
+		e = receive(r.t, r.trail.arrived)
+	}
+	return c, body[len(body)-1:]
+}
+
+const nothing = `{"messages":[]}`
+
+func addresses(t *testing.T, dir string, now time.Time) []store.Address {
+	t.Helper()
+	d, err := db.Open(t.Context(), db.Config{Path: filepath.Join(dir, "state", "mailbox.db"), Migrations: mailbox.Migrations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	list, _, err := store.New(d, store.Config{Now: func() time.Time { return now }, Silent: time.Hour}).List(t.Context(), "ann", store.Filter{}, store.Address{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+// R-5REY-H85V
+func TestSocketPassedIn(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.start()
+	r.call("register", session("ld01", "s1", "p1", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	r.mu.Lock()
+	slices.Sort(r.removed)
+	if want := []string{"LISTEN_FDNAMES", "LISTEN_FDS", "LISTEN_PID"}; !slices.Equal(r.removed, want) {
+		t.Errorf("removed %v; want %v", r.removed, want)
+	}
+	r.mu.Unlock()
+	r.finish()
+
+	own := strconv.Itoa(pid)
+	for _, env := range []map[string]string{
+		nil,
+		{"LISTEN_PID": own},
+		{"LISTEN_FDS": "1"},
+		{"LISTEN_PID": "", "LISTEN_FDS": ""},
+		{"LISTEN_PID": "4712", "LISTEN_FDS": "1"},
+		{"LISTEN_PID": own, "LISTEN_FDS": "0"},
+		{"LISTEN_PID": own, "LISTEN_FDS": "2"},
+		{"LISTEN_PID": own, "LISTEN_FDS": "-1"},
+		{"LISTEN_PID": own, "LISTEN_FDS": "one"},
+	} {
+		dir := t.TempDir()
+		code, stdout, stderr := command(t, dir, env)
+		if code != cli.ExitUsage || stdout != "" || !strings.HasPrefix(stderr, "mailbox: ") {
+			t.Errorf("%v: %d, %q, %q", env, code, stdout, stderr)
+		}
+		empty(t, dir)
+	}
+}
+
+// R-5SMU-UZWK
+func TestStartFails(t *testing.T) {
+	t.Run("socket", func(t *testing.T) {
+		r := newRig(t, t.TempDir())
+		r.p.Inherit = func(uintptr) (net.Listener, error) { return nil, errors.New("not a\nsocket") }
+		r.done <- cli.Run(t.Context(), r.p)
+		r.failed()
+		if !strings.Contains(r.errout.String(), "not a socket") {
+			t.Errorf("diagnostic %q", r.errout)
+		}
+		r.silent()
+	})
+	for name, prepare := range map[string]func(dir string) error{
+		"state is a file": func(dir string) error { return os.WriteFile(filepath.Join(dir, "state"), nil, 0o600) },
+		"no database": func(dir string) error {
+			return errors.Join(os.Mkdir(filepath.Join(dir, "state"), 0o700),
+				os.WriteFile(filepath.Join(dir, "state", "mailbox.db"), []byte("something else altogether"), 0o600))
+		},
+		"database is a directory": func(dir string) error { return os.MkdirAll(filepath.Join(dir, "state", "mailbox.db"), 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The path holds a line break, and an error may hold the path.
+			dir := filepath.Join(t.TempDir(), "two\nlines")
+			if err := errors.Join(os.Mkdir(dir, 0o700), prepare(dir)); err != nil {
+				t.Fatal(err)
+			}
+			r := newRig(t, dir)
+			_, want := db.Open(t.Context(), db.Config{Path: filepath.Join(dir, "state", "mailbox.db"), Migrations: mailbox.Migrations()})
+			if want == nil {
+				t.Fatal("the database can be opened")
+			}
+			r.done <- cli.Run(t.Context(), r.p)
+			r.failed()
+			if !strings.Contains(r.errout.String(), strings.ReplaceAll(want.Error(), "\n", " ")) {
+				t.Errorf("diagnostic %q; want %v", r.errout, want)
+			}
+			r.silent()
+		})
+	}
+}
+
+// R-5TUR-8RN9
+func TestReady(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.start() // It reads the one datagram.
+	r.do(http.MethodGet, "/", "ann", "")
+	r.finish()
+	r.silent()
+
+	r = newRig(t, t.TempDir())
+	r.env["NOTIFY_SOCKET"] = ""
+	r.start()
+	r.do(http.MethodGet, "/", "ann", "")
+	r.finish()
+	r.silent()
+}
+
+// R-5V2N-MJDY
+func TestServes(t *testing.T) {
+	dir, file := t.TempDir(), filepath.Join(t.TempDir(), "services.json")
+	if err := os.WriteFile(file, []byte(`{"services":[{"name":"auth","url":"https://accounts.example.test","description":"d","socket":"/s","enabled":true,"mcp":false}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, dir)
+	r.env["MAILBOX_HOLD_SECONDS"] = "40"
+	r.env["MAILBOX_SILENT_SECONDS"] = "7200"
+	r.env["MAILBOX_MAX_WAITS"] = "1"
+	r.env[services.Variable] = file
+	r.start()
+	a, b := "reviewer", "builder"
+	r.call("register", session("ld01", a, "p", m{"name": a}), `{"address":"reviewer@ld01"}`)
+	r.call("register", session("ld01", b, "p", m{"name": b}), `{"address":"builder@ld01"}`)
+	r.advance(time.Minute)
+	r.call("send", session("ld01", b, "p", m{"to": a, "text": "hello"}), `{"address":"reviewer@ld01","number":1}`)
+	r.call("wait", session("ld01", a, "p", nil), `{"messages":[{"number":1,"from":"builder@ld01","sent":"2030-03-04T13:01:00Z","text":"hello"}]}`)
+
+	// The hold, and how many waits are held, are the settings'.
+	held, answers := r.hold(session("ld01", a, "p", m{"confirm": 1}))
+	if held.d != 40*time.Second {
+		t.Errorf("the hold is %v", held.d)
+	}
+	if got := r.do(http.MethodPost, "/api/wait", "ann", session("ld01", b, "p", nil)); got != (answer{http.StatusServiceUnavailable, api.Busy + "\n"}) {
+		t.Errorf("a second wait = %+v", got)
+	}
+	held.fire <- r.clock()
+	if got := receive(t, answers); got != (answer{http.StatusOK, nothing}) {
+		t.Errorf("a hold that is over = %+v", got)
+	}
+
+	// So is the silence.
+	listed := func(state string) string {
+		rest := `@ld01","state":"` + state + `","last_heard":"2030-03-04T13:01:00Z"}`
+		return `{"addresses":[{"address":"` + b + rest + `,{"address":"` + a + rest + "]}"
+	}
+	r.advance(2*time.Hour - time.Millisecond)
+	for _, state := range []string{store.Listening, store.Silent} {
+		if got := r.do(http.MethodGet, "/api/list", "ann", ""); got != (answer{http.StatusOK, listed(state)}) {
+			t.Errorf("list = %+v; want %s", got, listed(state))
+		}
+		r.advance(time.Millisecond)
+	}
+
+	// The pages have the process's banner and the address of auth in the file.
+	shown := banner(page.User{Email: "ann@example.test", ProfileURL: "https://accounts.example.test/", LogoutURL: "https://accounts.example.test/logout"})
+	templates, err := page.Templates().ParseFS(mailbox.Assets(), "*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(path, user string, status int, name string, data any) {
+		t.Helper()
+		var body bytes.Buffer
+		if err := templates.ExecuteTemplate(&body, name, data); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.do(http.MethodGet, path, user, ""); got != (answer{status, body.String()}) {
+			t.Errorf("%s = %+v", path, got)
+		}
+	}
+	expect("/", "ann", http.StatusOK, "landing", pages.LandingData{Banner: shown})
+	expect("/api/", "ann", http.StatusNotFound, "notfound", pages.NoticeData{Banner: shown})
+	shown.Trail = []page.Level{{Name: "about", URL: "/about"}}
+	expect("/about", "ann", http.StatusOK, "about", pages.AboutData{Banner: shown, Description: pages.Description})
+	if got := r.do(http.MethodGet, "/api/list", "", ""); got != (answer{http.StatusInternalServerError, identity.MissingBody}) {
+		t.Errorf("without a user = %+v", got)
+	}
+	r.finish()
+
+	at := time.Date(2030, 3, 4, 13, 1, 0, 0, time.UTC)
+	want := []store.Address{{Name: b, Host: "ld01", State: store.Listening, LastHeard: at}, {Name: a, Host: "ld01", State: store.Listening, LastHeard: at}}
+	if got := addresses(t, dir, at); !reflect.DeepEqual(got, want) {
+		t.Errorf("the records hold %v; want %v", got, want)
+	}
+}
+
+// R-9BWR-6H2W
+func TestRecordsLast(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, dir)
+	r.start()
+	const ok = http.StatusOK
+	holder, sender := session("ld01", "holder", "p", nil), session("ld02", "sender", "p", nil)
+	r.call("register", session("ld02", "sender", "p", m{"name": "sender"}), `{"address":"sender@ld02"}`)
+	r.call("register", session("ld01", "ended", "p", m{"name": "gone"}), `{"address":"gone@ld01"}`)
+	r.do(http.MethodPost, "/api/end", "ann", session("ld01", "ended", "p", nil))
+	r.call("register", session("ld01", "former", "p", m{"name": "desk"}), `{"address":"desk@ld01"}`)
+	r.call("register", session("ld01", "holder", "p", m{"name": "desk"}), `{"address":"desk@ld01"}`)
+	for i, text := range []string{"one", "two", "three"} {
+		r.call("send", session("ld02", "sender", "p", m{"to": "desk", "text": text}), `{"address":"desk@ld01","number":`+strconv.Itoa(i+1)+`}`)
+	}
+	kept := `{"messages":[{"number":2,"from":"sender@ld02","sent":"2030-03-04T13:00:00Z","text":"two"},{"number":3,"from":"sender@ld02","sent":"2030-03-04T13:00:00Z","text":"three"}]}`
+	r.call("wait", session("ld01", "holder", "p", m{"confirm": 1}), kept)
+	list := r.do(http.MethodGet, "/api/list", "ann", "")
+	r.finish()
+
+	r = newRig(t, dir)
+	r.start()
+	if got := r.do(http.MethodGet, "/api/list", "ann", ""); got != list || got.status != ok || !strings.Contains(got.body, store.Ended) {
+		t.Errorf("list = %+v; before %+v", got, list)
+	}
+	r.call("wait", holder, kept)
+	if got := r.do(http.MethodPost, "/api/wait", "ann", session("ld01", "former", "p", nil)); got != (answer{http.StatusConflict, api.Taken + "\n"}) {
+		t.Errorf("a wait of the former holder = %+v", got)
+	}
+	held, answers := r.hold(sender)
+	held.fire <- r.clock()
+	if got := receive(t, answers); got != (answer{ok, nothing}) {
+		t.Errorf("a wait of the sender = %+v", got)
+	}
+	r.call("register", session("ld01", "ended", "another", nil), `{"address":"gone@ld01"}`)
+	r.call("send", session("ld01", "ended", "another", m{"to": "sender", "text": "four"}), `{"address":"sender@ld02","number":4}`)
+	r.finish()
+}
+
+// R-5WAK-0B4N, R-5XIG-E2VC
+func TestStop(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	// The allowance would fail the test, were the waits to use it.
+	r.env["DRAIN_SECONDS"] = "3600"
+	r.start()
+	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	r.call("register", session("ld01", "s2", "p", m{"name": "builder"}), `{"address":"builder@ld01"}`)
+	_, first := r.hold(session("ld01", "s1", "p", nil))
+	_, second := r.hold(session("ld01", "s2", "p", nil))
+	c, rest := r.unfinished("late")
+	r.stop(errors.New("stop"))
+	for _, answers := range []<-chan answer{first, second} {
+		if got := receive(t, answers); got != (answer{http.StatusOK, nothing}) {
+			t.Errorf("an open wait = %+v", got)
+		}
+	}
+	receive(t, r.ln.closed)
+	if c, err := net.Dial("tcp", r.ln.Addr().String()); err == nil {
+		_ = c.Close()
+		t.Error("a connection was taken after the stop")
+	}
+	if len(r.done) != 0 {
+		t.Fatal("the run did not wait for the request it was answering")
+	}
+	if _, err := io.WriteString(c, rest); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if body, err := io.ReadAll(response.Body); err != nil || response.StatusCode != http.StatusOK || string(body) != `{"address":"late@ld01"}` {
+		t.Errorf("the request in progress = %d %q, %v", response.StatusCode, body, err)
+	}
+	r.succeeded()
+}
+
+// R-5WAK-0B4N, R-5XIG-E2VC, R-5YQC-RUM1
+func TestStopCutsOff(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.env["DRAIN_SECONDS"] = "1"
+	r.start()
+	c, _ := r.unfinished("late")
+	asked := time.Now()
+	r.stop(errors.New("a cause of the test's"))
+	r.failed()
+	if spent := time.Since(asked); spent < time.Second {
+		t.Errorf("the request was cut off after %v", spent)
+	}
+	if rest, _ := io.ReadAll(c); strings.Contains(string(rest), "late@ld01") {
+		t.Errorf("the request that was cut off got %q", rest)
+	}
+	// The allowance is used up, and still the trail says why.
+	events := r.trail.Events()
+	last := events[len(events)-1]
+	if last.Name != "service.stopping" || !reflect.DeepEqual(last.Attrs, telemetry.Attrs{"reason": "a cause of the test's"}) {
+		t.Errorf("the last event is %+v", last)
+	}
+}
+
+// R-5XIG-E2VC, R-5YQC-RUM1
+func TestListenerFails(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.env["DRAIN_SECONDS"] = "3600"
+	r.start()
+	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	_, answers := r.hold(session("ld01", "s1", "p", nil))
+	if err := r.ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, answers); got != (answer{http.StatusOK, nothing}) {
+		t.Errorf("an open wait = %+v", got)
+	}
+	r.failed()
+	if !strings.Contains(r.errout.String(), net.ErrClosed.Error()) {
+		t.Errorf("diagnostic %q", r.errout)
+	}
+	events := r.trail.Events()
+	if last := events[len(events)-1]; last.Name != "service.stopping" {
+		t.Errorf("the last event is %+v", last)
+	}
+}
+
+// A telemetry that takes nothing is no reason to fail or to write a line.
+// R-5XIG-E2VC
+func TestTrailIsLostSilently(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.p.Sink = refusing{}
+	r.start()
+	r.do(http.MethodGet, "/", "ann", "")
+	r.finish()
+}
+
+type refusing struct{}
+
+func (refusing) Deliver(context.Context, telemetry.Event) error { return errors.New("no telemetry") }
+
+// R-5YQC-RUM1, R-5ZY9-5MCQ
+func TestTrail(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.start()
+	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	r.call("send", session("ld01", "s1", "p", m{"to": "reviewer", "text": "x"}), `{"address":"reviewer@ld01","number":1}`)
+	r.do(http.MethodPost, "/api/wait", "ann", session("ld01", "s1", "p", nil))
+	r.do(http.MethodPost, "/api/wait", "ann", "{")
+	r.do(http.MethodGet, "/api/list", "ann", "")
+	r.do(http.MethodPost, "/api/end", "ann", session("ld01", "s1", "p", nil))
+	r.do(http.MethodGet, "/about", "ann", "")
+	r.do(http.MethodGet, "/", "", "")
+	r.stop(errors.New("a cause of the test's"))
+	r.succeeded()
+
+	events := r.trail.Events()
+	first, last := events[0], events[len(events)-1]
+	if first.Name != "service.started" || !reflect.DeepEqual(first.Attrs, telemetry.Attrs{"version": "a release (a commit)"}) {
+		t.Errorf("the first event is %+v", first)
+	}
+	if last.Name != "service.stopping" || !reflect.DeepEqual(last.Attrs, telemetry.Attrs{"reason": "a cause of the test's"}) {
+		t.Errorf("the last event is %+v", last)
+	}
+	counts := map[string]int{}
+	for _, e := range events {
+		counts[e.Name]++
+		if e.Service != "mailbox" {
+			t.Errorf("an event of %q", e.Service)
+		}
+	}
+	if want := map[string]int{"service.started": 1, "request.started": 8, "request.finished": 8, "service.stopping": 1}; !reflect.DeepEqual(counts, want) {
+		t.Errorf("events %v; want %v", counts, want)
+	}
+}
+
+// R-IFCF-AVXU
+func TestDefaults(t *testing.T) {
+	r := newRig(t, "")
+	// The sink is found through the process's own environment.
+	dir := shortDir(t)
+	ln, err := net.Listen("unix", filepath.Join(dir, "telemetry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	telemetryServer := &http.Server{Handler: telemetry.IngestHandler(r.trail), ReadHeaderTimeout: deadline}
+	go func() { _ = telemetryServer.Serve(ln) }()
+	defer func() { _ = telemetryServer.Close() }()
+	file := filepath.Join(dir, "services.json")
+	entry, err := json.Marshal(m{"services": []m{{"name": "telemetry", "url": "", "description": "", "socket": ln.Addr().String(), "enabled": true, "mcp": false}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, entry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(services.Variable, file)
+	r.p.Sink = nil
+	t.Chdir(t.TempDir())
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	r.finish()
+	var names []string
+	for _, e := range r.trail.Events() {
+		names = append(names, e.Name)
+	}
+	if want := []string{"service.started", "request.started", "request.finished", "service.stopping"}; !slices.Equal(names, want) {
+		t.Errorf("telemetry was sent %v; want %v", names, want)
+	}
+	if got := addresses(t, working, r.clock()); len(got) != 1 || got[0].String() != "reviewer@ld01" {
+		t.Errorf("the records hold %v", got)
+	}
+	_, want, _ := command(t, working, nil, "db", "status")
+	if code, got, _ := command(t, "", nil, "db", "status"); code != cli.ExitSuccess || got != want || got == "" {
+		t.Errorf("db status = %d, %q; want %q", code, got, want)
+	}
+}
