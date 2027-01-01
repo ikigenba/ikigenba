@@ -197,8 +197,8 @@
 {{- else if eq .Result "begun"}}It has already begun.
 {{- else if eq .Result "gone"}}It isn't scheduled any more.
 {{- else if eq .Result "past"}}Pick an hour that is still to come.
-{{- else if eq .Result "unread"}}Google Calendar couldn't be read. Please try again in a few minutes.
-{{- else if eq .Result "refused"}}Google Calendar didn't take the change. Please try again in a few minutes.
+{{- else if eq .Result "unread"}}Google Calendar couldn't be read, so nothing was changed.
+{{- else if eq .Result "refused"}}Google Calendar didn't take the change, so nothing was changed. If it happens again, ask your agent to look into it.
 {{- else if eq .Result "unsure"}}Google's answer was lost, so your calendar may show the change. Do it again to put that right.
 {{- end}}</p>
 </div>
