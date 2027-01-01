@@ -54,8 +54,9 @@ func Handler(cfg Config) http.Handler {
 	lh, vh, ch := links.Handler(lc), links.Visitor(lc), calls.Handler(cfg.Store)
 	mh := identity.Require(events.Middleware(cfg.MCP))
 	sh := identity.Optional(page.Static())
-	dh := events.DeclarationsHandler(cfg.Events, nil)
-	eh := events.DeliveryHandler(nil)
+	accepted := calls.Handlers(cfg.Store)
+	dh := events.DeclarationsHandler(cfg.Events, accepted)
+	eh := events.DeliveryHandler(accepted)
 	return hideAddress(telemetry.Middleware(cfg.Telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = withAddress(r)
 		switch {

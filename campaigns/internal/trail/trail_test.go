@@ -6,15 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/db"
 	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/appkit/identity"
 	"github.com/ikigenba/ikigenba/appkit/telemetry"
+	"github.com/ikigenba/ikigenba/campaigns"
+	"github.com/ikigenba/ikigenba/campaigns/internal/calls"
+	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 	"github.com/ikigenba/ikigenba/campaigns/internal/trail"
 )
 
@@ -58,7 +64,7 @@ func (r rig) flush(t *testing.T) {
 	}
 }
 
-// R-VCKI-HB8X R-CDHM-9G0Y R-VQCO-EX00 R-X985-MLD9 R-VRKK-SOQP R-Y2HQ-T35X
+// R-VCKI-HB8X R-CDHM-9G0Y R-VQCO-EX00 R-X985-MLD9 R-K3UV-W5HI R-Y2HQ-T35X
 func TestDeclarations(t *testing.T) {
 	want := []events.Emission{{Event: "campaign.member.added", Attrs: []string{"campaign", "candidate", "prospect_list"}}, {Event: "campaign.member.rejected", Attrs: []string{"campaign", "candidate", "reason"}}, {Event: "campaign.piece.delivered", Attrs: []string{"campaign", "candidate", "piece", "channel", "how"}}, {Event: "campaign.member.opened", Attrs: []string{"campaign", "candidate", "at"}}, {Event: "tracking_id.opened", Attrs: []string{"tracking_id", "candidate", "at"}}}
 	_ = []func(context.Context, *telemetry.Writer, *events.Emitter, string, string, time.Time){trail.TrackingOpened}
@@ -85,9 +91,16 @@ func TestDeclarations(t *testing.T) {
 		t.Fatal("shared declarations")
 	}
 	r := setup(t, nil, nil)
+	now := func() time.Time { return time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC) }
+	d, err := db.Open(context.Background(), db.Config{Path: filepath.Join(t.TempDir(), "campaigns.db"), Migrations: campaigns.Migrations(), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	st := store.New(d, store.Config{Now: now, Rand: rand.NewChaCha8([32]byte{2})})
 	rec := httptest.NewRecorder()
-	events.DeclarationsHandler(r.em, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/declarations", nil))
-	body := `{"emits":[{"event":"campaign.member.added","attrs":["campaign","candidate","prospect_list"]},{"event":"campaign.member.opened","attrs":["campaign","candidate","at"]},{"event":"campaign.member.rejected","attrs":["campaign","candidate","reason"]},{"event":"campaign.piece.delivered","attrs":["campaign","candidate","piece","channel","how"]},{"event":"tracking_id.opened","attrs":["tracking_id","candidate","at"]}],"accepts":[]}`
+	events.DeclarationsHandler(r.em, calls.Handlers(st)).ServeHTTP(rec, httptest.NewRequest("GET", "/declarations", nil))
+	body := `{"emits":[{"event":"campaign.member.added","attrs":["campaign","candidate","prospect_list"]},{"event":"campaign.member.opened","attrs":["campaign","candidate","at"]},{"event":"campaign.member.rejected","attrs":["campaign","candidate","reason"]},{"event":"campaign.piece.delivered","attrs":["campaign","candidate","piece","channel","how"]},{"event":"tracking_id.opened","attrs":["tracking_id","candidate","at"]}],"accepts":["call.cancelled","call.moved","call.scheduled"]}`
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" || rec.Body.String() != body {
 		t.Fatalf("%d %s %q", rec.Code, rec.Header(), rec.Body.String())
 	}

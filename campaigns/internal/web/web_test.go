@@ -89,7 +89,7 @@ func same(t *testing.T, a, b *httptest.ResponseRecorder) {
 	}
 }
 
-// R-V0QS-DQFF R-ZFKO-P8ZL R-Q29P-XSL4 R-Q75B-GVJW R-V36L-59WT R-Q9L4-8F1A R-3J3X-X9WS
+// R-V0QS-DQFF R-K6AO-NOYW R-Q29P-XSL4 R-Q75B-GVJW R-V36L-59WT R-Q9L4-8F1A R-K52S-9X87
 func TestRouteDispatch(t *testing.T) {
 	cfg, tc, ec := fixture(t)
 	h := web.Handler(cfg)
@@ -111,9 +111,9 @@ func TestRouteDispatch(t *testing.T) {
 				var expected http.Handler
 				switch path {
 				case "/declarations":
-					expected = events.DeclarationsHandler(cfg.Events, nil)
+					expected = events.DeclarationsHandler(cfg.Events, calls.Handlers(cfg.Store))
 				case "/events":
-					expected = events.DeliveryHandler(nil)
+					expected = events.DeliveryHandler(calls.Handlers(cfg.Store))
 				case "/mcp":
 					expected = identity.Require(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("guest reached MCP") }))
 				case "/_appkit/theme.css":
@@ -400,6 +400,77 @@ func TestSchedulerDispatch(t *testing.T) {
 	}
 }
 
+// delivery is the body the events app posts for an event of the name.
+func delivery(t *testing.T, name, call, code string) string {
+	t.Helper()
+	body, e := json.Marshal(map[string]any{
+		"id": "evt_0123456789abcdef", "time": "2026-10-05T08:00:00.000000Z", "service": "scheduler", "event": name, "request_id": "scheduler-request", "user": "",
+		"attrs": map[string]any{"call": call, "code": code, "start": "2026-10-08T15:00:00Z", "confirmed": "2026-10-05T08:00:00Z", "cancelled": ""},
+		"cause": "", "depth": 0, "seq": 1, "received": "2026-10-05T08:00:01.000000Z", "attempt": 1,
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(body)
+}
+
+// R-K52S-9X87
+func TestDeliveryDispatch(t *testing.T) {
+	a, b := newSide(t), newSide(t)
+	code := a.ids[0].Code
+	if code != b.ids[0].Code {
+		t.Fatal("the sides differ")
+	}
+	var requests []told
+	for _, headers := range identities() {
+		for _, media := range []string{"application/json", "text/plain", ""} {
+			sent := headers.Clone()
+			if media != "" {
+				sent.Set("Content-Type", media)
+			}
+			for _, method := range []string{"POST", "GET", "HEAD", "PUT"} {
+				for _, path := range []string{"/events", "/events?query=chosen"} {
+					for _, body := range []string{delivery(t, "call.moved", "booking-1", code), delivery(t, "call.cancelled", "booking-2", "unknown"), delivery(t, "cron.hourly.fired", "booking-3", code), "{", "", strings.Repeat(" ", events.MaxDeliveryBytes+1)} {
+						requests = append(requests, told{method, path, body, sent})
+					}
+				}
+			}
+		}
+	}
+	left := compare(t, a, b, events.DeliveryHandler(calls.Handlers(b.cfg.Store)), requests)
+	if len(left.Calls[1]) != 1 || left.Calls[1][0].Call != "booking-1" {
+		t.Fatalf("left %+v", left)
+	}
+}
+
+// R-K52S-9X87
+func TestDeliveryOutcomes(t *testing.T) {
+	s := newSide(t)
+	h := web.Handler(s.cfg)
+	post := func(name, call string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, told{"POST", "/events", delivery(t, name, call, s.ids[0].Code), http.Header{"Content-Type": {"application/json"}}}.make())
+		return w
+	}
+	w := post("call.scheduled", "booking-1")
+	var answer struct{ Outcome string }
+	if e := json.Unmarshal(w.Body.Bytes(), &answer); e != nil || w.Code != 200 || answer.Outcome != events.OutcomeOK {
+		t.Fatalf("%d %q %v", w.Code, w.Body, e)
+	}
+	for _, name := range []string{"cron.hourly.fired", "call.confirmed", "call.scheduled.again", "calls.scheduled"} {
+		if w := post(name, "booking-2"); w.Code != 404 || w.Body.Len() != 0 {
+			t.Errorf("%s: %d %q", name, w.Code, w.Body)
+		}
+	}
+	if w := request(h, "GET", "/events", ""); w.Code != 405 || !reflect.DeepEqual(w.Header().Values("Allow"), []string{"POST"}) {
+		t.Errorf("GET: %d %v", w.Code, w.Header())
+	}
+	want := []store.Call{{Call: "booking-1", TrackingID: s.ids[0].ID, Start: time.Date(2026, 10, 8, 15, 0, 0, 0, time.UTC), Confirmed: time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)}}
+	if got := s.kept(t).Calls[1]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("held %+v, want %+v", got, want)
+	}
+}
+
 // R-Q4PI-PC2I R-PZTX-693Q
 func TestMCPRegistrationAndCaller(t *testing.T) {
 	cfg, tc, _ := fixture(t)
@@ -451,11 +522,18 @@ func TestMCPRegistrationAndCaller(t *testing.T) {
 	}
 }
 
-// R-ZFKO-P8ZL
+// R-K6AO-NOYW
 func TestDeclarationsIgnoreRequestInputs(t *testing.T) {
 	cfg, _, _ := fixture(t)
 	h := web.Handler(cfg)
-	expected := events.DeclarationsHandler(cfg.Events, nil)
+	expected := events.DeclarationsHandler(cfg.Events, calls.Handlers(cfg.Store))
+	const declared = `{"emits":[{"event":"campaign.member.added","attrs":["campaign","candidate","prospect_list"]},{"event":"campaign.member.opened","attrs":["campaign","candidate","at"]},{"event":"campaign.member.rejected","attrs":["campaign","candidate","reason"]},{"event":"campaign.piece.delivered","attrs":["campaign","candidate","piece","channel","how"]},{"event":"tracking_id.opened","attrs":["tracking_id","candidate","at"]}],"accepts":["call.cancelled","call.moved","call.scheduled"]}`
+	if w := request(h, "GET", "/declarations", ""); w.Code != 200 || w.Body.String() != declared {
+		t.Fatalf("%d %q", w.Code, w.Body)
+	}
+	if w := request(h, "POST", "/declarations", ""); w.Code != 405 {
+		t.Fatal(w.Code)
+	}
 	for _, method := range []string{"GET", "HEAD", "POST", "DELETE", "OPTIONS"} {
 		for _, users := range [][]string{nil, {""}, {"owner", "other"}} {
 			for _, target := range []string{"/declarations", "/declarations?query=chosen"} {

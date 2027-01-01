@@ -2,8 +2,10 @@ package calls_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ikigenba/ikigenba/appkit/db"
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/campaigns"
 	"github.com/ikigenba/ikigenba/campaigns/internal/calls"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
@@ -282,5 +285,224 @@ func TestHeadersAndOtherMembersMakeNoDifference(t *testing.T) {
 	row, err := f.st.GetTrackingID(context.Background(), id.ID)
 	if err != nil || !reflect.DeepEqual(row.TrackingID, id) {
 		t.Fatalf("%+v %v", row, err)
+	}
+}
+
+// names are the events a call is told by.
+var names = []string{"call.scheduled", "call.moved", "call.cancelled"}
+
+// attrs are a whole call's attributes, changed as given.
+func attrs(id, code string, changes events.Attrs) events.Attrs {
+	a := events.Attrs{"call": id, "code": code, "start": "2026-10-08T15:00:00Z", "confirmed": "2026-10-05T08:00:00Z", "cancelled": ""}
+	maps.Copy(a, changes)
+	return a
+}
+
+func without(a events.Attrs, key string) events.Attrs {
+	a = maps.Clone(a)
+	delete(a, key)
+	return a
+}
+
+func (f *fixture) deliver(name string, a events.Attrs) events.Outcome {
+	f.t.Helper()
+	h := calls.Handlers(f.st)[name]
+	if h == nil {
+		f.t.Fatalf("%s has no handler", name)
+	}
+	return h(context.Background(), events.Delivery{Event: events.Event{Name: name, Attrs: a}, Attempt: 1})
+}
+
+func (f *fixture) delivered(name string, a events.Attrs, want events.Outcome) {
+	f.t.Helper()
+	if got := f.deliver(name, a); got != want {
+		f.t.Fatalf("%s %.300v: %s %q, want %s %q", name, a, got.Kind(), got.Message(), want.Kind(), want.Message())
+	}
+}
+
+func (f *fixture) all() [][]store.Call {
+	f.t.Helper()
+	var list [][]store.Call
+	for i := range f.ids {
+		list = append(list, f.held(i))
+	}
+	return list
+}
+
+func asBody(t *testing.T, a events.Attrs) string {
+	t.Helper()
+	body, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// filled is a with a member that makes its body size bytes long.
+func filled(t *testing.T, a events.Attrs, size int) events.Attrs {
+	t.Helper()
+	a = maps.Clone(a)
+	a["note"] = ""
+	a["note"] = strings.Repeat("n", size-len(asBody(t, a)))
+	if got := len(asBody(t, a)); got != size {
+		t.Fatalf("a body of %d bytes, want %d", got, size)
+	}
+	return a
+}
+
+// R-JYZA-D2IQ
+func TestHandlersDeclaration(t *testing.T) {
+	build := []func(*store.Store) events.Handlers{calls.Handlers}
+	if build[0](setup(t).st) == nil {
+		t.Fatal("no handlers")
+	}
+}
+
+// R-K076-QU9F
+func TestEventsLeaveWhatCallsWould(t *testing.T) {
+	for _, name := range names {
+		f, g := setup(t), setup(t)
+		code, other := f.ids[0].Code, f.ids[1].Code
+		if code != g.ids[0].Code || other != g.ids[1].Code {
+			t.Fatal("the fixtures differ")
+		}
+		for _, a := range []events.Attrs{
+			attrs("booking-1", code, nil),
+			attrs("booking-1", strings.ToUpper(code), events.Attrs{"start": "2026-10-09T12:30:00.75-04:00"}),
+			attrs("booking-1", code, events.Attrs{"cancelled": "2026-10-06T07:00:00Z"}),
+			attrs("booking-1", code, events.Attrs{"start": "2026-10-10T15:00:00Z"}),
+			attrs("booking-1", code, events.Attrs{"cancelled": "2026-10-07T07:00:00Z"}),
+			without(attrs("booking-2", code, nil), "cancelled"),
+			attrs("booking-3", code, events.Attrs{"cancelled": nil}),
+			attrs("booking-4", code, events.Attrs{"cancelled": "2026-10-06T07:00:00+02:00", "email": "mgreenly+fake01@gmail.com", "CALL": "other", "known": false, "count": 7}),
+			attrs(strings.Repeat("b", 200), other, nil),
+			filled(t, attrs("booking-5", other, nil), calls.MaxBody),
+		} {
+			g.told("/calls", asBody(t, a), `{"known":true}`)
+			f.delivered(name, a, events.OK())
+			if got, want := f.all(), g.all(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s %.300v left %+v, want %+v", name, a, got, want)
+			}
+		}
+		if got := f.all(); len(got[0]) != 4 || len(got[1]) != 2 {
+			t.Fatalf("held %+v", got)
+		}
+		f.nothingUnknown()
+	}
+}
+
+// R-K076-QU9F
+func TestACallToldByEachEventIsHeldOnce(t *testing.T) {
+	f := setup(t)
+	code := f.ids[0].Code
+	const second, cancelled = "2026-10-09T16:30:00Z", "2026-10-06T07:00:00Z"
+	want := store.Call{Call: "booking-1", TrackingID: f.ids[0].ID, Start: time.Date(2026, 10, 8, 15, 0, 0, 0, time.UTC), Confirmed: time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)}
+	tell := func(name string, changes events.Attrs) {
+		t.Helper()
+		for range 2 {
+			f.delivered(name, attrs("booking-1", code, changes), events.OK())
+			if got := f.held(0); !reflect.DeepEqual(got, []store.Call{want}) {
+				t.Fatalf("%s: held %+v, want %+v", name, got, want)
+			}
+		}
+	}
+	tell("call.scheduled", nil)
+	want.Start = time.Date(2026, 10, 9, 16, 30, 0, 0, time.UTC)
+	tell("call.moved", events.Attrs{"start": second})
+	want.Cancelled = time.Date(2026, 10, 6, 7, 0, 0, 0, time.UTC)
+	tell("call.cancelled", events.Attrs{"start": second, "cancelled": cancelled})
+	tell("call.moved", events.Attrs{"start": second})
+}
+
+// R-K1F3-4M04
+func TestEventsThatAreNothingToCampaignsAreSkipped(t *testing.T) {
+	f := setup(t)
+	code := f.ids[0].Code
+	// Each would move or cancel the call held, were it recorded.
+	moved := attrs("booking-1", code, events.Attrs{"start": "2026-10-09T16:30:00Z", "cancelled": "2026-10-06T07:00:00Z"})
+	with := func(key string, value any) events.Attrs {
+		a := maps.Clone(moved)
+		a[key] = value
+		return a
+	}
+	noCode := with("code", "")
+	empty := []events.Attrs{noCode, {"code": ""}, without(noCode, "call"), without(noCode, "start")}
+	for key, value := range map[string]any{"call": "", "start": "tomorrow", "confirmed": 7, "cancelled": false, "note": strings.Repeat("n", calls.MaxBody)} {
+		a := maps.Clone(noCode)
+		a[key] = value
+		empty = append(empty, a)
+	}
+	malformed := []events.Attrs{
+		nil, {},
+		without(moved, "call"), with("call", ""), with("call", 7), with("call", nil), with("call", strings.Repeat("b", 201)),
+		without(moved, "code"), with("code", 7), with("code", false), with("code", nil),
+		without(moved, "start"), with("start", ""), with("start", "tomorrow"), with("start", "2026-10-08"), with("start", "2026-10-08T15:00:00"), with("start", "2026-10-08T5:00:00Z"), with("start", 1791471600),
+		without(moved, "confirmed"), with("confirmed", ""), with("confirmed", "tomorrow"), with("confirmed", true),
+		with("cancelled", "no"), with("cancelled", false), with("cancelled", 0),
+		filled(t, moved, calls.MaxBody+1),
+	}
+	refused := func(a events.Attrs) {
+		t.Helper()
+		if w := f.do(http.MethodPost, "/calls", strings.NewReader(asBody(t, a)), nil); w.Code != http.StatusBadRequest {
+			t.Fatalf("/calls answers %.300v %d", a, w.Code)
+		}
+	}
+	// The store refuses its zero time, so this one is asked of it.
+	zero := with("start", "0001-01-01T00:00:00Z")
+	unknown := []events.Attrs{with("code", unknownCode), with("code", f.ids[0].ID), with("code", " ")}
+
+	f.told("/calls", call("booking-1", code, ""), `{"known":true}`)
+	held := f.all()
+	for _, name := range names {
+		for _, a := range unknown {
+			f.told("/calls", asBody(t, a), `{"known":false}`)
+			f.delivered(name, a, events.Skip())
+		}
+		refused(zero)
+		f.delivered(name, zero, events.Skip())
+		for _, failing := range []bool{false, true} {
+			f.d.SetFailing(failing)
+			for _, a := range empty {
+				f.delivered(name, a, events.Skip())
+			}
+			for _, a := range malformed {
+				refused(a)
+				f.delivered(name, a, events.Skip())
+			}
+		}
+		f.d.SetFailing(false)
+		if got := f.all(); !reflect.DeepEqual(got, held) {
+			t.Fatalf("%s: a skipped event left %+v, want %+v", name, got, held)
+		}
+		f.nothingUnknown()
+	}
+}
+
+// R-K2MZ-IDQT
+func TestEventsFailWhileTheStoreCannotBeReached(t *testing.T) {
+	for _, name := range names {
+		f := setup(t)
+		code := f.ids[0].Code
+		f.told("/calls", call("booking-1", code, ""), `{"known":true}`)
+		held := f.all()
+		moved := attrs("booking-1", code, events.Attrs{"start": "2026-10-09T16:30:00Z", "cancelled": "2026-10-06T07:00:00Z"})
+		fresh := attrs("booking-2", f.ids[1].Code, nil)
+		f.d.SetFailing(true)
+		for _, a := range []events.Attrs{moved, fresh, attrs("booking-3", unknownCode, nil)} {
+			if w := f.do(http.MethodPost, "/calls", strings.NewReader(asBody(t, a)), nil); w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("/calls answers %v %d", a, w.Code)
+			}
+			f.delivered(name, a, events.Fail(store.Unreachable))
+		}
+		f.d.SetFailing(false)
+		if got := f.all(); !reflect.DeepEqual(got, held) {
+			t.Fatalf("%s: a failed event left %+v, want %+v", name, got, held)
+		}
+		f.nothingUnknown()
+		f.delivered(name, fresh, events.OK())
+		want := []store.Call{{Call: "booking-2", TrackingID: f.ids[1].ID, Start: time.Date(2026, 10, 8, 15, 0, 0, 0, time.UTC), Confirmed: time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)}}
+		if got := f.held(1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: held %+v, want %+v", name, got, want)
+		}
 	}
 }

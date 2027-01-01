@@ -1,8 +1,9 @@
-// Package calls answers the scheduler: it keeps calls against the tracking ids
-// they came from and says what codes stand for.
+// Package calls answers the scheduler: it keeps calls, told by request or by
+// event, against the tracking ids they came from and says what codes stand for.
 package calls
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ikigenba/ikigenba/appkit/events"
 	"github.com/ikigenba/ikigenba/campaigns/internal/store"
 )
 
@@ -32,7 +34,10 @@ func Handler(st *store.Store) http.Handler {
 		var answer func(context.Context, *store.Store, map[string]json.RawMessage) (any, error)
 		switch r.URL.Path {
 		case "/calls":
-			answer = record
+			answer = func(ctx context.Context, st *store.Store, members map[string]json.RawMessage) (any, error) {
+				k, err := record(ctx, st, members)
+				return known{k}, err
+			}
 		case "/tracking":
 			answer = lookup
 		default:
@@ -52,9 +57,7 @@ func Handler(st *store.Store) http.Handler {
 			return
 		}
 		out, err := answer(r.Context(), st, members)
-		// The year 1 at midnight UTC is a valid text but the store's zero time,
-		// which it refuses; telling it again would not help, so it is no 503.
-		if errors.Is(err, errBody) || errors.Is(err, store.ErrInvalid) {
+		if unusable(err) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -73,21 +76,73 @@ func Handler(st *store.Store) http.Handler {
 	})
 }
 
+// Handlers records the scheduler's calls told by event, each as /calls would a
+// body with the event's attributes as its members.
+func Handlers(st *store.Store) events.Handlers {
+	tell := func(ctx context.Context, d events.Delivery) events.Outcome {
+		members, err := asMembers(d.Event.Attrs)
+		if err != nil {
+			return events.Skip()
+		}
+		// Most calls may have no code, and one that is nothing to campaigns must
+		// never fail, so the store isn't asked.
+		if code, ok := text(members["code"]); ok && code == "" {
+			return events.Skip()
+		}
+		k, err := record(ctx, st, members)
+		switch {
+		case unusable(err):
+			return events.Skip()
+		case err != nil:
+			return events.Fail(store.Unreachable)
+		case !k:
+			return events.Skip()
+		}
+		return events.OK()
+	}
+	return events.Handlers{"call.scheduled": tell, "call.moved": tell, "call.cancelled": tell}
+}
+
+// asMembers reads attributes as the members of a body, held to its limit.
+func asMembers(attrs events.Attrs) (map[string]json.RawMessage, error) {
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
+	// Escaping would lengthen a text that fits.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(attrs); err != nil {
+		return nil, err
+	}
+	text := bytes.TrimSuffix(body.Bytes(), []byte("\n"))
+	if len(text) > MaxBody {
+		return nil, errBody
+	}
+	var members map[string]json.RawMessage
+	err := json.Unmarshal(text, &members)
+	return members, err
+}
+
+// unusable reports a call or a lookup that telling again would not help. The
+// year 1 at midnight UTC is a valid text but the store's zero time, which it
+// refuses.
+func unusable(err error) bool {
+	return errors.Is(err, errBody) || errors.Is(err, store.ErrInvalid)
+}
+
 type known struct {
 	Known bool `json:"known"`
 }
 
-func record(ctx context.Context, st *store.Store, members map[string]json.RawMessage) (any, error) {
+// record keeps the call the members tell and reports whether its code is known.
+func record(ctx context.Context, st *store.Store, members map[string]json.RawMessage) (bool, error) {
 	call, okCall := text(members["call"])
 	code, okCode := text(members["code"])
 	start, okStart := moment(members["start"])
 	confirmed, okConfirmed := moment(members["confirmed"])
 	cancelled, okCancelled := optional(members["cancelled"])
 	if !okCall || call == "" || len(call) > maxCallBytes || !okCode || !okStart || !okConfirmed || !okCancelled {
-		return nil, errBody
+		return false, errBody
 	}
-	k, err := st.RecordCall(ctx, strings.ToLower(code), store.Call{Call: call, Start: start, Confirmed: confirmed, Cancelled: cancelled})
-	return known{k}, err
+	return st.RecordCall(ctx, strings.ToLower(code), store.Call{Call: call, Start: start, Confirmed: confirmed, Cancelled: cancelled})
 }
 
 // text reads a JSON string; null is not one.
