@@ -290,7 +290,7 @@ func (f *fixture) opened() []time.Time {
 	return opened
 }
 
-// R-VSF0-4GSB R-6ILM-6CLB
+// R-VSF0-4GSB
 func TestOwnerTimes(t *testing.T) {
 	f := newFixture(t, noon)
 	friday, saturday := at(2027, time.January, 8, 16), at(2027, time.January, 9, 10)
@@ -421,7 +421,6 @@ func TestOwnerChangesACall(t *testing.T) {
 	f.wantRedirect(f.press("length", "nobody", url.Values{"minutes": {"90"}}), http.StatusSeeOther, "/owner")
 }
 
-// R-6ILM-6CLB
 func TestOutcomes(t *testing.T) {
 	first, busy, taken := at(2027, time.January, 4, 9), at(2027, time.January, 4, 11), at(2027, time.January, 4, 13)
 	saturday, yesterday := at(2027, time.January, 9, 9), at(2026, time.December, 27, 20)
@@ -532,7 +531,6 @@ func (f *fixture) cancel(id string) {
 	f.google.remove(id)
 }
 
-// R-6ILM-6CLB
 func TestOutcomeOfAHold(t *testing.T) {
 	f := newFixture(t, noon)
 	held := f.hold(at(2027, time.January, 4, 9), "Dana Green", ownerZ)

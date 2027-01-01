@@ -367,7 +367,6 @@ func TestRunRecordsEachEmail(t *testing.T) {
 	}
 }
 
-// R-511O-2R4E
 func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r := newRig(t)
 	r.start(t)
@@ -425,7 +424,6 @@ func TestRunRecordsHowGoogleStands(t *testing.T) {
 	r.assertRecorded(t, want, trail.AccountChanged)
 }
 
-// R-511O-2R4E
 func TestRunRecordsEachGoogleServiceByItself(t *testing.T) {
 	unavailable := func(service string) recorded {
 		return recorded{trail.AccountChanged, telemetry.Attrs{"service": service, "state": calls.GoogleUnavailable}}
