@@ -1,0 +1,29 @@
+---
+name: go-testing
+description: How a given kind of requirement is proved by a test in a Go program. Load when writing or judging tests in a Go repo, as build-spec and audit-spec say.
+---
+
+# Proving requirements in Go
+
+A list of accepted ways to prove a kind of requirement with a Go test. Whoever writes a test and whoever judges it use the same list: when a requirement is of a kind listed here, the listed way proves it, and a test that does less does not.
+
+Each entry says what is to be proved, how, and gives a short example, with who decided it and when. To add one, add an entry at the end in the same shape.
+
+What does not belong here:
+
+- What a requirement should say. That is design, and belongs to `draft-design`.
+- One repo's conventions, such as its gates or layout. Those belong in that repo's `AGENTS.md`.
+- General Go style, or anything not about proving a requirement.
+
+## A public name is a constant
+
+Use the name where only a constant is allowed, in an external test file (`package x_test`). If the name stops being a constant, or stops being public, the test file no longer compiles and the gate fails. This is proof by use, not by reading source. (owner, 2026-12-31)
+
+```go
+package email_test
+
+const _ = email.AccessURL               // must be a constant
+const _ time.Duration = email.Timeout   // must be a constant of this type
+```
+
+When a test could not prove that a name is a constant, the requirement should say only that the name exists (owner, 2026-12-31).

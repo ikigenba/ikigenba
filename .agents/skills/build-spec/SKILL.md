@@ -12,6 +12,8 @@ Load two skills before starting:
 - [fanout](../fanout/SKILL.md) governs how the run executes; the root is a `fanout` coordinator.
 - [spec](../spec/SKILL.md) defines the `specs/` system: its files, their formats, and the rules that connect them.
 
+In a Go sub-project, also load [go-testing](../go-testing/SKILL.md), the accepted ways to prove a kind of requirement in Go, and write the entries that bear on an assignment into it.
+
 This skill supplies the goal, authority, blocker channel, and completion criteria; `fanout` supplies the method.
 
 Every sub-agent is spawned fresh with its model named, Opus unless this skill says Sonnet, never as a fork; a coordinator spawns its children under the same rule. Implementers, blocker validators, the final verifier and coordinators run on Opus.

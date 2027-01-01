@@ -14,6 +14,11 @@ the goal below; fanout owns the agent roles, decomposition, ownership,
 verification, capacity handling, and repairs. It does not authorize starting
 `build-spec`.
 
+In a Go sub-project, also load [go-testing](../go-testing/SKILL.md), the
+accepted ways to prove a kind of requirement in Go, and write the entries that
+bear on an assignment into it. A test that proves its requirement the listed
+way is adequate on that point.
+
 ## Goal and authority
 
 Establish whether tests genuinely verify each id present in both design and
