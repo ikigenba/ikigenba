@@ -802,6 +802,7 @@ func (s stuck) Deliver(ctx context.Context, e telemetry.Event) error {
 }
 
 // The runs go on at the same time, since each takes seconds.
+// R-N1JN-6OH0
 func TestLastEvents(t *testing.T) {
 	over := make(chan struct{})
 	defer close(over)
@@ -809,7 +810,7 @@ func TestLastEvents(t *testing.T) {
 		*rig
 		drain, last  int
 		fails        bool   // the listener does, or else the stop is asked for
-		request      string // is none, cut off by the drain or answered late in it
+		request      string // is none, answered early before the stop, cut off by the drain or answered late in it
 		c            net.Conn
 		rest         string
 		least, began time.Time
@@ -819,8 +820,10 @@ func TestLastEvents(t *testing.T) {
 		runs = append(runs,
 			&run{drain: 2, last: 3, fails: fails},
 			&run{drain: 3, last: 2, fails: fails},
+			&run{drain: 2, last: 3, fails: fails, request: "early"},
 			&run{drain: 1, last: 2, fails: fails, request: "cut"},
-			&run{drain: 3, last: 3, fails: fails, request: "late"})
+			&run{drain: 3, last: 1, fails: fails, request: "cut"},
+			&run{drain: 2, last: 3, fails: fails, request: "late"})
 	}
 	for _, r := range runs {
 		r.rig = newRig(t, t.TempDir())
@@ -828,11 +831,14 @@ func TestLastEvents(t *testing.T) {
 		r.env["DRAIN_SECONDS"] = strconv.Itoa(r.drain)
 		r.env["MAILBOX_LAST_EVENTS_SECONDS"] = strconv.Itoa(r.last)
 		r.start()
-		if r.request != "" {
+		switch r.request {
+		case "early":
+			r.do(http.MethodGet, "/", "ann", "") // which closes its connection
+		case "cut", "late":
 			r.c, r.rest = r.unfinished(r.request)
 		}
 	}
-	for _, r := range runs {
+	end := func(r *run) {
 		r.began = time.Now()
 		r.least = r.began.Add(time.Duration(max(r.drain, r.last)) * time.Second)
 		if r.request == "cut" {
@@ -844,10 +850,19 @@ func TestLastEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The last connection is closed well after the stop and well within the drain.
+	for _, r := range runs {
+		if r.request != "early" {
+			end(r)
+		}
+	}
+	// The last connection is closed well before the stop, or well after it and well
+	// within the drain.
 	time.Sleep(500 * time.Millisecond)
 	for _, r := range runs {
-		if r.request == "late" {
+		switch r.request {
+		case "early":
+			end(r)
+		case "late":
 			r.least = time.Now().Add(time.Duration(r.last) * time.Second)
 			if _, err := io.WriteString(r.c, r.rest); err != nil {
 				t.Fatal(err)
