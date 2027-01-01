@@ -102,6 +102,7 @@ type rig struct {
 	timers      chan timer
 	stop        context.CancelCauseFunc
 	done        chan int
+	returned    time.Time // by when done has the exit code
 
 	mu      sync.Mutex
 	now     time.Time
@@ -229,7 +230,11 @@ func (r *rig) start() {
 	ctx, stop := context.WithCancelCause(context.WithoutCancel(r.t.Context()))
 	r.stop = stop
 	r.t.Cleanup(func() { stop(nil) })
-	go func() { r.done <- cli.Run(ctx, r.p) }()
+	go func() {
+		code := cli.Run(ctx, r.p)
+		r.returned = time.Now()
+		r.done <- code
+	}()
 	if r.env["NOTIFY_SOCKET"] != "" {
 		if got := r.datagram(); got != "READY=1" {
 			r.t.Fatalf("NOTIFY_SOCKET was sent %q", got)
@@ -620,6 +625,62 @@ func TestRecordsLast(t *testing.T) {
 	r.finish()
 }
 
+// R-N0BQ-SWQB
+func TestHeader(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.env["MAILBOX_HEADER_SECONDS"] = "1"
+	r.start()
+	r.call("register", session("ld01", "s1", "p", m{"name": "reviewer"}), `{"address":"reviewer@ld01"}`)
+	held, answers := r.hold(session("ld01", "s1", "p", nil))
+	late, rest := r.unfinished("late")
+
+	began := time.Now()
+	c, err := net.Dial("tcp", r.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	// Below the 10 seconds that are the setting's default.
+	if err := c.SetDeadline(began.Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(c, "GET /headless HTTP/1.1\r\nHost: mailbox.example.test\r\nX-User-Id: ann\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the connection was not closed")
+	}
+	if spent := time.Since(began); spent < time.Second {
+		t.Errorf("the connection was closed after %v", spent)
+	}
+
+	// The two that had their headers whole before are not limited by it.
+	if _, err := io.WriteString(late, rest); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(late), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("the request whose body took longer = %d", response.StatusCode)
+	}
+	if len(answers) != 0 {
+		t.Error("the wait was answered before its hold was over")
+	}
+	held.fire <- r.clock()
+	if got := receive(t, answers); got != (answer{http.StatusOK, nothing}) {
+		t.Errorf("the wait = %+v", got)
+	}
+	r.finish()
+	for _, e := range r.trail.Events() {
+		if e.Attrs["path"] == "/headless" {
+			t.Errorf("the trail has %+v", e)
+		}
+	}
+}
+
 // R-5WAK-0B4N, R-5XIG-E2VC
 func TestStop(t *testing.T) {
 	r := newRig(t, t.TempDir())
@@ -719,6 +780,89 @@ func TestTrailIsLostSilently(t *testing.T) {
 type refusing struct{}
 
 func (refusing) Deliver(context.Context, telemetry.Event) error { return errors.New("no telemetry") }
+
+// stuck takes the first event and never returns from the next, whatever its
+// context, until the test is over.
+type stuck struct {
+	*sink
+	over <-chan struct{}
+}
+
+func (s stuck) Deliver(ctx context.Context, e telemetry.Event) error {
+	_ = s.sink.Deliver(ctx, e)
+	if e.Name != "service.started" {
+		<-s.over
+	}
+	return nil
+}
+
+// The runs go on at the same time, since each takes seconds.
+// R-N1JN-6OH0
+func TestLastEvents(t *testing.T) {
+	over := make(chan struct{})
+	defer close(over)
+	type run struct {
+		*rig
+		drain, last  int
+		fails        bool   // the listener does, or else the stop is asked for
+		request      string // is none, cut off by the drain or answered late in it
+		c            net.Conn
+		rest         string
+		least, began time.Time
+	}
+	var runs []*run
+	for _, fails := range []bool{false, true} {
+		runs = append(runs,
+			&run{drain: 2, last: 3, fails: fails},
+			&run{drain: 3, last: 2, fails: fails},
+			&run{drain: 1, last: 2, fails: fails, request: "cut"},
+			&run{drain: 3, last: 3, fails: fails, request: "late"})
+	}
+	for _, r := range runs {
+		r.rig = newRig(t, t.TempDir())
+		r.p.Sink = stuck{r.trail, over}
+		r.env["DRAIN_SECONDS"] = strconv.Itoa(r.drain)
+		r.env["MAILBOX_LAST_EVENTS_SECONDS"] = strconv.Itoa(r.last)
+		r.start()
+		if r.request != "" {
+			r.c, r.rest = r.unfinished(r.request)
+		}
+	}
+	for _, r := range runs {
+		r.began = time.Now()
+		r.least = r.began.Add(time.Duration(max(r.drain, r.last)) * time.Second)
+		if r.request == "cut" {
+			r.least = r.began.Add(time.Duration(r.drain+r.last) * time.Second)
+		}
+		if !r.fails {
+			r.stop(errors.New("stop"))
+		} else if err := r.ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The last connection is closed well after the stop and well within the drain.
+	time.Sleep(500 * time.Millisecond)
+	for _, r := range runs {
+		if r.request == "late" {
+			r.least = time.Now().Add(time.Duration(r.last) * time.Second)
+			if _, err := io.WriteString(r.c, r.rest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, r := range runs {
+		if r.fails || r.request == "cut" {
+			r.failed()
+		} else {
+			r.succeeded()
+		}
+		// The server may see half a second late that a connection is closed.
+		if r.returned.Before(r.least) || r.returned.After(r.least.Add(1500*time.Millisecond)) {
+			t.Errorf("drain %d, last events %d, listener fails %v, request %q: returned after %v; want %v",
+				r.drain, r.last, r.fails, r.request, r.returned.Sub(r.began), r.least.Sub(r.began))
+		}
+	}
+}
 
 // R-5YQC-RUM1, R-5ZY9-5MCQ
 func TestTrail(t *testing.T) {

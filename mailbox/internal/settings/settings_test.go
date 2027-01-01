@@ -16,7 +16,7 @@ func lookup(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-// R-I98X-E18D
+// R-3JMB-HCV5
 func TestSurface(t *testing.T) {
 	_ = struct {
 		read func(lookup func(key string) (string, bool)) (settings.Settings, error)
@@ -26,38 +26,39 @@ func TestSurface(t *testing.T) {
 	for i := range typ.NumField() {
 		got = append(got, typ.Field(i).Name+" "+typ.Field(i).Type.String())
 	}
-	if want := []string{"DrainSeconds int", "HoldSeconds int", "SilentSeconds int", "MaxWaits int"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"DrainSeconds int", "HoldSeconds int", "SilentSeconds int", "HeaderSeconds int", "LastEventsSeconds int", "MaxWaits int"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("fields %v; want %v", got, want)
 	}
 }
 
-// R-IAGT-RSZ2
+// R-3KU7-V4LU
 func TestReadSources(t *testing.T) {
-	names := []string{"DRAIN_SECONDS", "MAILBOX_HOLD_SECONDS", "MAILBOX_SILENT_SECONDS", "MAILBOX_MAX_WAITS"}
-	standard := settings.Settings{DrainSeconds: 5, HoldSeconds: 1800, SilentSeconds: 3600, MaxWaits: 200}
-	empty := map[string]string{}
-	for _, name := range names {
-		empty[name] = ""
-	}
-	for _, tc := range []struct {
-		env  map[string]string
-		want settings.Settings
-	}{
-		{nil, standard},
-		{empty, standard},
-		{map[string]string{names[0]: "7"}, settings.Settings{DrainSeconds: 7, HoldSeconds: 1800, SilentSeconds: 3600, MaxWaits: 200}},
-		{map[string]string{names[1]: "7"}, settings.Settings{DrainSeconds: 5, HoldSeconds: 7, SilentSeconds: 3600, MaxWaits: 200}},
-		{map[string]string{names[2]: "3607"}, settings.Settings{DrainSeconds: 5, HoldSeconds: 1800, SilentSeconds: 3607, MaxWaits: 200}},
-		{map[string]string{names[3]: "7"}, settings.Settings{DrainSeconds: 5, HoldSeconds: 1800, SilentSeconds: 3600, MaxWaits: 7}},
-	} {
-		got, err := settings.Read(lookup(tc.env))
-		if err != nil || got != tc.want {
-			t.Errorf("%v: got %+v, %v; want %+v", tc.env, got, err, tc.want)
+	standard := settings.Settings{DrainSeconds: 5, HoldSeconds: 1800, SilentSeconds: 3600, HeaderSeconds: 10, LastEventsSeconds: 1, MaxWaits: 200}
+	check := func(env map[string]string, want settings.Settings) {
+		t.Helper()
+		if got, err := settings.Read(lookup(env)); err != nil || got != want {
+			t.Errorf("%v: got %+v, %v; want %+v", env, got, err, want)
 		}
 	}
+	check(nil, standard)
+	empty := map[string]string{}
+	for name, field := range map[string]func(*settings.Settings) *int{
+		"DRAIN_SECONDS":               func(s *settings.Settings) *int { return &s.DrainSeconds },
+		"MAILBOX_HOLD_SECONDS":        func(s *settings.Settings) *int { return &s.HoldSeconds },
+		"MAILBOX_SILENT_SECONDS":      func(s *settings.Settings) *int { return &s.SilentSeconds },
+		"MAILBOX_HEADER_SECONDS":      func(s *settings.Settings) *int { return &s.HeaderSeconds },
+		"MAILBOX_LAST_EVENTS_SECONDS": func(s *settings.Settings) *int { return &s.LastEventsSeconds },
+		"MAILBOX_MAX_WAITS":           func(s *settings.Settings) *int { return &s.MaxWaits },
+	} {
+		want := standard
+		*field(&want) = 7
+		check(map[string]string{name: "7"}, want)
+		empty[name] = ""
+	}
+	check(empty, standard)
 }
 
-// R-X5I1-98UV
+// R-3NA0-MO38
 func TestReadRanges(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -66,7 +67,9 @@ func TestReadRanges(t *testing.T) {
 	}{
 		{"DRAIN_SECONDS", 1, 3600, func(s settings.Settings) int { return s.DrainSeconds }},
 		{"MAILBOX_HOLD_SECONDS", 1, 3500, func(s settings.Settings) int { return s.HoldSeconds }},
-		{"MAILBOX_SILENT_SECONDS", 3600, 31536000, func(s settings.Settings) int { return s.SilentSeconds }},
+		{"MAILBOX_SILENT_SECONDS", 1, 31536000, func(s settings.Settings) int { return s.SilentSeconds }},
+		{"MAILBOX_HEADER_SECONDS", 1, 3600, func(s settings.Settings) int { return s.HeaderSeconds }},
+		{"MAILBOX_LAST_EVENTS_SECONDS", 1, 3600, func(s settings.Settings) int { return s.LastEventsSeconds }},
 		{"MAILBOX_MAX_WAITS", 1, 10000, func(s settings.Settings) int { return s.MaxWaits }},
 	} {
 		for _, n := range []int{tc.least, tc.least + 1, tc.most - 1, tc.most} {

@@ -24,15 +24,16 @@ func (e *DrainError) Error() string {
 // connection is the key of a request's connection in its context.
 type connection struct{}
 
-// Serve answers requests with h until ctx is done or ln fails. It then calls stop
-// and lets the requests in progress finish, both within drain.
-func Serve(ctx context.Context, ln net.Listener, h http.Handler, drain time.Duration, stop func(ctx context.Context)) error {
+// Serve answers requests with h until ctx is done or ln fails, closing a connection
+// whose request's headers take longer than header. It then calls stop and lets the
+// requests in progress finish, both within drain.
+func Serve(ctx context.Context, ln net.Listener, h http.Handler, header, drain time.Duration, stop func(ctx context.Context)) error {
 	// The connections with a request that is being answered, which one is until
 	// the last of its answer is written.
 	var mu sync.Mutex
 	answering := make(map[net.Conn]struct{})
 	srv := &http.Server{
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: header,
 		// Without this net/http answers "OPTIONS *" itself.
 		DisableGeneralOptionsHandler: true,
 		ErrorLog:                     log.New(io.Discard, "", 0),

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,10 +88,10 @@ func holding(entered chan<- string, release <-chan struct{}) http.Handler {
 	})
 }
 
-// R-5F7Y-NIQX
+// R-3OHX-0FTX
 func TestSurface(t *testing.T) {
 	api := struct {
-		serve func(ctx context.Context, ln net.Listener, h http.Handler, drain time.Duration, stop func(ctx context.Context)) error
+		serve func(ctx context.Context, ln net.Listener, h http.Handler, header, drain time.Duration, stop func(ctx context.Context)) error
 		text  func(*server.DrainError) string
 	}{server.Serve, (*server.DrainError).Error}
 	if api.text(&server.DrainError{Unfinished: 2}) == "" {
@@ -115,7 +116,7 @@ func TestStopComesFirst(t *testing.T) {
 		done := make(chan error, 1)
 		began := time.Now()
 		go func() {
-			done <- server.Serve(ctx, ln, holding(entered, release), time.Hour, func(ctx context.Context) {
+			done <- server.Serve(ctx, ln, holding(entered, release), deadline, time.Hour, func(ctx context.Context) {
 				until, limited := ctx.Deadline()
 				if ctx.Err() != nil || !limited || until.Before(began.Add(time.Hour)) || until.After(time.Now().Add(time.Hour)) {
 					t.Errorf("stop's context ends at %v, error %v", until, ctx.Err())
@@ -168,7 +169,7 @@ func TestDrain(t *testing.T) {
 					return
 				}
 				h.ServeHTTP(w, r)
-			}), drain, func(ctx context.Context) { stops <- ctx })
+			}), deadline, drain, func(ctx context.Context) { stops <- ctx })
 		}()
 		if got := answer(t, ask(t, dial(t, ln), "/quick")); got != "quick" {
 			t.Fatalf("answer %q", got)
@@ -209,6 +210,87 @@ func TestDrain(t *testing.T) {
 	}
 }
 
+// headless sends a request's line and some of its headers, and returns once the
+// server has closed the connection.
+func headless(t *testing.T, c net.Conn, path string) {
+	t.Helper()
+	if _, err := fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: example.test\r\n", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetReadDeadline(time.Now().Add(deadline / 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection of %s was not closed", path)
+	}
+}
+
+// Each connection that is closed shows that header has passed, first while a body
+// is being sent and then while it is being answered.
+// R-N0BQ-SWQB
+func TestHeader(t *testing.T) {
+	const header = 300 * time.Millisecond
+	ln := listen(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reached, read, release := make(chan string, 10), make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reached <- r.URL.Path
+			if r.URL.Path == "/long" {
+				body, err := io.ReadAll(r.Body)
+				close(read)
+				<-release
+				_, _ = fmt.Fprint(w, string(body), err, r.Context().Err())
+			}
+		}), header, time.Hour, func(context.Context) {})
+	}()
+	long := dial(t, ln)
+	defer func() { _ = long.Close() }()
+	if _, err := io.WriteString(long, "POST /long HTTP/1.1\r\nHost: example.test\r\nContent-Length: 4\r\n\r\nbo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, reached); got != "/long" {
+		t.Fatalf("a request for %s", got)
+	}
+
+	began := time.Now()
+	fresh := dial(t, ln)
+	defer func() { _ = fresh.Close() }()
+	headless(t, fresh, "/fresh")
+	if spent := time.Since(began); spent < header {
+		t.Errorf("a new connection was closed after %v", spent)
+	}
+	if _, err := io.WriteString(long, "dy"); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, read)
+
+	kept := ask(t, dial(t, ln), "/first")
+	answer(t, kept)
+	began = time.Now()
+	headless(t, kept, "/second")
+	if spent := time.Since(began); spent < header {
+		t.Errorf("a connection that was kept was closed after %v", spent)
+	}
+	close(release)
+	if got, want := answer(t, long), fmt.Sprint("body", nil, nil); got != want {
+		t.Errorf("the long request was answered %q; want %q", got, want)
+	}
+
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Fatal(err)
+	}
+	close(reached)
+	for path := range reached {
+		if path != "/first" {
+			t.Errorf("%s reached the handler", path)
+		}
+	}
+}
+
 // pipes is a listener whose connections hold nothing that is not read.
 type pipes struct {
 	conns  chan net.Conn
@@ -235,7 +317,7 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 	close(release)
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, ln, holding(entered, release), 100*time.Millisecond, func(context.Context) {})
+		done <- server.Serve(ctx, ln, holding(entered, release), deadline, 100*time.Millisecond, func(context.Context) {})
 	}()
 	client, served := net.Pipe()
 	ln.conns <- served
@@ -261,7 +343,7 @@ func TestDrainCountsOnlyCutOff(t *testing.T) {
 	go func() {
 		done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			holding(entered, releases[r.URL.Path]).ServeHTTP(w, r)
-		}), time.Second, func(context.Context) {})
+		}), deadline, time.Second, func(context.Context) {})
 	}()
 	clients := map[string]net.Conn{}
 	for path := range releases {
@@ -303,7 +385,7 @@ func TestDrainWithoutRequest(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, ln, http.NotFoundHandler(), 100*time.Millisecond, func(context.Context) {})
+		done <- server.Serve(ctx, ln, http.NotFoundHandler(), deadline, 100*time.Millisecond, func(context.Context) {})
 	}()
 	c := dial(t, ln)
 	defer func() { _ = c.Close() }()
@@ -328,7 +410,7 @@ func TestPanicIsNotLogged(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, ln, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("one request") }), time.Hour, func(context.Context) {})
+		done <- server.Serve(ctx, ln, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("one request") }), deadline, time.Hour, func(context.Context) {})
 	}()
 	if rest, _ := io.ReadAll(ask(t, dial(t, ln), "/")); strings.Contains(string(rest), "200") {
 		t.Fatalf("answer %q", rest)

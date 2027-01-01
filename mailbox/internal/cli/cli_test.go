@@ -112,7 +112,7 @@ func TestConstants(t *testing.T) {
 
 // R-IGKB-ONOJ
 func TestRefusedSettings(t *testing.T) {
-	for _, name := range []string{"DRAIN_SECONDS", "MAILBOX_HOLD_SECONDS", "MAILBOX_SILENT_SECONDS", "MAILBOX_MAX_WAITS"} {
+	for _, name := range []string{"DRAIN_SECONDS", "MAILBOX_HOLD_SECONDS", "MAILBOX_SILENT_SECONDS", "MAILBOX_HEADER_SECONDS", "MAILBOX_LAST_EVENTS_SECONDS", "MAILBOX_MAX_WAITS"} {
 		// The setting is what is refused, whether the socket is there or not.
 		for _, env := range []map[string]string{
 			{"LISTEN_PID": strconv.Itoa(pid), "LISTEN_FDS": "1", name: "soon"},

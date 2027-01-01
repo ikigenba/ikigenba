@@ -20,9 +20,6 @@ import (
 	"github.com/ikigenba/ikigenba/mailbox/internal/web"
 )
 
-// lastEvents is the least time the last events get to be delivered.
-const lastEvents = time.Second
-
 func (p Process) serve(ctx context.Context, s settings.Settings) int {
 	if p.Inherit == nil {
 		p.Inherit = inherit
@@ -62,7 +59,7 @@ func (p Process) serve(ctx context.Context, s settings.Settings) int {
 	p.ready()
 
 	var drained time.Time
-	err = server.Serve(ctx, ln, h, seconds(s.DrainSeconds), func(allowance context.Context) {
+	err = server.Serve(ctx, ln, h, seconds(s.HeaderSeconds), seconds(s.DrainSeconds), func(allowance context.Context) {
 		drained, _ = allowance.Deadline()
 		calls.Stop()
 	})
@@ -73,7 +70,7 @@ func (p Process) serve(ctx context.Context, s settings.Settings) int {
 	} else {
 		reason = err.Error()
 	}
-	last, cancel := context.WithTimeout(context.Background(), max(time.Until(drained), lastEvents))
+	last, cancel := context.WithTimeout(context.Background(), max(time.Until(drained), seconds(s.LastEventsSeconds)))
 	defer cancel()
 	trail.Shutdown(last, reason)
 	if err != nil {

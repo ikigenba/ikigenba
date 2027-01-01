@@ -8,7 +8,7 @@ import (
 
 // Settings are the numbers a run is started with.
 type Settings struct {
-	DrainSeconds, HoldSeconds, SilentSeconds, MaxWaits int
+	DrainSeconds, HoldSeconds, SilentSeconds, HeaderSeconds, LastEventsSeconds, MaxWaits int
 }
 
 // Read takes the settings from the environment, each at its default when it is
@@ -22,7 +22,9 @@ func Read(lookup func(key string) (string, bool)) (Settings, error) {
 	}{
 		{&s.DrainSeconds, "DRAIN_SECONDS", 5, 1, 3600},
 		{&s.HoldSeconds, "MAILBOX_HOLD_SECONDS", 1800, 1, 3500},
-		{&s.SilentSeconds, "MAILBOX_SILENT_SECONDS", 3600, 3600, 31536000},
+		{&s.SilentSeconds, "MAILBOX_SILENT_SECONDS", 3600, 1, 31536000},
+		{&s.HeaderSeconds, "MAILBOX_HEADER_SECONDS", 10, 1, 3600},
+		{&s.LastEventsSeconds, "MAILBOX_LAST_EVENTS_SECONDS", 1, 1, 3600},
 		{&s.MaxWaits, "MAILBOX_MAX_WAITS", 200, 1, 10000},
 	} {
 		text, _ := lookup(setting.name)
