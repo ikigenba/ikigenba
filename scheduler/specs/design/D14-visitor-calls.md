@@ -34,7 +34,7 @@ An answer that gets lost loses the correcting secret with it. The hold stands an
 
 ## The tracking code
 
-`tracking` is optional: the code of the last tracking link opened in the visitor's browser, which the site's page remembers. It never makes a difference to the visitor, so it is the one member whose type is not judged. What is kept of it and whom it is told to is in `D15-tracking`.
+`tracking` is optional: the code of the last tracking link opened in the visitor's browser, which the site's page remembers. It never makes a difference to the visitor, so it is the one member whose type is not judged. What is kept of it is in `D15-tracking`, and the events that carry it are in `D17-call-events`.
 
 ## Who may call
 

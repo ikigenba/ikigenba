@@ -10,7 +10,7 @@ The manifest lets guests through (`guests = true`): nginx passes a request witho
 
 The table `[pages]` names the one other origin whose pages may call the scheduler, the owner's site, and the path they may call, `/visitor/` (`D14-visitor-calls`). opsctl and the sandbox make of it what nginx tells browsers: at that path it answers their preflight requests, grants that origin and no credentials, asks auth nothing, and passes the client's address as `X-Real-IP` and no identity. The calendar file is below that path too, so its link opens for anyone who has it. Everywhere else a browser keeps the site's pages out, the owner's screen and `/mcp` among them. The origin has to be that of `SCHEDULER_SITE_URL`, or nobody can book; both stand in the one requirement that fixes the manifest, so they change together.
 
-The fragment answers the bus's two paths, `/events` and `/declarations`, 404 at the public name. The scheduler takes no part in the bus, and nothing outside the host should look for it there.
+The fragment answers the bus's two paths, `/events` and `/declarations`, 404 at the public name. Only the events app asks there, over the host's socket (`D03-serve`), and nothing outside the host should.
 
 ## What nginx does with an answer
 

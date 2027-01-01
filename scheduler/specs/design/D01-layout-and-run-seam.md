@@ -2,7 +2,7 @@
 
 scheduler lets someone who visits the owner's site schedule a video call with him. It is one Go binary behind the host's nginx: it gives the pages on that site the hours the owner opened, holds the one a visitor picks for two hours, schedules it once they confirm from an email, puts it on the owner's Google Calendar with a Meet link of its own, and lets either side cancel. The visitor gets the link by email, a reminder the day before and the link again 15 minutes before the call. The owner opens and closes hours and sees, moves, lengthens and cancels calls on one screen and through MCP tools at `/mcp`.
 
-The bookings, opened hours and outgoing mail live in the app's own SQLite database, `state/scheduler.db` (`D04-store`). It reaches Google itself, the owner's Calendar and his Gmail, through a service account that acts as him (`D06-google`, `D07-calls`), and calls two siblings: telemetry, and campaigns, which it tells of each call that came from a tracking link (`D15-tracking`). It emits nothing on the bus and accepts nothing from it.
+The bookings, opened hours and outgoing mail live in the app's own SQLite database, `state/scheduler.db` (`D04-store`). It reaches Google itself, the owner's Calendar and his Gmail, through a service account that acts as him (`D06-google`, `D07-calls`), and calls two siblings: telemetry, and campaigns, which it asks what a tracking code stands for (`D15-tracking`). On the bus it tells of every call scheduled, moved or cancelled (`D17-call-events`), and it accepts nothing from there.
 
 The scheduler goes by its own records and reads the owner's calendar only when he acts or looks. Work starts from a request, from a moment that comes due or from the start of the process; one timer waits for the earliest due moment.
 
@@ -19,14 +19,14 @@ This document is the ground the others stand on: the packages, the seam the proc
 - `internal/when`: hours, zones, the notice a booking needs and how a moment is written (`D05-when`).
 - `internal/google`: the Calendar and Gmail client (`D06-google`).
 - `internal/standin`: the Google a sandbox has in place of the real one (`D13-sandbox`).
-- `internal/campaigns`: the client of campaigns' two calls about tracking codes (`D15-tracking`).
-- `internal/calls`: the engine: holding, confirming, moving, lengthening and cancelling (`D07-calls`), the sender of every email (`D16-sender`), and telling campaigns (`D15-tracking`).
+- `internal/campaigns`: the client of campaigns' call about tracking codes (`D15-tracking`).
+- `internal/calls`: the engine: holding, confirming, moving, lengthening and cancelling (`D07-calls`), the sender of every email (`D16-sender`), and the call events (`D17-call-events`).
 - `internal/mails`: the emails and the words of both calendars, the owner's and the visitor's own (`D08-mails`).
 - `internal/entry`: the call as an entry for the visitor's own calendar: two links and a file (`D08-mails`).
 - `internal/pages`: the owner's screen and the forwards from the visitor's old addresses to the site (`D09-pages`), and the name the suite knows the service by.
 - `internal/visitor`: what the visitor's pages on the owner's own site ask, in JSON (`D14-visitor-calls`).
 - `internal/tools`: the MCP tools (`D10-tools`).
-- `internal/trail`: the telemetry trail (`D11-trail`).
+- `internal/trail`: the names of what goes to the telemetry trail (`D11-trail`) and on the bus (`D17-call-events`).
 
 Which package imports which is guidance, not contract.
 
@@ -85,11 +85,12 @@ Little here takes outside input. An email address is at most 254 bytes, whoever 
 ## REQUIREMENTS
 
 - R-K3F5-JKUP: The module's root package, imported from the path `github.com/ikigenba/ikigenba/scheduler` with the package name `scheduler`, MUST export `func Assets() fs.FS`, `func Etc() fs.FS` and `func Migrations() fs.FS`, each returning, whatever the working directory, a file system whose root directory holds the files of `assets/`, `etc/` and `migrations/` respectively.
-- R-BLAY-Z5CN: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Sink telemetry.Sink; MCP func(w *telemetry.Writer) *mcp.Server; HTTP *http.Client }`, `telemetry` and `mcp` being appkit's packages, where `Sleep` is the pause between attempts to deliver a telemetry event, `After` the timer of the wait for the earliest due moment, of a Confirm's wait for Google and of the wait for campaigns' answer, `MCP` gives the server `Run` serves at `/mcp`, on which `Run` itself, not the caller, registers the scheduler's tools, and `HTTP` is the client of every request to Google.
+- R-32PU-T51Z: The `internal/cli` package MUST export `type Process struct { Args []string; LookupEnv func(key string) (string, bool); Unsetenv func(key string) error; Pid int; Stdout io.Writer; Stderr io.Writer; Version string; Inherit func(fd uintptr) (net.Listener, error); Now func() time.Time; Sleep func(ctx context.Context, d time.Duration); After func(d time.Duration) <-chan time.Time; Rand io.Reader; Dir string; Sink telemetry.Sink; EventSink events.Sink; MCP func(w *telemetry.Writer) *mcp.Server; HTTP *http.Client }`, `telemetry`, `events` and `mcp` being appkit's packages, where `Sleep` is the pause between attempts to deliver a telemetry event or a bus event, `After` the timer of the wait for the earliest due moment, of a Confirm's wait for Google and of the wait for campaigns' answer, `MCP` gives the server `Run` serves at `/mcp`, on which `Run` itself, not the caller, registers the scheduler's tools, and `HTTP` is the client of every request to Google.
 - R-K8VV-QB41: The `internal/cli` package MUST export `func Run(ctx context.Context, p Process) int`.
 - R-KA3S-42UQ: The `internal/cli` package MUST export `const ExchangeTimeout = 10 * time.Second`.
 - R-KBBO-HULF: The `internal/cli` package MUST export `func DefaultHTTP() *http.Client`, which returns a new client whose `Timeout` is `ExchangeTimeout`.
 - R-KCJK-VMC4: With a nil `Sink`, `Run` MUST deliver its telemetry events as with the sink `telemetry.NewSocketSink` returns.
+- R-33XR-6WSO: With a nil `EventSink`, `Run` MUST deliver its bus events as with the sink `events.NewSocketSink` returns.
 - R-KDRH-9E2T: With a nil `After`, `Run` MUST do as with `time.After`.
 - R-KEZD-N5TI: With an empty `Dir`, `Run` MUST do as with the process's working directory.
 - R-8KD0-ZCPE: The `internal/settings` package MUST export `type Settings struct { DrainSeconds int64; OwnerName, OwnerEmail, OwnerPhone, MeetURL string; OpenHour, CloseHour int; FirstDay, LastDay time.Weekday; TimeZone, GoogleAccount string; GoogleKey google.Key; NoticeDays, RequestsPerHour, MaxHolds, EmailsPerDay int; SiteURL string }`, with exactly these fields in this order, `google` being `internal/google` (`D06-google`).
