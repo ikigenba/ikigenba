@@ -49,7 +49,6 @@ func told(name string, b store.Booking, start time.Time, confirmed, cancelled st
 }
 
 func TestTheEventsOfACall(t *testing.T) {
-	// R-3L0C-JP6E
 	// R-3M88-XGX3
 	t.Parallel()
 	for name, cancel := range cancels {
@@ -95,7 +94,6 @@ func TestTheEventsOfACall(t *testing.T) {
 }
 
 func TestACallWhoseScheduledEmailGmailDoesNotAnswerFor(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	for name, answer := range map[string]verdict{"no usable answer": {status: 503}, "its answer lost": {lost: true}} {
 		t.Run(name, func(t *testing.T) {
@@ -154,7 +152,6 @@ func TestACallConfirmedAtNoKnownTime(t *testing.T) {
 }
 
 func TestWhatBringsNoEvent(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -230,7 +227,6 @@ func (w *world) overtaken(op string, change func(ctx context.Context) (store.Boo
 }
 
 func TestTheEventsOfAChangeOvertaken(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	for name, c := range map[string]struct {
 		end   func(w *world, b store.Booking)
@@ -275,7 +271,6 @@ func TestTheEventsOfAChangeOvertaken(t *testing.T) {
 }
 
 func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	// What the store refuses: the change itself, or the email written after it.
 	for what, refused := range map[string]string{"the change": "UPDATE OF start, confirmed, cancelled ON bookings", "its email": "INSERT ON mails"} {
@@ -312,7 +307,6 @@ func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
 }
 
 func TestEventsInTheOrderOfTheChanges(t *testing.T) {
-	// R-3L0C-JP6E
 	t.Parallel()
 	// One change after the other, each overtaken as its event is made, if it can be.
 	bubble(t, func(t *testing.T) {

@@ -41,7 +41,7 @@ func (r *rig) booked(t *testing.T, start time.Time, email, code string) store.Bo
 	return b
 }
 
-// R-3L0C-JP6E R-3M88-XGX3
+// R-3M88-XGX3
 func TestRunTellsTheBusOfEveryCall(t *testing.T) {
 	r := newRig(t)
 	// Every request comes from somebody, has an id, and was brought about by an
