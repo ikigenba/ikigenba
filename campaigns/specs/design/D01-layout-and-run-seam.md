@@ -29,7 +29,7 @@ The internal packages hold the concerns, one each; the document named declares e
 - `internal/store`: every record and every read and write of them: campaigns, members, pieces, tokens, material and visits, their ids, the windows and the migrations (`D04-store`), and tracking ids, calls, unknown codes and pages (`D11-tracking-ids`), and the do-not-mail list (`D15-email`).
 - `internal/trail`: the five bus events, `trail.Emits` and the bus's two paths (`D05-events`); the telemetry trail as a whole and its secrecy (`D09-trail`).
 - `internal/checks`: which pages a link may lead to, the check of one and the pass over those due (`D12-page-checks`).
-- `internal/calls`: what the scheduler tells and asks over the socket (`D14-calls`).
+- `internal/calls`: what the scheduler tells, by events and over the socket, and what it asks (`D14-calls`).
 - `internal/links`: the guest route `GET /t/<token>` and the visit call, `links.Handler`, `links.Visitor` and `links.Config`, the limit on unknown codes, and the sweep, `links.StartSweep`, which begins one pass that sends the opened event of everything visited that the bus has not taken it for, and which `cli.Run` drives each hour after the start (`D06-links`, `D03-serve`).
 - `internal/pages`: the templates' data and the page routes, `pages.Handler`, `pages.Config` and `pages.Description` (`D07-pages`); `pages.ServiceName` (this document).
 - `internal/tools`: the twenty-five tools, `tools.Register` and `tools.Config`, and their refusal sentences (`D08-tools`, `D13-tracking-tools`, `D15-email`).
