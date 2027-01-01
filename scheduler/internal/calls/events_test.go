@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
-	"runtime"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,39 +223,6 @@ func TestAChangeTheStoreFailsBringsNoEvent(t *testing.T) {
 	}
 }
 
-// overtake cancels a call while another change is being made. Its name finds the
-// goroutine it runs in.
-func overtake(w *world, b store.Booking) error {
-	_, err := w.engine.CancelLink(w.t.Context(), b.Link)
-	return err
-}
-
-// overtaking says whether overtake waits for a lock of the engine's. It may wait
-// for one of the database's too, which every test shares, but then goes on.
-func overtaking() bool {
-	stacks := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(stacks, true)
-		if n < len(stacks) {
-			stacks = stacks[:n]
-			break
-		}
-		stacks = make([]byte, 2*len(stacks))
-	}
-	for one := range strings.SplitSeq(string(stacks), "\n\n") {
-		if strings.Contains(one, "calls_test.overtake(") {
-			state, frames, _ := strings.Cut(one, "\n")
-			for frame := range strings.Lines(frames) {
-				// What locks is the first function outside the packages of the lock.
-				if !strings.HasPrefix(frame, "\t") && !strings.HasPrefix(frame, "sync.") && !strings.HasPrefix(frame, "internal/sync.") {
-					return strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(frame, "/internal/calls.")
-				}
-			}
-		}
-	}
-	return false
-}
-
 func TestEventsInTheOrderOfTheChanges(t *testing.T) {
 	// R-3L0C-JP6E
 	t.Parallel()
@@ -286,15 +251,28 @@ func TestEventsInTheOrderOfTheChanges(t *testing.T) {
 		for n, change := range changes {
 			other := w.scheduled(hourAfter(3+2*n), fmt.Sprintf("other%d@example.com", n))
 			overtaken := make(chan error, 1)
+			// The other change has the time that several like it take in another world,
+			// where nothing is in their way.
+			aside := newWorld(t)
+			var chances []store.Booking
+			for n := range 7 {
+				chances = append(chances, aside.scheduled(hourAfter(n), fmt.Sprintf("aside%d@example.com", n)))
+			}
 			// The first to ask the emitter's time is the one that makes the event of
-			// the change. It goes on once the other change has been made or waits for
-			// this one.
+			// the change. It goes on once the other change has been made or has had its
+			// chance.
 			var asked atomic.Bool
 			w.cfg.Events = w.emitter(func() time.Time {
 				if !asked.Swap(true) {
-					go func() { overtaken <- overtake(w, other) }()
-					for len(overtaken) == 0 && !overtaking() {
-						runtime.Gosched()
+					go func() {
+						_, err := w.engine.CancelLink(t.Context(), other.Link)
+						overtaken <- err
+					}()
+					for _, b := range chances {
+						if len(overtaken) > 0 {
+							break
+						}
+						aside.did(aside.engine.CancelLink(t.Context(), b.Link))
 					}
 				}
 				return w.clock.Now()
