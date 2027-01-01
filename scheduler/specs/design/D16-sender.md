@@ -20,7 +20,7 @@ An email may have gone out although no answer came, or a crash came before the a
 
 ## What the owner sees
 
-When the visitor was not sent the email with a call's time and link, the owner is shown so on that call, so that he can call or write. A refusal of the message shows it at once, though the email is still tried; an outage or a refusal of the scheduler shows it only when the email is given up. Any later email with the time and the link takes the mark away.
+When the visitor was not sent the email with a call's time and link, the owner is shown so on that call, so that he can call or write. A refusal of the message shows it at once, though the email is still tried; an outage or a refusal of the scheduler shows it only when the email is given up. A later email takes the mark away when it says what it would say of the call now; one written before the length or a text changed leaves it, which errs towards him writing.
 
 How the last contact with Gmail went is kept for his screen and his agents (`D07-calls`), and decides nothing here. The scheduler's access allows no question that would test Gmail without sending something, so only an email shows that it refuses or works again. A refusal of one message says nothing against Gmail.
 
