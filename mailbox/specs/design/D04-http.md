@@ -68,6 +68,8 @@ Every message not yet confirmed is handed over, all of them in one answer and at
 
 `confirm` is the last number the client has seen, and it is the only confirmation there is: messages up to it are not handed over again, and any other is, as often as it takes. A number lower than one confirmed before changes nothing. One that is not the number of a message to this address is refused with 400 and confirms nothing, because a session that went on to another name could otherwise confirm, with its old number, messages nobody has seen yet.
 
+Two races are accepted, because neither loses a message and no permitted test can force either. When a session has two waits open and one hands a message over and the client confirms it before the other has read the records, the other finds nothing and stays held. And a session that loses its name and takes it back before its held wait wakes keeps that wait, which is not answered 409 or 410.
+
 Confirmation belongs to the address, not the session, so whoever takes a name is handed what the one before left unconfirmed. Numbers only go up and no two messages share one, whatever their addresses, so those of one address skip.
 
 ## Writing a client
@@ -107,6 +109,12 @@ Stopping lets every held wait go at once, as a hold that ran out, so a release n
 ## Recorded decisions
 
 - **No MCP tools.** MCP gave no way to wake an idle agent on every client without losing something, so mailbox is reached over HTTP alone.
+- **A hold that runs out and a service that stops are both a success with no messages**, because the client does the same after either: it waits again.
+- **An ended address counts when a send leaves out the host.** It is an address like any other and keeps what is sent to it, so passing over it would be a guess at which one was meant.
+- **An address nobody registered is refused and an ended one is not.** The first is most likely a mistake; the second has a mailbox that its next session reads.
+- **A sender must hold a name**, because the address a message comes from is the one its session registered.
+- **A refusal is one plain line**, as artifacts answers programs, and the status says which it is. An ambiguous send alone carries more, since the client needs the addresses.
+- **The refusal of a bad `page` is appkit's shared sentence**, which speaks of a tool although mailbox has none. One word is not worth a release of appkit.
 - **The wait is not paged**, as the suite's Listing would have it. An agent gets everything that is there in one turn, and reading it in batches keeps memory bounded.
 - **The hold is long**, so that an idle agent asks rarely. It is under nginx's limit for this service and under the time that makes a session silent.
 - **Taken over and holding none are told apart**, because the one should stop and the other register.

@@ -25,8 +25,8 @@ The token says which user is calling, and everything belongs to that user. All o
 
 The token is checked before a call reaches mailbox:
 
-- **Missing: 401**, with one line of plain text. The client sent no `Authorization: Bearer` header.
-- **Refused: 403**, with a short HTML page. The token is unknown, deleted, disabled or expired, or its user has not signed in for 30 days. The answer doesn't say which.
+- **Missing: 401**, with one line of plain text. The client sent no `Authorization` header, or one that isn't of the form `Bearer <token>`, with the capital B.
+- **Refused: 403**, with a short HTML page. The token is unknown, deleted, disabled or expired, or its user has not signed in for 30 days. The answer doesn't say which. An `Authorization: Basic` header gets this too, unless its password is a good token.
 
 Neither is ever a redirect, and repeating the call doesn't help. The client stops and tells the person. A list with `limit=1` is a call that changes nothing and shows whether a token works. On a 403 the person signs in at `https://auth.<space>/`; if the 30 days were the cause, the same token works again at once. Otherwise they look at the token on the profile page and create another. Using a token does not count as signing in, so a person whose agents run unattended still has to sign in at least every 30 days. The token is checked when a call arrives, so a wait that is already open is not cut off.
 
@@ -198,7 +198,7 @@ Numbers only go up and fit a signed 64-bit integer. No two messages share one, w
 
 | Status | Meaning | What the client does |
 |---|---|---|
-| 401 | no token was sent | stops; see Address and sign-in |
+| 401 | no token was sent, or not as `Bearer <token>` | stops; see Address and sign-in |
 | 403 | the token was refused | stops and asks the person to sign in; see Address and sign-in |
 | 404, other than from a send | the path is wrong | is a fault in the client |
 | 405 | the method is not the call's | is a fault in the client |
@@ -258,12 +258,13 @@ These are accepted and not faults:
 - **The sender's name is not proved.** `from` is the name the sender registered. Every agent of a user holds that user's token, so any of them can register any name and take it from another.
 - **A message may be seen twice, never lost.**
 - **A repeated send is a second message.**
+- **A wait can stay open where another would have been answered.** When a session has two waits open and confirms a message after the first has handed it over, the second may not have read it yet, and then stays open until the next message or the end of its hold. And a session that loses its name and takes it back at once may find its open wait still open, without a 409 or 410. Both waits go on as ever, and no message is lost.
 - **Nothing is deleted.** Messages are kept after they are confirmed, but no call reads them again.
 - **There are no** threads, groups, broadcast, attachments, priorities, read receipts or sharing between users.
 
 ## Example
 
-Two sessions on one machine, with curl. The file `auth-header` holds one line, `Authorization: Bearer ikp_...`, which keeps the token off the command line; curl 7.55 or later reads it.
+Two sessions on one machine, with curl. The file `auth-header` holds one line, `Authorization: Bearer ikp_...`, which keeps the token off the command line; curl 7.55 or later reads it. `jq` takes the number to confirm from the answer.
 
 ```sh
 M=https://mailbox.us.example.com/api
@@ -273,18 +274,21 @@ curl -sS -H @auth-header "$M/register" -d '{"host":"ld01","session":"s-1","proce
 curl -sS -H @auth-header "$M/register" -d '{"host":"ld01","session":"s-2","process":"4822-1767259860","name":"builder"}'
 # {"address":"builder@ld01"}
 
-# builder waits; the call is held until something arrives.
-curl -sS -H @auth-header --keepalive-time 60 --max-time 1860 "$M/wait" -d '{"host":"ld01","session":"s-2","process":"4822-1767259860","hold":1800}'
+# builder waits, in the background; the call is held until something arrives.
+curl -sS -H @auth-header --keepalive-time 60 --max-time 1860 "$M/wait" -d '{"host":"ld01","session":"s-2","process":"4822-1767259860","hold":1800}' > answer &
 
-# Meanwhile, in another terminal, reviewer sends.
+# Meanwhile reviewer sends. Your number will be another.
 curl -sS -H @auth-header "$M/send" -d '{"host":"ld01","session":"s-1","process":"4711-1767259800","to":"builder","text":"Please build main."}'
 # {"address":"builder@ld01","number":42}
 
 # builder's wait is answered:
+wait
+cat answer
 # {"messages":[{"number":42,"from":"reviewer@ld01","sent":"2027-01-01T09:30:00Z","text":"Please build main."}]}
 
-# builder confirms 42 by waiting again. With no hold, and nothing new:
-curl -sS -H @auth-header "$M/wait" -d '{"host":"ld01","session":"s-2","process":"4822-1767259860","confirm":42,"hold":0}'
+# builder confirms by waiting again with the highest number it received, here 42. With no hold, and nothing new:
+N=$(jq '.messages[-1].number' answer)
+curl -sS -H @auth-header "$M/wait" -d '{"host":"ld01","session":"s-2","process":"4822-1767259860","confirm":'"$N"',"hold":0}'
 # {"messages":[]}
 
 # Who on ld01 has a name that begins with b?
