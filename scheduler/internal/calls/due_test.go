@@ -356,6 +356,7 @@ func (w *world) byID(b store.Booking) (store.Booking, error) {
 }
 
 func TestTheReminder(t *testing.T) {
+	// R-36YF-Q1XO
 	t.Parallel()
 	day := 24 * time.Hour
 	eachIn(t, map[string]time.Time{
@@ -392,7 +393,7 @@ func TestTheReminder(t *testing.T) {
 			})
 		})
 	}
-	t.Run("of a cancelled call and of a hold", func(t *testing.T) {
+	t.Run("of a cancelled call and of a hold before it is confirmed", func(t *testing.T) {
 		t.Parallel()
 		bubble(t, func(t *testing.T) {
 			w := newWorld(t)
@@ -401,9 +402,18 @@ func TestTheReminder(t *testing.T) {
 			w.did(w.engine.CancelCall(t.Context(), b.ID))
 			w.start()
 			w.clock.set(hourAfter(-25))
-			hold := w.held(thursday, "eve@example.com")
+			hold, err := w.request(thursday, "eve@example.com", "")
+			w.must(err)
+			reminders := func() []int {
+				return []int{w.sentTimes(b.ID, store.MailReminder), w.sentTimes(hold.ID, store.MailReminder)}
+			}
+			w.clock.set(hourAfter(-24).Add(30 * time.Minute))
+			wantEqual(t, "reminders while it is held", reminders(), []int{0, 0})
+			w.confirm(hold)
+			synctest.Wait()
+			wantEqual(t, "reminders once it is confirmed", reminders(), []int{0, 1})
 			w.clock.set(hourAfter(1))
-			wantEqual(t, "reminders", w.sentTimes(b.ID, store.MailReminder)+w.sentTimes(hold.ID, store.MailReminder), 0)
+			wantEqual(t, "reminders", reminders(), []int{0, 1})
 		})
 	})
 }
@@ -496,6 +506,7 @@ func TestTheEmailsOfANewStart(t *testing.T) {
 }
 
 func TestTheEmailsWhoseMomentPassed(t *testing.T) {
+	// R-386C-3TOD
 	t.Parallel()
 	both := []string{store.MailReminder, store.MailStarting}
 	type passed struct {
@@ -528,27 +539,62 @@ func TestTheEmailsWhoseMomentPassed(t *testing.T) {
 			})
 		})
 		if !c.now.Before(thursday) {
+			// The new start comes while Google is asked about the move.
+			for _, op := range []string{opList, opPatch} {
+				t.Run("moved, "+op+" answered "+name, func(t *testing.T) {
+					t.Parallel()
+					bubble(t, func(t *testing.T) {
+						w := newWorld(t)
+						b := w.settledAt(hourAfter(100))
+						w.start()
+						w.clock.set(thursday.Add(-time.Minute))
+						gate := w.google.first(t, op, verdict{})
+						moving := begin(func(ctx context.Context) (store.Booking, error) { return w.engine.Move(ctx, b.ID, thursday) })
+						gate.wait(t)
+						w.clock.set(c.now)
+						gate.release()
+						w.did(moving.wait(t))
+						synctest.Wait()
+						wantEqual(t, "moved", w.booking(b.ID).Start.Equal(thursday), true)
+						b.Start = thursday
+						want := w.built(store.MailMoved, b)
+						w.wantSent(0, want)
+						w.clock.advance(24 * time.Hour)
+						w.restart()
+						w.wantSent(0, want)
+					})
+				})
+			}
 			continue
 		}
-		t.Run("moved "+name, func(t *testing.T) {
-			t.Parallel()
-			bubble(t, func(t *testing.T) {
-				w := newWorld(t)
-				b := w.settledAt(hourAfter(100))
-				w.start()
-				w.clock.set(c.now)
-				w.did(w.engine.Move(t.Context(), b.ID, thursday))
-				synctest.Wait()
-				b.Start = thursday
-				want := []string{w.built(store.MailMoved, b)}
-				for _, kind := range c.want {
-					want = append(want, w.built(kind, b))
-				}
-				w.wantSent(0, want...)
-				w.restart()
-				w.wantSent(0, want...)
+		for how, old := range map[string]struct {
+			start time.Time
+			sent  int // of its emails, before the move
+		}{
+			"before any went out": {hourAfter(100), 0},
+			"once both went out":  {c.now.Add(10 * time.Minute), 2},
+		} {
+			t.Run("moved "+name+", "+how, func(t *testing.T) {
+				t.Parallel()
+				bubble(t, func(t *testing.T) {
+					w := newWorld(t)
+					b := w.settledAt(old.start)
+					w.start()
+					w.clock.set(c.now)
+					wantEqual(t, "emails before the move", len(w.google.messages()), old.sent)
+					w.did(w.engine.Move(t.Context(), b.ID, thursday))
+					synctest.Wait()
+					b.Start = thursday
+					want := []string{w.built(store.MailMoved, b)}
+					for _, kind := range c.want {
+						want = append(want, w.built(kind, b))
+					}
+					w.wantSent(old.sent, want...)
+					w.restart()
+					w.wantSent(old.sent, want...)
+				})
 			})
-		})
+		}
 	}
 	t.Run("moved to an hour that is nearer than when it was confirmed allows", func(t *testing.T) {
 		t.Parallel()
@@ -577,8 +623,11 @@ func TestTheEmailsWhoseMomentPassed(t *testing.T) {
 			w.clock.set(hourAfter(-1).Add(-5 * time.Minute))
 			b := w.called(hourAfter(-1), "dana@example.com")
 			wantEqual(t, "emails shortly before", w.sentTimes(b.ID, store.MailStarting), 0)
+			n := len(w.google.messages())
 			w.did(w.engine.Move(t.Context(), b.ID, thursday))
+			synctest.Wait()
 			b.Start = thursday
+			w.wantSent(n, w.built(store.MailMoved, b), w.built(store.MailReminder, b))
 			w.brings(thursday.Add(-store.StartingBefore), store.MailStarting, b)
 			w.clock.set(thursday)
 			wantEqual(t, "emails shortly before the new start", w.sentTimes(b.ID, store.MailStarting), 1)
