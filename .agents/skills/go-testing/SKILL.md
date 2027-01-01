@@ -27,3 +27,21 @@ const _ time.Duration = email.Timeout   // must be a constant of this type
 ```
 
 When a test could not prove that a name is a constant, the requirement should say only that the name exists (owner, 2026-12-31).
+
+## A public type has exactly these fields
+
+Read the type's fields with run-time reflection and compare their names, types and order to the list the requirement gives. Reflection on a compiled type is use, not reading source, so it proves the requirement (owner, 2026-12-31). Parsing the source file to find the fields does not.
+
+```go
+func TestConfigFields(t *testing.T) {
+	want := []string{"HTTP *http.Client", "Key string", "Account string"}
+	typ := reflect.TypeOf(email.Config{})
+	var got []string
+	for i := 0; i < typ.NumField(); i++ {
+		got = append(got, typ.Field(i).Name+" "+typ.Field(i).Type.String())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Config fields = %v, want %v", got, want)
+	}
+}
+```
