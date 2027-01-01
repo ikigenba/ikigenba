@@ -45,3 +45,18 @@ func TestConfigFields(t *testing.T) {
 	}
 }
 ```
+
+## Something happens after a length of time
+
+Set the duration low through the setting the design declares and observe the outcome, or give the code a clock the test moves forward. A test never sleeps for the real duration, and never passes by waiting for a real hour, day or date. (owner, 2027-01-01)
+
+```go
+func TestSessionGoesSilent(t *testing.T) {
+	svc := presence.New(presence.Config{SilentAfter: 50 * time.Millisecond})
+	svc.Register("a@host")
+	time.Sleep(100 * time.Millisecond)
+	if got := svc.State("a@host"); got != presence.Silent {
+		t.Fatalf("state = %v, want silent", got)
+	}
+}
+```

@@ -72,6 +72,8 @@ A release is cut only at a commit where every step that has started is complete,
 
 The brief and the delivery log are temporary: both are deleted some time after the delivery. Before the finish line, a sub-agent confirms that each sub-project's own documents, its `specs/` and `AGENTS.md`, state everything a later reader needs from them: what was built, each rule and its reason, and what was deferred or left unchecked. What is missing is added there. No committed file names the brief or the log.
 
+Nothing in a delivery waits out a real length of time (owner, 2027-01-01). A test, a sandbox check or a finish-line check sets each duration it depends on to a low value and observes the behavior in seconds. A check that could only pass by waiting an hour, until tomorrow or until a date is a design fault: the duration goes back to `draft-design` to become a setting, and the check is then run with it low.
+
 ## Context
 
 Your context is the through line; running low is a failure that makes every later result untrusted. Keep assignments and reports bounded, spawn fresh sub-agents without inherited conversation, and ask for conclusions plus the path to evidence rather than the evidence.

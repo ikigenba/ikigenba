@@ -102,6 +102,7 @@ One bullet per requirement:
   - A tool the design depends on that is not declared in `AGENTS.md`'s toolchain, or whose documentation cannot be found for the behavior relied on, is an unproven dependency.
 
   The proof comes before the writing: a fact is proven while the requirement that states it is drafted — by a probe run while designing, an existing live test, or a real response already in hand. Only new and changed requirements are proven; a requirement already in the design is not proven again.
+- A duration is never fixed (owner, 2027-01-01). Every length of time the behavior depends on, such as a timeout, a delay, an interval or an age after which something changes, is a declared setting with a default, so a test can set it to a low value. A requirement whose only proof is to wait out a real hour, day or date is not testable.
 
 Requirements come in two forms, and a design needs both:
 
