@@ -1,17 +1,18 @@
-{{/* The reminder, sent 24 hours before the call. It says tomorrow, so it is
-     handed to the sender only while the call is tomorrow in the zone they
-     booked in.
+{{/* The reminder, handed to the sender 24 hours before the call, or later when
+     that moment had already passed, as long as the call has not begun. It can
+     go out on the call's own day too, so it names the day and never says today
+     or tomorrow.
      Data: .Owner (layout.html); .When (email-layout.html); and .MeetURL,
      .MeetText and .ManageURL (strings, as email-scheduled.html's). */}}
 {{define "email-reminder"}}<!doctype html>
 <html lang="en">
 <head>
 {{template "email-top"}}
-<title>Your video call is tomorrow at {{.When.Start}} {{.When.Zone}}</title>
+<title>Your video call is {{.When.Date}} at {{.When.Start}} {{.When.Zone}}</title>
 </head>
 <body style="margin:0;padding:0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
-<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} is tomorrow</td></tr>
+<tr><td style="{{template "email-heading"}}">Your video call with {{.Owner.Name}} is {{.When.Date}}</td></tr>
 {{template "email-when" .When}}
 <tr><td style="{{template "email-row"}}">When it's time, click here to join: <a href="{{.MeetURL}}" style="color:#2563EB;white-space:nowrap;">{{.MeetText}}</a></td></tr>
 <tr><td style="{{template "email-row-small"}}"><a href="{{.ManageURL}}" style="{{template "email-link"}}">Click here if you need to cancel</a></td></tr>

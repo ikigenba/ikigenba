@@ -1,7 +1,7 @@
 {{/* The plain text and the subject of email-reminder. Data:
      email-reminder.html. */}}
-{{define "email-reminder-subject"}}Your video call is tomorrow at {{.When.Start}} {{.When.Zone}}{{end}}
-{{define "email-reminder"}}Your video call with {{.Owner.Name}} is tomorrow
+{{define "email-reminder-subject"}}Your video call is {{.When.Date}} at {{.When.Start}} {{.When.Zone}}{{end}}
+{{define "email-reminder"}}Your video call with {{.Owner.Name}} is {{.When.Date}}
 
 {{.When.Date}}
 {{.When.Time}} {{.When.Zone}}
