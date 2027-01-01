@@ -356,7 +356,6 @@ func (w *world) byID(b store.Booking) (store.Booking, error) {
 }
 
 func TestTheReminder(t *testing.T) {
-	// R-36YF-Q1XO
 	t.Parallel()
 	day := 24 * time.Hour
 	eachIn(t, map[string]time.Time{
@@ -497,7 +496,6 @@ func TestTheEmailsOfANewStart(t *testing.T) {
 }
 
 func TestTheEmailsWhoseMomentPassed(t *testing.T) {
-	// R-386C-3TOD
 	t.Parallel()
 	both := []string{store.MailReminder, store.MailStarting}
 	type passed struct {
