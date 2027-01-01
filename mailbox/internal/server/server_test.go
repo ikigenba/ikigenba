@@ -104,7 +104,7 @@ func TestSurface(t *testing.T) {
 
 // A request in progress is answered only after stop, which therefore comes first,
 // whether the context is done or the listener fails.
-// R-5MJC-Y573, R-5NR9-BWXS
+// R-5MJC-Y573
 func TestStopComesFirst(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		ln := listen(t)
@@ -149,7 +149,7 @@ func TestStopComesFirst(t *testing.T) {
 	}
 }
 
-// R-5MJC-Y573, R-5NR9-BWXS
+// R-5MJC-Y573
 func TestDrain(t *testing.T) {
 	const drain = 300 * time.Millisecond
 	for _, fails := range []bool{false, true} {
@@ -227,7 +227,6 @@ func (p *pipes) Close() error { close(p.closed); return nil }
 func (*pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
 // An answer its client has not taken is unfinished, though its handler is done.
-// R-5NR9-BWXS
 func TestDrainCountsUnreadAnswer(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -251,7 +250,6 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 }
 
 // A request that is answered during the drain is not among those cut off.
-// R-5NR9-BWXS
 func TestDrainCountsOnlyCutOff(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -299,7 +297,6 @@ func (l *accepts) Accept() (net.Conn, error) {
 }
 
 // A connection that never sent a request is none that is cut off.
-// R-5NR9-BWXS
 func TestDrainWithoutRequest(t *testing.T) {
 	ln := &accepts{listen(t), make(chan struct{}, 10)}
 	ctx, cancel := context.WithCancel(t.Context())
