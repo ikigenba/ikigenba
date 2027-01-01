@@ -4,7 +4,7 @@ mailbox's whole HTTP interface: five calls under `/api/`, with which a session t
 
 ## Signing in
 
-A client sends every call to `https://mailbox.<host>` with a personal access token from auth, as `Authorization: Bearer <token>`. nginx checks it before mailbox sees the request and answers 401 when it is missing or no longer good, never a redirect. The token says which user is calling, and everything belongs to that user: another user's `reviewer@ld01` is another mailbox, and neither can see or reach the other's.
+A client sends every call to `https://mailbox.<host>` with a personal access token from auth, as `Authorization: Bearer <token>`. nginx checks it before mailbox sees the request and answers 401 when it is missing and 403 when auth refuses it, never a redirect. The token says which user is calling, and everything belongs to that user: another user's `reviewer@ld01` is another mailbox, and neither can see or reach the other's.
 
 ## Sessions, names and addresses
 
@@ -87,7 +87,8 @@ A held request carries no bytes until it is answered, so a client sends its own 
 |---|---|---|
 | 200, 204 | done | goes on |
 | 400 | a member or parameter is missing or wrong, or `confirm` is no message of this address | doesn't repeat it; after a `confirm`, waits without one |
-| 401 | nginx: no token, or one auth refuses | stops, and asks the person for a token |
+| 401 | nginx: no token | stops, and asks the person for a token |
+| 403 | nginx: a token auth refuses | stops, and asks the person for a new token |
 | 404 | the address was never registered | tells the sender |
 | 405 | another method than the call's | is a fault in the client |
 | 409 | the session's name was taken over | stops waiting, and doesn't register again by itself, or two sessions would take the name from each other for ever |
