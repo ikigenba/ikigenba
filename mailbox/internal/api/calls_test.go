@@ -737,7 +737,6 @@ func TestLastHeard(t *testing.T) {
 	f.expect("reviewer@ld01", store.Listening, closed)
 }
 
-// R-KZF1-LB3T
 func TestCase(t *testing.T) {
 	f := newFixture(t)
 	s, respelled, upper := on("ld01", "s1", "p"), on("LD01", "S1", "p"), on("ld01", "s1", "P")

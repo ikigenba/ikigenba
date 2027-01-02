@@ -79,7 +79,7 @@ func TestWatchTwo(t *testing.T) {
 	}
 }
 
-// R-KZF1-LB3T, R-FD27-JRPZ, R-FEA3-XJGO
+// R-FD27-JRPZ
 func TestExitSpelling(t *testing.T) {
 	f := newFixture(t)
 	byName, byID := on("ld09", "by-name", "q"), on("ld09", "by-id", "q")
@@ -105,7 +105,7 @@ func TestExitSpelling(t *testing.T) {
 	f.told(byID, m{"address": "Worker@LD02", "session": "Worker"})
 }
 
-// R-LTWJ-5KN6, R-FEA3-XJGO, R-JTWK-S0PK
+// R-LTWJ-5KN6, R-JTWK-S0PK
 func TestWatchNobody(t *testing.T) {
 	f := newFixture(t)
 	watcher := on("ld09", "watcher", "q")
