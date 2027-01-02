@@ -43,12 +43,12 @@ A session is whatever reads one mailbox: an agent's session, or a person's termi
 
 **The session is the identity.** Its mailbox belongs to it and ends with it. It is live from when it registers until it ends, and an end is final: the same id registering later is a new session, with no messages and no watches.
 
-**A name is a label on a live session.** A session has one name or none, and a name on a host is held by one session at a time. A name that is held can't be taken by another process. It is free once its holder has ended or has taken another name. A person is a name on a host like any other.
+**A name is a label on a live session.** A session has one name or none, and a name on a host is held by one session at a time. A name that is held can't be taken by another session in another process. It is free once its holder has ended or has taken another name. A person is a name on a host like any other.
 
 **A session has up to two addresses**, and both reach the same mailbox:
 
 - `name@host`, such as `reviewer@ld01`, while it has a name;
-- `session@host`, such as `s-1@ld01`, when its id has the form of a name.
+- `session@host`, such as `s-1@ld01`, when its id has the form of a name, and while no other session holds that same text as its name on that host.
 
 A name is 1 to 64 characters. Names and hosts consist of ASCII letters, digits, `.`, `_` and `-`. A UUID has the form of a name, so it works as an address. A session with an id of any other form is reached by its name alone, and can't register without one. Where mailbox shows a session's address, it is the one with the name, or the one with the id when it has no name.
 
@@ -60,7 +60,7 @@ A name is 1 to 64 characters. Names and hosts consist of ASCII letters, digits, 
 
 - **It is reported over**, by itself or with its whole process, with the end call.
 - **Its process hands its name on**: another session of the same process registers that name. That is how a cleared window, which goes on as a new session, keeps its name.
-- **It is resumed**: the same session id registers from another process.
+- **It is resumed**: the same session id registers on the same host from another process. The same id on another host is another session.
 
 However it ends, its unread messages, those it has not confirmed, are deleted. Nobody is handed them, neither the next session of that name nor the same session resumed. Its name is free, its own watches are over, and whoever watches it is told. Silence doesn't end a session, and neither does a restart of mailbox.
 
@@ -75,7 +75,7 @@ The body of a `POST` is one JSON object in UTF-8 of at most 512 KiB. Its `Conten
 
 An answer of 200 is a JSON object, and a 204 has no body. A client ignores members it doesn't know. Times are RFC 3339 in UTC, to the second, such as `2027-01-01T09:30:00Z`.
 
-A refusal by mailbox is one line of plain text for a person to read; its wording may change, so a program goes by the call and the status. Two have more lines, which a program does read: the 409 of a register and the 422 of a send or a watch. An error from the web server in front of mailbox may have an HTML body.
+A refusal of a call is one line of plain text for a person to read; its wording may change, so a program goes by the call and the status. Two have more lines, which a program does read: the 409 of a register and the 422 of a send or a watch. A wrong path is answered with an HTML page, and an error from the web server in front of mailbox may have an HTML body too.
 
 ## Register
 
@@ -111,7 +111,7 @@ The holder notices nothing. The client registers with another name or none, or t
 
 **A live session that registers again** from its own process stays the same session, with its messages, confirmations, watches and open waits. With another name it gives up the first, whose address is then ended. With the name it has, it only counts as heard from. With none it keeps the name it has; when it has none, it gets back the last one it had if that is free. So a register that got no answer is simply repeated.
 
-**The same session id from another process** is a resume: it ends the session the id had there and starts a new one, whichever name it asks for. A register that is refused ends nothing.
+**The same session id from another process** on the same host is a resume: it ends the session the id had there and starts a new one, whichever name it asks for. A register that is refused ends nothing.
 
 A new session in a process ends another session of it only by taking its name. With another name, or none, both are live.
 
@@ -148,7 +148,7 @@ The session's unread messages are deleted, whoever watches it gets an exit signa
 |---|---|
 | `state` | only addresses in this state: `registered`, `listening`, `silent` or `ended` |
 | `host` | only addresses on this host |
-| `name` | only addresses whose part before the `@` matches; `*` stands for any run of characters, none included, and there is no other pattern |
+| `name` | only addresses whose part before the `@` matches; `*` stands for any run of characters, none included, and there is no other pattern; 1 to 64 characters, each `*` or one a name may have, so no `@` |
 | `all` | `true` adds the live sessions that have no name; `false` is the same as left out |
 | `limit` | the most entries in one answer, 1 to 500; 25 when left out |
 | `page` | the `next` of the answer before |
@@ -159,7 +159,7 @@ With `limit=1`, for example:
 {"addresses":[{"address":"reviewer@ld01","state":"listening","last_heard":"2027-01-01T09:30:00Z","session":"s-1"}],"next":"AgAAAAhyZXZpZXdlcgIAAAAEbGQwMRlH5Y4"}
 ```
 
-Every name ever registered on a host is listed, ended ones included. A live session without a name is listed only with `all=true`, at the address with its id, and an ended one never. The order is by what stands before the `@`, then host. `session` is the id of the session that holds the address, and is left out when nobody does. `addresses` is empty when none match. `next` is there only when more follow: the client repeats the call with the same filters and limit, and with `next`, unchanged, as `page`, until an answer has no `next`.
+Every name ever registered on a host is listed, ended ones included. A live session without a name is listed only with `all=true`, at the address with its id, and an ended one never. The order is by what stands before the `@`, then host. `session` is the id of the session that holds the address, and is left out when nobody does. With `all=true` one address can appear twice, for a name and for a session whose id is the same text, so a client doesn't take the address alone as the key of an entry. `addresses` is empty when none match. `next` is there only when more follow: the client repeats the call with the same filters and limit, and with `next`, unchanged, as `page`, until an answer has no `next`.
 
 | State | Meaning |
 |---|---|
@@ -222,7 +222,7 @@ The answer is 204. When the watched session ends, in whichever way, the watcher 
 
 - **The watch is on the session** that `to` reaches at that moment. Another name for it changes nothing, and a later holder of the name is not watched.
 - **Nobody there is not a refusal.** When `to` reaches no live session, the answer is 204 as well and the signal comes at once.
-- **Watching the same live session twice** brings one signal, so a watch that got no answer is repeated. If the session ended in between, the repeat may bring a second signal.
+- **Watching the same live session twice** brings one signal, so a watch that got no answer is repeated. If nobody was there, or the session ended in between, the repeat may bring a second signal.
 - **A watch is over** with its signal or when the watcher ends. A watcher that is resumed watches again. There is no call that ends a watch.
 
 The exit signal is a message in the watcher's own mailbox. A wait hands it over and it is confirmed like any other:
@@ -296,6 +296,7 @@ A call refused with a 4xx changed nothing. The one exception is a wait that was 
 3. On 200 with messages, read the whole answer and parse it, and keep the messages without passing any on. Confirm them: wait again with `confirm` at the highest number in the answer and a `hold` of 0. On no answer, a 5xx or an answer that doesn't parse, pause and repeat that call until it is answered.
    - On 200, pass the kept messages on. The messages this answer holds, if any, are the next ones to keep and confirm, by this same step.
    - On 409 or 410 the session is over, and on 400 the messages were for an earlier session of this id. Drop the kept messages, and do as the tables say.
+   - On any other status, such as a 403, keep them, do as the tables say, and repeat this call once it can succeed.
 4. On 200 without messages, wait again with the same `confirm`, or none if there was none, and your usual `hold`. If the answer to a held wait came well before the hold was over, the service is probably restarting: pause a second first. Pausing every time does no harm, because a message that arrives meanwhile is kept.
 5. On no answer to a held wait, a 5xx or an answer that doesn't parse, pause and wait again with the same `confirm`. On any other status do as the tables say.
 6. When the session is over, end it. What it has not confirmed is deleted.
@@ -312,11 +313,11 @@ A call refused with a 4xx changed nothing. The one exception is a wait that was 
 
 **A restart of mailbox** answers every open wait with no messages. It ends no session. Registrations, messages, confirmations and watches are kept, so the client just waits again and doesn't register.
 
-**A dropped connection** loses nothing. Wait again as in step 5. The earlier wait may still be open at the service, which does no harm, since nobody reads its answer.
+**A dropped connection** loses nothing. Wait again as in step 5. The earlier wait may still be open at the service. Nobody reads its answer, so no message is lost by it, but until its hold ends it may count as one of the open waits and as hearing from the session.
 
 **A restart of the client** in the same session and process needs no new registration: wait, without `confirm` if the last number is not known.
 
-**A resumed session**, the same session id in a new process, registers again without a name and gets the one it had, if that is free. It is a new session: its mailbox is empty, its watches are gone, and `confirm` is left out of its first wait, because a number from before is refused. The same holds for any session that registers after it had ended.
+**A resumed session**, the same session id in a new process, registers again without a name and gets the one it had, unless another session holds it by now. It is a new session: its mailbox is empty, its watches are gone, and `confirm` is left out of its first wait, because a number from before is refused. The same holds for any session that registers after it had ended.
 
 **A cleared window**, a new session id in the same process, registers with the name of the old one, which ends the old session. The old one's open wait is answered 409.
 
