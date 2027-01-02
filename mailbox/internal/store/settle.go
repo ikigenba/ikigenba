@@ -194,15 +194,17 @@ func settleHolder(ctx context.Context, tx *sql.Tx, r row) error {
 		return err
 	}
 	for _, other := range others {
-		switch {
-		case other.ID == own.ID && other.Host == own.Host:
-			if err := take(ctx, tx, other.Session); err != nil {
+		gone, stays := other, own
+		if (other.ID != own.ID || other.Host != own.Host) && other.box.heard > own.box.heard {
+			gone, stays = own, other
+		}
+		// Of one process, the two are one session, which lives on.
+		if gone.Process != stays.Process {
+			if err := take(ctx, tx, gone.Session); err != nil {
 				return err
 			}
-		case other.box.heard > own.box.heard:
-			return drop(ctx, tx, own)
 		}
-		if err := drop(ctx, tx, other); err != nil {
+		if err := drop(ctx, tx, gone); err != nil || gone.number == own.number {
 			return err
 		}
 	}

@@ -1019,6 +1019,70 @@ func TestSettleTakenTwin(t *testing.T) {
 			u.loss(s, store.ErrNoSession)
 		})
 	}
+
+	// When both spellings are live there, the one last heard from took the place of
+	// the other, unless they are of one process.
+	settle := func(u *upgrade) {
+		u.forward()
+		u.back()
+	}
+	next := on("ld01", "s1", "p2")
+	for name, tc := range map[string]struct {
+		steps []func(u *upgrade)
+		other store.Session
+		// The name the other spelling holds.
+		label string
+	}{
+		"the name from another process": {[]func(u *upgrade){
+			func(u *upgrade) { u.oldRegister(s, "desk") }, settle,
+			func(u *upgrade) { u.oldRegister(twin, "phone") },
+			func(u *upgrade) { u.oldRegister(next, "desk") },
+		}, next, "desk"},
+		"another name from another process": {[]func(u *upgrade){
+			func(u *upgrade) { u.oldRegister(s, "desk") }, settle,
+			func(u *upgrade) { u.oldRegister(twin, "phone") },
+			func(u *upgrade) { u.oldRegister(next, "table") },
+		}, next, "table"},
+		"taken before": {[]func(u *upgrade){
+			lose, settle,
+			func(u *upgrade) { u.oldRegister(twin, "phone") },
+			func(u *upgrade) { u.oldRegister(next, "table") },
+		}, next, "table"},
+		"settled before": {[]func(u *upgrade){
+			func(u *upgrade) { u.oldRegister(twin, "phone") }, settle,
+			func(u *upgrade) { u.oldRegister(next, "table") },
+		}, next, "table"},
+		"one process": {[]func(u *upgrade){
+			func(u *upgrade) { u.oldRegister(twin, "phone") }, settle,
+			func(u *upgrade) { u.oldRegister(s, "table") },
+		}, s, "table"},
+	} {
+		for _, last := range []store.Session{twin, tc.other} {
+			t.Run(name+", last "+last.ID, func(t *testing.T) {
+				u := newUpgrade(t)
+				for _, step := range tc.steps {
+					step(u)
+				}
+				u.oldListen(last, 0)
+				u.forward()
+				gone, address := tc.other, "phone@ld01"
+				if last == tc.other {
+					gone, address = twin, tc.label+"@ld01"
+				}
+				u.lives(last, address)
+				_, ids := u.folded()
+				eq(t, len(slices.DeleteFunc(ids, func(id string) bool { return id != "s1@ld01" })), 1)
+				want := store.ErrTaken
+				if gone.Process == last.Process {
+					// It is the live one until that ends.
+					u.end(last)
+					want = store.ErrNoSession
+				}
+				u.loss(gone, want)
+				u.loss(on(gone.Host, last.ID, gone.Process), want)
+			})
+		}
+	}
 }
 
 // R-BYLF-AZSZ
