@@ -124,6 +124,11 @@ func (s *Store) place(ctx context.Context, tx *sql.Tx, own live, session Session
 	if err := hold(ctx, tx, box, session, name, settled); err != nil {
 		return err
 	}
+	if own.number != 0 {
+		if err := exec(ctx, tx, "UPDATE addresses SET first = ? WHERE id = ?", own.box.first, box); err != nil {
+			return err
+		}
+	}
 	if err := call(ctx, tx, session, name); err != nil {
 		return err
 	}

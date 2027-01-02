@@ -135,6 +135,19 @@ func settleHolder(ctx context.Context, tx *sql.Tx, r row) error {
 	if err != nil {
 		return err
 	}
+	for _, l := range same {
+		if l.box.user != "" || l.Session == holder {
+			continue
+		}
+		// When it has registered there since, its own row has to come first.
+		there, err := holding(ctx, tx, l.Session)
+		if err != nil {
+			return err
+		}
+		if there.id != 0 && there.process == l.Process {
+			return settleHolder(ctx, tx, there)
+		}
+	}
 	if err := follow(ctx, tx, same); err != nil {
 		return err
 	}
@@ -211,10 +224,17 @@ func follow(ctx context.Context, tx *sql.Tx, known []live) error {
 
 // join makes one mailbox of the one that the session had without a name and the
 // row r, which the release before gave it with one. The unread messages of either
-// go to the other, which is r only when the session confirmed something there:
-// that confirms what was sent to it earlier too.
+// go to the other, which is r when the session confirmed something there, since
+// that confirms what was sent to it earlier too, or when a message that is unread
+// there would count as confirmed here.
 func join(ctx context.Context, tx *sql.Tx, own live, r row) (row, error) {
-	if r.state == Listening && r.confirmed > r.first {
+	stays := r.confirmed > r.first
+	if !stays {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM messages WHERE address = ? AND number > ? AND number <= ?)", r.id, r.confirmed, own.box.confirmed).Scan(&stays); err != nil {
+			return r, err
+		}
+	}
+	if stays {
 		if err := exec(ctx, tx, "UPDATE messages SET address = ? WHERE address = ? AND number > ?", r.id, own.box.id, own.box.confirmed); err != nil {
 			return r, err
 		}
@@ -233,7 +253,7 @@ func join(ctx context.Context, tx *sql.Tx, own live, r row) (row, error) {
 		r.state = Listening
 	}
 	r.id = own.box.id
-	return r, exec(ctx, tx, "UPDATE addresses SET state = ?, heard = ? WHERE id = ?", r.state, r.heard, r.id)
+	return r, exec(ctx, tx, "UPDATE addresses SET state = ?, heard = ?, first = ? WHERE id = ?", r.state, r.heard, own.box.first, r.id)
 }
 
 // settleUnread deletes the unread messages of a row whose session is over, a page

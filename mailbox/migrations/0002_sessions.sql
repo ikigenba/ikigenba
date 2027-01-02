@@ -12,9 +12,10 @@ CREATE INDEX addresses_held ON addresses (user, name COLLATE NOCASE, host) WHERE
 CREATE INDEX addresses_todo ON addresses (todo, heard) WHERE todo > 0;
 
 -- Only the release before leaves these marks standing. This one clears todo after
--- it has set a session, and sends nothing to a name nobody holds.
+-- it has set a session, puts first back when that had begun before, and sends
+-- nothing to a name nobody holds.
 CREATE TRIGGER addresses_changed AFTER UPDATE OF session ON addresses BEGIN
-    UPDATE addresses SET todo = 1 WHERE id = NEW.id;
+    UPDATE addresses SET todo = 1, first = CASE WHEN session IS NULL THEN first ELSE confirmed END WHERE id = NEW.id;
 END;
 CREATE TRIGGER messages_ended AFTER INSERT ON messages BEGIN
     UPDATE addresses SET todo = 2 WHERE id = NEW.address AND session IS NULL AND user <> '' AND todo <> 1;

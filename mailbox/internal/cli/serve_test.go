@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -414,7 +415,34 @@ func TestSocketPassedIn(t *testing.T) {
 	}
 }
 
-// A socket or a database that cannot be had is said on one line.
+// change runs a statement on the records under dir while no run has them.
+func change(t *testing.T, dir, statement string, args ...any) {
+	t.Helper()
+	d, err := db.Open(t.Context(), db.Config{Path: filepath.Join(dir, "state", "mailbox.db"), Migrations: mailbox.Migrations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Write(t.Context(), func(tx *sql.Tx) error { _, err := tx.Exec(statement, args...); return err }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// before writes what the release before does when a session registers, and gives
+// it an unread message, and when it ends.
+func before(t *testing.T, dir, name string, ends bool) {
+	t.Helper()
+	change(t, dir, `INSERT INTO addresses (user, name, host, state, heard, session, process, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+		ON CONFLICT (user, name, host) DO UPDATE SET state = excluded.state, heard = excluded.heard, session = excluded.session, process = excluded.process`,
+		"ann", name, "ld01", "registered", 0, "of-"+name, "p")
+	change(t, dir, "INSERT OR REPLACE INTO names (user, host, session, name) VALUES (?, ?, ?, ?)", "ann", "ld01", "of-"+name, name)
+	change(t, dir, "INSERT INTO messages (address, sender, sent, text) SELECT id, ?, ?, ? FROM addresses WHERE name = ?", "builder@ld02", 0, "for "+name, name)
+	if ends {
+		change(t, dir, "UPDATE addresses SET state = ?, session = NULL, process = NULL WHERE user = ? AND host = ? AND session = ? AND process = ?", "ended", "ann", "ld01", "of-"+name, "p")
+	}
+}
+
+// R-DQ9B-PDX1
 func TestStartFails(t *testing.T) {
 	t.Run("socket", func(t *testing.T) {
 		r := newRig(t, t.TempDir())
@@ -453,6 +481,37 @@ func TestStartFails(t *testing.T) {
 			r.silent()
 		})
 	}
+	t.Run("records", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		before(t, dir, "gone", true)
+		change(t, dir, "CREATE TRIGGER stuck BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'not to be\nsettled'); END")
+		r := newRig(t, dir)
+		r.done <- cli.Run(t.Context(), r.p)
+		r.failed()
+		if !strings.Contains(r.errout.String(), "not to be settled") {
+			t.Errorf("diagnostic %q", r.errout)
+		}
+		r.silent()
+	})
+}
+
+// R-9RLE-TS9B
+func TestSettledWhenReady(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before(t, dir, "gone", true)
+	before(t, dir, "reviewer", false)
+	r := newRig(t, dir)
+	r.start()
+	r.call("wait", session("ld01", "of-reviewer", "p", nil), `{"messages":[{"number":2,"from":"builder@ld02","sent":"1970-01-01T00:00:00Z","text":"for reviewer"}]}`)
+	r.call("register", session("ld01", "s1", "p", m{"name": "gone"}), `{"address":"gone@ld01"}`)
+	r.call("wait", session("ld01", "s1", "p", m{"hold": 0}), nothing)
+	r.finish()
 }
 
 // R-5TUR-8RN9
@@ -586,42 +645,83 @@ func TestOptionsForTheServer(t *testing.T) {
 	}
 }
 
-// What one run recorded the next goes on from.
+// R-BUXQ-5OKW
 func TestRecordsLast(t *testing.T) {
 	dir := t.TempDir()
 	r := newRig(t, dir)
 	r.start()
-	const ok = http.StatusOK
-	holder, sender := session("ld01", "holder", "p", nil), session("ld02", "sender", "p", nil)
-	r.call("register", session("ld02", "sender", "p", m{"name": "sender"}), `{"address":"sender@ld02"}`)
-	r.call("register", session("ld01", "ended", "p", m{"name": "gone"}), `{"address":"gone@ld01"}`)
-	r.do(http.MethodPost, "/api/end", "ann", session("ld01", "ended", "p", nil))
-	r.call("register", session("ld01", "former", "p", m{"name": "desk"}), `{"address":"desk@ld01"}`)
-	r.call("register", session("ld01", "holder", "p", m{"name": "desk"}), `{"address":"desk@ld01"}`)
-	for i, text := range []string{"one", "two", "three"} {
-		r.call("send", session("ld02", "sender", "p", m{"to": "desk", "text": text}), `{"address":"desk@ld01","number":`+strconv.Itoa(i+1)+`}`)
+	done := func(name, body string) {
+		t.Helper()
+		if got := r.do(http.MethodPost, "/api/"+name, "ann", body); got != (answer{status: http.StatusNoContent}) {
+			t.Fatalf("%s = %+v", name, got)
+		}
 	}
-	kept := `{"messages":[{"number":2,"from":"sender@ld02","sent":"2030-03-04T13:00:00Z","text":"two"},{"number":3,"from":"sender@ld02","sent":"2030-03-04T13:00:00Z","text":"three"}]}`
+	register := func(host, id, name, address string) {
+		t.Helper()
+		further := m{}
+		if name != "" {
+			further["name"] = name
+		}
+		r.call("register", session(host, id, "p", further), `{"address":"`+address+`"}`)
+	}
+	register("ld02", "sender", "sender", "sender@ld02")
+	register("ld01", "ended", "gone", "gone@ld01")
+	done("end", session("ld01", "ended", "p", nil))
+	register("ld01", "former", "desk", "desk@ld01")
+	register("ld01", "holder", "desk", "desk@ld01")
+	register("ld01", "renamed", "first", "first@ld01")
+	register("ld01", "renamed", "second", "second@ld01")
+	register("ld01", "nameless", "", "nameless@ld01")
+	for i, sent := range [][2]string{{"desk", "one"}, {"desk", "two"}, {"desk", "three"}, {"nameless", "for nameless"}, {"second", "for second"}} {
+		r.call("send", session("ld02", "sender", "p", m{"to": sent[0], "text": sent[1]}), `{"address":"`+sent[0]+`@ld01","number":`+strconv.Itoa(i+1)+`}`)
+	}
+	message := func(number int, text string) string {
+		return `{"number":` + strconv.Itoa(number) + `,"from":"sender@ld02","sent":"2030-03-04T13:00:00Z","text":"` + text + `"}`
+	}
+	kept := `{"messages":[` + message(2, "two") + "," + message(3, "three") + "]}"
 	r.call("wait", session("ld01", "holder", "p", m{"confirm": 1}), kept)
-	list := r.do(http.MethodGet, "/api/list", "ann", "")
+	// One signal is there unread, and two are to come.
+	done("watch", session("ld02", "sender", "p", m{"to": "gone"}))
+	done("watch", session("ld02", "sender", "p", m{"to": "second"}))
+	done("watch", session("ld01", "nameless", "p", m{"to": "second"}))
+	signal := r.do(http.MethodPost, "/api/wait", "ann", session("ld02", "sender", "p", nil))
+	list := r.do(http.MethodGet, "/api/list?all=true", "ann", "")
 	r.finish()
 
 	r = newRig(t, dir)
 	r.start()
-	if got := r.do(http.MethodGet, "/api/list", "ann", ""); got != list || got.status != ok || !strings.Contains(got.body, store.Ended) {
+	if got := r.do(http.MethodGet, "/api/list?all=true", "ann", ""); got != list || got.status != http.StatusOK {
 		t.Errorf("list = %+v; before %+v", got, list)
 	}
-	r.call("wait", holder, kept)
+	states := map[string]string{}
+	for _, a := range addresses(t, dir, r.clock()) {
+		states[a.String()] = a.State + " " + a.Session
+	}
+	if want := (map[string]string{
+		"sender@ld02": "listening sender", "gone@ld01": "ended ", "desk@ld01": "listening holder", "first@ld01": "ended ", "second@ld01": "registered renamed",
+	}); !reflect.DeepEqual(states, want) {
+		t.Errorf("the records hold %v; want %v", states, want)
+	}
+	r.call("wait", session("ld01", "holder", "p", nil), kept)
+	r.call("wait", session("ld01", "holder", "p", m{"confirm": 1}), kept)
+	r.call("wait", session("ld01", "nameless", "p", nil), `{"messages":[`+message(4, "for nameless")+"]}")
+	r.call("wait", session("ld01", "renamed", "p", nil), `{"messages":[`+message(5, "for second")+"]}")
+	if got := r.do(http.MethodPost, "/api/wait", "ann", session("ld02", "sender", "p", nil)); got != signal || !strings.Contains(got.body, "gone@ld01") {
+		t.Errorf("the signal that was there = %+v; before %+v", got, signal)
+	}
 	if got := r.do(http.MethodPost, "/api/wait", "ann", session("ld01", "former", "p", nil)); got != (answer{http.StatusConflict, api.Taken + "\n"}) {
 		t.Errorf("a wait of the former holder = %+v", got)
 	}
-	held, answers := r.hold(sender)
-	held.fire <- r.clock()
-	if got := receive(t, answers); got != (answer{ok, nothing}) {
-		t.Errorf("a wait of the sender = %+v", got)
+	done("end", session("ld01", "renamed", "p", nil))
+	for _, watcher := range []string{session("ld02", "sender", "p", m{"confirm": 6}), session("ld01", "nameless", "p", m{"confirm": 4})} {
+		got := r.do(http.MethodPost, "/api/wait", "ann", watcher)
+		if got.status != http.StatusOK || strings.Count(got.body, `"exit":{"address":"second@ld01","session":"renamed"}`) != 1 || strings.Count(got.body, `"number"`) != 1 {
+			t.Errorf("the signal of the end = %+v", got)
+		}
 	}
+	// The name an id last had is known, and so is the last number given.
 	r.call("register", session("ld01", "ended", "another", nil), `{"address":"gone@ld01"}`)
-	r.call("send", session("ld01", "ended", "another", m{"to": "sender", "text": "four"}), `{"address":"sender@ld02","number":4}`)
+	r.call("send", session("ld01", "ended", "another", m{"to": "sender", "text": "next"}), `{"address":"sender@ld02","number":9}`)
 	r.finish()
 }
 
