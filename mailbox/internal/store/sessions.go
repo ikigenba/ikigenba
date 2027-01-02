@@ -29,6 +29,9 @@ func (s *Store) Register(ctx context.Context, session Session, name string) (add
 			at, err = named(ctx, tx, session.User, session.Host, name)
 		} else if at, err = lastNamed(ctx, tx, session); err == nil {
 			if at.session != "" && fold(at.session) != fold(session.ID) {
+				if err := call(ctx, tx, session, at.name); err != nil {
+					return nil, err
+				}
 				held, at = Address{Name: at.name, Host: at.host}.String(), row{}
 			}
 			name = at.name

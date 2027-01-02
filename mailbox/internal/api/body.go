@@ -92,7 +92,11 @@ func (b *body) session(r *http.Request) store.Session {
 // fraction or exponent. One too large for an int is the largest or smallest int.
 func whole(text string) (int, bool) {
 	n, err := strconv.Atoi(text)
-	return n, err == nil || errors.Is(err, strconv.ErrRange)
+	if errors.Is(err, strconv.ErrRange) {
+		// It stopped at the digit that was too many, whatever follows.
+		return n, strings.Trim(text[1:], "0123456789") == ""
+	}
+	return n, err == nil
 }
 
 // paired says whether every surrogate escaped in the JSON value is half of a

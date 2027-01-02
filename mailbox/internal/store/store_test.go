@@ -577,6 +577,29 @@ func TestList(t *testing.T) {
 	eq(t, after, same[1:])
 	f.end(on("ld01", "abc", "p"))
 
+	// So are a held name and a session with that id, by the ids of the two, and a
+	// page may be cut between them.
+	for _, tc := range []struct {
+		holder string
+		want   []string
+	}{{"a", []string{"a", "twice"}}, {"z", []string{"twice", "z"}}} {
+		holder, unnamed := on("ld06", tc.holder, "p"), on("ld06", "twice", "p")
+		f.register(holder, "twice")
+		f.register(unnamed, "")
+		var after store.Address
+		for i, id := range tc.want {
+			got, more, err := f.List(t.Context(), "ann", store.Filter{Name: "twice", All: true}, after, 1)
+			ok(t, err)
+			eq(t, len(got), 1)
+			eq(t, got[0].Session, id)
+			eq(t, got[0].Name != "", id == tc.holder)
+			eq(t, more, i == 0)
+			after = got[0]
+		}
+		f.end(holder)
+		f.end(unnamed)
+	}
+
 	// Each state, by what the address counts as now.
 	f.now = f.now.Add(silent)
 	f.listen(on("ld01", "ab ", "ab"), 0)
@@ -591,7 +614,7 @@ func TestList(t *testing.T) {
 		store.Registered: {"axb@ld02"},
 		store.Listening:  {"a.b@ld03", "ab@ld01", "ab@ld02"},
 		store.Silent:     {"Ab@ld05", "a.b@LD02", "a.b@ld01", "a5@ld01", "a_b@ld01", "ab@ld010"},
-		store.Ended:      {"a-b@ld01", "abc@ld01"},
+		store.Ended:      {"a-b@ld01", "abc@ld01", "twice@ld06"},
 	}
 	for state, want := range states {
 		got, more, err := f.List(t.Context(), "ann", store.Filter{State: state, All: true}, store.Address{}, len(want))

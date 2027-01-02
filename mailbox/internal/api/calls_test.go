@@ -510,7 +510,7 @@ func TestListRefusals(t *testing.T) {
 	}
 	long := strings.Repeat("x", 65)
 	for _, query := range []string{
-		"limit=x", "limit=1.5", "limit=0x10", "limit=%205", "limit=1_0",
+		"limit=x", "limit=1.5", "limit=99999999999999999999x", "limit=-99999999999999999999.5", "limit=0x10", "limit=%205", "limit=1_0",
 		"state=open", "state=Ended", "state=*", "state=%20",
 		"host=a*", "host=a%20b", "host=a@b", "host=%C3%A9", "host=" + strings.Repeat("x", 256),
 		"name=a%20b", "name=a?", "name=[a]", "name=a@b", "name=%C3%A9", "name=" + long, "name=" + strings.Repeat("*", 65), "name=%zz",
@@ -698,6 +698,14 @@ func TestLastHeard(t *testing.T) {
 	f.expect("reviewer@ld01", store.Listening, closed)
 	f.advance(silent)
 	f.expect("reviewer@ld01", store.Silent, closed)
+	// So it is when a message answers it.
+	held = f.hold(s, nil)
+	f.advance(time.Minute)
+	f.send(other, "reviewer", "woken")
+	eq(t, texts(t, held.answer()), []string{"woken"})
+	closed = f.stamp()
+	f.advance(time.Minute)
+	f.expect("reviewer@ld01", store.Listening, closed)
 }
 
 // R-KZF1-LB3T
@@ -748,4 +756,8 @@ func TestCase(t *testing.T) {
 	f.register(on("ld01", "É", "p"), "capital")
 	eq(t, f.holder("small@ld01"), any("é"))
 	eq(t, f.holder("capital@ld01"), any("É"))
+
+	eq(t, f.do("ann", http.MethodPost, "/api/end", `{"host":"LD01","process":"p"}`).Code, http.StatusNoContent)
+	eq(t, f.holder("small@ld01"), nil)
+	eq(t, f.holder("capital@ld01"), nil)
 }

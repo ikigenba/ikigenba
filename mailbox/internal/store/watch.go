@@ -38,7 +38,8 @@ func (s *Store) Watch(ctx context.Context, session Session, to string) error {
 		if found[0].box.user != "" && fold(found[0].box.name) == fold(at.label) {
 			watched.Name = found[0].box.name
 		}
-		return nil, exec(ctx, tx, "INSERT OR IGNORE INTO watches (watcher, watched, address) VALUES (?, ?, ?)", watcher.number, found[0].number, watched.String())
+		return nil, exec(ctx, tx, "INSERT OR IGNORE INTO watches (watcher, watched, address, named) VALUES (?, ?, ?, ?)",
+			watcher.number, found[0].number, watched.String(), watched.Name != "")
 	})
 }
 
@@ -55,8 +56,11 @@ func lastAt(ctx context.Context, tx *sql.Tx, user, to string, at address) (Exit,
 	if errors.Is(err, sql.ErrNoRows) {
 		return Exit{Address: to}, nil
 	}
-	exit.Address = last.String()
-	return exit, err
+	if err != nil || exit.Session == "" {
+		return Exit{Address: last.String()}, err
+	}
+	ended, err := registered(ctx, tx, Session{User: user, Host: last.Host, ID: exit.Session})
+	return Exit{last.String(), ended.ID}, err
 }
 
 // signal keeps an exit signal as a message of the watcher.

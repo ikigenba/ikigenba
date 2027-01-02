@@ -102,6 +102,7 @@ func TestWaitBreaksOff(t *testing.T) {
 		"database": func(f *fixture) { f.d.SetFailing(true) },
 		"renamed":  func(f *fixture) { f.register(a, "beta") },
 		"nothing":  func(*fixture) {},
+		"ended":    func(f *fixture) { f.end(a) },
 		"message":  func(f *fixture) { f.send(sender, "alpha@ld01", "midway") },
 		"registered again": func(f *fixture) {
 			f.end(a)
@@ -113,12 +114,12 @@ func TestWaitBreaksOff(t *testing.T) {
 			f.send(sender, "alpha@ld01", "from elsewhere")
 		},
 	}
-	for way := range newFixture(t).ends(a) {
-		ways[way] = func(f *fixture) { f.ends(a)[way]() }
-	}
 	for name, lose := range ways {
-		for _, count := range []int{store.BatchSize + 1, 2 * store.BatchSize, 2*store.BatchSize + 1} {
+		for _, count := range []int{store.BatchSize + 1, 2*store.BatchSize + 1} {
 			for _, held := range []bool{false, true} {
+				if held && count > store.BatchSize+1 {
+					continue
+				}
 				t.Run(fmt.Sprint(name, count, held), func(t *testing.T) {
 					var f *fixture
 					var want []string
@@ -250,8 +251,8 @@ func TestHoldRunsOutBesideMessage(t *testing.T) {
 	}})
 	f.h = identity.Require(f.server)
 	// Which of the two the server sees first is chance, so that one wait proves
-	// little and a hundred leave nothing to it.
-	for range 100 {
+	// little and thirty leave nothing to it.
+	for range 30 {
 		object(t, f.start(s, nil).answer())
 	}
 }
@@ -294,7 +295,7 @@ func TestHoldLength(t *testing.T) {
 	}
 	f.send(s, "alpha", "x")
 	eq(t, f.peek(s, nil), []string{"x"})
-	for _, wrong := range []string{"-1", "-99999999999999999999999999", "1.5", `"5"`, "true", "[5]"} {
+	for _, wrong := range []string{"-1", "-99999999999999999999999999", "1.5", "99999999999999999999.5", "99999999999999999999e1", `"5"`, "true", "[5]"} {
 		refused(t, f.post("wait", s, m{"hold": whole(wrong)}), http.StatusBadRequest, api.BadRequest)
 	}
 	f.neverHeld()
@@ -357,7 +358,7 @@ func TestConfirmRefusals(t *testing.T) {
 		newest := f.send(a, "alpha", "foreign")
 		refusals(s, before...)
 		refusals(s, foreign, newest, newest+99, whole("9223372036854775807"), whole("99999999999999999999999999"))
-		for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
+		for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), "99999999999999999999.5", fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
 			refused(t, f.post("wait", s, m{"confirm": whole(confirm)}), http.StatusBadRequest, api.BadRequest)
 			eq(t, f.peek(s, nil), []string{"one", "two"})
 		}

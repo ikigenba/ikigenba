@@ -59,12 +59,14 @@ CREATE TABLE lost (
 CREATE INDEX lost_label ON lost (user, label COLLATE NOCASE);
 CREATE INDEX lost_host ON lost (user, label COLLATE NOCASE, host COLLATE NOCASE);
 
--- Who watches whom, by their numbers in sessions, and the address first watched.
+-- Who watches whom, by their numbers in sessions, and the address first watched,
+-- which is a name when named is set and an id otherwise.
 -- session is the id of a watched session that ended and is not yet signalled.
 CREATE TABLE watches (
     watcher INTEGER NOT NULL,
     watched INTEGER NOT NULL,
     address TEXT NOT NULL,
+    named INTEGER NOT NULL,
     session TEXT,
     PRIMARY KEY (watcher, watched)
 ) WITHOUT ROWID;

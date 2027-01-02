@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // row is a row of addresses, a mailbox and the name it is listed under. One that
@@ -62,6 +63,24 @@ func sessions(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]liv
 // ofID finds the session that has the id on the host, from whatever process.
 func ofID(ctx context.Context, tx *sql.Tx, s Session) ([]live, error) {
 	return sessions(ctx, tx, selectLive+" WHERE s.user = ? AND s.host = ? COLLATE NOCASE AND s.key = ?", s.User, s.Host, fold(s.ID))
+}
+
+// registered spells the host and the id as they were last registered. Without a
+// live session that is how the id is noted with its last name, if it ever had one.
+func registered(ctx context.Context, tx *sql.Tx, s Session) (Session, error) {
+	found, err := ofID(ctx, tx, s)
+	if err != nil {
+		return s, err
+	}
+	if len(found) > 0 {
+		return found[0].Session, nil
+	}
+	err = tx.QueryRowContext(ctx, "SELECT host, session FROM names INDEXED BY names_key WHERE user = ? AND host = ? COLLATE NOCASE AND key = ? ORDER BY session <> ? LIMIT 1",
+		s.User, s.Host, fold(s.ID), s.ID).Scan(&s.Host, &s.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return s, err
 }
 
 // caller finds the live session that calls, or says why it is not live.
@@ -149,7 +168,12 @@ func over(ctx context.Context, tx *sql.Tx, l live) error {
 	if err := exec(ctx, tx, "DELETE FROM watches WHERE watcher = ?", l.number); err != nil {
 		return err
 	}
-	if err := exec(ctx, tx, "UPDATE watches SET session = ? WHERE watched = ?", l.ID, l.number); err != nil {
+	// The address may have been registered in another spelling since it was watched.
+	// Two names that differ in case only are there just while Settle runs.
+	if err := exec(ctx, tx, `UPDATE watches SET session = ?, address = CASE WHEN named THEN COALESCE((SELECT a.name || '@' || a.host FROM addresses a WHERE a.user = ?
+		AND a.host = substr(watches.address, instr(watches.address, '@') + 1) COLLATE NOCASE AND a.name = substr(watches.address, 1, instr(watches.address, '@') - 1) COLLATE NOCASE
+		ORDER BY a.name || '@' || a.host <> watches.address LIMIT 1), address) ELSE ? END WHERE watched = ?`,
+		l.ID, l.User, Address{Host: l.Host, Session: l.ID}.String(), l.number); err != nil {
 		return err
 	}
 	if err := exec(ctx, tx, "DELETE FROM sessions WHERE number = ?", l.number); err != nil {
