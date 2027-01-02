@@ -1,16 +1,16 @@
 # D02-serve-and-pages
 
-The serve path, from `cli.Run` with no arguments to the process being gone; the route table and the identity every route takes; what mailbox tells telemetry; and its three pages. `D01-layout-and-run-seam` has the process, the settings and the exit codes, `D03-store` the records, and `D04-http` what the five paths of the HTTP interface answer.
+The serve path, from `cli.Run` with no arguments to the process being gone; the route table and the identity every route takes; what mailbox tells telemetry; and its three pages. `D01-layout-and-run-seam` has the process, the settings and the exit codes, `D03-store` the records, and `D04-http` what the six paths of the HTTP interface answer.
 
 ## The start
 
-The settings are checked first, then that systemd passed in exactly one socket, as descriptor 3. Without it mailbox refuses to start and leaves nothing behind, since it binds nothing itself and a run by hand is most likely a mistake. The variables that announce the socket speak to this process alone, so they are taken out of the environment once they are read. A socket that cannot be taken or a database that cannot be opened ends the start with one line that says why, before systemd is told that mailbox is ready. A start waits for nothing outside the process.
+The settings are checked first, then that systemd passed in exactly one socket, as descriptor 3. Without it mailbox refuses to start and leaves nothing behind, since it binds nothing itself and a run by hand is most likely a mistake. The variables that announce the socket speak to this process alone, so they are taken out of the environment once they are read. A socket that cannot be taken or a database that cannot be opened ends the start with one line that says why, before systemd is told that mailbox is ready. By then the records are settled too, as `D03-store` says, and a database that cannot be settled counts as one that cannot be opened. A start waits for nothing outside the process.
 
 ## The routes
 
 The request's `URL.Path` alone decides, which is the path with its percent-encoding undone. Nothing cleans it further, so `//api/wait` is not `/api/wait`.
 
-- The five paths of the HTTP interface, `/api/register`, `/api/end`, `/api/send`, `/api/wait` and `/api/list`, go to `internal/api`, which also answers a wrong method there.
+- The six paths of the HTTP interface, `/api/register`, `/api/end`, `/api/send`, `/api/watch`, `/api/wait` and `/api/list`, go to `internal/api`, which also answers a wrong method there.
 - Every other path, other ones under `/api/` included, goes to `internal/pages`.
 
 Every route needs a user. nginx asks auth about each request and lets no guest through: under `/api/` a caller without a credential gets 401, and anywhere else a guest is sent to sign in. So a request that arrives without a user id is a fault of the host, and is answered with appkit's 500.
@@ -56,10 +56,10 @@ A request's line and headers are bounded at about 1 MiB, the default of Go's HTT
 - R-5MJC-Y573: `server.Serve` MUST call `stop` exactly once, as soon as `ctx` is done or `ln` fails and before it waits for the requests in progress, with a context that is done once `drain` has passed from then.
 - R-5NR9-BWXS: `server.Serve` MUST return the listener's error when `ln` failed before `ctx` was done, otherwise a `*DrainError` whose `Unfinished` is how many requests were still being answered when `drain` had passed and were cut off, and nil when there were none.
 - R-N0BQ-SWQB: `server.Serve` MUST close a connection on which a request's line has arrived while no earlier request was being answered and whose headers are not whole within `header` of that, the request never reaching `h`, and once they are whole `header` MUST NOT limit how long the answer takes; a serving `cli.Run` MUST do the same with `MAILBOX_HEADER_SECONDS` as the time.
-- R-5OZ5-POOH: The handler `web.Handler(cfg)` returns MUST choose who answers a request by its `URL.Path` alone, uncleaned and whatever the method: `cfg.API` for exactly `/api/register`, `/api/end`, `/api/send`, `/api/wait` and `/api/list`, and `cfg.Pages` for every other, `/api/`, `/api/wait/`, `/mcp`, `/events` and `/declarations` among them.
+- R-6IRY-Y7VK: The handler `web.Handler(cfg)` returns MUST choose who answers a request by its `URL.Path` alone, uncleaned and whatever the method: `cfg.API` for exactly `/api/register`, `/api/end`, `/api/send`, `/api/watch`, `/api/wait` and `/api/list`, and `cfg.Pages` for every other, `/api/`, `/api/wait/`, `/mcp`, `/events` and `/declarations` among them.
 - R-5Q72-3GF6: The handler `web.Handler(cfg)` returns MUST answer a request to any path that carries no user id as appkit's `identity.Require` does, reaching neither `cfg.API` nor `cfg.Pages`, and hand every other on with its caller in the context, where `identity.FromContext` finds it.
 - R-5REY-H85V: With `Args` empty and the settings accepted, `cli.Run` MUST serve on the socket at descriptor 3, which it takes through `Inherit`, when `LISTEN_PID` is `Pid` and `LISTEN_FDS` is 1, having removed `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` through `Unsetenv`; otherwise it MUST write a diagnostic to `Stderr`, create nothing under `Dir` and return `ExitUsage`.
-- R-5SMU-UZWK: When the socket cannot be taken or `state/mailbox.db` under `Dir` cannot be opened, `cli.Run` MUST write one line to `Stderr` that says why, send nothing to `NOTIFY_SOCKET` and return `ExitServerFailed`.
+- R-DQ9B-PDX1: When the socket cannot be taken or `state/mailbox.db` under `Dir` cannot be opened or its records cannot be settled (`D03-store`), `cli.Run` MUST write one line to `Stderr` that says why, send nothing to `NOTIFY_SOCKET` and return `ExitServerFailed`.
 - R-5TUR-8RN9: Once it can serve, `cli.Run` MUST send one datagram, `READY=1`, to the socket `NOTIFY_SOCKET` names when that is set.
 - R-5V2N-MJDY: A serving `cli.Run` MUST answer as `web.Handler` does over the HTTP interface of `D04-http`, with its records in `state/mailbox.db` under `Dir`, its times from `Now`, its holds timed by `After` and its hold, silence and number of open waits from the settings, and over the pages, with `Process.Banner` and the services file that `IKIGENBA_SERVICES` names in `LookupEnv`.
 - R-5WAK-0B4N: Once `ctx` is done, `cli.Run` MUST take no more connections, answer every open wait at once with no messages, and let the other requests it is answering go on for up to `DRAIN_SECONDS` before it cuts them off.

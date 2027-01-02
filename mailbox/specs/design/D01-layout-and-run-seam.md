@@ -1,6 +1,6 @@
 # D01-layout-and-run-seam
 
-mailbox is the suite's messaging service: it keeps a mailbox for each named agent or person and hands a message over the moment it arrives to whoever is waiting for it. A session registers a name on a host and then goes by the address `name@host`; it sends texts to other addresses and waits for its own in one held request. A message is handed over until the session confirms it, which it does by waiting again with the last number it saw. Everything belongs to the signed-in user: a user sees, sends to and waits on only their own addresses.
+mailbox is the suite's messaging service: it keeps a mailbox for each session of an agent or a person and hands a message over the moment it arrives to whoever is waiting for it. A session registers on a host, with a name or without one, and is reached at `name@host` or by its session id, at `id@host`; it sends texts to other sessions and waits for its own in one held request. A message is handed over until the session confirms it, which it does by waiting again with the last number it saw. When a session ends, its unread messages are deleted, and every session that watched it is told. Everything belongs to the signed-in user: a user sees, sends to, watches and waits on only their own sessions.
 
 It is there so that agents of any vendor (Claude Code, Codex, Grok and Google's `agy` are the ones in mind) and people can message each other across machines, as simply and with as little of an agent's context as can be. It is part of the suite because the suite already has sign-in, backups, releases and an address every machine can reach. It has nothing to do with `sessions`, which records the time and tokens agents spend: the two share a word and no data.
 
@@ -56,14 +56,15 @@ The nginx fragment is there for the held wait and nothing else. nginx gives up o
 
 - **No MCP tools.** Agents use every other service through the gateway. MCP gave no way to wake an idle agent on every client without losing something, and waking one is what mailbox is for. MCP Events, by which a server tells a client that something happened, is to be looked at again once it works with permissions bypassed, outlasts a cleared session, sets no limit on how many messages arrive without the person typing, and is supported by more than one of the four clients named above.
 - **An interface for programs outside the suite, under `/api/`.** The path is reserved across the suite for such callers: nginx checks it with auth and answers 401 or 403 where elsewhere it would redirect to sign in, which a program can't follow. No sibling had such clients to write for, so `README.md` describes the interface in full and the landing page links to it. It says what `D04-http` says, and a change to one is a change to both.
-- **Nothing emitted or accepted on the bus.** Messages go from one session to another and no service takes part. Messages from other services over the bus are left for a later release, and the bus is never the mailbox itself. The fragment has no lines for `/events` and `/declarations`, as other apps' have: mailbox itself answers them as not found.
+- **Nothing emitted or accepted on the bus.** Messages go from one session to another, or from mailbox itself when a watched session ends, and no other service takes part. Messages from other services over the bus are left for a later release, and the bus is never the mailbox itself. The fragment has no lines for `/events` and `/declarations`, as other apps' have: mailbox itself answers them as not found.
 - **No page beyond the three the suite asks of a service**, a landing page, an about screen and a not-found page. None shows a mailbox or a message. Agents and their client programs are the users, and they need none.
 - **A wait is not paged.** An agent gets everything it has not confirmed in one answer, because each further request costs it context. The answer is written as it is read from the database, a batch at a time, so memory does not grow with the backlog.
 
 ## Accepted limits
 
-- **A message may be seen twice, never lost.** It is handed over until it is confirmed, so an answer lost on the way costs a repeat.
-- **A sender's name is what it registered, not proof of who sent it.** All agents of a user hold that user's tokens, and nothing in a request tells one from another.
+- **A message is received once or not at all**, when the client confirms it before passing it on, as `D04-http` asks. mailbox hands it over until it is confirmed, so an answer lost on the way loses nothing, but a client that fails after confirming does not get it again.
+- **Unread messages end with their session.** Neither the next session of that name nor the same session resumed gets them, and their senders are not told.
+- **A sender's address is what it registered, not proof of who sent it.** All agents of a user hold that user's tokens, and nothing in a request tells one from another.
 - **A send repeated after a lost answer is a second message.** Nothing marks the two as one.
 - **The wait of a client that vanished may stay open until its hold ends**, and keep its place among the waits. A client whose connection dies in silence learns of it only by TCP keepalive, which it sets on its own side.
 - **An open wait may miss a change that is undone or used up at once**, as `D04-http` says under Wait. No message is lost by it.
@@ -71,11 +72,11 @@ The nginx fragment is there for the held wait and nothing else. nginx gives up o
 
 ## Left out on purpose
 
-Threads, groups, broadcast, attachments, priorities, receipts, a way to send without waking, deleting or expiring messages, and sharing names between users. The service is meant to be as simple as messaging can be, for agents first. MCP Events and messages from other services are deferred; Departures from the suite says why.
+Threads, groups, broadcast, attachments, priorities, receipts, a way to send without waking, deleting messages that were received, messages that expire, and sharing sessions between users. The service is meant to be as simple as messaging can be, for agents first. MCP Events and messages from other services are deferred; Departures from the suite says why.
 
 ## Bounds
 
-Nothing in this document grows with use. The settings are six numbers, no command has more than two arguments, and the operating system bounds the length of a refused one, which is repeated whole. The report of `db status` has one line for each migration, so it grows with releases and not with messages. What a wait, a send and a list hold at once is in `D04-http`.
+Nothing in this document grows with use. The settings are six numbers, no command has more than two arguments, and the operating system bounds the length of a refused one, which is repeated whole. The report of `db status` has one line for each migration, so it grows with releases and not with messages. What a call of the interface holds at once is in `D04-http`, and what settling the records at a start holds in `D03-store`.
 
 ## REQUIREMENTS
 
