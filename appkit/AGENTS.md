@@ -92,7 +92,7 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 Release machinery, the tags, is hand-maintained and outside the spec system: the build run never reads, edits or tests it. appkit is a library consumed by module path: there is no binary to ship, and the spec fixes its shape, never its version.
 
-1. Tag a green `main` `appkit/vX.Y.Z` and push the tag.
+1. Land the change on `main`, tag it `appkit/vX.Y.Z` and push both, as the root `AGENTS.md`, Releasing, says for a library.
 2. A consumer pins it with an ordinary `require github.com/ikigenba/ikigenba/appkit vX.Y.Z` in its own `go.mod`.
 
 The latest release is `git tag --list 'appkit/v*' --sort=-v:refname | head -1`.

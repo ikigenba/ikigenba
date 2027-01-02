@@ -68,8 +68,8 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 Release machinery, the version bump, tags, `install.sh`, `.goreleaser.yaml` and `.github/workflows/release-agent-repl.yml` at the repo root, is hand-maintained and outside the spec system: the build run never reads, edits or tests it.
 
 1. Set the version in `internal/cli/version.go` (D4) to `vX.Y.Z`. The binary reports it verbatim, and the release refuses a tag that does not match.
-2. Commit on `main` and push `main`.
-3. Tag the commit `agent-repl/vX.Y.Z` and push the tag. The workflow builds with GoReleaser and publishes linux and darwin amd64 and arm64 archives and checksums; a prerelease tag (`agent-repl/vX.Y.Z-rc.1`) publishes a GitHub prerelease.
-4. Once `gh release view agent-repl/vX.Y.Z` succeeds, install it from this directory with `AGENT_REPL_VERSION=vX.Y.Z sh install.sh`, which puts the binary where `go install` would (`$GOBIN`, else `$GOPATH/bin`), the same place as `make install`. A release is not done until this step is. Plain `sh install.sh` installs the newest stable release.
+2. Commit, take the baton, pass the gates and land the commit on `main`, as the root `AGENTS.md`, Releasing, says. Push nothing yet.
+3. Tag the commit `agent-repl/vX.Y.Z` and push `main` and the tag together with `git push --atomic origin main agent-repl/vX.Y.Z`. The workflow builds with GoReleaser and publishes linux and darwin amd64 and arm64 archives and checksums; a prerelease tag (`agent-repl/vX.Y.Z-rc.1`) publishes a GitHub prerelease.
+4. Once `gh release view agent-repl/vX.Y.Z` succeeds, install it from this directory with `AGENT_REPL_VERSION=vX.Y.Z sh install.sh`, which puts the binary where `go install` would (`$GOBIN`, else `$GOPATH/bin`), the same place as `make install`. A release is not done until this step is; then give the baton back. Plain `sh install.sh` installs the newest stable release.
 
 `agent-repl --version` then prints `vX.Y.Z`.

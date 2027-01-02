@@ -162,7 +162,7 @@ To replace the key, the new one works before the old one goes:
 
 1. Make a new key for the service account, as JSON. Google's organization policy blocks making keys; the scheduler's `AGENTS.md`, Replacing the key, says how to lift it and put it back.
 2. Store it on one line: `jq -c '{client_email, private_key_id, private_key}' <file> | secret set CAMPAIGNS_GOOGLE_KEY`. Then delete the file.
-3. `devctl secrets push us campaigns`, then `devctl deploy us <the release it runs>`.
+3. `devctl secrets push us campaigns`, then `devctl deploy us <the release it runs>`, holding the baton as the root `AGENTS.md`, Releasing, says; give it back once step 4 has passed.
 4. Send one email to a `mgreenly+<anything>@gmail.com` address; only that shows the new key works.
 5. Delete the old key from the service account. `private_key_id` is the one in use.
 

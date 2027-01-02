@@ -66,7 +66,7 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 Release machinery, the tags, is hand-maintained and outside the spec system: the build run never reads, edits or tests it. toolkit is a library consumed by module path: there is no binary to ship, and the spec fixes its shape, never its version.
 
-1. Tag a green `main` `toolkit/vX.Y.Z` and push the tag.
+1. Land the change on `main`, tag it `toolkit/vX.Y.Z` and push both, as the root `AGENTS.md`, Releasing, says for a library.
 2. A consumer pins it with an ordinary `require github.com/ikigenba/ikigenba/toolkit vX.Y.Z` in its own `go.mod`.
 3. toolkit pins agentkit the same way, by its `agentkit/v*` tags. The pin lives only in `go.mod`, never in a design document: D1 names the module, and the build run moves the pin to whatever release carries the surface the current designs use.
 

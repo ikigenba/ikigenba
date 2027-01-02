@@ -71,4 +71,4 @@ The `Requirements:` trailer lists the phase's ids so history stays greppable by 
 
 ## Releasing
 
-Release machinery, the tags, is hand-maintained and outside the spec system: the build run never reads, edits or tests it. agentkit is a library consumed by module path: there is no binary to ship, and the spec fixes its shape, never its version. Tag a green `main` `agentkit/vX.Y.Z` and push the tag; a consumer pins it with an ordinary `require github.com/ikigenba/ikigenba/agentkit vX.Y.Z` in its own `go.mod`. The latest release is `git tag --list 'agentkit/v*' --sort=-v:refname | head -1`.
+Release machinery, the tags, is hand-maintained and outside the spec system: the build run never reads, edits or tests it. agentkit is a library consumed by module path: there is no binary to ship, and the spec fixes its shape, never its version. Land the change on `main`, tag it `agentkit/vX.Y.Z` and push both, as the root `AGENTS.md`, Releasing, says for a library; a consumer pins it with an ordinary `require github.com/ikigenba/ikigenba/agentkit vX.Y.Z` in its own `go.mod`. The latest release is `git tag --list 'agentkit/v*' --sort=-v:refname | head -1`.

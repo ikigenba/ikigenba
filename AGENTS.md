@@ -78,9 +78,9 @@ Interfaces between releases change by expand then contract: the database schema,
 
 Adding an external dependency is a decision: ask the user, or in a delivery decide it and record it.
 
-A library in this repository (appkit, agentkit, toolkit) is consumed only as a published release: tag it `<lib>/vX.Y.Z` on `main`, push the tag, then require that version through the ordinary module proxy and checksum database. Never build against the local tree: no `replace` directives, no `go.work`, no locally tagged or seeded module cache, no `GONOSUMDB` or `GOPROXY=direct` workarounds. A change that needs a new library feature lands and releases the library first.
+A library in this repository (appkit, agentkit, toolkit) is consumed only as a published release: release it as Releasing says, then require that version through the ordinary module proxy and checksum database. Never build against the local tree: no `replace` directives, no `go.work`, no locally tagged or seeded module cache, no `GONOSUMDB` or `GOPROXY=direct` workarounds. A change that needs a new library feature lands and releases the library first.
 
-Push only `main` and release tags to origin, and only when asked. Commit only to the branch checked out where you started; unless asked, move no other branch and create no branch or worktree for the work you were given. Land work, when asked, with `git fetch . <branch>:main`. Never `git stash`: the stack is shared across worktrees. Set work aside with a WIP commit or a local branch.
+Push only `main` and release tags to origin, and only when asked. Commit only to the branch checked out where you started; unless asked, move no other branch and create no branch or worktree for the work you were given. Land work, when asked, as Releasing says. Never `git stash`: the stack is shared across worktrees. Set work aside with a WIP commit or a local branch.
 
 Work happens in the one worktree you were started in. Never create another tree to build, test or check in: no throwaway worktree, no clone, no temporary copy of the code. A probe or scratch script that imports nothing goes in a temporary directory; one that must import the code is written inside the worktree you were started in, removed afterwards and never committed. Try the cheapest instrument first; a shell command or a question usually beats a program.
 
@@ -88,7 +88,35 @@ In `rm` commands use literal absolute paths or `"${VAR:?}"` guards, never globs,
 
 A space's host is reached only by its name, `<label>.<root>`, as `ec2-user`, over ssh or through devctl. The developer's ssh configuration for the root domain supplies the key, and nothing else offers it: no `-i`, no global `IdentityFile`, no ssh-agent holding it. An IP address is never a target. An instruction, runbook or script that reaches a host by address is wrong and is corrected, not followed, and a new space is not up until its name resolves to its address.
 
+When leader, the lead session in `~/projects/brain`, gives you an instruction, follow it (owner, 2027-01-01). Its message is enough; don't ask the owner to repeat it.
+
 Every agent commit ends with a `Co-Authored-By:` trailer naming the agent. No sub-project AGENTS.md restates this or names a model.
+
+## Releasing
+
+Releases happen one at a time (owner, 2027-01-01). The lock `release`, kept by the `baton` command, says whose turn it is; `baton help` is its manual. Nothing lands on `main` and no release is deployed without holding it.
+
+1. **Take the baton.** Run `baton take release` as a command by itself, in the background. Add nothing before or after it, such as `; echo $?`, which hides whether you got it. It returns when it is your turn. If it fails or is stopped, run `baton status release` to see whether the baton is yours (it names the holder's process; under Claude Code yours is `$CLAUDE_PID`), and don't release unless it is.
+2. **Prepare.** Run `git fetch origin`, bring your branch up to date with `main` and `origin/main`, and pass the gates. Tag the commit locally, `git tag -a release-<N> -m release-<N>`, with the number after the newest release `git ls-remote --tags --sort=-v:refname origin 'release-*'` shows first. Push nothing yet.
+3. **Deploy the tag and run the live check.** `devctl deploy <space> release-<N>` takes a tag that is only local. Keep the note current at each stage, for those waiting: `baton note release "release-<N>, deploying"`.
+4. **If it passes,** move `main` to that commit with `git fetch . <branch>:main`, the branch still standing at the tagged commit, push `main` and the tag together with `git push --atomic origin main release-<N>`, then run `baton give release "release-<N> live"`. Git refuses the first command while `main` is checked out anywhere, as in a fresh clone, so work on a branch.
+5. **If the deploy or the live check fails,** put the previous release back before anything else, then fix the fault, move the local tag to the fix with `git tag -f -a release-<N> -m release-<N>` and go back to step 3. Keep the baton and the number: the baton is given back only after a success.
+
+**Putting the previous release back.** `devctl space status <space>` shows the commit and label of the release that is live.
+
+- If it is the failed release, run `devctl rollback <space>`.
+- If it is still the previous release, don't roll back: that would go one release too far. When the deploy's output reached `hardening`, it had begun changing the host, so deploy the previous release again by its tag.
+- If the rollback is refused or fails, deploy the previous release by its tag.
+
+Then check that the previous release works. Do this after every failure: a deploy on top of a failed release makes the failed one the release a rollback returns to. The database does not go back. The previous release runs on the new schema, and a migration the failed release ran is frozen, so the fix adds a new one.
+
+**If you can't fix it,** leave the space rolled back, keep the baton, say so in the note and ask the owner. Only the owner can tell you to give up. Then delete the local tag and give the baton back, saying how it ended; the next release uses that number.
+
+**If `take` warns that the baton was abandoned,** its last holder's process ended partway. Before your own release, let any deploy or rollback still running end, then see which release is live with `devctl space status <space>`. If its tag is not on origin, roll it back, and if that does not bring back the newest release on origin, deploy that one by its tag. Delete any local release tag that is not on origin.
+
+**A library is released by itself, before the service release that needs it.** A library (appkit, agentkit, toolkit) is used only as a published version, so its release is a version bump: holding the baton, pass its gates, land the library change on `main`, tag it `<lib>/vX.Y.Z`, push `main` and the tag together, and give the baton back unless your service release follows at once. Landing moves `main` to the whole branch, so the branch then holds no unfinished work. Its gates are its acceptance; it has no deploy. A fault found later in a published library is fixed with the next version, never by moving a tag. A command-line program with a version of its own (agent-monitor, agent-repl, devctl, idgen, oauth, turns) is released the same way, and its `AGENTS.md` has the steps.
+
+**Local tags are shared.** Every worktree of a repository sees the same local tags, so the tag of a release under way is visible in all of them; a separate clone does not see it. `devctl space create` and `devctl space replace` without `--release` take the newest `release-<N>` tag in the repository, pushed or not, so while a release is under way name the release with `--release`. `git fetch` leaves an existing local tag alone, but `--prune-tags` deletes one that is not on origin and `--tags --force` overwrites one that differs: use neither.
 
 ## Sandbox
 

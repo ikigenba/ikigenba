@@ -378,7 +378,7 @@ The new key works before the old one goes, so nothing stops meanwhile.
 1. Google's organization policy `iam.managed.disableServiceAccountKeyCreation` blocks making keys. Lift it for the project `ikigenba-505917` alone. That takes the Organization Policy Administrator role.
 2. Make a new key for the service account, as JSON, and put the policy back at once.
 3. Store it on one line: `jq -c '{client_email, private_key_id, private_key}' <file> | secret set SCHEDULER_GOOGLE_KEY`. Then delete the file.
-4. `devctl secrets push <space> scheduler`, then `devctl deploy <space> <the release it runs>`: only a deploy gives the app its new secrets. A key that is not whole makes the scheduler refuse to start, saying that `SCHEDULER_GOOGLE_KEY` is wrong and never what it holds.
+4. `devctl secrets push <space> scheduler`, then `devctl deploy <space> <the release it runs>`, holding the baton as the root `AGENTS.md`, Releasing, says, until step 5 has passed: only a deploy gives the app its new secrets. A key that is not whole makes the scheduler refuse to start, saying that `SCHEDULER_GOOGLE_KEY` is wrong and never what it holds.
 5. Check that `list_times` answers `calendar` with the state `working`; it asks Google itself, with a token that carries both permissions.
 6. Delete the old key from the service account. The ids tell them apart: `private_key_id` is the one in use.
 
