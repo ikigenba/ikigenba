@@ -1,4 +1,4 @@
-// Command mailbox keeps a mailbox for each named agent or person.
+// Command mailbox keeps a mailbox for each session of an agent or a person.
 package main
 
 import (

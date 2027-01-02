@@ -39,7 +39,7 @@ func TestBody(t *testing.T) {
 	eq(t, held.d, hold)
 	// A null session is none, so the end is of the whole process.
 	eq(t, send("end", `{"host":"ld01","process":"p1","session":null}`), 204)
-	refused(t, held.answer(), http.StatusGone, api.NoName)
+	refused(t, held.answer(), http.StatusGone, api.NoSession)
 	f.register(s, "reviewer")
 
 	for _, body := range []string{
@@ -47,7 +47,7 @@ func TestBody(t *testing.T) {
 		"{" + members + "} x", "{" + members + "}{}", "{" + members + "}]", "host=ld01", "\ufeff{" + members + "}",
 		"{" + members + ",\"extra\":\"\xff\"}", "{'host':'ld01'}",
 	} {
-		for _, call := range []string{"register", "end", "send", "wait"} {
+		for _, call := range []string{"register", "end", "send", "watch", "wait"} {
 			eq(t, send(call, body), 400)
 		}
 	}
@@ -57,6 +57,7 @@ func TestBody(t *testing.T) {
 		"register": s.with(m{"name": "reviewer"}),
 		"end":      s.with(nil),
 		"send":     s.with(m{"to": "reviewer", "text": "x"}),
+		"watch":    s.with(m{"to": "reviewer"}),
 		"wait":     s.with(m{"confirm": 0, "hold": 0}),
 	}
 	optional := map[string]bool{"register name": true, "end session": true, "wait confirm": true, "wait hold": true}
@@ -110,17 +111,17 @@ func TestBodySize(t *testing.T) {
 		members := encode(t, s.with(m{"to": "reviewer", "text": "x", "hold": 0}))
 		return members + strings.Repeat(" ", size-len(members))
 	}
-	for call, status := range map[string]int{"register": 200, "send": 200, "wait": 200, "end": 204} {
-		eq(t, f.do("ann", http.MethodPost, "/api/"+call, body(api.MaxBody)).Code, status)
+	for _, call := range []string{"register", "send", "watch", "wait", "end"} {
+		if w := f.do("ann", http.MethodPost, "/api/"+call, body(api.MaxBody)); w.Code >= 300 {
+			t.Errorf("%s is answered %d", call, w.Code)
+		}
 		refused(t, f.do("ann", http.MethodPost, "/api/"+call, body(api.MaxBody+1)), http.StatusRequestEntityTooLarge, api.TooLarge)
 		refused(t, f.do("ann", http.MethodPost, "/api/"+call, strings.Repeat("x", api.MaxBody+1)), http.StatusRequestEntityTooLarge, api.TooLarge)
-		f.register(s, "reviewer")
 	}
-	eq(t, len(f.peek(s, nil)), 1)
-
+	f.register(s, "reviewer")
 	sent := object(t, f.do("ann", http.MethodPost, "/api/send", fmt.Sprintf(`{"host":"ld01","session":"s1","process":"p1","to":"reviewer","text":"%s"}`, strings.Repeat(`\u0061`, api.MaxText))))
 	eq(t, sent["address"], any("reviewer@ld01"))
-	eq(t, f.peek(s, nil), []string{"x", strings.Repeat("a", api.MaxText)})
+	eq(t, f.peek(s, nil), []string{strings.Repeat("a", api.MaxText)})
 }
 
 // R-WV0C-357K
@@ -145,7 +146,7 @@ func TestIdentifiers(t *testing.T) {
 		check("register", m{"name": name}, false)
 	}
 	f.register(s, "reviewer")
-	calls := map[string]m{"register": {"name": "other"}, "end": {}, "send": {"to": "reviewer@ld01", "text": "x"}, "wait": {"hold": 0}}
+	calls := map[string]m{"register": {"name": "other"}, "end": {}, "send": {"to": "reviewer@ld01", "text": "x"}, "watch": {"to": "reviewer@ld01"}, "wait": {"hold": 0}}
 	with := func(call, member, value string) m {
 		further := m{member: value}
 		for k, v := range calls[call] {

@@ -13,7 +13,6 @@ import (
 	"os"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -201,8 +200,12 @@ func TestDrain(t *testing.T) {
 			t.Fatalf("error %v; want 2 unfinished", err)
 		}
 		for _, c := range held {
-			if rest, _ := io.ReadAll(c); len(rest) != 0 {
+			rest, err := io.ReadAll(c)
+			if len(rest) != 0 {
 				t.Fatalf("a request that was cut off got %q", rest)
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("the connection of a request that was cut off is open")
 			}
 		}
 		if len(stops) != 0 {
@@ -379,70 +382,248 @@ func (c *obliging) Close() error {
 	return c.Conn.Close()
 }
 
-// An answer its client takes whole after the drain, before the connection is
-// closed, is not cut off.
+// A request that is counted is cut off: its handler, done once the drain has passed
+// but before the connection is closed, gets no answer out.
 // R-5NR9-BWXS
-func TestDrainLeavesOutLastMomentAnswer(t *testing.T) {
+func TestDrainCutsOffWhatItCounts(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	entered, release := make(chan string, 1), make(chan struct{})
-	close(release)
 	done := make(chan error, 1)
 	go func() {
 		done <- server.Serve(ctx, ln, holding(entered, release), deadline, 100*time.Millisecond, func(context.Context) {})
 	}()
 	client, served := net.Pipe()
-	var once sync.Once
-	taken := make(chan string, 1)
+	// The server closes the connection for the stop, and again when the request ends.
+	closes, settled := make(chan struct{}, 2), make(chan struct{}, 2)
+	closes <- struct{}{}
 	ln.conns <- &obliging{served, func() {
-		once.Do(func() {
-			r, err := http.ReadResponse(bufio.NewReader(client), nil)
-			if err != nil {
-				taken <- err.Error()
-				return
-			}
-			defer func() { _ = r.Body.Close() }()
-			body, err := io.ReadAll(r.Body)
-			taken <- fmt.Sprint(string(body), err)
-		})
+		select {
+		case <-closes:
+			close(release)
+			receive(t, settled)
+		default:
+			settled <- struct{}{}
+		}
 	}}
-	ask(t, client, "/last")
+	ask(t, client, "/late")
 	receive(t, entered)
+	got := make(chan string, 1)
+	go func() {
+		rest, _ := io.ReadAll(client)
+		got <- string(rest)
+	}()
 	cancel()
 	err := receive(t, done)
-	if got, want := receive(t, taken), fmt.Sprint("the answer", nil); got != want {
-		t.Fatalf("answer %q; want %q", got, want)
+	var cut *server.DrainError
+	if !errors.As(err, &cut) || cut.Unfinished != 1 {
+		t.Fatalf("error %v; want 1 unfinished", err)
 	}
-	if err != nil {
-		t.Fatalf("error %v; want none", err)
+	if rest := receive(t, got); rest != "" {
+		t.Fatalf("a request that was cut off got %q", rest)
 	}
 }
 
-// An answer that is out is not cut off, though the server keeps the connection a
-// while because the client has not sent the whole body.
+// A request is cut off also when its handler, told so by its context, ends without
+// another write.
 // R-5NR9-BWXS
-func TestDrainLeavesOutUnsentBody(t *testing.T) {
+func TestDrainCountsHandlersThatGiveUp(t *testing.T) {
+	const requests = 20
+	part := func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, "part")
+		_ = http.NewResponseController(w).Flush()
+	}
+	for name, h := range map[string]http.HandlerFunc{
+		"aborts after a part": func(w http.ResponseWriter, r *http.Request) {
+			part(w)
+			<-r.Context().Done()
+			panic(http.ErrAbortHandler)
+		},
+		"aborts with nothing sent": func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			panic(http.ErrAbortHandler)
+		},
+		"returns short of its length": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "10")
+			part(w)
+			<-r.Context().Done()
+		},
+	} {
+		ln := listen(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered := make(chan struct{}, requests)
+		done := make(chan error, 1)
+		go func() {
+			done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				entered <- struct{}{}
+				h(w, r)
+			}), deadline, 50*time.Millisecond, func(context.Context) {})
+		}()
+		for range requests {
+			ask(t, dial(t, ln), "/")
+			receive(t, entered)
+		}
+		cancel()
+		err := receive(t, done)
+		var cut *server.DrainError
+		if !errors.As(err, &cut) || cut.Unfinished != requests {
+			t.Errorf("a handler that %s: error %v; want %d unfinished", name, err, requests)
+		}
+	}
+}
+
+// A connection its handler took over is the handler's own, and not cut off.
+// R-5NR9-BWXS
+func TestDrainLeavesOutTakenOver(t *testing.T) {
 	ln := listen(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	entered, release := make(chan string, 1), make(chan struct{})
-	close(release)
+	defer close(release)
+	taken := make(chan net.Conn, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, ln, holding(entered, release), deadline, 50*time.Millisecond, func(context.Context) {})
+		done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/held" {
+				holding(entered, release).ServeHTTP(w, r)
+				return
+			}
+			c, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+			}
+			taken <- c
+		}), deadline, 50*time.Millisecond, func(context.Context) {})
 	}()
-	c := dial(t, ln)
-	defer func() { _ = c.Close() }()
-	if _, err := io.WriteString(c, "POST /large HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1000000\r\n\r\n"); err != nil {
+	ask(t, dial(t, ln), "/taken")
+	own := receive(t, taken)
+	defer func() { _ = own.Close() }()
+	ask(t, dial(t, ln), "/held")
+	receive(t, entered)
+	cancel()
+	err := receive(t, done)
+	var cut *server.DrainError
+	if !errors.As(err, &cut) || cut.Unfinished != 1 {
+		t.Fatalf("error %v; want 1 unfinished", err)
+	}
+}
+
+// post sends a request's line and headers, and as much of its body as given.
+func post(t *testing.T, c net.Conn, length int, body string) {
+	t.Helper()
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(deadline)); err != nil {
 		t.Fatal(err)
 	}
-	if got := answer(t, c); got != "the answer" {
-		t.Fatalf("answer %q", got)
+	if _, err := fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: %d\r\n\r\n%s", length, body); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// An answer that is out is not cut off, though the server keeps the connection a
+// while because the client has not sent the whole body. A small body it waits for
+// after the answer when the connection is then to be closed, be it for the handler
+// or for the stop.
+// R-5NR9-BWXS
+func TestDrainLeavesOutUnsentBody(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		length           int
+		closes, stopping bool
+	}{
+		{"large", 1000000, false, false},
+		{"small, closed by the handler", 10, true, false},
+		{"small, answered in the drain", 10, false, true},
+	} {
+		ln := &pipes{make(chan net.Conn), make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered, release := make(chan string, 1), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.closes {
+					w.Header().Set("Connection", "close")
+				}
+				holding(entered, release).ServeHTTP(w, r)
+			}), deadline, 400*time.Millisecond, func(context.Context) {})
+		}()
+		client, served := net.Pipe()
+		ln.conns <- served
+		post(t, client, tc.length, "")
+		receive(t, entered)
+		if tc.stopping {
+			cancel()
+			receive(t, ln.closed)
+		}
+		close(release)
+		if got := answer(t, client); got != "the answer" {
+			t.Fatalf("%s: answer %q", tc.name, got)
+		}
+		cancel()
+		if err := receive(t, done); err != nil {
+			t.Errorf("%s: error %v; want none", tc.name, err)
+		}
+	}
+}
+
+// A request whose handler is done is cut off while none or not all of its answer is
+// out: the server waits for the rest of the body first, or the client, which sent
+// it, takes no answer.
+// R-5NR9-BWXS
+func TestDrainCountsAnswersNotOut(t *testing.T) {
+	const requests = 20
+	for _, body := range []string{"", "whole body"} {
+		ln := &pipes{make(chan net.Conn), make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered, release := make(chan string, requests), make(chan struct{})
+		close(release)
+		done := make(chan error, 1)
+		go func() {
+			done <- server.Serve(ctx, ln, holding(entered, release), deadline, 100*time.Millisecond, func(context.Context) {})
+		}()
+		for range requests {
+			client, served := net.Pipe()
+			ln.conns <- served
+			post(t, client, len("whole body"), body)
+			receive(t, entered)
+		}
+		cancel()
+		err := receive(t, done)
+		var cut *server.DrainError
+		if !errors.As(err, &cut) || cut.Unfinished != requests {
+			t.Errorf("body %q: error %v; want %d unfinished", body, err, requests)
+		}
+	}
+}
+
+// A handler that reads the body after a part of its answer is not done.
+// R-5NR9-BWXS
+func TestDrainCountsHandlerStillReading(t *testing.T) {
+	ln := listen(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Connection", "close")
+			_, _ = io.WriteString(w, "part")
+			_ = http.NewResponseController(w).Flush()
+			entered <- struct{}{}
+			_, _ = io.Copy(w, r.Body)
+		}), deadline, 100*time.Millisecond, func(context.Context) {})
+	}()
+	post(t, dial(t, ln), 10, "")
+	receive(t, entered)
 	cancel()
-	if err := receive(t, done); err != nil {
-		t.Fatalf("error %v; want none", err)
+	err := receive(t, done)
+	var cut *server.DrainError
+	if !errors.As(err, &cut) || cut.Unfinished != 1 {
+		t.Fatalf("error %v; want 1 unfinished", err)
 	}
 }
 

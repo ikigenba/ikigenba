@@ -1,5 +1,5 @@
-// Package api answers mailbox's HTTP interface: register, end, list, send and
-// wait.
+// Package api answers mailbox's HTTP interface: register, end, list, send,
+// watch and wait.
 package api
 
 import (
@@ -24,11 +24,14 @@ const (
 	BadRequest = "The request is malformed: a member or parameter is missing or not what this call takes."
 	NotAllowed = "This call does not answer that method."
 	TooLarge   = "The text or the request is too long."
-	NoName     = "This session holds no name. Register one first."
-	Taken      = "This session's name was taken over by another registration."
-	NoAddress  = "Nobody has registered that address."
-	Ambiguous  = "Several addresses have that name. Send to one of these:"
-	BadConfirm = "The number to confirm is not that of a message to this session's address."
+	NoSession  = "This session is not live: it has ended or was never registered."
+	Taken      = "This session was replaced by another session or process."
+	Held       = "Another session holds that name:"
+	NeedsName  = "This session needs a name, because its id cannot be used as an address."
+	Reserved   = "That name or session id belongs to the service itself."
+	NoAddress  = "No live session has that address."
+	Ambiguous  = "Several live sessions have that address. Use one of these:"
+	BadConfirm = "The number to confirm is not that of a message to this session."
 	Busy       = "Too many waits are open. Please try again in a minute."
 )
 
@@ -41,7 +44,7 @@ type Config struct {
 	MaxWaits int
 }
 
-// Server answers the five calls.
+// Server answers the six calls.
 type Server struct {
 	cfg     Config
 	held    chan struct{} // one element for each held wait
@@ -71,6 +74,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		post(w, r, s.end)
 	case "/api/send":
 		post(w, r, s.send)
+	case "/api/watch":
+		post(w, r, s.watch)
 	case "/api/wait":
 		post(w, r, s.wait)
 	case "/api/list":
@@ -97,23 +102,36 @@ func user(r *http.Request) string {
 	return caller.UserID
 }
 
-// answer writes the value as the whole body of a 200.
-func answer(w http.ResponseWriter, value any) {
+// encode is the JSON of a part of an answer.
+func encode(value any) []byte {
 	body, err := json.Marshal(value)
 	if err != nil {
 		panic(err) // The answers are strings and numbers, which always encode.
 	}
+	return body
+}
+
+// answer writes the value as the whole body of a 200.
+func answer(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body)
+	_, _ = w.Write(encode(value))
 }
 
 // refuse answers with what an error of the store means.
 func refuse(w http.ResponseWriter, err error) {
+	var holder *store.HeldError
 	switch {
+	case errors.As(err, &holder):
+		http.Error(w, Held+"\n"+string(encode(struct {
+			Session string `json:"session"`
+			Process string `json:"process"`
+		}{holder.Session, holder.Process})), http.StatusConflict)
 	case errors.Is(err, store.ErrTaken):
 		http.Error(w, Taken, http.StatusConflict)
-	case errors.Is(err, store.ErrNoName):
-		http.Error(w, NoName, http.StatusGone)
+	case errors.Is(err, store.ErrNoSession):
+		http.Error(w, NoSession, http.StatusGone)
+	case errors.Is(err, store.ErrNeedsName):
+		http.Error(w, NeedsName, http.StatusUnprocessableEntity)
 	case errors.Is(err, store.ErrNoAddress):
 		http.Error(w, NoAddress, http.StatusNotFound)
 	case errors.Is(err, store.ErrConfirm):

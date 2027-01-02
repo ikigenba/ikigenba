@@ -414,7 +414,7 @@ func TestSocketPassedIn(t *testing.T) {
 	}
 }
 
-// R-5SMU-UZWK
+// A socket or a database that cannot be had is said on one line.
 func TestStartFails(t *testing.T) {
 	t.Run("socket", func(t *testing.T) {
 		r := newRig(t, t.TempDir())
@@ -505,8 +505,8 @@ func TestServes(t *testing.T) {
 
 	// So is the silence.
 	listed := func(state string) string {
-		rest := `@ld01","state":"` + state + `","last_heard":"2030-03-04T13:01:00Z"}`
-		return `{"addresses":[{"address":"` + b + rest + `,{"address":"` + a + rest + "]}"
+		rest := `@ld01","state":"` + state + `","last_heard":"2030-03-04T13:01:00Z","session":"`
+		return `{"addresses":[{"address":"` + b + rest + b + `"},{"address":"` + a + rest + a + `"}]}`
 	}
 	r.advance(2*time.Hour - time.Millisecond)
 	for _, state := range []string{store.Listening, store.Silent} {
@@ -542,7 +542,7 @@ func TestServes(t *testing.T) {
 	r.finish()
 
 	at := time.Date(2030, 3, 4, 13, 1, 0, 0, time.UTC)
-	want := []store.Address{{Name: b, Host: "ld01", State: store.Listening, LastHeard: at}, {Name: a, Host: "ld01", State: store.Listening, LastHeard: at}}
+	want := []store.Address{{Name: b, Host: "ld01", Session: b, State: store.Listening, LastHeard: at}, {Name: a, Host: "ld01", Session: a, State: store.Listening, LastHeard: at}}
 	if got := addresses(t, dir, at); !reflect.DeepEqual(got, want) {
 		t.Errorf("the records hold %v; want %v", got, want)
 	}
@@ -586,7 +586,7 @@ func TestOptionsForTheServer(t *testing.T) {
 	}
 }
 
-// R-9BWR-6H2W
+// What one run recorded the next goes on from.
 func TestRecordsLast(t *testing.T) {
 	dir := t.TempDir()
 	r := newRig(t, dir)

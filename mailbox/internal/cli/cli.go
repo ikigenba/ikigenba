@@ -29,8 +29,8 @@ const (
 // Usage is the help text.
 const Usage string = `Usage: mailbox [command]
 
-Keep a mailbox for each named agent or person, and hand a message over the
-moment it arrives. With no command, serve on the socket systemd passes in.
+Keep a mailbox for each session of an agent or a person, and hand a message over
+the moment it arrives. With no command, serve on the socket systemd passes in.
 
 Commands:
   manifest    print the deployment manifest

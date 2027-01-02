@@ -19,7 +19,7 @@ var etc embed.FS
 // Etc returns the manifest and the nginx fragment at the file system's root.
 func Etc() fs.FS { return sub(etc, "etc") }
 
-//go:embed migrations/0001_mailbox.sql
+//go:embed migrations/0001_mailbox.sql migrations/0002_sessions.sql
 var migrations embed.FS
 
 // Migrations returns the database migrations at the file system's root.

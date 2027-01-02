@@ -18,14 +18,19 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, b *body) {
 		http.Error(w, BadRequest, http.StatusBadRequest)
 		return
 	}
-	address, err := s.cfg.Store.Register(r.Context(), session, name)
+	if isService(name) || isService(session.ID) {
+		http.Error(w, Reserved, http.StatusUnprocessableEntity)
+		return
+	}
+	address, held, err := s.cfg.Store.Register(r.Context(), session, name)
 	if err != nil {
 		refuse(w, err)
 		return
 	}
 	answer(w, struct {
 		Address string `json:"address"`
-	}{address})
+		Held    string `json:"held,omitempty"`
+	}{address, held})
 }
 
 func (s *Server) end(w http.ResponseWriter, r *http.Request, b *body) {
@@ -53,12 +58,8 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, b *body) {
 		return
 	}
 	address, number, err := s.cfg.Store.Send(r.Context(), session, to, text)
-	if errors.Is(err, store.ErrAmbiguous) {
-		s.ambiguous(w, r, to)
-		return
-	}
 	if err != nil {
-		refuse(w, err)
+		s.unreached(w, r, to, err)
 		return
 	}
 	answer(w, struct {
@@ -67,25 +68,43 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, b *body) {
 	}{address, number})
 }
 
-// ambiguous answers with every address that has the name, a page at a time.
-func (s *Server) ambiguous(w http.ResponseWriter, r *http.Request, name string) {
-	var last store.Address
+func (s *Server) watch(w http.ResponseWriter, r *http.Request, b *body) {
+	session, to := b.session(r), b.required("to", isRecipient)
+	if b.bad {
+		http.Error(w, BadRequest, http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.Store.Watch(r.Context(), session, to); err != nil {
+		s.unreached(w, r, to, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// unreached refuses a send or a watch. When to reaches several sessions it
+// answers with the address of each, a page at a time.
+func (s *Server) unreached(w http.ResponseWriter, r *http.Request, to string, err error) {
+	if !errors.Is(err, store.ErrAmbiguous) {
+		refuse(w, err)
+		return
+	}
+	last := "" // the host of the last address written
 	for more := true; more; {
 		var addresses []store.Address
-		var err error
-		addresses, more, err = s.cfg.Store.List(r.Context(), user(r), store.Filter{Name: name}, last, paging.MaxLimit)
+		addresses, more, err = s.cfg.Store.Matches(r.Context(), user(r), to, last, paging.MaxLimit)
 		if err != nil {
-			if last.Name == "" {
+			if last == "" {
 				refuse(w, err)
 			}
 			return
 		}
-		if last.Name == "" {
+		if last == "" {
 			http.Error(w, Ambiguous, http.StatusUnprocessableEntity)
 		}
 		var lines strings.Builder
-		for _, last = range addresses {
-			lines.WriteString(last.String() + "\n")
+		for _, a := range addresses {
+			lines.WriteString(a.String() + "\n")
+			last = a.Host
 		}
 		if _, err := w.Write([]byte(lines.String())); err != nil {
 			return
@@ -95,7 +114,8 @@ func (s *Server) ambiguous(w http.ResponseWriter, r *http.Request, name string) 
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	filter := store.Filter{State: query.Get("state"), Host: query.Get("host"), Name: query.Get("name")}
+	all := query.Get("all")
+	filter := store.Filter{State: query.Get("state"), Host: query.Get("host"), Name: query.Get("name"), All: all == "true"}
 	var asked *int
 	if text := query.Get("limit"); text != "" {
 		n, ok := whole(text)
@@ -105,7 +125,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		asked = &n
 	}
-	if err != nil || !isState(filter.State) || filter.Host != "" && !isHost(filter.Host) || filter.Name != "" && !isPattern(filter.Name) {
+	if err != nil || !isState(filter.State) || filter.Host != "" && !isHost(filter.Host) || filter.Name != "" && !isPattern(filter.Name) || all != "" && all != "true" && all != "false" {
 		http.Error(w, BadRequest, http.StatusBadRequest)
 		return
 	}
@@ -115,7 +135,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var after store.Address
-	if page := query.Get("page"); page != "" && pages.Decode(page, &after.Name, &after.Host) != nil {
+	if page := query.Get("page"); page != "" && pages.Decode(page, &after.Name, &after.Host, &after.Session) != nil {
 		http.Error(w, paging.BadPage, http.StatusBadRequest)
 		return
 	}
@@ -128,17 +148,18 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		Address   string `json:"address"`
 		State     string `json:"state"`
 		LastHeard string `json:"last_heard"`
+		Session   string `json:"session,omitempty"`
 	}
 	list := struct {
 		Addresses []entry `json:"addresses"`
 		Next      string  `json:"next,omitempty"`
 	}{Addresses: make([]entry, 0, len(addresses))}
 	for _, a := range addresses {
-		list.Addresses = append(list.Addresses, entry{a.String(), a.State, stamp(a.LastHeard)})
+		list.Addresses = append(list.Addresses, entry{a.String(), a.State, stamp(a.LastHeard), a.Session})
 	}
 	if more {
 		last := addresses[len(addresses)-1]
-		list.Next = pages.Encode(last.Name, last.Host)
+		list.Next = pages.Encode(last.Name, last.Host, last.Session)
 	}
 	answer(w, list)
 }

@@ -19,7 +19,7 @@ func TestEmbeddedFiles(t *testing.T) {
 	}{
 		{"assets", mailbox.Assets, []string{"about.html", "landing.html", "notfound.html"}},
 		{"etc", mailbox.Etc, []string{"manifest.toml", "nginx.conf"}},
-		{"migrations", mailbox.Migrations, []string{"0001_mailbox.sql"}},
+		{"migrations", mailbox.Migrations, []string{"0001_mailbox.sql", "0002_sessions.sql"}},
 	}
 	read := func() map[string][]byte {
 		held := make(map[string][]byte)

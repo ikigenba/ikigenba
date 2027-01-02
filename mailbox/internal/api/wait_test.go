@@ -18,12 +18,12 @@ import (
 // whole is a number spelled as it is in the body.
 func whole(text string) json.RawMessage { return json.RawMessage(text) }
 
-// R-C6UH-JSXQ
+// R-LXK8-AVV9
 func TestWait(t *testing.T) {
 	f := newFixture(t)
-	a, b := on("ld01", "a", "p"), on("ld02", "b", "p")
-	f.register(a, "alpha")
+	a, b, bare, ended := on("ld01", "a", "p"), on("ld02", "b", "p"), on("ld03", "bare", "p"), on("ld04", "ended", "p")
 	f.register(b, "beta")
+	f.join(bare)
 	odd := []string{"plain", " \t\n\r\n ", "<a href=\"x\">&amp;</a>", "\u2028\u2029", "\x00\x01\x7f", "\ufffd\ufeff", "日本 😀 e\u0301", `\ud83d "quoted" \`, "null"}
 	// Every number of messages around the limits of what is read at a time.
 	for count := 1; count <= 2*store.BatchSize+1; count++ {
@@ -31,17 +31,35 @@ func TestWait(t *testing.T) {
 		last := int64(0)
 		for i := range count {
 			f.advance(time.Second)
-			from, address := a, "alpha@ld01"
-			if i%2 == 1 {
+			from, address := bare, "bare@ld03"
+			switch i % 3 {
+			case 1:
 				from, address = b, "beta@ld02"
+			case 2:
+				// What the sender is called later is no matter.
+				from, address = a, "alpha@ld01"
+				f.register(a, "alpha")
 			}
 			last = f.send(from, "beta", odd[i])
+			f.register(a, "former")
 			want = append(want, map[string]any{"number": float64(last), "from": address, "sent": f.stamp(), "text": odd[i]})
-			f.send(b, "alpha", "for another")
+			f.send(b, "bare", "for another")
 		}
 		eq(t, object(t, f.post("wait", b, nil)), m{"messages": want})
 		eq(t, object(t, f.post("wait", b, m{"hold": 0})), m{"messages": want})
 		eq(t, f.peek(b, m{"confirm": last}), []string{})
+	}
+	// An exit signal comes among the others, and alone has more.
+	f.register(ended, "gone")
+	f.watch(b, "gone")
+	f.send(bare, "beta", "before")
+	f.end(ended)
+	f.send(bare, "beta", "after")
+	handed := messages(t, f.post("wait", b, nil))
+	eq(t, len(handed), 3)
+	eq(t, handed[1]["exit"], any(map[string]any{"address": "gone@ld04", "session": "ended"}))
+	for i, count := range []int{4, 5, 4} {
+		eq(t, len(handed[i]), count)
 	}
 	f.neverHeld()
 }
@@ -77,23 +95,38 @@ func (w *firstWrite) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
-// R-ES63-ZDME, R-EQY7-LLVP
+// R-LYS4-ONLY, R-EQY7-LLVP
 func TestWaitBreaksOff(t *testing.T) {
-	a, sender := on("ld01", "a", "p"), on("ld02", "b", "p")
-	for name, lose := range map[string]func(f *fixture){
+	a, sender, other := on("ld01", "a", "p"), on("ld02", "b", "p"), on("ld01", "other", "p")
+	ways := map[string]func(f *fixture){
 		"database": func(f *fixture) { f.d.SetFailing(true) },
-		"ended":    func(f *fixture) { f.end(a) },
-		"taken":    func(f *fixture) { f.register(on("ld01", "c", "p"), "alpha") },
-		"renamed":  func(f *fixture) { f.register(a, "other") },
+		"renamed":  func(f *fixture) { f.register(a, "beta") },
 		"nothing":  func(*fixture) {},
-	} {
+		"message":  func(f *fixture) { f.send(sender, "alpha@ld01", "midway") },
+		"registered again": func(f *fixture) {
+			f.end(a)
+			f.register(a, "alpha")
+		},
+		"registered again with a message": func(f *fixture) {
+			f.end(a)
+			f.register(a, "alpha")
+			f.send(sender, "alpha@ld01", "from elsewhere")
+		},
+	}
+	for way := range newFixture(t).ends(a) {
+		ways[way] = func(f *fixture) { f.ends(a)[way]() }
+	}
+	for name, lose := range ways {
 		for _, count := range []int{store.BatchSize + 1, 2 * store.BatchSize, 2*store.BatchSize + 1} {
 			for _, held := range []bool{false, true} {
 				t.Run(fmt.Sprint(name, count, held), func(t *testing.T) {
 					var f *fixture
+					var want []string
 					fill := func() {
 						for i := range count {
-							f.send(sender, "alpha@ld01", fmt.Sprintf("alpha %d.", i))
+							want = append(want, fmt.Sprintf("alpha %d.", i))
+							f.send(sender, "alpha@ld01", want[i])
+							f.send(sender, "other", "from elsewhere")
 						}
 					}
 					f = newFixture(t, func(c *api.Config) {
@@ -102,19 +135,19 @@ func TestWaitBreaksOff(t *testing.T) {
 							return nil
 						}
 					})
-					f.register(a, "other")
 					f.register(sender, "sender")
-					for range store.BatchSize + 1 {
-						f.send(sender, "other", "from elsewhere")
-					}
+					f.join(other)
 					f.register(a, "alpha")
 					if !held {
 						fill()
 					}
 					w := &firstWrite{httptest.NewRecorder(), func() { lose(f) }}
 					f.h.ServeHTTP(w, request(t.Context(), "ann", http.MethodPost, "/api/wait", encode(t, a.with(nil))))
-					if name == "nothing" {
-						eq(t, len(texts(t, w.ResponseRecorder)), count)
+					if name == "message" {
+						want = append(want, "midway")
+					}
+					if name == "nothing" || name == "renamed" || name == "message" {
+						eq(t, texts(t, w.ResponseRecorder), want)
 						return
 					}
 					eq(t, w.Code, http.StatusOK)
@@ -124,11 +157,11 @@ func TestWaitBreaksOff(t *testing.T) {
 						t.Errorf("the body %q is whole", body)
 					}
 					if strings.Contains(body, "elsewhere") {
-						t.Errorf("the body %q holds messages of another address", body)
+						t.Errorf("the body %q holds messages of another session", body)
 					}
-					for i := store.BatchSize; i < count; i++ {
-						if strings.Contains(body, fmt.Sprintf("alpha %d.", i)) {
-							t.Errorf("the body %q holds message %d", body, i)
+					for _, text := range want[store.BatchSize:] {
+						if strings.Contains(body, text) {
+							t.Errorf("the body %q holds message %q", body, text)
 						}
 					}
 				})
@@ -137,7 +170,7 @@ func TestWaitBreaksOff(t *testing.T) {
 	}
 }
 
-// R-CAI6-P45T
+// R-M001-2FCN
 func TestHeld(t *testing.T) {
 	f := newFixture(t)
 	a, b := on("ld01", "a", "p"), on("ld01", "b", "p")
@@ -153,14 +186,39 @@ func TestHeld(t *testing.T) {
 		eq(t, object(t, held.answer()), m{"messages": []any{map[string]any{"number": float64(number), "from": "alpha@ld01", "sent": f.stamp(), "text": "now"}}})
 	}
 
-	// A message sent just before the wait is held is not missed.
 	f.peek(b, m{"confirm": number})
+
+	// An exit signal is as good, and another name is no answer.
+	over := on("ld02", "over", "p")
+	f.join(over)
+	f.watch(b, "over")
+	waits = []*waiting{f.hold(b, nil), f.hold(b, nil)}
+	f.register(b, "gamma")
+	f.register(b, "beta")
+	f.end(over)
+	for _, held := range waits {
+		handed := messages(t, held.answer())
+		eq(t, len(handed), 1)
+		eq(t, handed[0]["exit"], any(map[string]any{"address": "over@ld02", "session": "over"}))
+		number = int64(handed[0]["number"].(float64))
+	}
+	f.peek(b, m{"confirm": number})
+
+	// A message sent just before the wait is held is not missed.
 	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(time.Duration) <-chan time.Time {
 		f.send(a, "beta", "just before")
 		return nil
 	}})
 	f.h = identity.Require(f.server)
 	eq(t, texts(t, f.start(b, nil).answer()), []string{"just before"})
+	// And so it is with a watch of nobody.
+	f.peek(b, m{"confirm": f.send(a, "beta", "last")})
+	f.server = api.New(api.Config{Store: f.store, Hold: hold, MaxWaits: 1, After: func(time.Duration) <-chan time.Time {
+		f.watch(b, "nobody")
+		return nil
+	}})
+	f.h = identity.Require(f.server)
+	eq(t, messages(t, f.start(b, nil).answer())[0]["exit"], any(map[string]any{"address": "nobody"}))
 }
 
 // R-CBQ3-2VWI
@@ -242,10 +300,10 @@ func TestHoldLength(t *testing.T) {
 	f.neverHeld()
 }
 
-// R-P17D-GCWY
+// R-M17X-G73C
 func TestConfirm(t *testing.T) {
 	f := newFixture(t)
-	a, b, c := on("ld01", "a", "p"), on("ld01", "b", "p"), on("ld01", "c", "p")
+	a, b := on("ld01", "a", "p"), on("ld01", "b", "p")
 	f.register(a, "alpha")
 	f.register(b, "beta")
 	var numbers []int64
@@ -261,98 +319,112 @@ func TestConfirm(t *testing.T) {
 		eq(t, f.peek(b, m{"confirm": lower}), all[2:])
 		eq(t, f.peek(b, nil), all[2:])
 	}
-	f.register(c, "beta")
-	eq(t, f.peek(c, nil), all[2:])
-	eq(t, f.peek(c, m{"confirm": numbers[2]}), all[3:])
-	f.end(c)
-	f.register(b, "beta")
-	eq(t, f.peek(b, nil), all[3:])
+	eq(t, f.peek(b, m{"confirm": numbers[2]}), all[3:])
 	eq(t, len(f.peek(a, nil)), 4)
 	// It stands while the wait is held, and when it is answered.
 	held := f.hold(b, m{"confirm": numbers[3]})
 	eq(t, f.peek(b, nil), []string{})
 	f.send(a, "beta", "five")
 	eq(t, texts(t, held.answer()), []string{"five"})
-	eq(t, f.peek(b, nil), []string{"five"})
+	eq(t, f.peek(b, m{"confirm": numbers[0]}), []string{"five"})
 }
 
-// R-P2F9-U4NN
+// R-M2FT-TYU1
 func TestConfirmRefusals(t *testing.T) {
 	f := newFixture(t)
 	a, b := on("ld01", "a", "p"), on("ld01", "b", "p")
 	f.register(a, "alpha")
 	f.register(b, "beta")
-	first := f.send(a, "beta", "one")
-	foreign := f.send(a, "alpha", "foreign")
-	last := f.send(a, "beta", "two")
-	newest := f.send(a, "alpha", "foreign")
-	for _, confirm := range []any{foreign, newest, last + 99, whole("9223372036854775807"), whole("99999999999999999999999999")} {
-		refused(t, f.post("wait", b, m{"confirm": confirm}), http.StatusBadRequest, api.BadConfirm)
-		eq(t, f.peek(b, nil), []string{"one", "two"})
+	earlier := f.send(a, "beta", "earlier")
+	eq(t, f.peek(b, m{"confirm": earlier}), []string{})
+	unread := f.send(a, "beta", "unread")
+	refusals := func(s session, confirms ...any) {
+		t.Helper()
+		for _, confirm := range confirms {
+			refused(t, f.post("wait", s, m{"confirm": confirm}), http.StatusBadRequest, api.BadConfirm)
+			eq(t, f.peek(s, nil), []string{"one", "two"})
+		}
 	}
-	for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
-		refused(t, f.post("wait", b, m{"confirm": whole(confirm)}), http.StatusBadRequest, api.BadRequest)
-		eq(t, f.peek(b, nil), []string{"one", "two"})
+	// The next holder of the name, the same id registered again, and the same id
+	// in another process, each with the numbers of the sessions before.
+	var before []any
+	before = append(before, earlier, unread)
+	for _, s := range []session{on("ld01", "c", "p"), b, on("ld01", "b", "q")} {
+		f.register(s, "beta")
+		first := f.send(a, "beta", "one")
+		foreign := f.send(a, "alpha", "foreign")
+		last := f.send(a, "beta", "two")
+		newest := f.send(a, "alpha", "foreign")
+		refusals(s, before...)
+		refusals(s, foreign, newest, newest+99, whole("9223372036854775807"), whole("99999999999999999999999999"))
+		for _, confirm := range []string{"-1", "-99999999999999999999999999", fmt.Sprint(last, ".5"), fmt.Sprintf("%q", fmt.Sprint(last)), "true"} {
+			refused(t, f.post("wait", s, m{"confirm": whole(confirm)}), http.StatusBadRequest, api.BadRequest)
+			eq(t, f.peek(s, nil), []string{"one", "two"})
+		}
+		before = append(before, first, last)
 	}
-	// A number of the name the session held before.
-	f.register(b, "gamma")
-	refused(t, f.post("wait", b, m{"confirm": first}), http.StatusBadRequest, api.BadConfirm)
-	f.register(b, "beta")
-	eq(t, f.peek(b, nil), []string{"one", "two"})
 	f.neverHeld()
 }
 
-// R-CGLO-LYVA
-func TestNotHolding(t *testing.T) {
+// R-M3NQ-7QKQ
+func TestNotLive(t *testing.T) {
 	f := newFixture(t)
-	s, resumed, other := on("ld01", "a", "p"), on("ld01", "a", "q"), on("ld01", "b", "p")
+	s, resumed, other, bare := on("ld01", "a", "p"), on("ld01", "a", "q"), on("ld01", "b", "p"), on("ld01", "bare", "p")
+	f.join(on("ld02", "there", "p"))
 	lost := func(s session, status int, text string) {
 		t.Helper()
-		refused(t, f.post("send", s, m{"to": "alpha@ld01", "text": "x"}), status, text)
+		refused(t, f.post("send", s, m{"to": "there", "text": "x"}), status, text)
+		refused(t, f.post("watch", s, m{"to": "there"}), status, text)
 		refused(t, f.post("wait", s, nil), status, text)
 		refused(t, f.post("wait", s, m{"hold": 0}), status, text)
 	}
 	f.register(other, "alpha")
-	lost(s, http.StatusGone, api.NoName)
+	lost(s, http.StatusGone, api.NoSession)
 	f.register(s, "alpha")
 	lost(other, http.StatusConflict, api.Taken)
-	lost(resumed, http.StatusGone, api.NoName)
-	f.register(resumed, "alpha")
+	lost(resumed, http.StatusGone, api.NoSession)
+	f.register(resumed, "beta")
 	lost(s, http.StatusConflict, api.Taken)
 	f.end(resumed)
-	lost(resumed, http.StatusGone, api.NoName)
+	lost(resumed, http.StatusGone, api.NoSession)
+	lost(s, http.StatusConflict, api.Taken)
+	// It is the last end that counts.
 	f.register(s, "alpha")
-	f.register(resumed, "beta")
-	lost(s, http.StatusGone, api.NoName)
-	lost(on("ld02", "a", "q"), http.StatusGone, api.NoName)
+	f.end(s)
+	lost(s, http.StatusGone, api.NoSession)
+	lost(on("ld02", "a", "q"), http.StatusGone, api.NoSession)
+	// One without a name ends in the same ways.
+	f.join(bare)
+	f.end(bare)
+	lost(bare, http.StatusGone, api.NoSession)
+	f.join(bare)
+	f.join(on("ld01", "bare", "q"))
+	lost(bare, http.StatusConflict, api.Taken)
 	f.neverHeld()
 }
 
-// R-CHTK-ZQLZ
-func TestHeldLosesName(t *testing.T) {
-	f := newFixture(t)
-	s, resumed, other := on("ld01", "a", "p"), on("ld01", "a", "q"), on("ld01", "b", "p")
-	for name, tc := range map[string]struct {
-		lose   func()
-		status int
-		text   string
-	}{
-		"another session": {func() { f.register(other, "alpha") }, http.StatusConflict, api.Taken},
-		"another process": {func() { f.register(resumed, "alpha") }, http.StatusConflict, api.Taken},
-		"without a name":  {func() { object(t, f.post("register", resumed, nil)) }, http.StatusConflict, api.Taken},
-		"ended":           {func() { f.end(s) }, http.StatusGone, api.NoName},
-		"process ended": {func() {
-			eq(t, f.do("ann", http.MethodPost, "/api/end", `{"host":"ld01","process":"p"}`).Code, http.StatusNoContent)
-		}, http.StatusGone, api.NoName},
-		"renamed":                      {func() { f.register(s, "beta") }, http.StatusGone, api.NoName},
-		"renamed from another process": {func() { f.register(resumed, "beta") }, http.StatusGone, api.NoName},
-	} {
-		t.Run(name, func(t *testing.T) {
+// R-M4VM-LIBF
+func TestHeldEnds(t *testing.T) {
+	s, bare := on("ld01", "a", "p"), on("ld01", "bare", "p")
+	for way := range newFixture(t).ends(s) {
+		status, text := http.StatusConflict, api.Taken
+		if strings.HasSuffix(way, "over") && way != "handed over" {
+			status, text = http.StatusGone, api.NoSession
+		}
+		t.Run(way, func(t *testing.T) {
+			f := newFixture(t)
 			f.register(s, "alpha")
 			first, second := f.hold(s, nil), f.hold(s, nil)
-			tc.lose()
-			refused(t, first.answer(), tc.status, tc.text)
-			refused(t, second.answer(), tc.status, tc.text)
+			f.ends(s)[way]()
+			refused(t, first.answer(), status, text)
+			refused(t, second.answer(), status, text)
+			if way == "handed over" {
+				return // No session without a name can be.
+			}
+			f.join(bare)
+			held := f.hold(bare, nil)
+			f.ends(bare)[way]()
+			refused(t, held.answer(), status, text)
 		})
 	}
 }
@@ -442,6 +514,6 @@ func TestStop(t *testing.T) {
 	refused(t, f.post("wait", b, m{"confirm": 1 << 40}), http.StatusBadRequest, api.BadConfirm)
 	eq(t, names(t, f.get("ann", "")), []string{"alpha@ld01", "beta@ld01"})
 	f.end(a)
-	refused(t, f.post("wait", a, nil), http.StatusGone, api.NoName)
+	refused(t, f.post("wait", a, nil), http.StatusGone, api.NoSession)
 	f.register(a, "alpha")
 }

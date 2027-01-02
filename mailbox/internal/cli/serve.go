@@ -44,11 +44,14 @@ func (p Process) serve(ctx context.Context, s settings.Settings) int {
 		return p.failed("cannot open the database state/mailbox.db: " + err.Error())
 	}
 	defer func() { _ = d.Close() }()
+	records := store.New(d, store.Config{Now: p.Now, Silent: seconds(s.SilentSeconds)})
+	if err := records.Settle(context.WithoutCancel(ctx)); err != nil {
+		return p.failed("cannot settle the records in state/mailbox.db: " + err.Error())
+	}
 
 	// Without a Stderr the writer says nothing of an event it cannot deliver.
 	trail := telemetry.New(telemetry.Config{Service: pages.ServiceName, Version: p.Version, Sink: p.Sink, Now: p.Now, Sleep: p.Sleep, Rand: p.Rand})
 	trail.Ready()
-	records := store.New(d, store.Config{Now: p.Now, Silent: seconds(s.SilentSeconds)})
 	calls := api.New(api.Config{Store: records, After: p.After, Hold: seconds(s.HoldSeconds), MaxWaits: s.MaxWaits})
 	servicesPath, _ := p.LookupEnv(services.Variable)
 	h := web.Handler(web.Config{

@@ -132,6 +132,12 @@ func isHost(text string) bool    { return spelled(text, 255, "") }
 // isKey says whether the text can be a session's id or process.
 func isKey(text string) bool { return text != "" && len(text) <= 255 }
 
+// isService says whether the text is the service's own name. A letter that only
+// Unicode folds to an ASCII one is longer than it.
+func isService(text string) bool {
+	return len(text) == len(store.Service) && strings.EqualFold(text, store.Service)
+}
+
 // isRecipient says whether the text is a name or an address.
 func isRecipient(text string) bool {
 	name, host, whole := strings.Cut(text, "@")

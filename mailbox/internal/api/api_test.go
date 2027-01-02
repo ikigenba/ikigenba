@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -184,6 +185,19 @@ func (f *fixture) register(s session, name string) {
 	eq(f.t, object(f.t, f.post("register", s, m{"name": name})), m{"address": name + "@" + s.host})
 }
 
+// join registers a session that never had a name without one.
+func (f *fixture) join(s session) {
+	f.t.Helper()
+	eq(f.t, object(f.t, f.post("register", s, nil)), m{"address": s.id + "@" + s.host})
+}
+
+func (f *fixture) watch(s session, to string) {
+	f.t.Helper()
+	w := f.post("watch", s, m{"to": to})
+	eq(f.t, w.Code, http.StatusNoContent)
+	eq(f.t, w.Body.String(), "")
+}
+
 func (f *fixture) end(s session) {
 	f.t.Helper()
 	eq(f.t, f.post("end", s, nil).Code, http.StatusNoContent)
@@ -198,16 +212,26 @@ func (f *fixture) send(s session, to, text string) int64 {
 	return int64(number)
 }
 
-// texts is the text of each message of a wait's answer.
-func texts(t *testing.T, w *httptest.ResponseRecorder) []string {
+// messages is the messages of a wait's answer, each with its members.
+func messages(t *testing.T, w *httptest.ResponseRecorder) []m {
 	t.Helper()
-	list := []string{}
+	list := []m{}
 	messages, array := object(t, w)["messages"].([]any)
 	if !array {
 		t.Fatalf("answer %q has no messages", w.Body)
 	}
 	for _, message := range messages {
-		list = append(list, message.(map[string]any)["text"].(string))
+		list = append(list, message.(map[string]any))
+	}
+	return list
+}
+
+// texts is the text of each message of a wait's answer.
+func texts(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	list := []string{}
+	for _, message := range messages(t, w) {
+		list = append(list, message["text"].(string))
 	}
 	return list
 }
@@ -218,6 +242,29 @@ func (f *fixture) peek(s session, further m) []string {
 	members := m{"hold": 0}
 	maps.Copy(members, further)
 	return texts(f.t, f.post("wait", s, members))
+}
+
+// told says that the session's unconfirmed messages are exit signals of just now
+// with these members exit, and confirms them.
+func (f *fixture) told(s session, exits ...m) {
+	f.t.Helper()
+	handed := messages(f.t, f.post("wait", s, m{"hold": 0}))
+	want := []m{}
+	for i, exit := range exits {
+		text := fmt.Sprintf(store.ExitUnknown, exit["address"])
+		if id, known := exit["session"]; known {
+			text = fmt.Sprintf(store.ExitText, exit["address"], id)
+		}
+		signal := m{"from": store.Service + "@" + s.host, "sent": f.stamp(), "text": text, "exit": map[string]any(exit)}
+		if i < len(handed) {
+			signal["number"] = handed[i]["number"]
+		}
+		want = append(want, signal)
+	}
+	eq(f.t, handed, want)
+	if len(handed) > 0 {
+		eq(f.t, f.peek(s, m{"confirm": handed[len(handed)-1]["number"]}), []string{})
+	}
 }
 
 // listed is the addresses of an answer to a list, each with its members.
@@ -244,11 +291,15 @@ func names(t *testing.T, w *httptest.ResponseRecorder) []string {
 	return list
 }
 
-// expect says how ann's address is listed.
+// expect says how ann's address is listed, whoever holds it.
 func (f *fixture) expect(address, state, lastHeard string) {
 	f.t.Helper()
 	name, host, _ := strings.Cut(address, "@")
-	eq(f.t, listed(f.t, f.get("ann", "name="+name+"&host="+host)), []m{{"address": address, "state": state, "last_heard": lastHeard}})
+	entries := listed(f.t, f.get("ann", "all=true&name="+name+"&host="+host))
+	for _, entry := range entries {
+		delete(entry, "session")
+	}
+	eq(f.t, entries, []m{{"address": address, "state": state, "last_heard": lastHeard}})
 }
 
 // waiting is a wait that was started.
@@ -313,8 +364,11 @@ const (
 	_ string = api.BadRequest
 	_ string = api.NotAllowed
 	_ string = api.TooLarge
-	_ string = api.NoName
+	_ string = api.NoSession
 	_ string = api.Taken
+	_ string = api.Held
+	_ string = api.NeedsName
+	_ string = api.Reserved
 	_ string = api.NoAddress
 	_ string = api.Ambiguous
 	_ string = api.BadConfirm
@@ -337,11 +391,11 @@ func TestSurface(t *testing.T) {
 	}{api.New, (*api.Server).ServeHTTP, (*api.Server).Stop}
 }
 
-// R-B51L-OWY7
+// R-KVRC-FZVQ
 func TestConstants(t *testing.T) {
 	eq(t, api.MaxText, 65536)
 	eq(t, api.MaxBody, 512<<10)
-	copies := []string{api.BadRequest, api.NotAllowed, api.TooLarge, api.NoName, api.Taken, api.NoAddress, api.Ambiguous, api.BadConfirm, api.Busy, store.Unreachable}
+	copies := []string{api.BadRequest, api.NotAllowed, api.TooLarge, api.NoSession, api.Taken, api.Held, api.NeedsName, api.Reserved, api.NoAddress, api.Ambiguous, api.BadConfirm, api.Busy, store.Unreachable}
 	for i, text := range copies {
 		if text == "" || strings.Contains(text, "\n") || slices.Contains(copies[:i], text) {
 			t.Errorf("copy constant %d is %q", i, text)
@@ -349,12 +403,12 @@ func TestConstants(t *testing.T) {
 	}
 }
 
-// R-B69I-2OOW
+// R-KWZ8-TRMF
 func TestMethods(t *testing.T) {
 	f := newFixture(t)
 	s := on("ld01", "s1", "p1")
 	f.register(s, "reviewer")
-	for call, further := range map[string]m{"register": {}, "send": {"to": "reviewer", "text": "hello"}, "wait": {"hold": 0}, "list": nil, "end": nil} {
+	for call, further := range map[string]m{"register": {}, "send": {"to": "reviewer", "text": "hello"}, "watch": {"to": "reviewer"}, "wait": {"hold": 0}, "list": nil, "end": nil} {
 		allow := http.MethodPost
 		if call == "list" {
 			allow = http.MethodGet
@@ -371,6 +425,7 @@ func TestMethods(t *testing.T) {
 	// Each answers its own method.
 	object(t, f.post("register", s, nil))
 	object(t, f.post("send", s, m{"to": "reviewer", "text": "hello"}))
+	f.watch(s, "reviewer")
 	object(t, f.post("wait", s, nil))
 	object(t, f.get("ann", ""))
 	eq(t, f.post("end", s, nil).Code, http.StatusNoContent)
@@ -380,27 +435,33 @@ func TestMethods(t *testing.T) {
 func TestUsers(t *testing.T) {
 	f := newFixture(t)
 	ann, bob := on("ld01", "s1", "p1"), session{"bob", "ld01", "s1", "p1"}
+	builder := session{"bob", "ld02", "s2", "p2"}
 	f.register(ann, "reviewer")
-	refused(t, f.post("register", bob, nil), http.StatusGone, api.NoName)
-	refused(t, f.post("send", bob, m{"to": "reviewer@ld01", "text": "x"}), http.StatusGone, api.NoName)
-	refused(t, f.post("wait", bob, m{"hold": 0}), http.StatusGone, api.NoName)
-	eq(t, names(t, f.get("bob", "")), []string{})
+	refused(t, f.post("send", bob, m{"to": "reviewer@ld01", "text": "x"}), http.StatusGone, api.NoSession)
+	refused(t, f.post("watch", bob, m{"to": "reviewer@ld01"}), http.StatusGone, api.NoSession)
+	refused(t, f.post("wait", bob, m{"hold": 0}), http.StatusGone, api.NoSession)
+	eq(t, names(t, f.get("bob", "all=true")), []string{})
+	// He never had a name, whatever ann's session of that id is called.
+	f.join(bob)
 	f.register(bob, "reviewer")
 	f.register(ann, "reviewer")
-	f.register(session{"bob", "ld02", "s2", "p2"}, "builder")
+	f.register(builder, "builder")
 
-	for _, to := range []string{"builder", "builder@ld02"} {
+	for _, to := range []string{"builder", "builder@ld02", "s2", "s2@ld02"} {
 		refused(t, f.post("send", ann, m{"to": to, "text": "x"}), http.StatusNotFound, api.NoAddress)
 	}
+	f.watch(ann, "builder")
+	f.told(ann, m{"address": "builder"})
 	number := f.send(ann, "reviewer", "for ann")
 	f.send(bob, "reviewer@ld01", "for bob")
 	refused(t, f.post("wait", bob, m{"confirm": number}), http.StatusBadRequest, api.BadConfirm)
 	eq(t, f.peek(ann, nil), []string{"for ann"})
 	eq(t, f.peek(bob, nil), []string{"for bob"})
-	eq(t, names(t, f.get("ann", "")), []string{"reviewer@ld01"})
-	eq(t, names(t, f.get("bob", "")), []string{"builder@ld02", "reviewer@ld01"})
+	eq(t, names(t, f.get("ann", "all=true")), []string{"reviewer@ld01"})
+	eq(t, names(t, f.get("bob", "all=true")), []string{"builder@ld02", "reviewer@ld01"})
 	f.end(bob)
 	f.expect("reviewer@ld01", store.Listening, f.stamp())
+	eq(t, f.peek(ann, nil), []string{"for ann"})
 }
 
 // R-EQY7-LLVP, R-BDKW-DB52
@@ -421,28 +482,49 @@ func TestForms(t *testing.T) {
 	refused(t, f.do("ann", http.MethodPost, "/api/wait", "x"), http.StatusBadRequest, api.BadRequest)
 	refused(t, f.do("ann", http.MethodPut, "/api/wait", "x"), http.StatusMethodNotAllowed, api.NotAllowed)
 	refused(t, f.post("wait", a, m{"confirm": 99}), http.StatusBadRequest, api.BadConfirm)
-	refused(t, f.post("wait", none, nil), http.StatusGone, api.NoName)
+	refused(t, f.post("wait", none, nil), http.StatusGone, api.NoSession)
 	refused(t, f.post("send", a, m{"to": "nobody", "text": "x"}), http.StatusNotFound, api.NoAddress)
-	refused(t, f.post("send", a, m{"to": "builder", "text": "x"}), http.StatusUnprocessableEntity, api.Ambiguous+"\nbuilder@ld01\nbuilder@ld02")
+	for _, call := range []string{"send", "watch"} {
+		refused(t, f.post(call, a, m{"to": "builder", "text": "x"}), http.StatusUnprocessableEntity, api.Ambiguous+"\nbuilder@ld01\nbuilder@ld02")
+	}
 	refused(t, f.post("send", a, m{"to": "builder@ld01", "text": strings.Repeat("x", api.MaxText+1)}), http.StatusRequestEntityTooLarge, api.TooLarge)
 	refused(t, f.get("ann", "page=x"), http.StatusBadRequest, paging.BadPage)
+	limit := 0
+	_, err := paging.Window(&limit)
+	refused(t, f.get("ann", "limit=0"), http.StatusBadRequest, err.Error())
+	isHeld(t, f.post("register", on("ld01", "c", "q"), m{"name": "builder"}), a)
+	refused(t, f.post("register", on("ld01", "not a name", "q"), nil), http.StatusUnprocessableEntity, api.NeedsName)
+	refused(t, f.post("register", a, m{"name": store.Service}), http.StatusUnprocessableEntity, api.Reserved)
 	f.register(on("ld01", "c", "p"), "builder")
 	refused(t, f.post("wait", a, nil), http.StatusConflict, api.Taken)
 	f.d.SetFailing(true)
 	refused(t, f.get("ann", ""), http.StatusServiceUnavailable, store.Unreachable)
 }
 
-// R-WTSF-PDGV
+// isHeld says that a register was refused because the holder has the name.
+func isHeld(t *testing.T, w *httptest.ResponseRecorder, holder session) {
+	t.Helper()
+	_, line, _ := strings.Cut(strings.TrimSuffix(w.Body.String(), "\n"), "\n")
+	refused(t, w, http.StatusConflict, api.Held+"\n"+line)
+	eq(t, strings.Contains(line, "\n"), false)
+	var members m
+	ok(t, json.Unmarshal([]byte(line), &members))
+	eq(t, members, m{"session": holder.id, "process": holder.process})
+}
+
+// R-KY75-7JD4
 func TestRefusedChangesNothing(t *testing.T) {
 	f := newFixture(t)
 	a, b, c := on("ld01", "a", "pa"), on("ld01", "b", "pb"), on("ld02", "c", "pc")
-	lost, ended := on("ld01", "lost", "p"), on("ld01", "ended", "p")
+	lost, ended, bare := on("ld01", "lost", "pa"), on("ld01", "ended", "p"), on("ld01", "bare", "p")
 	f.register(lost, "alpha")
 	f.register(a, "alpha")
 	f.register(ended, "gone")
 	f.end(ended)
 	f.register(b, "beta")
 	f.register(c, "beta")
+	f.join(bare)
+	f.watch(c, "beta@ld01")
 	first := f.send(a, "alpha", "first")
 	second := f.send(a, "alpha", "second")
 	foreign := f.send(a, "beta@ld01", "foreign")
@@ -451,14 +533,11 @@ func TestRefusedChangesNothing(t *testing.T) {
 	// The records are read past the server, since a wait is itself contact.
 	records := func() []any {
 		var all []any
-		list, more, err := f.store.List(t.Context(), "ann", store.Filter{}, store.Address{}, paging.MaxLimit)
+		list, more, err := f.store.List(t.Context(), "ann", store.Filter{All: true}, store.Address{}, paging.MaxLimit)
 		ok(t, err)
 		all = append(all, list, more)
-		for _, h := range []struct {
-			s       session
-			address string
-		}{{a, "alpha@ld01"}, {b, "beta@ld01"}, {c, "beta@ld02"}} {
-			messages, err := f.store.Unconfirmed(t.Context(), store.Session{User: h.s.user, Host: h.s.host, ID: h.s.id, Process: h.s.process}, h.address, 0)
+		for _, s := range []session{a, b, c, bare} {
+			messages, err := f.store.Unconfirmed(t.Context(), store.Session{User: s.user, Host: s.host, ID: s.id, Process: s.process}, 0)
 			ok(t, err)
 			all = append(all, messages)
 		}
@@ -475,7 +554,12 @@ func TestRefusedChangesNothing(t *testing.T) {
 	}{
 		{"register", a, m{"name": "not a name"}, 400},
 		{"register", a, m{"name": ""}, 400},
-		{"register", on("ld01", "new", "p"), nil, 410},
+		{"register", a, m{"name": "beta"}, 409},
+		{"register", on("ld01", "a", "another"), m{"name": "beta"}, 409},
+		{"register", on("ld01", "new", "p"), m{"name": "beta"}, 409},
+		{"register", on("ld01", "a new one", "p"), nil, 422},
+		{"register", a, m{"name": store.Service}, 422},
+		{"register", on("ld01", store.Service, "p"), m{"name": "new"}, 422},
 		{"end", a, m{"session": ""}, 400},
 		{"end", a, m{"process": 5}, 400},
 		{"send", a, m{"to": "beta@ld02"}, 400},
@@ -485,6 +569,10 @@ func TestRefusedChangesNothing(t *testing.T) {
 		{"send", a, m{"to": "beta", "text": "x"}, 422},
 		{"send", lost, m{"to": "alpha", "text": "x"}, 409},
 		{"send", ended, m{"to": "alpha", "text": "x"}, 410},
+		{"watch", a, m{"to": "beta@"}, 400},
+		{"watch", a, m{"to": "beta"}, 422},
+		{"watch", lost, m{"to": "beta@ld01"}, 409},
+		{"watch", ended, m{"to": "beta@ld01"}, 410},
 		{"wait", a, m{"confirm": second + 99}, 400},
 		{"wait", a, m{"confirm": foreign}, 400},
 		{"wait", a, m{"confirm": -1}, 400},
@@ -499,16 +587,20 @@ func TestRefusedChangesNothing(t *testing.T) {
 	eq(t, f.get("ann", "state=x").Code, 400)
 	eq(t, records(), before)
 
-	// An open wait that loses its name keeps what it confirmed and its contact.
+	// The one watch there was is still there, and no other.
+	f.end(b)
+	f.told(c, m{"address": "beta@ld01", "session": "b"})
+	f.end(c)
+	eq(t, f.peek(a, nil), []string{"second"})
+
+	// An open wait whose session ends keeps its contact.
 	held := f.hold(a, m{"confirm": second})
 	f.advance(time.Minute)
 	at := f.stamp()
 	f.end(a)
-	refused(t, held.answer(), http.StatusGone, api.NoName)
+	refused(t, held.answer(), http.StatusGone, api.NoSession)
 	f.advance(time.Minute)
 	f.expect("alpha@ld01", store.Ended, at)
-	f.register(lost, "alpha")
-	eq(t, f.peek(lost, nil), []string{})
 }
 
 // R-BG0P-4UMG
@@ -518,7 +610,7 @@ func TestUnreachable(t *testing.T) {
 	f.register(s, "reviewer")
 	f.register(on("ld02", "s1", "p1"), "reviewer")
 	f.d.SetFailing(true)
-	for call, further := range map[string]m{"register": nil, "end": nil, "send": {"to": "reviewer", "text": "x"}, "wait": nil} {
+	for call, further := range map[string]m{"register": nil, "end": nil, "send": {"to": "reviewer", "text": "x"}, "watch": {"to": "reviewer"}, "wait": nil} {
 		refused(t, f.post(call, s, further), http.StatusServiceUnavailable, store.Unreachable)
 	}
 	refused(t, f.get("ann", ""), http.StatusServiceUnavailable, store.Unreachable)
@@ -537,14 +629,14 @@ func TestUnreachable(t *testing.T) {
 
 	// They fail between two accesses of one call: a write asks for the time once it
 	// has begun, so it is the reading after it that fails, of the addresses that
-	// have the name or of the messages of a session noted as waiting.
+	// are reached or of the messages of a session noted as waiting.
 	f.server = api.New(api.Config{Store: store.New(f.d, store.Config{Silent: silent, Now: func() time.Time {
 		f.d.SetFailing(true)
 		return f.clock()
 	}}), After: f.after, Hold: hold, MaxWaits: 1})
 	f.h = identity.Require(f.server)
-	f.d.SetFailing(false)
-	refused(t, f.post("send", s, m{"to": "reviewer", "text": "x"}), http.StatusServiceUnavailable, store.Unreachable)
-	f.d.SetFailing(false)
-	refused(t, f.post("wait", s, nil), http.StatusServiceUnavailable, store.Unreachable)
+	for call, further := range map[string]m{"send": {"to": "reviewer", "text": "x"}, "watch": {"to": "reviewer"}, "wait": nil} {
+		f.d.SetFailing(false)
+		refused(t, f.post(call, s, further), http.StatusServiceUnavailable, store.Unreachable)
+	}
 }
