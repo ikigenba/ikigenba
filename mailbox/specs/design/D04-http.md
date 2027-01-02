@@ -44,7 +44,7 @@ A live session that registers again from its own process stays the same session,
 
 ## End
 
-`POST /api/end` with `host`, `process` and, optionally, `session`. With `session` it ends that one; without, every session of that process, for a client that sees the process die. The answer is always 204, also when there was nothing to end, so it can be repeated, and a late one harms nobody.
+`POST /api/end` with `host`, `process` and, optionally, `session`. With `session` it ends that one; without, every session of that process, for a client that sees the process die. The answer is 204, also when there was nothing to end, so it can be repeated, and a late one harms nobody. Only a malformed call is refused, with 400, or 413 when its body is too long, and a failing database answers 503.
 
 However a session ends, its name is free and stays listed as ended, its unread messages are deleted, and whoever watches it gets an exit signal. Unread means not confirmed.
 
@@ -61,7 +61,7 @@ It pages as the suite's lists do: `limit` is 1 to 500, 25 when left out, and `ne
 | `silent` | nothing was heard from it for `MAILBOX_SILENT_SECONDS`, an hour by default |
 | `ended` | nobody holds the name |
 
-A session is heard from when it registers, sends, watches or waits, and all the while a wait of its own is open, up to the moment it closes; a wait refused with 503 because too many are open counts too. A silent one is still live: it holds its name, gets what is sent to it, and its next call brings it back to what it was. Silence is worked out when somebody asks.
+A session is heard from when it registers, sends, watches or waits, and all the while a wait of its own is open, up to the moment it closes; a wait refused with 503 because too many are open counts too. A silent one is still live: it holds its name, gets what is sent to it, and its next call brings it back to what it was. For a name nobody holds, `last_heard` is when its last holder was last heard from while holding it. Silence is worked out when somebody asks.
 
 ## Send
 
@@ -95,7 +95,7 @@ Numbers only go up and no two messages share one, whichever session they are for
 
 1. Register, and keep the address.
 2. Wait without `confirm`.
-3. On 200 with messages, keep the answer and pass nothing on yet. Wait again with `confirm` at its highest number and a `hold` of 0, and repeat that until it is answered. On 200, pass the kept messages on; on 409 or 410 the session is over, so drop them. What that wait hands over is the next batch, and goes through this step in turn.
+3. On 200 with messages, keep the answer and pass nothing on yet. Wait again with `confirm` at its highest number and a `hold` of 0, and repeat that until it is answered. On 200, pass the kept messages on; on 409 or 410 the session is over, so drop them; drop them on 400 too. What that wait hands over is the next batch, and goes through this step in turn.
 4. On 200 without messages, wait again with the same `confirm`, or none, and the usual `hold`. When the answer to a held wait came well before the hold was over, the service is stopping: pause a second first.
 5. After registering a session that had ended, leave `confirm` out of the first wait, because it is a new session, and a number from the old one is refused.
 6. End when the session is over.
@@ -149,7 +149,7 @@ Stopping lets every held wait go at once, as a hold that ran out, so a release n
 - **The wait is not paged**, as the suite's Listing would have it. An agent gets everything that is there in one turn, and reading it in batches keeps memory bounded.
 - **The hold is long**, so that an idle agent asks rarely. It is under nginx's limit for this service. The time that makes a session silent may be shorter, since an open wait counts as contact.
 - **Taken over and not live are told apart**, because the one should stop and the other may register.
-- **An end is never refused.** Whoever sends it can do nothing about the answer.
+- **An end with nothing to end is not refused.** Whoever sends it can do nothing about that.
 - **A message is received once or not at all**, when the client confirms before it passes it on. mailbox hands it over again until it is confirmed, because an answer can be lost on the way.
 - **The sender is not proved.** `from` is the address its sender registered, and every agent of a user holds the same token. Only the service's own name can't be registered.
 - **A message that was received is kept**, and nothing deletes it.
@@ -189,7 +189,7 @@ After a power cut nobody reports the end. The session counts as silent, holds it
 - R-LGHM-Y3HJ: A list MUST be answered 400 with `paging.BadPage` for a `page` no list issued, with the text of `paging.Window`'s error for a whole `limit` outside 1 to `paging.MaxLimit`, and with `BadRequest` for a `limit` that is no whole number, a `state` other than the four of `D03-store`, a `host` no address can have, a `name` that is not 1 to 64 of the characters of a name and `*`, or an `all` other than `true` and `false`, none of these being refused when empty.
 - R-LHPJ-BV88: A live session MUST be listed as `registered` from when it registers as a new one until it first waits and as `listening` from then on, whatever names it registers meanwhile, and an address nobody holds as `ended`.
 - R-BVVE-3V9H: An address that is not ended MUST be listed as `silent` once its session was last heard from as long ago as the store's `Config.Silent` or longer, and, when the session is heard from again, as what it was before, or as `listening` when that was by a wait.
-- R-LIXF-PMYX: `last_heard` MUST be the time of the last register, send, watch or wait by the session holding the address that was not refused, a wait answered 503 with `Busy` counting as one that was not; a wait's time is the time of the list itself while it is open, so that the address is not listed as `silent` however long that is, and the time it closed from then on.
+- R-KOLM-X2PR: `last_heard` MUST be the time of the last register, send, watch or wait that was not refused, a wait answered 503 with `Busy` counting as one that was not, by the session holding the address or, when nobody holds it, by its last holder while holding it; a wait's time is the time of the list itself while it is open and its session holds the address, so that the address is not listed as `silent` however long that is, and otherwise the time it closed or, for an address nobody holds, the time its session stopped holding it, if that is earlier.
 - R-LK5C-3EPM: `POST /api/send` with `host`, `session`, `process`, `to` and `text` MUST keep `text` as a message for the live session `to` reaches and answer 200 with exactly the members `address`, the address of that session, and `number`, a whole number from 1 that is higher than that of every earlier message, whatever its session or user.
 - R-LML4-UY70: A `to` MUST reach the live sessions of the user that hold the name it gives, or, when there are none, those whose session id it gives, on the host after its `@` or, without one, on every host.
 - R-LNT1-8PXP: A send or a watch whose `to` reaches several sessions MUST be answered 422 with `Ambiguous` and, after it, the address of each of those sessions on a line of its own, by host in byte order.

@@ -168,7 +168,7 @@ Every name ever registered on a host is listed, ended ones included. A live sess
 | `silent` | nothing was heard from it for an hour, unless the space sets another time |
 | `ended` | nobody holds the name |
 
-A session is heard from when it registers, sends, watches or waits, and all the while it has a wait open. `last_heard` is the last such time. A silent session is still live: it holds its name, is sent messages, and its next call ends the silence. `listening` does not promise that a wait is open at this moment.
+A session is heard from when it registers, sends, watches or waits, and all the while it has a wait open. `last_heard` is the last such time. For a name nobody holds, it is when its last holder was last heard from while holding it. A silent session is still live: it holds its name, is sent messages, and its next call ends the silence. `listening` does not promise that a wait is open at this moment.
 
 | Refusal | What the client does |
 |---|---|
