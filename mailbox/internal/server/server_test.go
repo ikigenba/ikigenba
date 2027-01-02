@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestSurface(t *testing.T) {
 
 // A request in progress is answered only after stop, which therefore comes first,
 // whether the context is done or the listener fails.
-// R-5MJC-Y573
+// R-5MJC-Y573, R-5NR9-BWXS
 func TestStopComesFirst(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		ln := listen(t)
@@ -150,7 +151,7 @@ func TestStopComesFirst(t *testing.T) {
 	}
 }
 
-// R-5MJC-Y573
+// R-5MJC-Y573, R-5NR9-BWXS
 func TestDrain(t *testing.T) {
 	const drain = 300 * time.Millisecond
 	for _, fails := range []bool{false, true} {
@@ -308,6 +309,7 @@ func (p *pipes) Close() error { close(p.closed); return nil }
 func (*pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
 // An answer its client has not taken is unfinished, though its handler is done.
+// R-5NR9-BWXS
 func TestDrainCountsUnreadAnswer(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -331,6 +333,7 @@ func TestDrainCountsUnreadAnswer(t *testing.T) {
 }
 
 // A request that is answered during the drain is not among those cut off.
+// R-5NR9-BWXS
 func TestDrainCountsOnlyCutOff(t *testing.T) {
 	ln := &pipes{make(chan net.Conn), make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -365,6 +368,117 @@ func TestDrainCountsOnlyCutOff(t *testing.T) {
 	}
 }
 
+// obliging is a connection that does something before it closes.
+type obliging struct {
+	net.Conn
+	first func()
+}
+
+func (c *obliging) Close() error {
+	c.first()
+	return c.Conn.Close()
+}
+
+// An answer its client takes whole after the drain, before the connection is
+// closed, is not cut off.
+// R-5NR9-BWXS
+func TestDrainLeavesOutLastMomentAnswer(t *testing.T) {
+	ln := &pipes{make(chan net.Conn), make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan string, 1), make(chan struct{})
+	close(release)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, holding(entered, release), deadline, 100*time.Millisecond, func(context.Context) {})
+	}()
+	client, served := net.Pipe()
+	var once sync.Once
+	taken := make(chan string, 1)
+	ln.conns <- &obliging{served, func() {
+		once.Do(func() {
+			r, err := http.ReadResponse(bufio.NewReader(client), nil)
+			if err != nil {
+				taken <- err.Error()
+				return
+			}
+			defer func() { _ = r.Body.Close() }()
+			body, err := io.ReadAll(r.Body)
+			taken <- fmt.Sprint(string(body), err)
+		})
+	}}
+	ask(t, client, "/last")
+	receive(t, entered)
+	cancel()
+	err := receive(t, done)
+	if got, want := receive(t, taken), fmt.Sprint("the answer", nil); got != want {
+		t.Fatalf("answer %q; want %q", got, want)
+	}
+	if err != nil {
+		t.Fatalf("error %v; want none", err)
+	}
+}
+
+// An answer that is out is not cut off, though the server keeps the connection a
+// while because the client has not sent the whole body.
+// R-5NR9-BWXS
+func TestDrainLeavesOutUnsentBody(t *testing.T) {
+	ln := listen(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan string, 1), make(chan struct{})
+	close(release)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Serve(ctx, ln, holding(entered, release), deadline, 50*time.Millisecond, func(context.Context) {})
+	}()
+	c := dial(t, ln)
+	defer func() { _ = c.Close() }()
+	if _, err := io.WriteString(c, "POST /large HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1000000\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := answer(t, c); got != "the answer" {
+		t.Fatalf("answer %q", got)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Fatalf("error %v; want none", err)
+	}
+}
+
+// broken is a listener that fails at once, with something done before it fails and
+// something when it is closed after.
+type broken struct {
+	net.Listener
+	before, after func()
+}
+
+var errBroken = errors.New("the listener broke")
+
+func (l *broken) Accept() (net.Conn, error) { l.before(); return nil, errBroken }
+func (l *broken) Close() error              { l.after(); return nil }
+
+// Whichever of the two came first decides, though both are there in one stop.
+// R-5NR9-BWXS
+func TestListenerFailsAsContextEnds(t *testing.T) {
+	nothing := func() {}
+	for first, want := range map[bool]error{false: errBroken, true: nil} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ln := &broken{nil, nothing, cancel}
+		if first {
+			ln.before, ln.after = cancel, nothing
+		}
+		err := server.Serve(ctx, ln, http.NotFoundHandler(), deadline, time.Hour, func(context.Context) {})
+		if !errors.Is(err, want) {
+			t.Errorf("context done first %v: error %v; want %v", first, err, want)
+		}
+		if ctx.Err() == nil {
+			t.Error("the context was not done")
+		}
+	}
+}
+
 // accepts says each time the server asks for another connection, by when it has
 // the one before.
 type accepts struct {
@@ -378,6 +492,7 @@ func (l *accepts) Accept() (net.Conn, error) {
 }
 
 // A connection that never sent a request is none that is cut off.
+// R-5NR9-BWXS
 func TestDrainWithoutRequest(t *testing.T) {
 	ln := &accepts{listen(t), make(chan struct{}, 10)}
 	ctx, cancel := context.WithCancel(t.Context())

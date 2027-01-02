@@ -20,7 +20,7 @@ type Config struct {
 func Handler(cfg Config) http.Handler {
 	routes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/register", "/api/end", "/api/send", "/api/wait", "/api/list":
+		case "/api/register", "/api/end", "/api/send", "/api/watch", "/api/wait", "/api/list":
 			cfg.API.ServeHTTP(w, r)
 		default:
 			cfg.Pages.ServeHTTP(w, r)

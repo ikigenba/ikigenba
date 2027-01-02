@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -24,14 +26,128 @@ func (e *DrainError) Error() string {
 // connection is the key of a request's connection in its context.
 type connection struct{}
 
+// stage is how far the answer to a request has come.
+type stage int
+
+const (
+	handling stage = iota
+	writing
+	lost
+)
+
+// answers holds the stage of each request that is being answered, which one is
+// until the last of its answer is written, and of those that were cut off.
+type answers struct {
+	mu      sync.Mutex
+	changed *sync.Cond
+	stages  map[net.Conn]stage
+	cutting bool
+}
+
+func (a *answers) begin(c net.Conn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stages[c] = handling
+}
+
+// move takes the request on c from one stage to the next, if it is at that stage.
+func (a *answers) move(c net.Conn, from, to stage) {
+	if at, ok := a.stages[c]; ok && at == from {
+		a.stages[c] = to
+		a.changed.Broadcast()
+	}
+}
+
+func (a *answers) handled(c net.Conn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.move(c, handling, writing)
+}
+
+func (a *answers) failed(c net.Conn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cutting {
+		a.move(c, handling, lost)
+		a.move(c, writing, lost)
+	}
+}
+
+func (a *answers) end(c net.Conn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stages[c] != lost {
+		delete(a.stages, c)
+		a.changed.Broadcast()
+	}
+}
+
+// cut closes the connections and returns how many requests that cut off. An
+// answer that was being written may still have got out whole, so it waits to see.
+func (a *answers) cut(closeAll func() error) int {
+	a.mu.Lock()
+	a.cutting = true
+	a.mu.Unlock()
+	_ = closeAll()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for slices.Contains(slices.Collect(maps.Values(a.stages)), writing) {
+		a.changed.Wait()
+	}
+	return len(a.stages)
+}
+
+// conn tells answers when a write fails and when the last one is done.
+type conn struct {
+	net.Conn
+	answers *answers
+}
+
+func (c *conn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		c.answers.failed(c)
+	}
+	return n, err
+}
+
+// CloseWrite is what net/http calls after an answer when it keeps the connection
+// a while longer for a client that is still sending.
+func (c *conn) CloseWrite() error {
+	c.answers.end(c)
+	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return nil
+}
+
+// listener keeps the error it failed with, if that was before the stop.
+type listener struct {
+	net.Listener
+	answers *answers
+	stopped func() error
+	failure error
+}
+
+func (l *listener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		l.failure = nil
+		if l.stopped() == nil {
+			l.failure = err
+		}
+		return nil, err
+	}
+	return &conn{Conn: c, answers: l.answers}, nil
+}
+
 // Serve answers requests with h until ctx is done or ln fails, closing a connection
 // whose request's headers take longer than header. It then calls stop and lets the
 // requests in progress finish, both within drain.
 func Serve(ctx context.Context, ln net.Listener, h http.Handler, header, drain time.Duration, stop func(ctx context.Context)) error {
-	// The connections with a request that is being answered, which one is until
-	// the last of its answer is written.
-	var mu sync.Mutex
-	answering := make(map[net.Conn]struct{})
+	going := &answers{stages: make(map[net.Conn]stage)}
+	going.changed = sync.NewCond(&going.mu)
+	from := &listener{Listener: ln, answers: going, stopped: ctx.Err}
 	srv := &http.Server{
 		ReadHeaderTimeout: header,
 		// Without this net/http answers "OPTIONS *" itself.
@@ -42,26 +158,20 @@ func Serve(ctx context.Context, ln net.Listener, h http.Handler, header, drain t
 		},
 		ConnState: func(c net.Conn, state http.ConnState) {
 			if state == http.StateIdle || state == http.StateClosed {
-				mu.Lock()
-				defer mu.Unlock()
-				delete(answering, c)
+				going.end(c)
 			}
 		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, _ := r.Context().Value(connection{}).(net.Conn)
-			mu.Lock()
-			answering[c] = struct{}{}
-			mu.Unlock()
+			going.begin(c)
+			defer going.handled(c)
 			h.ServeHTTP(w, r)
 		}),
 	}
-	var failure error
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		if err := srv.Serve(ln); ctx.Err() == nil {
-			failure = err
-		}
+		_ = srv.Serve(from)
 	}()
 	select {
 	case <-ctx.Done():
@@ -75,13 +185,10 @@ func Serve(ctx context.Context, ln net.Listener, h http.Handler, header, drain t
 	<-over
 	unfinished := 0
 	if err != nil {
-		mu.Lock()
-		unfinished = len(answering)
-		mu.Unlock()
-		_ = srv.Close()
+		unfinished = going.cut(srv.Close)
 	}
-	if failure != nil {
-		return failure
+	if from.failure != nil {
+		return from.failure
 	}
 	if unfinished > 0 {
 		return &DrainError{Unfinished: unfinished}

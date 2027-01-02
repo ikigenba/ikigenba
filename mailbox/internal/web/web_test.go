@@ -92,11 +92,11 @@ func TestSurface(t *testing.T) {
 	}
 }
 
-// R-5OZ5-POOH
+// R-6IRY-Y7VK
 func TestRoutes(t *testing.T) {
 	f := newFixture(t)
 	routes := map[string]string{}
-	for _, path := range []string{"/api/register", "/api/end", "/api/send", "/api/wait", "/api/list"} {
+	for _, path := range []string{"/api/register", "/api/end", "/api/send", "/api/watch", "/api/wait", "/api/list"} {
 		routes[path] = "api"
 	}
 	for _, path := range []string{
