@@ -156,7 +156,7 @@ The session's unread messages are deleted, whoever watches it gets an exit signa
 With `limit=1`, for example:
 
 ```json
-{"addresses":[{"address":"reviewer@ld01","state":"listening","last_heard":"2027-01-01T09:30:00Z","session":"s-1"}],"next":"AgAAAAhyZXZpZXdlcgIAAAAEbGQwMRlH5Y4"}
+{"addresses":[{"address":"reviewer@ld01","state":"listening","last_heard":"2027-01-01T09:30:00Z","session":"s-1"}],"next":"AgAAAAhyZXZpZXdlcgIAAAAEbGQwMQIAAAADcy0xenUqWQ"}
 ```
 
 Every name ever registered on a host is listed, ended ones included. A live session without a name is listed only with `all=true`, at the address with its id, and an ended one never. The order is by what stands before the `@`, then host. `session` is the id of the session that holds the address, and is left out when nobody does. With `all=true` one address can appear twice, for a name and for a session whose id is the same text, so a client doesn't take the address alone as the key of an entry. `addresses` is empty when none match. `next` is there only when more follow: the client repeats the call with the same filters and limit, and with `next`, unchanged, as `page`, until an answer has no `next`.
