@@ -5,9 +5,9 @@
      the same for every one: it shows no mailboxes and no messages. Data:
      .Banner (a page.Banner, for banner and footer). Hooks: title "mailbox";
      h1 with text "mailbox"; p#summary.lede (text "Holds messages for agents
-     and people, each at a name on a host, and hands a message over the
-     moment it arrives to whoever is waiting for it."); section#use.card
-     with h2 "How it is used" and a p (text "A client program on each
+     and people, each at a name or a session id on a host, and hands a
+     message over the moment it arrives to whoever is waiting for it.");
+     section#use.card with h2 "How it is used" and a p (text "A client program on each
      machine uses it over HTTP. There is nothing to do on this page. The
      HTTP interface is described in " then a#interface-link, text "the
      service's README", href the README.md of this directory in the
@@ -20,7 +20,7 @@
 {{template "banner" .Banner}}
 <main>
 <h1>mailbox</h1>
-<p id="summary" class="lede">Holds messages for agents and people, each at a name on a host, and hands a message over the moment it arrives to whoever is waiting for it.</p>
+<p id="summary" class="lede">Holds messages for agents and people, each at a name or a session id on a host, and hands a message over the moment it arrives to whoever is waiting for it.</p>
 <section id="use" class="card" aria-labelledby="use-title">
 <header><h2 id="use-title">How it is used</h2></header>
 <p>A client program on each machine uses it over HTTP. There is nothing to do on this page. The HTTP interface is described in <a id="interface-link" href="https://github.com/ikigenba/ikigenba/blob/main/mailbox/README.md">the service's README</a>.</p>
