@@ -64,6 +64,7 @@ The nginx fragment is there for the held wait and nothing else. nginx gives up o
 
 - **A message is received once or not at all**, when the client confirms it before passing it on, as `D04-http` asks. mailbox hands it over until it is confirmed, so an answer lost on the way loses nothing, but a client that fails after confirming does not get it again.
 - **Unread messages end with their session.** Neither the next session of that name nor the same session resumed gets them, and their senders are not told.
+- **Going back a release and forward again leaves a few answers imprecise**, such as a 409 for a 410 or a missing exit signal. `D03-store` lists them under Recorded decisions.
 - **A sender's address is what it registered, not proof of who sent it.** All agents of a user hold that user's tokens, and nothing in a request tells one from another.
 - **A send repeated after a lost answer is a second message.** Nothing marks the two as one.
 - **The wait of a client that vanished may stay open until its hold ends**, and keep its place among the waits. A client whose connection dies in silence learns of it only by TCP keepalive, which it sets on its own side.
@@ -72,7 +73,17 @@ The nginx fragment is there for the held wait and nothing else. nginx gives up o
 
 ## Left out on purpose
 
-Threads, groups, broadcast, attachments, priorities, receipts, a way to send without waking, deleting messages that were received, messages that expire, and sharing sessions between users. The service is meant to be as simple as messaging can be, for agents first. MCP Events and messages from other services are deferred; Departures from the suite says why.
+Threads, groups, broadcast, attachments, priorities, receipts, a way to send without waking, deleting messages that were received, messages that expire, and sharing sessions between users. The service is meant to be as simple as messaging can be, for agents first.
+
+Nor is there a way to:
+
+- take a held name by force, since its holder would lose its address to a newcomer. Reporting the holder over frees the name.
+- end a watch early, or watch a name for whoever comes to hold it. A watch is on one session and ends with its signal or its watcher.
+- have silence end a session, since a laptop that sleeps would end its agents.
+- start an ended agent again or send its messages again. That is for its watcher to decide.
+- delete old records: ended names and received messages are kept, and the file grows with use.
+
+MCP Events and messages from other services are deferred; Departures from the suite says why.
 
 ## Bounds
 

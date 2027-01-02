@@ -133,8 +133,12 @@ Stopping lets every held wait go at once, as a hold that ran out, so a release n
 
 - **No MCP tools.** MCP gave no way to wake an idle agent on every client without losing something, so mailbox is reached over HTTP alone.
 - **The session is the identity and a name a label**, after Erlang's processes and registered names. Every session can be reached, named or not, and a change of name moves no messages.
+- **Case is ignored**, because one machine may spell its own name in two ways, and that made two addresses of one.
+- **A name wins over an equal session id**, since a person chose it.
+- **Every address in an answer has the form of a name on a host**, one without a name included, because the first release of the client program drops a whole answer over an address it can't read. That is why a session whose id has another form needs a name. For the same program an exit signal says in its `text` what `exit` says.
 - **An unread message ends with its session.** An unrelated agent that acts on an old instruction does more harm than a lost one, which a watcher can send again. A resumed session starts clean for the same reason.
 - **A held name is refused**, and the refusal says who holds it, so that no session loses its mailbox to a newcomer.
+- **A resume replaces the process that had the session**, without asking whether that one is gone.
 - **A process may hand its name on**, because a cleared window goes on as a new session of the same process and needs the name.
 - **A send to an ended session is refused**, where Erlang lets it pass. The sender is there to be told.
 - **An ended recipient is 404 and never 410**, since 410 speaks of the caller's own session.
@@ -153,11 +157,13 @@ Stopping lets every held wait go at once, as a hold that ran out, so a release n
 - **A message is received once or not at all**, when the client confirms before it passes it on. mailbox hands it over again until it is confirmed, because an answer can be lost on the way.
 - **The sender is not proved.** `from` is the address its sender registered, and every agent of a user holds the same token. Only the service's own name can't be registered.
 - **A message that was received is kept**, and nothing deletes it.
-- **Not there**: threads, groups, broadcast, attachments, priorities, receipts, deletion, and sharing between users.
+- **Not there**: threads, groups, broadcast, attachments, priorities, receipts, deletion, and sharing between users; nor the calls `D01-layout-and-run-seam` lists under Left out on purpose.
 
 ## Known gaps
 
-After a power cut nobody reports the end. The session counts as silent, holds its name, accepts messages and causes no exit signal until somebody reports it over.
+After a power cut nobody reports the end. The session counts as silent, holds its name, accepts messages and causes no exit signal until somebody reports it over. A client that is refused the name learns the holder's process from the refusal and can report it, once it sees that it is gone. The first release of the client program does not, so there a person makes that call by hand.
+
+A sender that doesn't watch is not told that its message was deleted unread.
 
 ## REQUIREMENTS
 

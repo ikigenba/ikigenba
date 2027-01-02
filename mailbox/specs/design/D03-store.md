@@ -20,7 +20,11 @@ Names, hosts and session ids are compared without regard to the case of ASCII le
 
 `Settle` runs at each start, before anything is served. It does in one place what an upgrade needs and what going forward again after a rollback needs. A migration could not: it runs once, and the release before, when it runs on these records again, neither flushes nor signals nor compares without regard to case.
 
-It works in pages of a bounded size, each its own transaction, so one that was cut short goes on at the next start. When there is nothing to settle it costs a few index lookups. A database it cannot settle counts as one that cannot be opened (`D02-serve-and-pages`).
+It works in pages of a bounded size, each its own transaction, so one that was cut short goes on at the next start. When there is nothing to settle it costs a few index lookups.
+
+The release before could hold two names that differ only in case, and one of them has to go. The session last heard from keeps the name. The newest to register would be the natural holder, but no time of registration was ever recorded. The other session stays live with its messages and is reached by its id, or is ended when its id has not the form of a name.
+
+A database it cannot settle counts as one that cannot be opened (`D02-serve-and-pages`).
 
 ## What is held in memory
 
@@ -44,15 +48,21 @@ A caller that wants to be held asks `Await` first and reads `Unconfirmed` after.
 - **Messages and confirmations belong to the session, not to its name.** A session keeps both when it takes another name, and the next holder of a name is handed nothing of the one before.
 - **A confirmation must be the number of a message sent to the session.** A number above the newest would confirm messages not yet sent, and another session's number says nothing about this one's. The highest confirmed never goes down.
 - **Confirmed messages are kept.** Nothing deletes or expires one, and no call reads it again.
+- **A flushed message is deleted and not marked**, so that going back a release can't bring it back.
 - **An end, its flush and its signals are one transaction.** This departs from `shape/README.md`, Bounded work, under which no transaction spans a set. Cut into pages, a failure midway could leave an ended session with messages still to flush, or a watcher that is never told.
 - **No unique index ignores case.** The release before tells names apart by case, and its writes would fail on such an index.
 - **Silence is worked out when someone asks.** What is kept is when the session was last heard from. No timer looks for silence and nothing is written when it begins, so an idle mailbox does no work.
 - **An open wait is contact for as long as it is open.** A session in a long hold is listening, not silent. One that ended meanwhile leaves no trace when its wait ends. That a wait is open is kept in memory only, since writing it down again and again would be work while nothing happens. After a restart the session may therefore count as last heard from when its last wait began, until the client comes back.
 - **Ended by another and not live are two errors.** A client can then tell that another session or process took its place from that it was ended.
 
-Three things are accepted:
+These are accepted. All but the last come from what the release before does or leaves unrecorded, and so can show after an upgrade, or after going back a release and forward again:
 
 - The release before does not record which session held a name that has ended. The signal for a watch on such a name may then give no session.
+- It lets a session of another process take a held name. The session that lost it is answered 409 and not 410.
+- It does not record the process of a session it ended. When the id has registered from another process since, the ended session counts as resumed there and is answered 409 and not 410.
+- A session that ended there and registered again from the same process counts as never ended, so its watchers get no signal for that end.
+- It does not record when a session ended. The signal for a watch without a host, on an id that ended on several, may name the session on the wrong one.
+- A session that had no name here and took one there has two mailboxes, which settling joins. A `confirm` with a number from the one given up can be refused with 400. Nothing confirmed is handed over again, and a client that then waits without `confirm` goes on.
 - That release can hold two live sessions whose ids differ only in case. The one last heard from stays and the other is ended.
 - A session that ends and registers again from the same process before its held wait wakes keeps that wait.
 
