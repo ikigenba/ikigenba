@@ -64,7 +64,7 @@ func settleNext(ctx context.Context, tx *sql.Tx, now int64) (bool, error) {
 	}
 	err = tx.QueryRowContext(ctx, "SELECT user, host, session, process FROM taken INDEXED BY taken_todo WHERE key IS NULL LIMIT 1").Scan(&at.User, &at.Host, &at.ID, &at.Process)
 	if err == nil {
-		return true, take(ctx, tx, at)
+		return true, settleTaken(ctx, tx, at)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -106,6 +106,22 @@ func settleID(ctx context.Context, tx *sql.Tx, at Session, name string) error {
 		}
 	}
 	return exec(ctx, tx, "INSERT INTO names (user, host, session, name, key) VALUES (?, ?, ?, ?, ?)", at.User, at.Host, at.ID, name, fold(at.ID))
+}
+
+// settleTaken settles a note of the release before that the session was taken. It
+// is out of date when another spelling of the session is live.
+func settleTaken(ctx context.Context, tx *sql.Tx, at Session) error {
+	if err := take(ctx, tx, at); err != nil {
+		return err
+	}
+	_, err := caller(ctx, tx, at)
+	if errors.Is(err, ErrTaken) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return untake(ctx, tx, at)
 }
 
 // holding finds the row that the session id holds as the release before sees it.
@@ -189,6 +205,9 @@ func settleHolder(ctx context.Context, tx *sql.Tx, r row) error {
 		if err := drop(ctx, tx, other); err != nil {
 			return err
 		}
+	}
+	if err := untake(ctx, tx, own.Session); err != nil {
+		return err
 	}
 	return call(ctx, tx, own.Session, r.name)
 }

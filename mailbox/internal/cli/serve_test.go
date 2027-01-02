@@ -481,6 +481,8 @@ func TestStartFails(t *testing.T) {
 			r.silent()
 		})
 	}
+	// What cannot be settled is never followed by the word that it is ready.
+	// R-9RLE-TS9B
 	t.Run("records", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
@@ -498,6 +500,7 @@ func TestStartFails(t *testing.T) {
 	})
 }
 
+// R-9RLE-TS9B
 func TestSettledWhenReady(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {

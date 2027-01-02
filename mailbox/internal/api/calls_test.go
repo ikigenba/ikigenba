@@ -265,6 +265,7 @@ func TestRegisterAgain(t *testing.T) {
 	}
 }
 
+// R-LAE5-18S2
 func TestEnd(t *testing.T) {
 	f := newFixture(t)
 	a, b, c, d := on("ld01", "a", "p"), on("ld01", "b", "p"), on("ld01", "c", "q"), on("ld02", "d", "p")
@@ -275,6 +276,8 @@ func TestEnd(t *testing.T) {
 	}
 	f.join(bare)
 	f.join(both)
+	// The id and the process of a, on another host.
+	f.join(on("ld02", "a", "p"))
 	gone := func(w int, header http.Header, body string) {
 		t.Helper()
 		eq(t, w, http.StatusNoContent)
@@ -287,17 +290,18 @@ func TestEnd(t *testing.T) {
 		refused(t, f.post("wait", s, nil), http.StatusGone, api.NoSession)
 	}
 	eq(t, names(t, f.get("ann", "state=ended")), []string{"na@ld01"})
-	eq(t, names(t, f.get("ann", "all=true&state=registered")), []string{"both@ld01", "nb@ld01", "nc@ld01", "nd@ld02", "ne@ld01", "nupper@ld01"})
+	eq(t, names(t, f.get("ann", "all=true&state=registered")), []string{"a@ld02", "both@ld01", "nb@ld01", "nc@ld01", "nd@ld02", "ne@ld01", "nupper@ld01"})
 	w := f.do("ann", http.MethodPost, "/api/end", `{"host":"ld01","process":"p"}`)
 	gone(w.Code, w.Header(), w.Body.String())
 	for _, s := range []session{b, e, both} {
 		refused(t, f.post("wait", s, nil), http.StatusGone, api.NoSession)
 	}
 	eq(t, names(t, f.get("ann", "state=ended")), []string{"na@ld01", "nb@ld01", "ne@ld01"})
-	eq(t, names(t, f.get("ann", "all=true&state=registered")), []string{"nc@ld01", "nd@ld02", "nupper@ld01"})
+	eq(t, names(t, f.get("ann", "all=true&state=registered")), []string{"a@ld02", "nc@ld01", "nd@ld02", "nupper@ld01"})
 	eq(t, names(t, f.get("bob", "state=registered")), []string{"na@ld01"})
 }
 
+// R-LBM1-F0IR
 func TestEndOfNone(t *testing.T) {
 	f := newFixture(t)
 	old, s, never, over, watcher := on("ld01", "s1", "p1"), on("ld01", "s1", "p2"), on("ld01", "s2", "p3"), on("ld01", "s4", "p4"), on("ld02", "w", "p")
@@ -310,7 +314,7 @@ func TestEndOfNone(t *testing.T) {
 	f.send(watcher, "reviewer", "kept")
 	before := listed(t, f.get("ann", "all=true"))
 	f.advance(time.Minute)
-	for _, none := range []session{old, never, over} {
+	for _, none := range []session{old, never, over, on("ld02", "s1", "p2")} {
 		f.end(none)
 		eq(t, f.do("ann", http.MethodPost, "/api/end", encode(t, m{"host": none.host, "process": none.process})).Code, http.StatusNoContent)
 		eq(t, listed(t, f.get("ann", "all=true")), before)
@@ -322,6 +326,7 @@ func TestEndOfNone(t *testing.T) {
 	f.told(watcher, m{"address": "reviewer@ld01", "session": "s1"})
 }
 
+// R-LCTX-SS9G
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	eq(t, object(t, f.get("ann", "")), m{"addresses": []any{}})
@@ -336,8 +341,15 @@ func TestList(t *testing.T) {
 	// One that is given up stays.
 	f.register(on("z", "s", "p"), "z0")
 	f.register(on("z", "s", "p"), "z1")
+	// One that another session takes is there once, whether its holder gave it up
+	// or ended.
+	f.register(on("z", "former", "p"), "z2")
+	f.register(on("z", "former", "p"), "z3")
+	f.register(on("z", "t", "p"), "z2")
+	f.end(on("z", "former", "p"))
+	f.register(on("z", "u", "p"), "z3")
 	entries := listed(t, f.get("ann", ""))
-	eq(t, len(entries), len(want)+2)
+	eq(t, len(entries), len(want)+4)
 	for i, entry := range entries[:len(want)] {
 		expected := m{"address": want[i], "state": store.Registered, "last_heard": f.stamp(), "session": "of " + want[i]}
 		switch want[i] {
@@ -352,18 +364,23 @@ func TestList(t *testing.T) {
 	eq(t, entries[len(want):], []m{
 		{"address": "z0@z", "state": store.Ended, "last_heard": f.stamp()},
 		{"address": "z1@z", "state": store.Registered, "last_heard": f.stamp(), "session": "s"},
+		{"address": "z2@z", "state": store.Registered, "last_heard": f.stamp(), "session": "t"},
+		{"address": "z3@z", "state": store.Registered, "last_heard": f.stamp(), "session": "u"},
 	})
 }
 
+// R-LE1U-6K05
 func TestListAll(t *testing.T) {
 	f := newFixture(t)
-	// The sessions bb and dd have no name, and are called as the names of others.
+	// The sessions bb, dd and ee have no name, and are called as the names of others.
 	f.register(on("h", "a", "p"), "bb")
 	f.register(on("h", "c", "p"), "bb2")
 	f.register(on("h", "c", "p"), "dd")
 	f.join(on("h", "bb", "p"))
 	f.join(on("g", "bb", "p"))
 	f.join(on("h", "dd", "p"))
+	f.register(on("h", "z", "p"), "ee")
+	f.join(on("h", "ee", "p"))
 	f.join(on("h", "over", "p"))
 	f.end(on("h", "over", "p"))
 	f.join(on("h", "aa", "p"))
@@ -379,17 +396,17 @@ func TestListAll(t *testing.T) {
 		return list
 	}
 	for query, want := range map[string][]string{
-		"all=true":                   {"aa@h aa", "bb@g bb", "bb@h a", "bb@h bb", "bb2@h <nil>", "dd@h <nil>", "dd@h dd"},
+		"all=true":                   {"aa@h aa", "bb@g bb", "bb@h a", "bb@h bb", "bb2@h <nil>", "dd@h <nil>", "dd@h dd", "ee@h ee", "ee@h z"},
 		"all=true&host=g":            {"bb@g bb"},
 		"all=true&name=b*":           {"bb@g bb", "bb@h a", "bb@h bb", "bb2@h <nil>"},
 		"all=true&name=aa":           {"aa@h aa"},
-		"all=true&state=registered":  {"aa@h aa", "bb@g bb", "bb@h a", "bb@h bb"},
+		"all=true&state=registered":  {"aa@h aa", "bb@g bb", "bb@h a", "bb@h bb", "ee@h ee", "ee@h z"},
 		"all=true&state=listening":   {"dd@h dd"},
 		"all=true&state=ended":       {"bb2@h <nil>", "dd@h <nil>"},
-		"all=false":                  {"bb@h a", "bb2@h <nil>", "dd@h <nil>"},
-		"all=":                       {"bb@h a", "bb2@h <nil>", "dd@h <nil>"},
-		"":                           {"bb@h a", "bb2@h <nil>", "dd@h <nil>"},
-		"all=false&state=registered": {"bb@h a"},
+		"all=false":                  {"bb@h a", "bb2@h <nil>", "dd@h <nil>", "ee@h z"},
+		"all=":                       {"bb@h a", "bb2@h <nil>", "dd@h <nil>", "ee@h z"},
+		"":                           {"bb@h a", "bb2@h <nil>", "dd@h <nil>", "ee@h z"},
+		"all=false&state=registered": {"bb@h a", "ee@h z"},
 	} {
 		if got := entries(query); !slices.Equal(got, want) {
 			t.Errorf("%s lists %q; want %q", query, got, want)
@@ -519,6 +536,7 @@ func TestListRefusals(t *testing.T) {
 	}
 }
 
+// R-LHPJ-BV88
 func TestStates(t *testing.T) {
 	f := newFixture(t)
 	s, sender := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -557,6 +575,22 @@ func TestStates(t *testing.T) {
 		f.peek(bare, nil)
 		is("bare@ld01", store.Listening)
 		f.end(bare)
+	}
+	// It listens as soon as its first wait is held.
+	first := on("ld01", "first", "p4")
+	f.register(first, "builder")
+	is("builder@ld01", store.Registered)
+	held := f.hold(first, nil)
+	is("builder@ld01", store.Listening)
+	held.fire <- f.clock()
+	eq(t, texts(t, held.answer()), []string{})
+	is("builder@ld01", store.Listening)
+	// One that takes the id or the name of a listening session is a new one.
+	for _, s := range []session{on("ld01", "first", "p5"), on("ld01", "next", "p5")} {
+		f.register(s, "builder")
+		is("builder@ld01", store.Registered)
+		f.peek(s, nil)
+		is("builder@ld01", store.Listening)
 	}
 }
 
@@ -703,6 +737,7 @@ func TestLastHeard(t *testing.T) {
 	f.expect("reviewer@ld01", store.Listening, closed)
 }
 
+// R-KZF1-LB3T
 func TestCase(t *testing.T) {
 	f := newFixture(t)
 	s, respelled, upper := on("ld01", "s1", "p"), on("LD01", "S1", "p"), on("ld01", "s1", "P")
@@ -728,11 +763,18 @@ func TestCase(t *testing.T) {
 	f.register(on("Ld01", "a", "q"), "twin")
 	f.register(on("ld03", "a", "q"), "TWIN")
 	refused(t, f.post("send", s, m{"to": "Twin", "text": "x"}), http.StatusUnprocessableEntity, api.Ambiguous+"\ntwin@Ld01\nTWIN@ld03")
-	// An open wait is the session's however a message or an end spells it.
-	held := f.hold(watcher, nil)
-	f.send(s, "W@LD02", "woken")
-	eq(t, texts(t, held.answer()), []string{"woken"})
-	f.peek(watcher, m{"confirm": f.send(s, "w", "last")})
+	// A session without a name is filtered by its id.
+	f.join(on("LD04", "Bare", "q"))
+	for _, query := range []string{"name=bare", "name=bA*", "host=ld04"} {
+		eq(t, names(t, f.get("ann", "all=true&"+query)), []string{"Bare@LD04"})
+	}
+	// An open wait is the session's however it, a message or an end spells it.
+	for _, waiting := range []session{watcher, on("LD02", "W", "q")} {
+		held := f.hold(waiting, nil)
+		f.send(s, "W@LD02", "woken")
+		eq(t, texts(t, held.answer()), []string{"woken"})
+		f.peek(watcher, m{"confirm": f.send(s, "w", "last")})
+	}
 
 	// A process is another one.
 	refused(t, f.post("wait", upper, nil), http.StatusGone, api.NoSession)
@@ -742,7 +784,9 @@ func TestCase(t *testing.T) {
 	eq(t, object(t, f.post("register", upper, nil))["address"], any("Reviewer@ld01"))
 	refused(t, f.post("wait", s, nil), http.StatusConflict, api.Taken)
 	f.told(watcher, m{"address": "Reviewer@LD01", "session": "S1"})
+	held := f.hold(on("LD01", "s1", "P"), nil)
 	f.end(on("LD01", "S1", "P"))
+	refused(t, held.answer(), http.StatusGone, api.NoSession)
 	refused(t, f.post("wait", upper, nil), http.StatusGone, api.NoSession)
 
 	// Of other letters the case tells two ids apart.

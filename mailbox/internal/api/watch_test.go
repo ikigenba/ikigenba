@@ -8,7 +8,7 @@ import (
 	"github.com/ikigenba/ikigenba/mailbox/internal/store"
 )
 
-// R-FD27-JRPZ, R-JTWK-S0PK
+// R-LSOM-RSWH, R-FD27-JRPZ, R-JTWK-S0PK
 func TestWatch(t *testing.T) {
 	s, watcher := on("LD01", "Worker", "p"), on("ld02", "watcher", "q")
 	for way := range newFixture(t).ends(s) {
@@ -60,21 +60,26 @@ func TestWatch(t *testing.T) {
 	}
 }
 
+// R-LSOM-RSWH
 func TestWatchTwo(t *testing.T) {
 	f := newFixture(t)
-	watcher, one, two := on("ld01", "watcher", "p"), on("ld01", "one", "q"), on("ld01", "two", "r")
-	for _, s := range []session{watcher, one, two} {
+	watcher, second, one, two := on("ld01", "watcher", "p"), on("ld02", "second", "p"), on("ld01", "one", "q"), on("ld01", "two", "r")
+	for _, s := range []session{watcher, second, one, two} {
 		f.join(s)
 	}
-	f.watch(watcher, "one")
-	f.watch(watcher, "two")
+	for _, w := range []session{watcher, second} {
+		f.watch(w, "one")
+		f.watch(w, "two")
+	}
 	for _, s := range []session{one, two} {
 		f.end(s)
-		f.told(watcher, m{"address": s.id + "@ld01", "session": s.id})
+		for _, w := range []session{watcher, second} {
+			f.told(w, m{"address": s.id + "@ld01", "session": s.id})
+		}
 	}
 }
 
-// R-FD27-JRPZ
+// R-KZF1-LB3T, R-FD27-JRPZ, R-FEA3-XJGO
 func TestExitSpelling(t *testing.T) {
 	f := newFixture(t)
 	byName, byID := on("ld09", "by-name", "q"), on("ld09", "by-id", "q")
@@ -100,7 +105,7 @@ func TestExitSpelling(t *testing.T) {
 	f.told(byID, m{"address": "Worker@LD02", "session": "Worker"})
 }
 
-// R-LTWJ-5KN6, R-JTWK-S0PK
+// R-LTWJ-5KN6, R-FEA3-XJGO, R-JTWK-S0PK
 func TestWatchNobody(t *testing.T) {
 	f := newFixture(t)
 	watcher := on("ld09", "watcher", "q")
@@ -139,6 +144,17 @@ func TestWatchNobody(t *testing.T) {
 	f.end(on("ld01", "third", "p"))
 	told("alpha", m{"address": "alpha@ld01", "session": "third"})
 	told("alpha@ld01", m{"address": "alpha@ld01", "session": "third"})
+	// The last to lose it is not the last that registered or was heard from, and has
+	// ended also when its id is live again.
+	early, late := on("ld03", "early", "p"), on("ld04", "late", "p")
+	f.register(early, "gamma")
+	f.advance(silent)
+	f.register(late, "gamma")
+	f.end(late)
+	f.end(early)
+	told("gamma", m{"address": "gamma@ld03", "session": "early"})
+	f.register(on("ld03", "early", "another"), "delta")
+	told("gamma", m{"address": "gamma@ld03", "session": "early"})
 }
 
 // R-LWCB-X44K

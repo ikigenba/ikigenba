@@ -63,8 +63,7 @@ func (s *Store) Register(ctx context.Context, session Session, name string) (add
 		if err := s.place(ctx, tx, own, session, name, at.id, now); err != nil {
 			return nil, err
 		}
-		if err := exec(ctx, tx, "DELETE FROM taken WHERE user = ? AND host = ? COLLATE NOCASE AND key = ? AND process = ?",
-			session.User, session.Host, fold(session.ID), session.Process); err != nil {
+		if err := untake(ctx, tx, session); err != nil {
 			return nil, err
 		}
 		own, err = caller(ctx, tx, session)

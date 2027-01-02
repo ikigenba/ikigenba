@@ -472,10 +472,12 @@ func TestErrors(t *testing.T) {
 	})
 }
 
+// R-BOU8-8TVF
 func TestList(t *testing.T) {
 	f := newFixture(t)
-	// The ones in want that begin with a + are sessions without a name.
-	want := []string{"Ab@ld05", "a-b@ld01", "a.b@LD02", "a.b@ld01", "a.b@ld03", "+a5@ld01", "a_b@ld01", "ab@ld01", "ab@ld010", "+ab@ld02", "abc@ld01", "+axb@ld02"}
+	// The ones in want that begin with a + are sessions without a name. What stands
+	// before the @ is ordered by itself, so a label comes before its continuations.
+	want := []string{"1st@ld01", "+9c@ld01", "Ab@ld05", "a-b@ld01", "a.b@LD02", "a.b@ld01", "a.b@ld03", "+a5@ld01", "a_b@ld01", "ab@ld01", "ab@ld010", "+ab@ld02", "abc@ld01", "abc-d@ld01", "+axb@ld02"}
 	var all, names []string
 	for i := range want {
 		// Registered in another order than they are listed in.
@@ -523,7 +525,7 @@ func TestList(t *testing.T) {
 		}
 	}
 	got, more := list(store.Filter{}, store.Address{Name: "a.b", Host: "ld011"}, paging.MaxLimit)
-	eq(t, got, names[4:])
+	eq(t, got, names[5:])
 	eq(t, more, false)
 	got, more = list(store.Filter{}, store.Address{Name: "b"}, 1)
 	eq(t, got, nil)
@@ -533,7 +535,7 @@ func TestList(t *testing.T) {
 		"abc":    {"abc@ld01"},
 		"ab":     {"Ab@ld05", "ab@ld01", "ab@ld010", "ab@ld02"},
 		"a*B":    {"Ab@ld05", "a-b@ld01", "a.b@LD02", "a.b@ld01", "a.b@ld03", "a_b@ld01", "ab@ld01", "ab@ld010", "ab@ld02", "axb@ld02"},
-		"*b*c*":  {"abc@ld01"},
+		"*b*c*":  {"abc@ld01", "abc-d@ld01"},
 		"a_b":    {"a_b@ld01"},
 		"a.b":    {"a.b@LD02", "a.b@ld01", "a.b@ld03"},
 		"*5":     {"a5@ld01"},
@@ -612,7 +614,7 @@ func TestList(t *testing.T) {
 	states := map[string][]string{
 		store.Registered: {"axb@ld02"},
 		store.Listening:  {"a.b@ld03", "ab@ld01", "ab@ld02"},
-		store.Silent:     {"Ab@ld05", "a.b@LD02", "a.b@ld01", "a5@ld01", "a_b@ld01", "ab@ld010"},
+		store.Silent:     {"1st@ld01", "9c@ld01", "Ab@ld05", "a.b@LD02", "a.b@ld01", "a5@ld01", "a_b@ld01", "ab@ld010", "abc-d@ld01"},
 		store.Ended:      {"a-b@ld01", "abc@ld01", "twice@ld06"},
 	}
 	for state, want := range states {
@@ -636,6 +638,7 @@ func TestList(t *testing.T) {
 }
 
 // The largest page is whole.
+// R-BOU8-8TVF
 func TestListLargestPage(t *testing.T) {
 	f := newFixture(t)
 	for i := range paging.MaxLimit + 1 {
@@ -773,6 +776,7 @@ func (w *writing) Err() error {
 	return w.Context.Err()
 }
 
+// R-BSHX-E53I
 func TestAwaitMessage(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -845,8 +849,9 @@ func TestAwaitMessage(t *testing.T) {
 	eq(t, len(f.unconfirmed(s, 0)), 2)
 }
 
+// R-BSHX-E53I
 func TestAwaitEnd(t *testing.T) {
-	s := on("ld01", "s1", "p1")
+	s, watcher := on("ld01", "s1", "p1"), on("ld02", "w", "p3")
 	register := func(by store.Session, name string) func(context.Context, *fixture) error {
 		return func(ctx context.Context, f *fixture) error {
 			_, _, err := f.Register(ctx, by, name)
@@ -873,6 +878,10 @@ func TestAwaitEnd(t *testing.T) {
 			defer releaseFirst()
 			second, releaseSecond := f.Await(s)
 			defer releaseSecond()
+			f.register(watcher, "")
+			f.watch(watcher, "reviewer")
+			told, releaseTold := f.Await(watcher)
+			defer releaseTold()
 			failed := make(chan error, 2)
 			for _, changed := range []<-chan struct{}{first, second} {
 				go func() {
@@ -881,7 +890,7 @@ func TestAwaitEnd(t *testing.T) {
 					failed <- err
 				}()
 			}
-			ctx := &writing{Context: t.Context(), watches: []<-chan struct{}{first, second}, stored: func() bool {
+			ctx := &writing{Context: t.Context(), watches: []<-chan struct{}{first, second, told}, stored: func() bool {
 				_, err := f.Unconfirmed(context.Background(), s, 0)
 				return errors.Is(err, tc.want)
 			}}
@@ -895,10 +904,16 @@ func TestAwaitEnd(t *testing.T) {
 					t.Fatal("a wait was not told of the end")
 				}
 			}
+			// So is the wait of a session that watched it, by the exit signal.
+			eq(t, closed(told), true)
+			signals := f.unconfirmed(watcher, 0)
+			eq(t, len(signals), 1)
+			eq(t, signals[0].Exit, &store.Exit{Address: "reviewer@ld01", Session: "s1"})
 		})
 	}
 }
 
+// R-BTPT-RWU7
 func TestAwaitIsContact(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p1")
@@ -941,6 +956,7 @@ func TestAwaitIsContact(t *testing.T) {
 	for _, lose := range []func(){
 		func() { f.end(s) },
 		func() { f.register(on("ld01", "s3", "p1"), "reviewer") },
+		func() { f.register(on("ld01", "s1", "p2"), "") },
 	} {
 		f.register(s, "reviewer")
 		_, release := f.Await(s)

@@ -153,6 +153,11 @@ func take(ctx context.Context, tx *sql.Tx, s Session) error {
 	return exec(ctx, tx, "INSERT OR REPLACE INTO taken (user, host, session, process, key) VALUES (?, ?, ?, ?, ?)", s.User, s.Host, s.ID, s.Process, fold(s.ID))
 }
 
+// untake forgets that the session was taken, in every spelling, since it is live.
+func untake(ctx context.Context, tx *sql.Tx, s Session) error {
+	return exec(ctx, tx, "DELETE FROM taken WHERE user = ? AND host = ? COLLATE NOCASE AND key = ? AND process = ?", s.User, s.Host, fold(s.ID), s.Process)
+}
+
 // lose notes the session that lost a name or an id, whose id is nil when it is
 // not known. The latest has the highest number.
 func lose(ctx context.Context, tx *sql.Tx, user, label, host string, session any, holder int64) error {

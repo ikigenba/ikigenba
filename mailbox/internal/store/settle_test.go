@@ -361,6 +361,7 @@ func (u *upgrade) flushed(addresses ...string) {
 	}
 }
 
+// R-9RLE-TS9B
 func TestSettleFirst(t *testing.T) {
 	u := newUpgrade(t)
 	reviewer, builder := on("ld01", "s1", "p1"), on("ld02", "s2", "p2")
@@ -422,6 +423,7 @@ func TestSettleFirst(t *testing.T) {
 	u.flushed("gone@ld01", "of-s4@ld01", "of-s5@ld01", "first@ld01")
 }
 
+// R-9RLE-TS9B
 func TestSettleAgain(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -497,6 +499,7 @@ func TestSettleAgain(t *testing.T) {
 }
 
 // A session without a name is known to this release alone until its id registers.
+// R-9RLE-TS9B
 func TestSettleUnnamed(t *testing.T) {
 	s, resumed, other := on("ld01", "s1", "p1"), on("ld01", "s1", "p2"), on("ld01", "s2", "p2")
 	ended := []store.Exit{{Address: "s1@ld01", Session: "s1"}}
@@ -612,6 +615,7 @@ func TestSettleUnnamed(t *testing.T) {
 	}
 }
 
+// R-9RLE-TS9B
 func TestSettleOwnRecords(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -649,6 +653,10 @@ func TestSettleOwnRecords(t *testing.T) {
 	u.listen(s, confirmed)
 	u.end(s)
 	eq(t, u.signals(unnamed), []store.Exit{{Address: "Second@ld01", Session: "s1"}, {Address: "gone@ld03", Session: "s4"}, {Address: "nobody"}})
+	// Who last had a name is known still to one that watches it only now.
+	u.watch(unnamed, "first")
+	u.watch(unnamed, "gone")
+	eq(t, u.signals(unnamed), []store.Exit{{Address: "Second@ld01", Session: "s1"}, {Address: "first@ld01", Session: "s1"}, {Address: "gone@ld03", Session: "s4"}, {Address: "gone@ld03", Session: "s4"}, {Address: "nobody"}})
 	u.end(unnamed)
 	eq(t, u.signals(other), []store.Exit{{Address: "s3@ld02", Session: "s3"}})
 	eq(t, u.register(gone, ""), "gone@ld03")
@@ -657,6 +665,7 @@ func TestSettleOwnRecords(t *testing.T) {
 }
 
 // The records are more than a page of any kind, and the last of a kind fails.
+// R-9RLE-TS9B
 func TestSettleCutShort(t *testing.T) {
 	const names = 130
 	for name, event := range map[string]string{
@@ -746,6 +755,7 @@ func (u *upgrade) folded() (names, ids []string) {
 	return names, ids
 }
 
+// R-F8FS-MTZE
 func TestSettleSessionTwins(t *testing.T) {
 	sender := on("ld09", "sender", "p9")
 	twins := []store.Session{on("ld01", "s1", "p1"), on("LD01", "s1", "p2"), on("ld01", "S1", "p3")}
@@ -837,6 +847,7 @@ func TestSettleSessionTwins(t *testing.T) {
 	}
 }
 
+// R-F8FS-MTZE
 func TestSettleNameTwins(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -913,6 +924,7 @@ func TestSettleNameTwins(t *testing.T) {
 	u.flushed("Gone@ld01", "before@ld01")
 }
 
+// R-F8FS-MTZE
 func TestSettleManyTwins(t *testing.T) {
 	const pairs = 130
 	u := newUpgrade(t)
@@ -942,6 +954,70 @@ func TestSettleManyTwins(t *testing.T) {
 			s.ID = strings.ToUpper(s.ID) + "-again"
 		}
 		u.lives(s, name+"@ld01", name)
+	}
+}
+
+// A session that ends as a twin no longer holds its name when names are compared.
+// R-F8FS-MTZE
+func TestSettleSessionsBeforeNames(t *testing.T) {
+	u := newUpgrade(t)
+	sender, holder, ended, twin := on("ld09", "sender", "p9"), on("ld01", "b1", "p3"), on("ld01", "s1", "p1"), on("ld01", "S1", "p2")
+	u.oldRegister(sender, "sender")
+	u.oldRegister(holder, "desk")
+	one := u.oldSend(sender, "desk@ld01", "one")
+	u.oldSend(sender, "desk@ld01", "two")
+	u.oldListen(holder, one)
+	u.oldRegister(ended, "Desk")
+	u.oldSend(sender, "Desk@ld01", "for the one that ends")
+	u.oldRegister(twin, "lamp")
+	u.oldSend(sender, "lamp@ld01", "three")
+	u.forward()
+	u.lives(holder, "desk@ld01", "two")
+	u.listen(holder, one)
+	u.over(ended)
+	u.lives(twin, "lamp@ld01", "three")
+	names, ids := u.folded()
+	eq(t, names, []string{"desk@ld01", "lamp@ld01", "sender@ld09"})
+	eq(t, ids, []string{"b1@ld01", "s1@ld01", "sender@ld09"})
+}
+
+// The release before keeps the note that a session was taken when its id registers
+// in another spelling. The two are one session here, and while it is live the note
+// is out of date.
+// R-BNMB-V24Q
+// R-F8FS-MTZE
+func TestSettleTakenTwin(t *testing.T) {
+	s, twin := on("ld01", "s1", "p1"), on("ld01", "S1", "p1")
+	// The id of the other is live too, but from another process.
+	taken, resumed := on("ld01", "s3", "p3"), on("ld01", "S3", "p4")
+	lose := func(u *upgrade) {
+		u.oldRegister(s, "desk")
+		u.oldRegister(on("ld01", "s2", "p1"), "desk")
+		u.oldRegister(taken, "lamp")
+		u.oldRegister(on("ld01", "s4", "p3"), "lamp")
+	}
+	register := func(u *upgrade) {
+		u.oldRegister(twin, "phone")
+		u.oldRegister(resumed, "table")
+	}
+	for name, steps := range map[string][]func(u *upgrade){
+		"first upgrade":              {lose, register},
+		"registers after going back": {lose, (*upgrade).forward, (*upgrade).back, register},
+		"taken after going back":     {register, (*upgrade).forward, (*upgrade).back, lose},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUpgrade(t)
+			for _, step := range steps {
+				step(u)
+			}
+			u.forward()
+			u.lives(twin, "phone@ld01")
+			u.lives(resumed, "table@ld01")
+			u.loss(taken, store.ErrTaken)
+			u.end(twin)
+			u.loss(twin, store.ErrNoSession)
+			u.loss(s, store.ErrNoSession)
+		})
 	}
 }
 

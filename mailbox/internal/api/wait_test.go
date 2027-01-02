@@ -367,37 +367,52 @@ func TestConfirmRefusals(t *testing.T) {
 	f.neverHeld()
 }
 
+// R-M3NQ-7QKQ
 func TestNotLive(t *testing.T) {
 	f := newFixture(t)
 	s, resumed, other, bare := on("ld01", "a", "p"), on("ld01", "a", "q"), on("ld01", "b", "p"), on("ld01", "bare", "p")
 	f.join(on("ld02", "there", "p"))
+	// given is the number of the last message each session was handed.
+	given := map[session]int64{}
+	give := func(s session) {
+		t.Helper()
+		given[s] = f.send(s, s.id, "x")
+		eq(t, f.peek(s, nil), []string{"x"})
+	}
 	lost := func(s session, status int, text string) {
 		t.Helper()
 		refused(t, f.post("send", s, m{"to": "there", "text": "x"}), status, text)
 		refused(t, f.post("watch", s, m{"to": "there"}), status, text)
 		refused(t, f.post("wait", s, nil), status, text)
 		refused(t, f.post("wait", s, m{"hold": 0}), status, text)
+		refused(t, f.post("wait", s, m{"confirm": given[s]}), status, text)
 	}
 	f.register(other, "alpha")
+	give(other)
 	lost(s, http.StatusGone, api.NoSession)
 	f.register(s, "alpha")
+	give(s)
 	lost(other, http.StatusConflict, api.Taken)
 	lost(resumed, http.StatusGone, api.NoSession)
 	f.register(resumed, "beta")
+	give(resumed)
 	lost(s, http.StatusConflict, api.Taken)
 	f.end(resumed)
 	lost(resumed, http.StatusGone, api.NoSession)
 	lost(s, http.StatusConflict, api.Taken)
 	// It is the last end that counts.
 	f.register(s, "alpha")
+	give(s)
 	f.end(s)
 	lost(s, http.StatusGone, api.NoSession)
 	lost(on("ld02", "a", "q"), http.StatusGone, api.NoSession)
 	// One without a name ends in the same ways.
 	f.join(bare)
+	give(bare)
 	f.end(bare)
 	lost(bare, http.StatusGone, api.NoSession)
 	f.join(bare)
+	give(bare)
 	f.join(on("ld01", "bare", "q"))
 	lost(bare, http.StatusConflict, api.Taken)
 	f.neverHeld()

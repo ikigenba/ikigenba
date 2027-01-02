@@ -92,6 +92,7 @@ func TestTo(t *testing.T) {
 	reached("desk", called)
 }
 
+// R-LNT1-8PXP
 func TestAmbiguous(t *testing.T) {
 	f := newFixture(t)
 	s := on("ld01", "s", "p")
@@ -111,6 +112,11 @@ func TestAmbiguous(t *testing.T) {
 	}
 	refusal("alpha", api.Ambiguous+"\nalpha@C\nalpha@a-b\nalpha@a.b\nalpha@b\nalpha@ld01")
 	refusal("same", api.Ambiguous+"\nalpha@C\nalpha@a-b\nalpha@a.b\nalpha@b\nsame@dd")
+	// It is the host that orders them, whatever stands before it.
+	f.register(on("h1", "turn", "p"), "zeta")
+	f.register(on("h2", "turn", "p"), "yankee")
+	f.join(on("h3", "turn", "p"))
+	refusal("turn", api.Ambiguous+"\nzeta@h1\nyankee@h2\nturn@h3")
 
 	// More than one reading of the records holds.
 	want := api.Ambiguous
