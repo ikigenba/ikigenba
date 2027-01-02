@@ -367,7 +367,6 @@ func TestConfirmRefusals(t *testing.T) {
 	f.neverHeld()
 }
 
-// R-M3NQ-7QKQ
 func TestNotLive(t *testing.T) {
 	f := newFixture(t)
 	s, resumed, other, bare := on("ld01", "a", "p"), on("ld01", "a", "q"), on("ld01", "b", "p"), on("ld01", "bare", "p")

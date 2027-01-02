@@ -361,7 +361,6 @@ func (u *upgrade) flushed(addresses ...string) {
 	}
 }
 
-// R-9RLE-TS9B
 func TestSettleFirst(t *testing.T) {
 	u := newUpgrade(t)
 	reviewer, builder := on("ld01", "s1", "p1"), on("ld02", "s2", "p2")
@@ -423,7 +422,6 @@ func TestSettleFirst(t *testing.T) {
 	u.flushed("gone@ld01", "of-s4@ld01", "of-s5@ld01", "first@ld01")
 }
 
-// R-9RLE-TS9B
 func TestSettleAgain(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -499,7 +497,6 @@ func TestSettleAgain(t *testing.T) {
 }
 
 // A session without a name is known to this release alone until its id registers.
-// R-9RLE-TS9B
 func TestSettleUnnamed(t *testing.T) {
 	s, resumed, other := on("ld01", "s1", "p1"), on("ld01", "s1", "p2"), on("ld01", "s2", "p2")
 	ended := []store.Exit{{Address: "s1@ld01", Session: "s1"}}
@@ -615,7 +612,6 @@ func TestSettleUnnamed(t *testing.T) {
 	}
 }
 
-// R-9RLE-TS9B
 func TestSettleOwnRecords(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -661,7 +657,6 @@ func TestSettleOwnRecords(t *testing.T) {
 }
 
 // The records are more than a page of any kind, and the last of a kind fails.
-// R-9RLE-TS9B
 func TestSettleCutShort(t *testing.T) {
 	const names = 130
 	for name, event := range map[string]string{
@@ -751,7 +746,6 @@ func (u *upgrade) folded() (names, ids []string) {
 	return names, ids
 }
 
-// R-F8FS-MTZE
 func TestSettleSessionTwins(t *testing.T) {
 	sender := on("ld09", "sender", "p9")
 	twins := []store.Session{on("ld01", "s1", "p1"), on("LD01", "s1", "p2"), on("ld01", "S1", "p3")}
@@ -843,7 +837,6 @@ func TestSettleSessionTwins(t *testing.T) {
 	}
 }
 
-// R-F8FS-MTZE
 func TestSettleNameTwins(t *testing.T) {
 	u := newUpgrade(t)
 	u.forward()
@@ -920,7 +913,6 @@ func TestSettleNameTwins(t *testing.T) {
 	u.flushed("Gone@ld01", "before@ld01")
 }
 
-// R-F8FS-MTZE
 func TestSettleManyTwins(t *testing.T) {
 	const pairs = 130
 	u := newUpgrade(t)

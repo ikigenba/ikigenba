@@ -92,7 +92,6 @@ func TestTo(t *testing.T) {
 	reached("desk", called)
 }
 
-// R-LNT1-8PXP
 func TestAmbiguous(t *testing.T) {
 	f := newFixture(t)
 	s := on("ld01", "s", "p")

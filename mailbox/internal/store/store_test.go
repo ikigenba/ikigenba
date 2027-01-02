@@ -472,7 +472,6 @@ func TestErrors(t *testing.T) {
 	})
 }
 
-// R-BOU8-8TVF
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	// The ones in want that begin with a + are sessions without a name.
@@ -637,7 +636,6 @@ func TestList(t *testing.T) {
 }
 
 // The largest page is whole.
-// R-BOU8-8TVF
 func TestListLargestPage(t *testing.T) {
 	f := newFixture(t)
 	for i := range paging.MaxLimit + 1 {
@@ -775,7 +773,6 @@ func (w *writing) Err() error {
 	return w.Context.Err()
 }
 
-// R-BSHX-E53I
 func TestAwaitMessage(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -848,7 +845,6 @@ func TestAwaitMessage(t *testing.T) {
 	eq(t, len(f.unconfirmed(s, 0)), 2)
 }
 
-// R-BSHX-E53I
 func TestAwaitEnd(t *testing.T) {
 	s := on("ld01", "s1", "p1")
 	register := func(by store.Session, name string) func(context.Context, *fixture) error {
@@ -903,7 +899,6 @@ func TestAwaitEnd(t *testing.T) {
 	}
 }
 
-// R-BTPT-RWU7
 func TestAwaitIsContact(t *testing.T) {
 	f := newFixture(t)
 	s, other := on("ld01", "s1", "p1"), on("ld01", "s2", "p1")

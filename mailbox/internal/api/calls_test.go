@@ -265,7 +265,6 @@ func TestRegisterAgain(t *testing.T) {
 	}
 }
 
-// R-LAE5-18S2
 func TestEnd(t *testing.T) {
 	f := newFixture(t)
 	a, b, c, d := on("ld01", "a", "p"), on("ld01", "b", "p"), on("ld01", "c", "q"), on("ld02", "d", "p")
@@ -299,7 +298,6 @@ func TestEnd(t *testing.T) {
 	eq(t, names(t, f.get("bob", "state=registered")), []string{"na@ld01"})
 }
 
-// R-LBM1-F0IR
 func TestEndOfNone(t *testing.T) {
 	f := newFixture(t)
 	old, s, never, over, watcher := on("ld01", "s1", "p1"), on("ld01", "s1", "p2"), on("ld01", "s2", "p3"), on("ld01", "s4", "p4"), on("ld02", "w", "p")
@@ -324,7 +322,6 @@ func TestEndOfNone(t *testing.T) {
 	f.told(watcher, m{"address": "reviewer@ld01", "session": "s1"})
 }
 
-// R-LCTX-SS9G
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	eq(t, object(t, f.get("ann", "")), m{"addresses": []any{}})
@@ -358,7 +355,6 @@ func TestList(t *testing.T) {
 	})
 }
 
-// R-LE1U-6K05
 func TestListAll(t *testing.T) {
 	f := newFixture(t)
 	// The sessions bb and dd have no name, and are called as the names of others.
@@ -523,7 +519,6 @@ func TestListRefusals(t *testing.T) {
 	}
 }
 
-// R-LHPJ-BV88
 func TestStates(t *testing.T) {
 	f := newFixture(t)
 	s, sender := on("ld01", "s1", "p1"), on("ld01", "s2", "p2")
@@ -708,7 +703,6 @@ func TestLastHeard(t *testing.T) {
 	f.expect("reviewer@ld01", store.Listening, closed)
 }
 
-// R-KZF1-LB3T
 func TestCase(t *testing.T) {
 	f := newFixture(t)
 	s, respelled, upper := on("ld01", "s1", "p"), on("LD01", "S1", "p"), on("ld01", "s1", "P")

@@ -498,7 +498,6 @@ func TestStartFails(t *testing.T) {
 	})
 }
 
-// R-9RLE-TS9B
 func TestSettledWhenReady(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
